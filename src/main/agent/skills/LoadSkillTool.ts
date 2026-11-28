@@ -73,9 +73,10 @@ export class LoadSkillTool extends ToolBase {
 
       const skillDirectory = await realpath(path.dirname(skill.bodyPath)).catch(() => path.dirname(skill.bodyPath))
       if (board && typeof board.getArtifact === 'function' && typeof board.setArtifact === 'function') {
-        const allowedRoots = (board.getArtifact('allowedExternalReadRoots') as Set<string> | undefined) || new Set<string>()
+        const existingRoots = board.getArtifact<Set<string>>('allowedExternalReadRoots')
+        const allowedRoots = new Set(existingRoots instanceof Set ? existingRoots : [])
         allowedRoots.add(skillDirectory)
-        board.setArtifact('allowedExternalReadRoots', allowedRoots)
+        board.setArtifact('allowedExternalReadRoots', allowedRoots, false)
       }
 
       if (typeof args.resourcePath === 'string') {
@@ -94,6 +95,16 @@ export class LoadSkillTool extends ToolBase {
       }
 
       const body = await this.repository.loadBody(skill, skill.revision)
+      if (board && typeof board.getArtifact === 'function' && typeof board.setArtifact === 'function') {
+        const existingLoaded = board.getArtifact<Array<{ name: string; scope: SkillScope; body: string }>>('loaded_skills')
+        const prev = Array.isArray(existingLoaded) ? existingLoaded : []
+        const entry = { name: skill.name, scope: skill.scope, body: body.trim() }
+        const next = [
+          ...prev.filter(item => !(item.name === entry.name && item.scope === entry.scope)),
+          entry
+        ]
+        board.setArtifact('loaded_skills', next, false)
+      }
       const supportFiles = await this.repository.listSupportFiles(skill)
       const toolBindings = await this.activateTools(skill.toolRefs, signal)
       const toolBindingSummary = toolBindings.length

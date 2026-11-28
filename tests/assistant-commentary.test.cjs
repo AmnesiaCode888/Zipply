@@ -31,7 +31,9 @@ function loadWithReactTree(file) {
     memo: component => component,
     useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
     useRef: current => ({ current }),
+    useId: () => 'test-id',
     useEffect: () => {},
+    useLayoutEffect: () => {},
     useCallback: callback => callback
   }
   const jsxRuntime = require('react/jsx-runtime')
@@ -284,19 +286,19 @@ test('progress messages keep their prior agent history when a retry adds a statu
   assert.equal(history[1].content, 'Предыдущий результат инструмента.')
 })
 
-test('composer offers a correction send action while an assistant response is streaming', () => {
+test('composer offers a queue send action while an assistant response is streaming', () => {
   const { ChatActionRow } = loadWithReactTree('src/renderer/src/components/chat-input/ChatActionRow.tsx')
   const tree = ChatActionRow({
     isMenuOpen: false, onToggleMenu() {}, buttonRef: { current: null }, hasText: true, isStreaming: true,
     onCancel() {}, onSend() {}, onRemovePlan() {}, accessMode: 'confirm', onAccessModeChange: () => true
   })
-  const send = findElement(tree, element => element.type === 'button' && element.props['aria-label'] === 'Отправить поправку')
+  const send = findElement(tree, element => element.type === 'button' && element.props['aria-label'] === 'Добавить в очередь')
   assert.ok(send)
   assert.match(send.props.className, /bg-accent/)
   assert.doesNotMatch(send.props.className, /#0A84FF|#0071E3/)
 })
 
-test('ChatInput forwards a correction while a response is streaming', async () => {
+test('ChatInput forwards a message while a response is streaming', async () => {
   const originalWindow = global.window
   const originalLocalStorage = global.localStorage
   global.window = { api: { storage: { get: () => ({ exists: false, value: null }), set: () => ({ ok: true }) } } }
@@ -313,22 +315,32 @@ test('ChatInput forwards a correction while a response is streaming', async () =
     const row = findElement(tree, element => element.type?.name === 'ChatActionRow')
     assert.ok(row)
     await row.props.onSend()
-    assert.deepEqual(sent, [['Смени направление', false, []]])
+    assert.deepEqual(sent, [['Смени направление', false, [], []]])
   } finally {
     global.window = originalWindow
     global.localStorage = originalLocalStorage
   }
 })
 
-test('a correction sent during a run cancels it and resumes with prior tool results', () => {
+test('a follow-up sent during a run queues and sending now cancels and resumes with prior tool results', () => {
   const old = { load: Module._load, window: global.window, localStorage: global.localStorage, raf: global.requestAnimationFrame, cancelRaf: global.cancelAnimationFrame, timeout: global.setTimeout, clearTimeout: global.clearTimeout }
   const session = { id: 'chat-1', title: 'Chat', folderPath: 'workspace', messages: [], createdAt: 1, updatedAt: 1 }
   const values = new Map([['zipply_app_settings_v1', JSON.stringify({ apiKey: 'test-key' })]])
+  const slots = []
+  let cursor = 0
+  let effects = []
   let listener
   let frame
   const calls = []
   const cancelled = []
   const updates = []
+  const react = {
+    ...require('react'),
+    useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], v => { slots[i] = typeof v === 'function' ? v(slots[i]) : v }] },
+    useRef(initial) { const i = cursor++; if (!(i in slots)) slots[i] = { current: initial }; return slots[i] },
+    useCallback(fn) { cursor++; return fn },
+    useEffect(fn, deps) { const i = cursor++; const prev = slots[i]; if (!prev || !deps || deps.some((v, j) => v !== prev.deps?.[j])) effects.push(() => { prev?.cleanup?.(); slots[i] = { deps, cleanup: fn() } }) }
+  }
   global.setTimeout = () => 1
   global.clearTimeout = () => {}
   global.requestAnimationFrame = callback => { frame = callback; return 1 }
@@ -355,8 +367,17 @@ test('a correction sent during a run cancels it and resumes with prior tool resu
   }
 
   try {
-    const { useChat } = loadWithReactHooks('src/renderer/src/hooks/useChat.ts')
-    const hook = useChat({ activeSession: session, sessions: [session], onUpdateSessionMessages: (_id, messages) => updates.push(messages) })
+    Module._load = function (id, ...args) { return id === 'react' ? react : old.load.call(this, id, ...args) }
+    const { useChat } = load('src/renderer/src/hooks/useChat.ts')
+    Module._load = old.load
+    const render = () => {
+      cursor = 0
+      effects = []
+      const hook = useChat({ activeSession: session, sessions: [session], onUpdateSessionMessages: (_id, messages) => updates.push(messages) })
+      for (const effect of effects) effect()
+      return hook
+    }
+    let hook = render()
     hook.sendMessage('Создай файл.')
     const firstRequest = calls[0].requestId
     listener({ type: 'history', requestId: firstRequest, messages: [
@@ -365,9 +386,16 @@ test('a correction sent during a run cancels it and resumes with prior tool resu
     ] })
     if (frame) { const callback = frame; frame = undefined; callback() }
 
+    hook = render()
     hook.sendMessage('Не создавай файл. Сначала проверь его содержимое.')
+    assert.deepEqual(cancelled, [])
+    hook = render()
+    assert.equal(hook.queuedMessages.length, 1)
+    assert.equal(hook.queuedMessages[0].content, 'Не создавай файл. Сначала проверь его содержимое.')
+    assert.notEqual(hook.messages.at(-1).content, 'Не создавай файл. Сначала проверь его содержимое.')
+
+    hook.sendNowFromQueue(hook.queuedMessages[0].id)
     assert.deepEqual(cancelled, [firstRequest])
-    assert.equal(updates.at(-1).at(-1).content, 'Не создавай файл. Сначала проверь его содержимое.')
 
     listener({ type: 'run_summary', requestId: firstRequest, summary: { reason: 'cancelled', rounds: 1, usage: { promptTokens: 1, completionTokens: 0, totalTokens: 1 }, elapsedMs: 1, checks: [], verificationStatus: 'unverified', unverifiedCriteria: [] } })
     listener({ type: 'error', requestId: firstRequest, message: 'Операция отменена пользователем.' })
@@ -379,6 +407,7 @@ test('a correction sent during a run cancels it and resumes with prior tool resu
     listener({ type: 'token', requestId: firstRequest, content: 'Поздний текст старого запуска.' })
     assert.doesNotMatch(JSON.stringify(updates.at(-1)), /Поздний текст старого запуска/)
   } finally {
+    for (const slot of slots) slot?.cleanup?.()
     Module._load = old.load
     global.window = old.window
     global.localStorage = old.localStorage

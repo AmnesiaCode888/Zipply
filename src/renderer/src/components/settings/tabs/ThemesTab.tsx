@@ -19,9 +19,9 @@ const PRESET_THEMES = [
     id: 'obsidian' as const,
     name: 'Зипли',
     description: 'Фирменная тёмная тема Zipply',
-    sidebar: '#121212',
-    canvas: '#181818',
-    surface: '#212121',
+    sidebar: '#0A0A0A',
+    canvas: '#101010',
+    surface: '#181818',
     accent: '#0A84FF',
     isLight: false
   },

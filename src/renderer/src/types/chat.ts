@@ -53,6 +53,16 @@ export type MessageBlock =
 
 export interface ImageAttachment { name: string; path: string }
 
+export interface QueuedMessage {
+  id: string
+  content: string
+  planMode?: boolean
+  attachments?: ImageAttachment[]
+  extensionRefs?: ExtensionRef[]
+  status?: 'queued' | 'sending'
+  createdAt: number
+}
+
 export interface Message {
   planMode?: boolean
   isProgressUpdate?: boolean

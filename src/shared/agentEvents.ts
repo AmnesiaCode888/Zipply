@@ -76,7 +76,7 @@ export type AgentEvent =
   | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; serverId?: string; toolId?: string; toolName?: string; requestId?: string }
   | ({ type: 'question_request'; questionId: string; requestId?: string } & QuestionRequest)
   | { type: 'history'; messages: AgentHistoryMessage[]; requestId?: string }
-  | { type: 'steer_applied'; content: string; requestId?: string }
+  | { type: 'steer_applied'; content: string; steerId?: string; requestId?: string }
   | { type: 'assistant_commentary'; content: string; roundId?: string; requestId?: string }
   | { type: 'token'; content: string; roundId?: string; requestId?: string }
   | { type: 'reasoning'; content: string; roundId?: string; requestId?: string }

@@ -10,6 +10,7 @@ import type { FileDraft } from './WorkspaceFiles'
 import { NavigationRail, type NavigationView } from './NavigationRail'
 import type { SettingsTab } from '../settings/types'
 import { closeWorkspaceTerminalTab, type AiTerminalSelection } from './WorkspaceTerminal'
+import type { TitleBarLimitsProps } from '../subscription/TitleBarLimitsButton'
 
 interface AppLayoutProps {
   isSidebarOpen: boolean
@@ -27,6 +28,7 @@ interface AppLayoutProps {
   activeSession?: ChatSession
   onChangeFolder?: () => void
   onOpenFolder?: () => void
+  titleBarLimits?: TitleBarLimitsProps
 }
 
 export const AppLayout: React.FC<AppLayoutProps> = ({
@@ -44,25 +46,16 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   onOpenSettings,
   activeSession,
   onChangeFolder,
-  onOpenFolder
+  onOpenFolder,
+  titleBarLimits
 }) => {
   const workspace = useWorkspacePanel(mainView === 'chat', isSidebarOpen, sidebarWidth)
   const workspaceTabs = useWorkspaceTabs()
   const [terminalSelections, setTerminalSelections] = React.useState<Record<string, AiTerminalSelection>>({})
-  const terminalSelectionKey = activeSession ? JSON.stringify([activeSession.id, activeSession.folderPath]) : undefined
+  const terminalSelectionKey = activeSession ? JSON.stringify([activeSession.id, activeSession.folderPath, workspaceTabs.activeTabId]) : undefined
   const selectTerminal = React.useCallback((selection: AiTerminalSelection) => {
     if (terminalSelectionKey) setTerminalSelections(previous => ({ ...previous, [terminalSelectionKey]: selection }))
   }, [terminalSelectionKey])
-  React.useEffect(() => {
-    const onOpenTerminal = (event: Event) => {
-      const terminalId: unknown = (event as CustomEvent<{ terminalId?: string }>).detail?.terminalId
-      selectTerminal(typeof terminalId === 'string' ? { terminalId } : { section: 'history' })
-      workspace.openPanel()
-      workspaceTabs.addAiTerminalTab()
-    }
-    window.addEventListener('zipply:open-terminal', onOpenTerminal)
-    return () => window.removeEventListener('zipply:open-terminal', onOpenTerminal)
-  }, [selectTerminal, workspace.openPanel, workspaceTabs.addAiTerminalTab])
   const closeTab = React.useCallback((id: string) => {
     closeWorkspaceTerminalTab(id)
     workspaceTabs.closeTab(id)
@@ -134,6 +127,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         onOpenFolder={onOpenFolder}
         isWorkspaceOpen={workspace.open}
         onToggleWorkspace={mainView === 'chat' ? workspace.toggle : undefined}
+        limits={titleBarLimits}
       />
 
       {/* Main Layout: Sidebar + Resizer + Chat Canvas / Settings */}
@@ -165,7 +159,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           style={{ flex: panelExpanded && lastReplace.current ? '1 1 0%' : '0 0 auto', width: panelExpanded && !lastReplace.current ? `${workspace.displayedWidth}px` : 0, pointerEvents: workspace.visible ? undefined : 'none' }}><WorkspacePanel width={workspace.displayedWidth} maxWidth={workspace.maxWidth}
           replace={lastReplace.current} resizing={workspace.resizing} onStartResize={workspace.startResize}
           onResetWidth={workspace.resetWidth} onSetWidth={workspace.setSavedWidth} tabs={workspaceTabs.tabs}
-          activeTabId={workspaceTabs.activeTabId} folderPath={activeSession?.folderPath} sessionId={activeSession?.id} terminalSelection={terminalSelectionKey ? terminalSelections[terminalSelectionKey] : undefined} onSelectTerminal={selectTerminal} fileDrafts={fileDrafts} onEditFile={editFile} onSavedFile={savedFile} onAddTab={workspaceTabs.addTab} onAddFilesTab={workspaceTabs.addFilesTab} onAddTerminalTab={workspaceTabs.addTerminalTab} onAddChangesTab={workspaceTabs.addChangesTab} onAddSubagentsTab={workspaceTabs.addSubagentsTab} onSelectTab={workspaceTabs.selectTab} onCloseTab={closeTab} onTogglePinTab={workspaceTabs.togglePinTab} onMoveTab={workspaceTabs.moveTab} onChooseFiles={workspaceTabs.setTabFiles} onChooseTerminal={workspaceTabs.setTabTerminal} onChooseChanges={workspaceTabs.setTabChanges} onChooseSubagents={workspaceTabs.setTabSubagents} onChooseFile={workspaceTabs.setTabFile} onOpenFileInFiles={activeSession?.id && activeSession?.folderPath ? (path) => workspaceTabs.openFileInFilesTab(activeSession.id, activeSession.folderPath!, path) : undefined} /></div>}
+          activeTabId={workspaceTabs.activeTabId} folderPath={activeSession?.folderPath} sessionId={activeSession?.id} terminalSelection={terminalSelectionKey ? terminalSelections[terminalSelectionKey] : undefined} onSelectTerminal={selectTerminal} onSetTerminalView={workspaceTabs.setTerminalView} fileDrafts={fileDrafts} onEditFile={editFile} onSavedFile={savedFile} onAddTab={workspaceTabs.addTab} onAddFilesTab={workspaceTabs.addFilesTab} onAddTerminalTab={workspaceTabs.addTerminalTab} onAddChangesTab={workspaceTabs.addChangesTab} onAddSubagentsTab={workspaceTabs.addSubagentsTab} onSelectTab={workspaceTabs.selectTab} onCloseTab={closeTab} onTogglePinTab={workspaceTabs.togglePinTab} onMoveTab={workspaceTabs.moveTab} onChooseFiles={workspaceTabs.setTabFiles} onChooseTerminal={workspaceTabs.setTabTerminal} onChooseChanges={workspaceTabs.setTabChanges} onChooseSubagents={workspaceTabs.setTabSubagents} onChooseFile={workspaceTabs.setTabFile} onOpenFileInFiles={activeSession?.id && activeSession?.folderPath ? (path) => workspaceTabs.openFileInFilesTab(activeSession.id, activeSession.folderPath!, path) : undefined} /></div>}
         </div>
       </div>
     </div>

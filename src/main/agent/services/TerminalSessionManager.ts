@@ -586,6 +586,9 @@ export class TerminalSessionManager extends EventEmitter {
     this.emitTerminalEvent(entry.owner, { type: 'session_created', session: this.toSummary(entry) })
 
     const env = sanitizeEnv(process.env, true, false)
+    if (selectedShell.id === 'git-bash' && !env.CHERE_INVOKING) {
+      env.CHERE_INVOKING = '1'
+    }
     const args = interactiveShellArgs(selectedShell)
     this.spawnBackend(entry, shell, args, env, cols, rows, true)
 

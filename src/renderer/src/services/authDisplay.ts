@@ -1,4 +1,5 @@
 import type { UsageInfo, UsageWindow, UserProfile } from '../../../shared/auth'
+import { getSubscriptionInfo, type SubscriptionCategory } from './subscription'
 
 export function getProfileDisplayName(profile: UserProfile | null): string {
   if (!profile) return 'Аккаунт Zipply'
@@ -99,4 +100,47 @@ export function getUsageRemainingPercent(usage: UsageInfo | null): number | null
     return Math.min(...windows.map(w => w.remainingPercent))
   }
   return getWindowRemainingPercent(usage)
+}
+
+const LIMIT_RESET_FORMATTER = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit'
+})
+
+export function formatLimitResetAt(iso?: string): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  return LIMIT_RESET_FORMATTER.format(date)
+}
+
+export interface LimitsOverview {
+  category: SubscriptionCategory
+  planLabel: string | null
+  windows: NormalizedUsageWindow[]
+  remainingPercent: number | null
+  lowestWindow: NormalizedUsageWindow | null
+  isLow: boolean
+  isExhausted: boolean
+}
+
+export function getLimitsOverview(profile: UserProfile | null, usage: UsageInfo | null): LimitsOverview {
+  const subscription = getSubscriptionInfo(profile, usage)
+  const planLabel = subscription.label || getProfileBadge(profile, usage)
+  const windows = getUsageWindows(usage)
+  const remainingPercent = getUsageRemainingPercent(usage)
+  const lowestWindow = windows.length > 0
+    ? windows.reduce((lowest, current) => (current.remainingPercent < lowest.remainingPercent ? current : lowest), windows[0])
+    : null
+  return {
+    category: subscription.category,
+    planLabel,
+    windows,
+    remainingPercent,
+    lowestWindow,
+    isLow: remainingPercent !== null && remainingPercent <= 15,
+    isExhausted: remainingPercent === 0
+  }
 }

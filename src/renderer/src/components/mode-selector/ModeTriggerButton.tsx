@@ -1,11 +1,12 @@
 import React from 'react'
 import { ChevronDown } from '../../icons'
 import { SmoothActivityLabel } from '../ActivityLabel'
+import { ModelCompanyIcon } from './ModelCompanyIcon'
 import { ModelOption, ReasoningEffort } from './types'
 
 interface ModeTriggerButtonProps {
   activeModel: ModelOption
-  activeEffort: ReasoningEffort
+  activeEffort: ReasoningEffort | null
   isOpen: boolean
   onClick: () => void
 }
@@ -16,11 +17,17 @@ export const ModeTriggerButton: React.FC<ModeTriggerButtonProps> = ({
   isOpen,
   onClick
 }) => {
+  const censorshipLabel = activeModel.censorship === 'uncensored' ? 'без цензуры' : 'с цензурой'
+  const triggerText = activeEffort ? `${activeModel.shortName} · ${activeEffort}` : activeModel.shortName
+  const ariaLabel = activeEffort
+    ? `Модель: ${activeModel.displayName} (${censorshipLabel}), мощность: ${activeEffort}`
+    : `Модель: ${activeModel.displayName} (${censorshipLabel})`
+
   return (
     <button
       type="button"
       onClick={onClick}
-      aria-label={`Модель: ${activeModel.displayName}, мощность: ${activeEffort}`}
+      aria-label={ariaLabel}
       aria-expanded={isOpen}
       className={`
         h-[34px] max-w-full rounded-full px-3 flex items-center justify-center gap-1.5
@@ -32,8 +39,9 @@ export const ModeTriggerButton: React.FC<ModeTriggerButtonProps> = ({
         }
       `}
     >
-      <span className="text-[14px] font-medium tracking-tight whitespace-nowrap inline-flex items-center">
-        <SmoothActivityLabel text={`${activeModel.shortName} · ${activeEffort}`} />
+      <ModelCompanyIcon companyId={activeModel.companyId} modelId={activeModel.id} size={14} className="opacity-90" />
+      <span className="text-[14px] font-medium tracking-tight whitespace-nowrap inline-flex items-center min-w-0">
+        <SmoothActivityLabel text={triggerText} />
       </span>
       <ChevronDown
         size={14}

@@ -5,7 +5,6 @@ export interface TerminalToolProps {
   command?: string
   output?: string
   status?: 'running' | 'completed' | 'error'
-  terminalSessionId?: string
   background?: boolean
   exitCode?: number | null
   elapsedMs?: number
@@ -15,7 +14,6 @@ export const TerminalTool: React.FC<TerminalToolProps> = ({
   command,
   output,
   status = 'completed',
-  terminalSessionId,
   background,
   exitCode,
   elapsedMs
@@ -23,10 +21,6 @@ export const TerminalTool: React.FC<TerminalToolProps> = ({
   const { scrollRef, handleScroll } = useFollowStream(output, status === 'running')
 
   const cleanOutput = output?.trim() || ''
-
-  const openInSideTerminal = (): void => {
-    window.dispatchEvent(new CustomEvent('zipply:open-terminal', { detail: { terminalId: terminalSessionId } }))
-  }
 
   return (
     <div
@@ -50,13 +44,6 @@ export const TerminalTool: React.FC<TerminalToolProps> = ({
               код {exitCode}{typeof elapsedMs === 'number' ? ` · ${elapsedMs} мс` : ''}
             </span>
           )}
-          <button
-            type="button"
-            onClick={openInSideTerminal}
-            className="inline-flex h-7 items-center gap-1 rounded-full bg-control px-2.5 text-[12px] font-medium text-secondary hover:bg-control-hover hover:text-primary active:scale-95 border-none shadow-none cursor-pointer"
-          >
-            {terminalSessionId ? 'В терминале' : 'Журнал терминала'}
-          </button>
         </div>
       </div>
       <pre className="font-mono text-[14.5px] leading-[24px] text-secondary whitespace-pre select-text m-0">

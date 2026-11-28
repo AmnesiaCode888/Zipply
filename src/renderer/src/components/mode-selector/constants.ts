@@ -1,31 +1,18 @@
+import {
+  DEFAULT_ZIPPLY_MODEL_ID,
+  DEFAULT_ZIPPLY_REASONING_EFFORT,
+  ZIPPLY_FALLBACK_MODELS,
+  getReasoningEffortTitle,
+  groupCensoredModelsByCompany,
+  resolveCatalogModel,
+  resolveSupportedReasoningEffort
+} from '../../../../shared/models'
 import { AiMode, ModeInfo, ModelOption, ReasoningEffort, ReasoningLevelInfo } from './types'
 
-export const DEFAULT_MODEL_ID = 'deepseek-v4-1-flash-1017-uncensored'
-export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'high'
+export const DEFAULT_MODEL_ID = DEFAULT_ZIPPLY_MODEL_ID
+export const DEFAULT_REASONING_EFFORT: ReasoningEffort = DEFAULT_ZIPPLY_REASONING_EFFORT
 
-export const ZIPPLY_MODELS: readonly ModelOption[] = [
-  {
-    id: 'deepseek-v4-1-flash-1017-uncensored',
-    displayName: 'Zipply Pro',
-    shortName: 'Pro',
-    description: 'Без цензуры (100%)',
-    isAvailable: true
-  },
-  {
-    id: 'glm-5-3-flash-uncensored',
-    displayName: 'Zipply Lite',
-    shortName: 'Lite',
-    description: 'Цензура снята ~на 80%',
-    isAvailable: true
-  },
-  {
-    id: 'zipply-ultra',
-    displayName: 'Zipply Ultra',
-    shortName: 'Ultra',
-    description: 'Скоро появится',
-    isAvailable: false
-  }
-] as const
+export const ZIPPLY_MODELS: readonly ModelOption[] = ZIPPLY_FALLBACK_MODELS
 
 export const REASONING_LEVELS: readonly ReasoningLevelInfo[] = [
   { value: 'off', label: 'off', title: 'Без рассуждений' },
@@ -34,22 +21,36 @@ export const REASONING_LEVELS: readonly ReasoningLevelInfo[] = [
   { value: 'max', label: 'max', title: 'Максимум' }
 ] as const
 
-const LEGACY_MODEL_MAP: Record<string, string> = {
-  base: DEFAULT_MODEL_ID,
-  pro: DEFAULT_MODEL_ID,
-  max: DEFAULT_MODEL_ID,
-  ultra: DEFAULT_MODEL_ID,
-  low: 'glm-5-3-flash-uncensored'
+export {
+  getReasoningEffortTitle,
+  groupCensoredModelsByCompany,
+  resolveCatalogModel,
+  resolveSupportedReasoningEffort
 }
 
-export function resolveModelOption(modelId?: string): ModelOption {
-  const normalized = (modelId || '').trim()
-  const mappedId = LEGACY_MODEL_MAP[normalized] || normalized
-  return ZIPPLY_MODELS.find(m => m.id === mappedId && m.isAvailable) || ZIPPLY_MODELS[0]
+export function buildReasoningLevelsForModel(
+  model: Pick<ModelOption, 'reasoningLevels'>
+): ReasoningLevelInfo[] {
+  return model.reasoningLevels.map(level => ({
+    value: level,
+    label: level,
+    title: getReasoningEffortTitle(level)
+  }))
 }
 
-export function resolveReasoningLevel(effort?: string): ReasoningLevelInfo {
-  return REASONING_LEVELS.find(r => r.value === effort) || REASONING_LEVELS[2]
+export function resolveModelOption(
+  modelId?: string,
+  catalog: readonly ModelOption[] = ZIPPLY_MODELS
+): ModelOption {
+  return resolveCatalogModel(catalog, modelId)
+}
+
+export function resolveReasoningLevel(
+  effort?: string,
+  levels: readonly ReasoningLevelInfo[] = REASONING_LEVELS
+): ReasoningLevelInfo | null {
+  if (levels.length === 0) return null
+  return levels.find(r => r.value === effort) || levels[Math.min(2, levels.length - 1)]
 }
 
 // Kept for compatibility with legacy callers

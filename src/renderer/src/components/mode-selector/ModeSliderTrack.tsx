@@ -1,6 +1,5 @@
 import React from 'react'
-import { REASONING_LEVELS } from './constants'
-import { ReasoningEffort } from './types'
+import { ReasoningEffort, ReasoningLevelInfo } from './types'
 
 interface ModeSliderTrackProps {
   trackRef: React.RefObject<HTMLDivElement>
@@ -11,7 +10,8 @@ interface ModeSliderTrackProps {
     onPointerCancel: () => void
     onMouseLeave: () => void
   }
-  activeEffort: ReasoningEffort
+  levels: readonly ReasoningLevelInfo[]
+  activeEffort: ReasoningEffort | null
   onSelectEffort: (effort: ReasoningEffort) => void
   isDragging: boolean
   currentFraction: number
@@ -26,6 +26,7 @@ interface ModeSliderTrackProps {
 export const ModeSliderTrack: React.FC<ModeSliderTrackProps> = ({
   trackRef,
   pointerHandlers,
+  levels,
   activeEffort,
   onSelectEffort,
   isDragging,
@@ -37,6 +38,28 @@ export const ModeSliderTrack: React.FC<ModeSliderTrackProps> = ({
   hoveredIndex,
   thumbLeftStyle
 }) => {
+  if (levels.length === 0) {
+    return (
+      <div className="rounded-[14px] bg-hover px-3 py-2 text-[12.5px] leading-[17px] text-secondary select-none">
+        Не настраивается для этой модели
+      </div>
+    )
+  }
+
+  if (levels.length === 1) {
+    const only = levels[0]
+    return (
+      <div className="flex items-center gap-1.5">
+        <span className="rounded-full bg-control px-3 py-1 text-[12px] font-medium text-primary">
+          {only.label}
+        </span>
+      </div>
+    )
+  }
+
+  const activeIndex = levels.findIndex(r => r.value === activeEffort)
+  const denominator = Math.max(1, levels.length - 1)
+
   return (
     <div className="flex flex-col gap-1.5">
       <div
@@ -45,9 +68,9 @@ export const ModeSliderTrack: React.FC<ModeSliderTrackProps> = ({
         tabIndex={0}
         aria-label="Уровень мышления"
         aria-valuemin={0}
-        aria-valuemax={REASONING_LEVELS.length - 1}
-        aria-valuenow={REASONING_LEVELS.findIndex(r => r.value === activeEffort)}
-        aria-valuetext={activeEffort}
+        aria-valuemax={levels.length - 1}
+        aria-valuenow={activeIndex === -1 ? 0 : activeIndex}
+        aria-valuetext={activeEffort || undefined}
         onPointerDown={pointerHandlers.onPointerDown}
         onPointerMove={pointerHandlers.onPointerMove}
         onPointerUp={pointerHandlers.onPointerUp}
@@ -90,9 +113,9 @@ export const ModeSliderTrack: React.FC<ModeSliderTrackProps> = ({
             }}
           />
 
-          {/* Four reasoning effort steps */}
-          {REASONING_LEVELS.map((level, idx) => {
-            const fraction = idx / (REASONING_LEVELS.length - 1)
+          {/* Dynamic reasoning effort steps */}
+          {levels.map((level, idx) => {
+            const fraction = idx / denominator
             const isCovered = Math.abs(currentFraction - fraction) < 0.08
             const isFilled = fraction < currentFraction - 0.04
             const isHovered = hoveredIndex === idx
@@ -149,15 +172,18 @@ export const ModeSliderTrack: React.FC<ModeSliderTrackProps> = ({
       </div>
 
       {/* Clickable step labels */}
-      <div className="grid grid-cols-4 gap-1 px-0.5">
-        {REASONING_LEVELS.map(level => {
+      <div
+        className="grid gap-1 px-0.5"
+        style={{ gridTemplateColumns: `repeat(${levels.length}, minmax(0, 1fr))` }}
+      >
+        {levels.map(level => {
           const selected = level.value === activeEffort
           return (
             <button
               key={level.value}
               type="button"
               onClick={() => onSelectEffort(level.value)}
-              className={`py-0.5 rounded-full text-[12px] font-medium text-center transition-colors border-none shadow-none cursor-pointer focus:outline-none ${
+              className={`py-0.5 rounded-full text-[12px] font-medium text-center transition-colors border-none shadow-none cursor-pointer focus:outline-none truncate px-1 ${
                 selected
                   ? 'text-primary bg-control'
                   : 'text-muted hover:text-secondary bg-transparent'

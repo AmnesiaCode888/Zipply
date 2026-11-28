@@ -1,11 +1,14 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
-import { ReasoningEffort } from './types'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { ModePopoverView, ModelOption, ReasoningEffort } from './types'
 import {
   DEFAULT_MODEL_ID,
   DEFAULT_REASONING_EFFORT,
-  REASONING_LEVELS,
-  resolveModelOption,
-  resolveReasoningLevel
+  ZIPPLY_MODELS,
+  buildReasoningLevelsForModel,
+  getReasoningEffortTitle,
+  groupCensoredModelsByCompany,
+  resolveCatalogModel,
+  resolveSupportedReasoningEffort
 } from './constants'
 
 interface UseModeSliderProps {
@@ -13,14 +16,17 @@ interface UseModeSliderProps {
   reasoningEffort?: ReasoningEffort
   onModelChange?: (modelId: string) => void
   onReasoningEffortChange?: (effort: ReasoningEffort) => void
+  models?: readonly ModelOption[]
 }
 
 export function useModeSlider({
   model,
   reasoningEffort,
   onModelChange,
-  onReasoningEffortChange
+  onReasoningEffortChange,
+  models
 }: UseModeSliderProps) {
+  const catalogModels = models && models.length > 0 ? models : ZIPPLY_MODELS
   const [internalModel, setInternalModel] = useState<string>(DEFAULT_MODEL_ID)
   const [internalEffort, setInternalEffort] = useState<ReasoningEffort>(DEFAULT_REASONING_EFFORT)
   const [isOpen, setIsOpen] = useState(false)
@@ -33,11 +39,45 @@ export function useModeSlider({
   const trackRef = useRef<HTMLDivElement>(null)
   const pointerStartPos = useRef<{ x: number; y: number } | null>(null)
 
-  const activeModel = resolveModelOption(model ?? internalModel)
-  const activeEffortInfo = resolveReasoningLevel(reasoningEffort ?? internalEffort)
-  const activeEffort = activeEffortInfo.value
-  const activeIndex = REASONING_LEVELS.findIndex(item => item.value === activeEffort)
-  const safeIndex = activeIndex === -1 ? 2 : activeIndex
+  const activeModel = useMemo(
+    () => resolveCatalogModel(catalogModels, model ?? internalModel),
+    [catalogModels, model, internalModel]
+  )
+  const zipplyModels = useMemo(
+    () => catalogModels.filter(item => item.censorship === 'uncensored'),
+    [catalogModels]
+  )
+  const companyGroups = useMemo(
+    () => groupCensoredModelsByCompany(catalogModels),
+    [catalogModels]
+  )
+
+  const [popoverView, setPopoverView] = useState<ModePopoverView>(() =>
+    activeModel.censorship === 'censored' ? 'companies' : 'zipply'
+  )
+
+  // Keep view anchored to active model when popover is closed so SSR and reopen start on the right screen.
+  useEffect(() => {
+    if (isOpen) return
+    setPopoverView(activeModel.censorship === 'censored' ? 'companies' : 'zipply')
+  }, [isOpen, activeModel.censorship])
+
+  const reasoningLevels = useMemo(
+    () => buildReasoningLevelsForModel(activeModel),
+    [activeModel]
+  )
+  const activeEffort = useMemo(
+    () => resolveSupportedReasoningEffort(activeModel, reasoningEffort ?? internalEffort),
+    [activeModel, reasoningEffort, internalEffort]
+  )
+  const activeEffortInfo = useMemo(
+    () => activeEffort
+      ? { value: activeEffort, label: activeEffort, title: getReasoningEffortTitle(activeEffort) }
+      : null,
+    [activeEffort]
+  )
+  const activeIndex = activeEffort ? reasoningLevels.findIndex(item => item.value === activeEffort) : -1
+  const safeIndex = activeIndex === -1 ? 0 : activeIndex
 
   const setEffort = useCallback(
     (next: ReasoningEffort) => {
@@ -49,11 +89,26 @@ export function useModeSlider({
 
   const setModel = useCallback(
     (nextModelId: string) => {
-      setInternalModel(nextModelId)
-      onModelChange?.(nextModelId)
+      const nextOption = resolveCatalogModel(catalogModels, nextModelId)
+      setInternalModel(nextOption.id)
+      onModelChange?.(nextOption.id)
+      const supportedEffort = resolveSupportedReasoningEffort(nextOption, reasoningEffort ?? internalEffort)
+      if (supportedEffort) {
+        setInternalEffort(supportedEffort)
+      }
     },
-    [onModelChange]
+    [catalogModels, onModelChange, reasoningEffort, internalEffort]
   )
+
+  const toggleOpen = useCallback(() => {
+    setIsOpen(prev => {
+      const next = !prev
+      if (next) {
+        setPopoverView(activeModel.censorship === 'censored' ? 'companies' : 'zipply')
+      }
+      return next
+    })
+  }, [activeModel.censorship])
 
   const isDefault =
     activeModel.id === DEFAULT_MODEL_ID && activeEffort === DEFAULT_REASONING_EFFORT
@@ -62,6 +117,7 @@ export function useModeSlider({
     (e: React.MouseEvent): void => {
       e.stopPropagation()
       setIsResetSpinning(true)
+      setPopoverView('zipply')
       setModel(DEFAULT_MODEL_ID)
       setEffort(DEFAULT_REASONING_EFFORT)
       setTimeout(() => setIsResetSpinning(false), 450)
@@ -81,16 +137,16 @@ export function useModeSlider({
     const handleKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         setIsOpen(false)
-      } else if (!containerRef.current?.contains(e.target as Node)) {
+      } else if (!containerRef.current?.contains(e.target as Node) || reasoningLevels.length < 2) {
         return
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
         e.preventDefault()
-        const next = Math.min(REASONING_LEVELS.length - 1, safeIndex + 1)
-        setEffort(REASONING_LEVELS[next].value)
+        const next = Math.min(reasoningLevels.length - 1, safeIndex + 1)
+        setEffort(reasoningLevels[next].value)
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
         e.preventDefault()
         const prev = Math.max(0, safeIndex - 1)
-        setEffort(REASONING_LEVELS[prev].value)
+        setEffort(reasoningLevels[prev].value)
       }
     }
 
@@ -100,35 +156,39 @@ export function useModeSlider({
       document.removeEventListener('mousedown', handleClickOutside)
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [isOpen, safeIndex, setEffort])
+  }, [isOpen, safeIndex, reasoningLevels, setEffort])
+
+  const stepDenominator = Math.max(1, reasoningLevels.length - 1)
 
   const computeStepFromPointer = useCallback(
     (clientX: number): { index: number; fraction: number } => {
-      if (!trackRef.current) {
-        return { index: safeIndex, fraction: safeIndex / (REASONING_LEVELS.length - 1) }
+      if (!trackRef.current || reasoningLevels.length < 2) {
+        return { index: safeIndex, fraction: safeIndex / stepDenominator }
       }
       const rect = trackRef.current.getBoundingClientRect()
       const travel = Math.max(1, rect.width - 28)
       const relX = clientX - (rect.left + 14)
       const fraction = Math.max(0, Math.min(1, relX / travel))
-      const nearestIndex = Math.round(fraction * (REASONING_LEVELS.length - 1))
+      const nearestIndex = Math.round(fraction * stepDenominator)
       return { index: nearestIndex, fraction }
     },
-    [safeIndex]
+    [safeIndex, stepDenominator, reasoningLevels.length]
   )
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (reasoningLevels.length < 2) return
     e.preventDefault()
     e.stopPropagation()
     pointerStartPos.current = { x: e.clientX, y: e.clientY }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 
     const { index, fraction } = computeStepFromPointer(e.clientX)
-    setEffort(REASONING_LEVELS[index].value)
+    setEffort(reasoningLevels[index].value)
     setDragFraction(fraction)
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (reasoningLevels.length < 2) return
     if (!isDragging && !pointerStartPos.current) {
       const { index } = computeStepFromPointer(e.clientX)
       setHoveredIndex(index)
@@ -147,19 +207,20 @@ export function useModeSlider({
 
     const { index, fraction } = computeStepFromPointer(e.clientX)
     setDragFraction(fraction)
-    const targetEffort = REASONING_LEVELS[index].value
+    const targetEffort = reasoningLevels[index].value
     if (targetEffort !== activeEffort) {
       setEffort(targetEffort)
     }
   }
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (reasoningLevels.length < 2) return
     e.preventDefault()
     pointerStartPos.current = null
     setIsDragging(false)
     setDragFraction(null)
     const { index } = computeStepFromPointer(e.clientX)
-    setEffort(REASONING_LEVELS[index].value)
+    setEffort(reasoningLevels[index].value)
   }
 
   const handlePointerCancel = (): void => {
@@ -176,18 +237,23 @@ export function useModeSlider({
   }
 
   const currentFraction =
-    isDragging && dragFraction !== null
-      ? dragFraction
-      : safeIndex / (REASONING_LEVELS.length - 1)
+    reasoningLevels.length < 2
+      ? 1
+      : isDragging && dragFraction !== null
+        ? dragFraction
+        : safeIndex / stepDenominator
 
-  const maxStartFraction = (REASONING_LEVELS.length - 2) / (REASONING_LEVELS.length - 1)
+  const maxStartFraction = reasoningLevels.length >= 2
+    ? Math.max(0, (reasoningLevels.length - 2) / stepDenominator)
+    : 0
   const maxProgress =
-    currentFraction > maxStartFraction
-      ? Math.min(1, Math.max(0, (currentFraction - maxStartFraction) / (1 - maxStartFraction)))
+    reasoningLevels.length >= 2 && currentFraction > maxStartFraction
+      ? Math.min(1, Math.max(0, (currentFraction - maxStartFraction) / Math.max(0.01, 1 - maxStartFraction)))
       : 0
 
-  const maxOpacity = isDragging ? maxProgress : safeIndex === REASONING_LEVELS.length - 1 ? 1 : 0
-  const isMax = activeEffort === 'max'
+  const isTopStep = activeEffort === 'max' || activeEffort === 'xhigh'
+  const maxOpacity = isDragging ? maxProgress : isTopStep ? 1 : 0
+  const isMax = isTopStep
 
   const thumbLeftStyle = `calc((100% - 28px) * ${currentFraction})`
   const activeFillWidthStyle =
@@ -198,7 +264,13 @@ export function useModeSlider({
     trackRef,
     isOpen,
     setIsOpen,
+    toggleOpen,
+    popoverView,
+    setPopoverView,
+    zipplyModels,
+    companyGroups,
     activeModel,
+    reasoningLevels,
     activeEffort,
     activeEffortInfo,
     setModel,

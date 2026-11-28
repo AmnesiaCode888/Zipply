@@ -12,10 +12,7 @@ import { SubagentActivityPanel } from '../chat/SubagentActivityPanel'
 function revealTab(list: HTMLElement, tab: HTMLElement): void {
   const bounds = list.getBoundingClientRect()
   const rect = tab.getBoundingClientRect()
-  if (tab.hasAttribute('data-fixed-terminal-tab')) return
-  const fixedWidth = list.querySelector('[data-fixed-terminal-tab]')?.getBoundingClientRect().width ?? 0
-  const visibleLeft = bounds.left + fixedWidth
-  const offset = rect.left < visibleLeft ? rect.left - visibleLeft - 4 : rect.right > bounds.right ? rect.right - bounds.right + 4 : 0
+  const offset = rect.left < bounds.left ? rect.left - bounds.left - 4 : rect.right > bounds.right ? rect.right - bounds.right + 4 : 0
   if (offset) list.scrollBy({ left: offset, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
 }
 
@@ -33,6 +30,7 @@ interface WorkspacePanelProps {
   sessionId?: string
   terminalSelection?: AiTerminalSelection
   onSelectTerminal?: (selection: AiTerminalSelection) => void
+  onSetTerminalView?: (id: string, view: NonNullable<WorkspaceTab['terminalView']>) => void
   onChooseFiles: (id: string) => void
   onChooseTerminal?: (id: string) => void
   onChooseChanges?: (id: string) => void
@@ -53,7 +51,7 @@ interface WorkspacePanelProps {
   onMoveTab: (id: string, targetId: string, after: boolean) => void
 }
 
-const WorkspacePanelView: React.FC<WorkspacePanelProps> = ({ width, maxWidth, replace, resizing, onStartResize, onResetWidth, onSetWidth, tabs, activeTabId, folderPath, sessionId, terminalSelection, onSelectTerminal, fileDrafts = {}, onEditFile, onSavedFile, onChooseFiles, onChooseTerminal, onChooseChanges, onChooseSubagents, onChooseFile, onOpenFileInFiles, onAddTab, onAddFilesTab, onAddTerminalTab, onAddChangesTab, onAddSubagentsTab, onSelectTab, onCloseTab, onTogglePinTab, onMoveTab }) => {
+const WorkspacePanelView: React.FC<WorkspacePanelProps> = ({ width, maxWidth, replace, resizing, onStartResize, onResetWidth, onSetWidth, tabs, activeTabId, folderPath, sessionId, terminalSelection, onSelectTerminal, onSetTerminalView, fileDrafts = {}, onEditFile, onSavedFile, onChooseFiles, onChooseTerminal, onChooseChanges, onChooseSubagents, onChooseFile, onOpenFileInFiles, onAddTab, onAddFilesTab, onAddTerminalTab, onAddChangesTab, onAddSubagentsTab, onSelectTab, onCloseTab, onTogglePinTab, onMoveTab }) => {
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [activeSubagentCount, setActiveSubagentCount] = useState(0)
   useEffect(() => {
@@ -167,43 +165,42 @@ const WorkspacePanelView: React.FC<WorkspacePanelProps> = ({ width, maxWidth, re
         <div ref={tabListRef} role="tablist" aria-label="Рабочие вкладки"
           className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto">
           {tabs.map((tab, index) => {
-            const fixed = tab.type === 'ai-terminal'
             const active = activeTabId === tab.id
             return (
-            <div key={tab.id} draggable={!fixed && !closingTabs.has(tab.id)} data-fixed-terminal-tab={fixed ? '' : undefined}
+            <div key={tab.id} draggable={!closingTabs.has(tab.id)}
               onDragStart={event => {
                 if ((event.target as HTMLElement).closest('[data-close-workspace-tab]')) { event.preventDefault(); return }
                 draggedTab.current = tab.id; setDragging(tab.id)
                 event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', tab.id)
               }}
               onDragOver={event => {
-                if (fixed || !draggedTab.current || draggedTab.current === tab.id) return
+                if (!draggedTab.current || draggedTab.current === tab.id) return
                 event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget(tab.id)
                 const list = tabListRef.current
                 if (list) { const bounds = list.getBoundingClientRect(); if (event.clientX < bounds.left + 30) list.scrollLeft -= 24; else if (event.clientX > bounds.right - 30) list.scrollLeft += 24 }
               }}
               onDrop={event => {
-                if (fixed || !draggedTab.current) return
+                if (!draggedTab.current) return
                 event.preventDefault()
                 const bounds = event.currentTarget.getBoundingClientRect()
                 onMoveTab(draggedTab.current, tab.id, event.clientX >= bounds.left + bounds.width / 2)
                 draggedTab.current = null; setDragging(null); setDropTarget(null)
               }}
               onDragEnd={() => { draggedTab.current = null; setDragging(null); setDropTarget(null) }}
-              onMouseDown={event => { if (!fixed && event.button === 1 && !tab.pinned) { event.preventDefault(); closeTab(tab, index, false) } }}
-              onContextMenu={fixed ? undefined : event => { event.preventDefault(); setTabMenu({ id: tab.id, x: event.clientX, y: event.clientY }) }}
+              onMouseDown={event => { if (event.button === 1 && !tab.pinned) { event.preventDefault(); closeTab(tab, index, false) } }}
+              onContextMenu={event => { event.preventDefault(); setTabMenu({ id: tab.id, x: event.clientX, y: event.clientY }) }}
               onAnimationEnd={event => { if (event.animationName === 'workspace-tab-enter' && tab.id === activeTabId && tabListRef.current) revealTab(tabListRef.current, event.currentTarget) }}
-              className={fixed ? 'sticky left-0 z-10 flex h-[34px] shrink-0 items-center bg-sidebar pr-1' : `workspace-tab ${closingTabs.has(tab.id) ? 'workspace-tab-closing' : ''} ${dragging === tab.id ? 'opacity-40' : ''} ${dropTarget === tab.id ? 'bg-control-hover' : ''} group flex h-[34px] ${tab.pinned ? 'w-auto max-w-[180px]' : 'w-[170px]'} shrink-0 items-center overflow-hidden rounded-[10px] ${active ? 'bg-control text-primary' : 'text-secondary hover:bg-hover'}`}>
+              className={`workspace-tab ${closingTabs.has(tab.id) ? 'workspace-tab-closing' : ''} ${dragging === tab.id ? 'opacity-40' : ''} ${dropTarget === tab.id ? 'bg-control-hover' : ''} group flex h-[34px] ${tab.pinned ? 'w-auto max-w-[180px]' : 'w-[170px]'} shrink-0 items-center overflow-hidden rounded-[10px] ${active ? 'bg-control text-primary' : 'text-secondary hover:bg-hover'}`}>
               <button type="button" role="tab" id={`workspace-tab-${tab.id}`} aria-selected={active}
                 disabled={closingTabs.has(tab.id)}
-                aria-controls="workspace-tab-content" aria-keyshortcuts={fixed ? undefined : 'Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Delete'} tabIndex={active ? 0 : -1} title={fixed ? 'Закреплённый терминал Zipply' : `${titleForTab(tab)} · ПКМ — закрепить`} onClick={() => onSelectTab(tab.id)}
+                aria-controls="workspace-tab-content" aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Delete" tabIndex={active ? 0 : -1} title={`${titleForTab(tab)} · ПКМ — закрепить`} onClick={() => onSelectTab(tab.id)}
                 onKeyDown={event => {
-                  if (event.key === 'Delete' && !fixed && !tab.pinned) { event.preventDefault(); closeTab(tab, index, true); return }
+                  if (event.key === 'Delete' && !tab.pinned) { event.preventDefault(); closeTab(tab, index, true); return }
                   if (event.altKey && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
                     event.preventDefault()
                     const direction = event.key === 'ArrowLeft' ? -1 : 1
                     const target = tabs[index + direction]
-                    if (!fixed && target && target.type !== 'ai-terminal') onMoveTab(tab.id, target.id, direction > 0)
+                    if (target) onMoveTab(tab.id, target.id, direction > 0)
                     return
                   }
                   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -213,10 +210,10 @@ const WorkspacePanelView: React.FC<WorkspacePanelProps> = ({ width, maxWidth, re
                   onSelectTab(next.id)
                   document.getElementById(`workspace-tab-${next.id}`)?.focus()
                 }}
-                className={`h-full min-w-0 flex-1 truncate rounded-full pl-3.5 text-left text-[14px] font-medium border-none shadow-none ${fixed ? `pr-3.5 cursor-pointer ${active ? 'bg-control text-primary' : 'text-secondary hover:bg-hover'}` : 'pr-1 cursor-grab active:cursor-grabbing'}`}>
-                <span className="flex min-w-0 items-center gap-2">{tab.type === 'terminal' || fixed ? <Terminal className="shrink-0" size={15} aria-hidden="true" /> : tab.type === 'changes' ? <span className="flex shrink-0" aria-hidden="true"><GitCompareArrows size={14} /></span> : tab.type === 'subagents' ? <Bot className="shrink-0" size={15} aria-hidden="true" /> : selectedFile(tab) && <span className="flex shrink-0" aria-hidden="true"><VSCodeFileIcon filename={selectedFile(tab)!.split(/[\\/]/).pop()} size={15} /></span>}<span className="truncate">{titleForTab(tab)}</span>{folderPath && selectedFile(tab) && fileDrafts[JSON.stringify([folderPath, selectedFile(tab)])] && <span className="shrink-0 text-[10px]" aria-label="Есть несохранённые изменения">●</span>}</span>
+                className="h-full min-w-0 flex-1 truncate rounded-full pl-3.5 pr-1 text-left text-[14px] font-medium border-none shadow-none cursor-grab active:cursor-grabbing">
+                <span className="flex min-w-0 items-center gap-2">{tab.type === 'terminal' ? <Terminal className="shrink-0" size={15} aria-hidden="true" /> : tab.type === 'changes' ? <span className="flex shrink-0" aria-hidden="true"><GitCompareArrows size={14} /></span> : tab.type === 'subagents' ? <Bot className="shrink-0" size={15} aria-hidden="true" /> : selectedFile(tab) && <span className="flex shrink-0" aria-hidden="true"><VSCodeFileIcon filename={selectedFile(tab)!.split(/[\\/]/).pop()} size={15} /></span>}<span className="truncate">{titleForTab(tab)}</span>{folderPath && selectedFile(tab) && fileDrafts[JSON.stringify([folderPath, selectedFile(tab)])] && <span className="shrink-0 text-[10px]" aria-label="Есть несохранённые изменения">●</span>}</span>
               </button>
-              {!fixed && (tab.pinned ? (
+              {tab.pinned ? (
                 <button type="button" draggable={false} aria-label={`Открепить вкладку ${tab.title}`} title="Открепить вкладку" onClick={() => onTogglePinTab?.(tab.id)}
                   className="workspace-tab-action mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-hover-strong hover:text-primary border-none shadow-none cursor-pointer">
                   <Pin size={13} strokeWidth={1.8} />
@@ -226,7 +223,7 @@ const WorkspacePanelView: React.FC<WorkspacePanelProps> = ({ width, maxWidth, re
                   className="workspace-tab-action mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-secondary hover:bg-hover-strong hover:text-primary border-none shadow-none cursor-pointer">
                   <X size={14} strokeWidth={1.8} />
                 </button>
-              ))}
+              )}
             </div>
           )})}
         </div>
@@ -240,15 +237,13 @@ const WorkspacePanelView: React.FC<WorkspacePanelProps> = ({ width, maxWidth, re
       <div id="workspace-tab-content" role={activeTabId ? 'tabpanel' : undefined} aria-labelledby={activeTabId ? `workspace-tab-${activeTabId}` : undefined}
         className="flex min-h-0 flex-1 border-none shadow-none">
         <div className={showingSubagents ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
-          <SubagentActivityPanel sessionId={sessionId} onActiveCountChange={setActiveSubagentCount} />
+          <SubagentActivityPanel sessionId={sessionId} folderPath={folderPath} onActiveCountChange={setActiveSubagentCount} />
         </div>
         {!showingSubagents && (activeTab?.type === 'files'
           ? <WorkspaceFiles key={`${activeTabId}:${sessionId}:${folderPath}`} folderPath={folderPath} sessionId={sessionId} selected={selectedFile(activeTab)} drafts={fileDrafts} onEdit={onEditFile} onSaved={onSavedFile} onSelect={selectFile} />
           : activeTab?.type === 'terminal'
-            ? <WorkspaceTerminal key={JSON.stringify(['user', activeTabId, sessionId, folderPath])} mode="user" tabId={activeTabId!} sessionId={sessionId} folderPath={folderPath} />
-            : activeTab?.type === 'ai-terminal'
-              ? <WorkspaceTerminal key={JSON.stringify(['ai', sessionId, folderPath])} mode="ai" tabId={activeTabId!} sessionId={sessionId} folderPath={folderPath} selection={terminalSelection} onSelect={onSelectTerminal} />
-              : activeTab?.type === 'changes'
+            ? <WorkspaceTerminal key={JSON.stringify(['terminal', activeTabId, sessionId, folderPath])} tabId={activeTabId!} sessionId={sessionId} folderPath={folderPath} selection={terminalSelection ?? { section: activeTab.terminalView ?? 'shell' }} onSelect={(selection) => { onSelectTerminal?.(selection); if (selection.section) onSetTerminalView?.(activeTab.id, selection.section) }} />
+            : activeTab?.type === 'changes'
                 ? <WorkspaceChanges key={`changes:${activeTabId}:${sessionId}:${folderPath}`} folderPath={folderPath} sessionId={sessionId} onOpenFileInFiles={onOpenFileInFiles} />
                 : <div className="m-auto w-full max-w-[320px] px-5">
                     <p className="mb-4 text-[15px] text-secondary">Выберите, что открыть</p>
@@ -268,7 +263,7 @@ const WorkspacePanelView: React.FC<WorkspacePanelProps> = ({ width, maxWidth, re
         <div
           role="menu"
           style={{ left: Math.min(tabMenu.x, window.innerWidth - 180), top: Math.min(tabMenu.y, window.innerHeight - 100) }}
-          className="fixed z-[100] min-w-[160px] rounded-[14px] bg-surface/95 p-1 backdrop-blur-md border-[0.5px] border-white/[0.03] shadow-none"
+          className="popup-glass fixed z-[100] min-w-[160px] rounded-[14px] p-1 border-[0.5px] border-white/[0.03] shadow-none"
         >
           <button
             type="button"

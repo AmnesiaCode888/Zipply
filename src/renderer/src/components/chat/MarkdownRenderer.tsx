@@ -76,7 +76,7 @@ export function parseInlineMarkdown(text: string): React.ReactNode[] {
         parts.push(
           <code
             key={`c-${i}`}
-            className="font-sans font-normal text-[15px] leading-[22px] tracking-[-0.005em] bg-hover-strong text-primary px-1.5 py-[1px] rounded-[7px] select-text"
+            className="font-mono font-normal text-[14.5px] leading-[22px] tracking-[-0.005em] bg-hover-strong text-primary px-1.5 py-[1px] rounded-[6px] select-text"
           >
             {codeText}
           </code>
@@ -86,15 +86,21 @@ export function parseInlineMarkdown(text: string): React.ReactNode[] {
       }
     }
 
-    // *italic* (with boundary check)
-    if (text[i] === '*' || (text[i] === '_' && (i === 0 || /\s/.test(text[i - 1])))) {
+    // *italic* (with boundary check so stray * or snake_case words stay intact)
+    if (
+      (text[i] === '*' && text[i + 1] && text[i + 1] !== '*' && !/\s/.test(text[i + 1])) ||
+      (text[i] === '_' && (i === 0 || /\s/.test(text[i - 1])) && text[i + 1] && text[i + 1] !== '_' && !/\s/.test(text[i + 1]))
+    ) {
       const delim = text[i]
-      if (currentText) {
-        parts.push(currentText)
-        currentText = ''
-      }
       const closeIdx = text.indexOf(delim, i + 1)
-      if (closeIdx !== -1 && closeIdx > i + 1) {
+      const validClose = closeIdx > i + 1 && !/\s/.test(text[closeIdx - 1]) && (
+        delim === '*' || closeIdx + 1 === text.length || /[\s.,!?;:)\]]/.test(text[closeIdx + 1])
+      )
+      if (validClose) {
+        if (currentText) {
+          parts.push(currentText)
+          currentText = ''
+        }
         parts.push(
           <em key={`em-${i}`} className="italic text-primary">
             {parseInlineMarkdown(text.slice(i + 1, closeIdx))}
@@ -441,7 +447,7 @@ function renderMarkdownBlocks(content: string, isStreaming: boolean): React.Reac
         if (trimmed.startsWith('# ')) {
           flushLists(`${index}-${lineIdx}`)
           blocks.push(
-            <h1 key={`h1-${index}-${lineIdx}`} className="text-[26px] font-bold text-primary tracking-tight mt-5 mb-2.5 leading-tight">
+            <h1 key={`h1-${index}-${lineIdx}`} className="text-[26px] font-bold text-strong tracking-tight mt-5 mb-2.5 leading-tight">
               <InlineMarkdown text={trimmed.slice(2)} isStreaming={isStreaming} />
               {lineCursor}
             </h1>
@@ -451,7 +457,7 @@ function renderMarkdownBlocks(content: string, isStreaming: boolean): React.Reac
         if (trimmed.startsWith('## ')) {
           flushLists(`${index}-${lineIdx}`)
           blocks.push(
-            <h2 key={`h2-${index}-${lineIdx}`} className="text-[22px] font-semibold text-primary tracking-tight mt-4 mb-2 leading-tight">
+            <h2 key={`h2-${index}-${lineIdx}`} className="text-[22px] font-semibold text-strong tracking-tight mt-4 mb-2 leading-tight">
               <InlineMarkdown text={trimmed.slice(3)} isStreaming={isStreaming} />
               {lineCursor}
             </h2>
@@ -461,7 +467,7 @@ function renderMarkdownBlocks(content: string, isStreaming: boolean): React.Reac
         if (trimmed.startsWith('### ')) {
           flushLists(`${index}-${lineIdx}`)
           blocks.push(
-            <h3 key={`h3-${index}-${lineIdx}`} className="text-[19px] font-semibold text-primary mt-3.5 mb-1.5 leading-snug">
+            <h3 key={`h3-${index}-${lineIdx}`} className="text-[19px] font-semibold text-strong mt-3.5 mb-1.5 leading-snug">
               <InlineMarkdown text={trimmed.slice(4)} isStreaming={isStreaming} />
               {lineCursor}
             </h3>
@@ -589,7 +595,7 @@ function renderMarkdownBlocks(content: string, isStreaming: boolean): React.Reac
           listItems.push(
             <li key={`task-${index}-${lineIdx}`} className="leading-[28px] list-none -ml-4 flex items-start gap-2.5">
               <span
-                className={`inline-flex items-center justify-center w-4.5 h-4.5 mt-0.5 rounded-[4px] shrink-0 border-none select-none transition-colors ${
+                className={`inline-flex items-center justify-center w-[18px] h-[18px] mt-0.5 rounded-[4px] shrink-0 border-none select-none transition-colors ${
                   checked ? 'bg-diff-add text-black' : 'bg-control text-transparent'
                 }`}
               >

@@ -1,38 +1,24 @@
 import { Blackboard } from '../core/Blackboard'
+import { parseToolArgumentsObject, sanitizeUntrustedText } from '../core/ToolClassification'
 import { ToolBase, type ToolParameterDef, type ToolResult } from '../tools/ToolBase'
-import { parseDocument } from 'yaml'
 import type { SkillImportService } from './SkillImportService'
 import type { SkillSourceProvider } from './SkillMarketplaceClient'
-
-function safeText(value: string, limit: number): string {
-  return value.replace(/[\u0000-\u001f\u007f<>]/g, character => character === '<' ? '‹' : character === '>' ? '›' : ' ').slice(0, limit)
-}
+import { SKILL_FILENAME, normalizeSkillSlugName, parseSkillFrontmatter } from './skillValidation'
 
 function skillPackageMetadata(files: readonly { path: string; content: Uint8Array }[]): { name: string; description: string } {
-  const skillFile = files.find(file => file.path === 'SKILL.md')
+  const skillFile = files.find(file => file.path === SKILL_FILENAME)
   if (!skillFile) throw new Error('Загруженный пакет навыка не содержит корневой SKILL.md.')
   const markdown = new TextDecoder('utf-8', { fatal: true }).decode(skillFile.content)
-  const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(markdown)
-  if (!frontmatter) throw new Error('SKILL.md из каталога имеет некорректные YAML-метаданные.')
-  const document = parseDocument(frontmatter[1], { uniqueKeys: true })
-  if (document.errors.length || document.warnings.length) throw new Error('SKILL.md из каталога имеет некорректные YAML-метаданные.')
-  const value = document.toJS({ maxAliasCount: 0 }) as unknown
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('SKILL.md из каталога не содержит корректные метаданные.')
-  }
-  const metadata = value as Record<string, unknown>
-  const name = typeof metadata.name === 'string' ? metadata.name.trim() : ''
-  const description = typeof metadata.description === 'string' ? metadata.description.trim() : ''
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 || description.length === 0 || description.length > 1024 ||
-      /[\u0000-\u001f\u007f]/.test(description)) {
+  try {
+    const parsed = parseSkillFrontmatter(markdown, {
+      strictName: true,
+      maxNameLength: 64,
+      maxDescriptionLength: 1024
+    })
+    return { name: parsed.name, description: parsed.description }
+  } catch {
     throw new Error('SKILL.md не соответствует базовым требованиям Agent Skills: kebab-case name до 64 символов и description до 1024 символов.')
   }
-  return { name, description }
-}
-
-function normalizedName(value: string): string {
-  return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 }
 
 /** Discovers and installs inert Agent Skill bundles; imported files are never executed. */
@@ -63,6 +49,10 @@ export class InstallSkillTool extends ToolBase {
       modifiesFiles: false,
       skipApproval: true
     }
+  }
+
+  isAvailableInMode(readOnly: boolean): boolean {
+    return !readOnly
   }
 
   getDisplayInfo(args: Record<string, unknown> = {}) {
@@ -101,9 +91,8 @@ export class InstallSkillTool extends ToolBase {
   async execute(argumentsJson: string, _board: Blackboard, signal?: AbortSignal): Promise<ToolResult> {
     const invalid = this.validate(argumentsJson)
     if (invalid) return { error: true, formattedContent: invalid }
-    let args: { action: 'search' | 'install'; query?: string; slug?: string }
-    try { args = JSON.parse(argumentsJson) as typeof args }
-    catch { return { error: true, formattedContent: 'Укажи аргументы установки навыка в виде корректного JSON.' } }
+    const args = parseToolArgumentsObject(argumentsJson) as { action: 'search' | 'install'; query?: string; slug?: string } | null
+    if (!args) return { error: true, formattedContent: 'Укажи аргументы установки навыка в виде корректного JSON.' }
 
     try {
       signal?.throwIfAborted()
@@ -111,8 +100,8 @@ export class InstallSkillTool extends ToolBase {
         const skills = await this.marketplace.search(args.query!, signal)
         const results = skills.map(skill => ({
           slug: skill.slug,
-          name: safeText(skill.name, 100),
-          source: safeText(skill.source, 220),
+          name: sanitizeUntrustedText(skill.name, 100),
+          source: sanitizeUntrustedText(skill.source, 220),
           installs: skill.installs
         }))
         return {
@@ -127,7 +116,7 @@ export class InstallSkillTool extends ToolBase {
       const downloaded = await this.marketplace.download(args.slug!, signal)
       signal?.throwIfAborted()
       const metadata = skillPackageMetadata(downloaded.files)
-      if (metadata.name !== normalizedName(downloaded.skill.name)) {
+      if (metadata.name !== normalizeSkillSlugName(downloaded.skill.name)) {
         return { error: true, formattedContent: 'Имя SKILL.md не совпадает с выбранной записью каталога. Установка отменена.' }
       }
       const installed = await this.importer.importPackage(downloaded.files, {
@@ -136,8 +125,8 @@ export class InstallSkillTool extends ToolBase {
       return {
         success: true,
         data: { skill: installed, source: downloaded.skill.source, commit: downloaded.commit },
-        displayContent: `Навык «${safeText(downloaded.skill.name, 100)}» установлен.`,
-        formattedContent: `Навык «${safeText(installed.name, 100)}» (id: ${installed.id}) установлен в пользовательскую библиотеку из ${safeText(downloaded.skill.source, 220)} на ревизии ${downloaded.commit}. Чтобы сразу применить его, вызови load_skill(skillId=${JSON.stringify(installed.name)}).`
+        displayContent: `Навык «${sanitizeUntrustedText(downloaded.skill.name, 100)}» установлен.`,
+        formattedContent: `Навык «${sanitizeUntrustedText(installed.name, 100)}» (id: ${installed.id}) установлен в пользовательскую библиотеку из ${sanitizeUntrustedText(downloaded.skill.source, 220)} на ревизии ${downloaded.commit}. Чтобы сразу применить его, вызови load_skill(skillId=${JSON.stringify(installed.name)}).`
       }
     } catch (error) {
       const message = signal?.aborted

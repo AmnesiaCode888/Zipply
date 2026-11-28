@@ -212,7 +212,7 @@ export const App: React.FC = () => {
     if (displayedSession?.id) handleEnableUncensoredMode(displayedSession.id)
   }, [displayedSession?.id, handleEnableUncensoredMode])
 
-  const { messages, isStreaming, sendMessage, sendMessageForSession, retry, cancelStream, discardChat, discardForHistoryReplacement, approval, question, uncensoredPrompt, approvalChatIds, generatingTitleChatIds, respondToApproval, respondToQuestion, respondToUncensoredPrompt } = useChat({
+  const { messages, queuedMessages = [], isStreaming, sendMessage, sendMessageForSession, sendNowFromQueue, removeQueuedMessage, retry, cancelStream, discardChat, discardForHistoryReplacement, approval, question, uncensoredPrompt, approvalChatIds, generatingTitleChatIds, respondToApproval, respondToQuestion, respondToUncensoredPrompt } = useChat({
     activeSession: displayedSession,
     sessions: chatSessions,
     onUpdateSessionMessages: updateSessionMessages,
@@ -319,6 +319,10 @@ export const App: React.FC = () => {
     requireFreePlanConfirmation(() => sendMessageNow(text, planMode, attachments, extensionRefs))
   }, [requireFreePlanConfirmation, sendMessageNow])
 
+  const handleSendQueuedNow = useCallback((queueItemId: string) => {
+    requireFreePlanConfirmation(() => sendNowFromQueue?.(queueItemId))
+  }, [requireFreePlanConfirmation, sendNowFromQueue])
+
   const handleContinueWithFree = useCallback(() => {
     if (freePlanConsentKey) {
       rememberFreePlanAcceptance(freePlanConsentKey)
@@ -397,6 +401,16 @@ export const App: React.FC = () => {
   }, [refreshExtensions])
   const handleOpenSettings = useCallback((tab: SettingsTab = 'themes') => handleSelectSettingsTab(tab), [handleSelectSettingsTab])
   const handleBackToChat = useCallback(() => setMainView('chat'), [])
+  const handleRefreshLimits = useCallback(() => { void refresh() }, [refresh])
+  const handleOpenProfile = useCallback(() => handleSelectSettingsTab('profile'), [handleSelectSettingsTab])
+  const titleBarLimits = useMemo(() => ({
+    profile: auth.profile,
+    usage: auth.usage,
+    busy: authBusy,
+    onRefresh: handleRefreshLimits,
+    onOpenProfile: handleOpenProfile,
+    onOpenPlans: handleOpenPlans
+  }), [auth.profile, auth.usage, authBusy, handleRefreshLimits, handleOpenProfile, handleOpenPlans])
 
   const handleChangeActiveChatFolder = useCallback(() => {
     if (activeSession?.id) {
@@ -449,6 +463,7 @@ export const App: React.FC = () => {
       activeSession={chatContextSession}
       onChangeFolder={handleChangeActiveChatFolder}
       onOpenFolder={handleOpenActiveChatFolder}
+      titleBarLimits={titleBarLimits}
       sidebar={
         <Sidebar
           onCreateChat={handleCreateChat}
@@ -524,7 +539,6 @@ export const App: React.FC = () => {
           error={extensionsError}
           onRefresh={() => { void refreshExtensions() }}
           onImportSkill={() => updateMcp(async () => { await window.api.extensions.importSkill() })}
-          onSelectSkill={skill => addExtensionToDraft({ kind: 'skill', id: skill.id, label: skill.name, revision: skill.revision })}
           onAddServer={(definition, auth) => updateMcp(() => window.api.mcp.addServer(definition, auth))}
           onSetServerAuth={(serverId, headerName, headerValue) => updateMcp(() => window.api.mcp.setAuth(serverId, headerName, headerValue))}
           onConnectServer={serverId => updateMcp(() => window.api.mcp.connect(serverId))}
@@ -546,6 +560,9 @@ export const App: React.FC = () => {
           onChangeFolder={handleChangeActiveChatFolder}
           onOpenFolder={handleOpenActiveChatFolder}
           onSendMessage={handleSendMessage}
+          queuedMessages={queuedMessages}
+          onSendQueuedNow={handleSendQueuedNow}
+          onRemoveQueuedMessage={removeQueuedMessage}
           extensionOptions={extensionOptions}
           onManageExtensions={handleManageExtensions}
           isStreaming={isStreaming}

@@ -1,5 +1,6 @@
 import { Blackboard } from '../core/Blackboard'
-import { ToolBase, type ToolParameterDef, type ToolResult } from '../tools/ToolBase'
+import { parseToolArgumentsObject } from '../core/ToolClassification'
+import { ToolBase, type ToolDisplayInfo, type ToolParameterDef, type ToolResult } from '../tools/ToolBase'
 import type { SkillDescriptor } from './SkillRepository'
 
 interface SearchResult {
@@ -11,6 +12,21 @@ interface SearchResult {
   revision: string
   toolRefs: string[]
   relatedTools: string[]
+  triggers?: string[]
+  globs?: string[]
+  tags?: string[]
+}
+
+function normalizeSearchText(value: string): string {
+  return value.normalize('NFKC').toLocaleLowerCase()
+}
+
+function fieldMatchesTerm(haystack: string, term: string): boolean {
+  if (!haystack) return false
+  if (haystack.includes(term)) return true
+  const spacedTerm = term.replace(/[_-]+/g, ' ')
+  const spacedHaystack = haystack.replace(/[_-]+/g, ' ')
+  return spacedHaystack.includes(spacedTerm)
 }
 
 export class SearchSkillsTool extends ToolBase {
@@ -31,14 +47,21 @@ export class SearchSkillsTool extends ToolBase {
   }
   getExecutionPolicy() { return { mutates: false, parallelSafe: false, cacheable: false } }
 
+  getDisplayInfo(args: Record<string, unknown> = {}): ToolDisplayInfo {
+    const query = typeof args.query === 'string' ? args.query.trim() : ''
+    return {
+      label: 'Поиск навыков',
+      ...(query ? { targetName: query.slice(0, 60) } : {})
+    }
+  }
+
   clearToolDescriptionCache(): void {
     this.toolDescriptions.clear()
   }
 
   async execute(argumentsJson: string, _board: Blackboard): Promise<ToolResult> {
-    let args: { query?: unknown; limit?: unknown }
-    try { args = JSON.parse(argumentsJson || '{}') }
-    catch { return { error: true, formattedContent: 'Некорректные аргументы search_skills.' } }
+    const args = parseToolArgumentsObject(argumentsJson || '{}')
+    if (!args) return { error: true, formattedContent: 'Некорректные аргументы search_skills.' }
     if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 300) {
       return { error: true, formattedContent: 'Укажи поисковый запрос длиной от 1 до 300 символов.' }
     }
@@ -46,7 +69,7 @@ export class SearchSkillsTool extends ToolBase {
     const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
       ? Math.max(1, Math.min(12, Math.floor(args.limit)))
       : 8
-    const terms = [...new Set(args.query.toLocaleLowerCase().match(/[\p{L}\p{N}_-]{2,}/gu) ?? [])]
+    const terms = [...new Set(normalizeSearchText(args.query).match(/[\p{L}\p{N}_-]{2,}/gu) ?? [])]
     if (!terms.length) return { success: true, data: [], formattedContent: 'Для поиска добавь хотя бы два содержательных символа.' }
 
     const availableSkills = typeof this.skills === 'function' ? await this.skills() : this.skills
@@ -55,13 +78,19 @@ export class SearchSkillsTool extends ToolBase {
         const description = this.getToolDescription(reference)
         return description ? [description] : []
       })
-      const name = skill.name.toLocaleLowerCase()
-      const description = skill.description.toLocaleLowerCase()
-      const otherMetadata = `${skill.source} ${skill.scope} ${skill.toolRefs.join(' ')} ${relatedTools.join(' ')}`.toLocaleLowerCase()
+      const name = normalizeSearchText(skill.name)
+      const triggers = normalizeSearchText((skill.triggers ?? []).join(' '))
+      const globs = normalizeSearchText((skill.globs ?? []).join(' '))
+      const tags = normalizeSearchText((skill.tags ?? []).join(' '))
+      const description = normalizeSearchText(skill.description)
+      const otherMetadata = normalizeSearchText(`${skill.source} ${skill.scope} ${skill.toolRefs.join(' ')} ${relatedTools.join(' ')}`)
       const score = terms.reduce((total, term) => total
-        + (name.includes(term) ? 6 : 0)
-        + (description.includes(term) ? 3 : 0)
-        + (otherMetadata.includes(term) ? 2 : 0), 0)
+        + (fieldMatchesTerm(name, term) ? 6 : 0)
+        + (fieldMatchesTerm(triggers, term) ? 5 : 0)
+        + (fieldMatchesTerm(globs, term) ? 4 : 0)
+        + (fieldMatchesTerm(tags, term) ? 3 : 0)
+        + (fieldMatchesTerm(description, term) ? 3 : 0)
+        + (fieldMatchesTerm(otherMetadata, term) ? 2 : 0), 0)
       return { skill, relatedTools, score }
     })
       .filter(match => match.score > 0)
@@ -75,7 +104,10 @@ export class SearchSkillsTool extends ToolBase {
         source: skill.source,
         revision: skill.revision,
         toolRefs: [...skill.toolRefs],
-        relatedTools: relatedTools.map(tool => tool.slice(0, 300))
+        relatedTools: relatedTools.map(tool => tool.slice(0, 300)),
+        ...(skill.triggers?.length ? { triggers: [...skill.triggers] } : {}),
+        ...(skill.globs?.length ? { globs: [...skill.globs] } : {}),
+        ...(skill.tags?.length ? { tags: [...skill.tags] } : {})
       }))
 
     return {

@@ -98,7 +98,7 @@ test('agent advertises and runs CyberSec tools only for an installed package', a
     global.fetch = async (_url, options) => {
       const names = (JSON.parse(options.body).tools || []).map(tool => tool.function.name)
       assert.equal(names.includes('cybersec_audit_project'), false)
-      assert.ok(names.includes('plugin_manager'))
+      assert.equal(names.includes('plugin_manager'), false)
       return Response.json({ choices: [{ message: { content: 'Плагин выключен' } }] })
     }
     await runAgent('zipply', [{ role: 'user', content: 'Привет' }], { model: 'test', stream: false, workspacePath: dir }, () => {}, undefined, [])

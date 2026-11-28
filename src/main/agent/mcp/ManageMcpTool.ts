@@ -1,17 +1,14 @@
 import { Blackboard } from '../core/Blackboard'
+import { parseToolArgumentsObject, sanitizeUntrustedText } from '../core/ToolClassification'
 import { ToolBase, type ToolApprovalRequest, type ToolParameterDef, type ToolResult } from '../tools/ToolBase'
 import { validateMcpServerDefinition, type McpToolDescriptor } from './McpRuntimeManager'
 import { McpConnectionService, mcpRegistryServerId } from './McpConnectionService'
 
 interface McpActions {
+  canActivateMcpTools?: boolean
   isAvailable: (serverId: string) => boolean
   connect: (serverId: string, signal?: AbortSignal) => Promise<McpToolDescriptor[]>
   load: (serverId: string, toolId: string) => McpToolDescriptor | undefined
-}
-
-function safeText(value: string, maxLength: number): string {
-  return value.replace(/[\u0000-\u001f\u007f<>]/g, character =>
-    character === '<' ? '‹' : character === '>' ? '›' : ' ').slice(0, maxLength)
 }
 
 function validId(value: unknown): value is string {
@@ -20,7 +17,7 @@ function validId(value: unknown): value is string {
 
 function describeTools(tools: McpToolDescriptor[]) {
   return tools.slice(0, 12).map(({ id, remoteName, description }) => ({
-    id, name: safeText(remoteName, 160), description: safeText(description, 500)
+    id, name: sanitizeUntrustedText(remoteName, 160), description: sanitizeUntrustedText(description, 500)
   }))
 }
 
@@ -47,13 +44,13 @@ export class ManageMcpTool extends ToolBase {
     return { mutates: args.action === 'install' || args.action === 'add' || args.action === 'connect', modifiesFiles: false, parallelSafe: false, cacheable: false }
   }
 
+  isAvailableInMode(readOnly: boolean): boolean {
+    return !readOnly
+  }
+
   validate(argumentsJson: string): string | null {
-    let args: Record<string, unknown>
-    try {
-      const parsed: unknown = JSON.parse(argumentsJson)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'Укажи аргументы MCP в виде объекта.'
-      args = parsed as Record<string, unknown>
-    } catch { return 'Укажи аргументы MCP в виде объекта.' }
+    const args = parseToolArgumentsObject(argumentsJson)
+    if (!args) return 'Укажи аргументы MCP в виде объекта.'
     const fields: Record<string, string[]> = {
       list: ['action'],
       search: ['action', 'query'],
@@ -139,11 +136,12 @@ export class ManageMcpTool extends ToolBase {
     return undefined
   }
 
-  async execute(argumentsJson: string, _board: Blackboard, signal?: AbortSignal): Promise<ToolResult> {
+  async execute(argumentsJson: string, board: Blackboard, signal?: AbortSignal): Promise<ToolResult> {
     try {
       const invalid = this.validate(argumentsJson)
       if (invalid) return { error: true, formattedContent: invalid }
-      const args = JSON.parse(argumentsJson) as Record<string, string>
+      const args = parseToolArgumentsObject(argumentsJson) as Record<string, string> | null
+      if (!args) return { error: true, formattedContent: 'Укажи аргументы MCP в виде объекта.' }
       signal?.throwIfAborted()
 
       if (args.action === 'list') {
@@ -162,8 +160,8 @@ export class ManageMcpTool extends ToolBase {
         const entries = await this.connections.searchCatalog(args.query, signal)
         const results = entries.map(entry => ({
           serverName: entry.serverName,
-          title: safeText(entry.title, 160),
-          description: safeText(entry.description, 800),
+          title: sanitizeUntrustedText(entry.title, 160),
+          description: sanitizeUntrustedText(entry.description, 800),
           version: entry.version,
           endpoint: entry.endpoint,
           ...(entry.websiteUrl ? { websiteUrl: entry.websiteUrl } : {}),
@@ -197,6 +195,11 @@ export class ManageMcpTool extends ToolBase {
         return this.connectionToolsResult(args.serverId, tools)
       }
 
+      const config = board.getArtifact<{ planMode?: boolean; accessMode?: string }>('config')
+      const planMode = Boolean(board.getArtifact('planMode')) || config?.planMode === true
+      if (this.actions.canActivateMcpTools === false || planMode || config?.accessMode === 'read-only') {
+        return { error: true, formattedContent: 'Загрузка схем MCP недоступна в режиме планирования или только для чтения.' }
+      }
       const tool = this.actions.load(args.serverId, args.toolId)
       if (!tool) return { error: true, formattedContent: 'Инструмент отсутствует в каталоге MCP этого запуска.' }
       return {
@@ -215,8 +218,8 @@ export class ManageMcpTool extends ToolBase {
   private connectionResult(title: string, serverId: string): ToolResult {
     return {
       success: true,
-      displayContent: 'Сервер «' + safeText(title, 160) + '» подключён.',
-      formattedContent: 'Сервер «' + safeText(title, 160) +
+      displayContent: 'Сервер «' + sanitizeUntrustedText(title, 160) + '» подключён.',
+      formattedContent: 'Сервер «' + sanitizeUntrustedText(title, 160) +
         '» сохранён в профиле пользователя. Теперь найди нужный инструмент через search_tools; поиск загрузит совпавшую схему для следующего шага без отдельного load.\n' +
         JSON.stringify({ serverId }),
       data: { serverId }

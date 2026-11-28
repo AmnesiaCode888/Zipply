@@ -40,13 +40,12 @@ test('imports one standalone SKILL.md as a user skill and only returns safe cata
   assert.deepEqual(await fs.readdir(path.join(directory, 'skills', all[0])), ['SKILL.md'])
 })
 
-test('imports exactly one valid skill from a nested zip and ignores every sidecar file', async t => {
+test('imports one valid skill folder from a nested zip and excludes sibling non-skill folders', async t => {
   const { directory, service } = await fixture(t)
   const archivePath = path.join(directory, 'skill.zip')
   const archive = zipSync({
     'bundle/frontend/SKILL.md': new TextEncoder().encode(body('Frontend skill')),
-    'bundle/frontend/install.sh': new TextEncoder().encode('echo do not install'),
-    'bundle/frontend/hooks/on-start.js': new TextEncoder().encode('throw new Error()'),
+    'bundle/frontend/references/guide.md': new TextEncoder().encode('# Guide\nFollow these steps.\n'),
     'bundle/agents/reviewer.md': new TextEncoder().encode('not a skill')
   })
   await fs.writeFile(archivePath, archive)
@@ -55,7 +54,9 @@ test('imports exactly one valid skill from a nested zip and ignores every sideca
   const installedRoot = path.join(directory, 'skills')
   const folders = await fs.readdir(installedRoot)
   assert.equal(folders.length, 1)
-  assert.deepEqual(await fs.readdir(path.join(installedRoot, folders[0])), ['SKILL.md'])
+  const installedSkillDir = path.join(installedRoot, folders[0])
+  assert.deepEqual((await fs.readdir(installedSkillDir)).sort(), ['SKILL.md', 'references'])
+  assert.deepEqual(await fs.readdir(path.join(installedSkillDir, 'references')), ['guide.md'])
 })
 
 test('rejects malformed or missing frontmatter without installing a partial skill', async t => {
@@ -139,5 +140,5 @@ test('caps the actual streamed output even when ZIP metadata understates its siz
   view.setUint32(central + 24, 100, true)
   view.setUint32(local + 22, 100, true)
   await fs.writeFile(archivePath, bytes)
-  await assert.rejects(service.importFile(archivePath), /распакованный SKILL.md|распаковать/i)
+  await assert.rejects(service.importFile(archivePath), /превышают допустимый размер|распаковать/i)
 })

@@ -6,10 +6,9 @@ import {
   getProfileBadge,
   getProfileDisplayName,
   getProfileInitial,
-  getProfileSubtitle,
-  getUsageRemainingPercent,
-  getUsageWindows
+  getProfileSubtitle
 } from '../../../services/authDisplay'
+import { UsageLimitsList } from '../../subscription/UsageLimitsList'
 import { SettingsHeader, cardClass } from './SettingsUI'
 import { TokenActivityCard } from './TokenActivityCard'
 
@@ -23,18 +22,6 @@ interface ProfileTabProps {
   updateState?: UpdateState
   onCheckUpdates?: () => void
   onOpenUpdateDownload?: () => void
-}
-
-function formatResetAt(iso?: string): string | null {
-  if (!iso) return null
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return null
-  return new Intl.DateTimeFormat('ru-RU', {
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit'
-  }).format(date)
 }
 
 function formatDaysRu(count: number): string {
@@ -63,8 +50,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const subtitle = getProfileSubtitle(auth.profile)
   const badge = getProfileBadge(auth.profile, auth.usage)
   const initial = getProfileInitial(auth.profile)
-  const remainingPercent = getUsageRemainingPercent(auth.usage)
-  const windows = getUsageWindows(auth.usage)
   const didInitialRefresh = useRef(false)
 
   useEffect(() => {
@@ -79,7 +64,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
     : 0
 
   const effectiveUpdate: UpdateState = updateState ?? {
-    currentVersion: '0.1.0',
+    currentVersion: '0.1.1',
     status: 'idle',
     latestVersion: null,
     releaseName: null,
@@ -285,53 +270,12 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
           {/* Usage Limits */}
           <div>
-            <h2 className="mb-3 text-[15px] font-semibold text-primary">Лимиты использования</h2>
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-[15px] font-semibold text-primary">Лимиты тарифа</h2>
+              <span className="text-[12.5px] text-secondary">Квота аккаунта · не контекст чата</span>
+            </div>
             <div className={cardClass}>
-              {windows.length > 0 ? (
-                <div className="space-y-4">
-                  {windows.map((w) => {
-                    const resetLabel = formatResetAt(w.resetsAt)
-                    return (
-                      <div key={w.label} className="space-y-2">
-                        <div className="flex items-center justify-between text-[14.5px]">
-                          <span className="font-medium text-primary">{w.label}</span>
-                          <span className="text-secondary">
-                            Осталось <strong className="font-medium text-primary">{w.remainingPercent}%</strong>
-                          </span>
-                        </div>
-                        <div className="w-full h-[6px] rounded-full bg-track overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
-                            style={{ width: `${w.remainingPercent}%` }}
-                          />
-                        </div>
-                        {resetLabel && (
-                          <p className="text-[12.5px] text-secondary">
-                            Обновление лимита: {resetLabel}
-                          </p>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              ) : remainingPercent !== null ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-[14.5px]">
-                    <span className="font-medium text-primary">Доступный остаток</span>
-                    <span className="font-medium text-primary">{remainingPercent}%</span>
-                  </div>
-                  <div className="w-full h-[6px] rounded-full bg-track overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
-                      style={{ width: `${remainingPercent}%` }}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <p className="text-[14.5px] leading-[22px] text-secondary">
-                  {auth.usage ? 'Аккаунт активен. Лимиты обновляются автоматически при запросах.' : busy ? 'Загрузка данных о лимитах…' : 'Данные о лимитах пока не получены. Нажмите «Обновить».'}
-                </p>
-              )}
+              <UsageLimitsList usage={auth.usage} busy={busy} />
             </div>
           </div>
 

@@ -5,13 +5,14 @@ export interface WorkspaceTab {
   id: string
   title: string
   type?: 'files' | 'terminal' | 'ai-terminal' | 'changes' | 'subagents' | 'empty'
+  terminalView?: 'shell' | 'commands' | 'background' | 'history'
   pinned?: boolean
   filesBySession?: Record<string, { folderPath: string; path: string }>
 }
 interface TabsState { tabs: WorkspaceTab[]; activeTabId: string | null; nextId: number }
 const STORAGE_KEY = 'zipply_workspace_tabs_v1'
 export const initialTabsState: TabsState = {
-  tabs: [{ id: '1', title: 'Zipply Терминал', type: 'ai-terminal', pinned: true }],
+  tabs: [{ id: '1', title: 'Терминал', type: 'terminal', terminalView: 'commands', pinned: false }],
   activeTabId: '1',
   nextId: 2
 }
@@ -27,10 +28,9 @@ function expectedTabTitle(tab: WorkspaceTab): string {
 }
 
 function sortPinnedFirst(tabs: WorkspaceTab[]): WorkspaceTab[] {
-  const fixed = tabs.filter(tab => tab.type === 'ai-terminal').map(tab => tab.pinned ? tab : { ...tab, pinned: true })
-  const pinned = tabs.filter(tab => tab.type !== 'ai-terminal' && tab.pinned)
-  const unpinned = tabs.filter(tab => tab.type !== 'ai-terminal' && !tab.pinned)
-  return [...fixed, ...pinned, ...unpinned]
+  const pinned = tabs.filter(tab => tab.pinned)
+  const unpinned = tabs.filter(tab => !tab.pinned)
+  return [...pinned, ...unpinned]
 }
 
 export function loadTabs(): TabsState {
@@ -50,6 +50,7 @@ export function loadTabs(): TabsState {
         !Number.isSafeInteger(Number(tab.id)) ||
         Number(tab.id) >= (state.nextId as number) ||
         (tab.type !== undefined && tab.type !== 'files' && tab.type !== 'terminal' && tab.type !== 'ai-terminal' && tab.type !== 'changes' && tab.type !== 'subagents' && tab.type !== 'empty') ||
+        (tab.terminalView !== undefined && ((tab.type !== 'terminal' && tab.type !== 'ai-terminal') || !['shell', 'commands', 'background', 'history'].includes(tab.terminalView))) ||
         (tab.pinned !== undefined && typeof tab.pinned !== 'boolean') ||
         tab.title !== expectedTabTitle(tab) ||
         ids.has(tab.id)
@@ -69,12 +70,22 @@ export function loadTabs(): TabsState {
       ids.add(tab.id)
     }
     if (state.tabs.length ? typeof state.activeTabId !== 'string' || !ids.has(state.activeTabId) : state.activeTabId !== null) return initialTabsState
-    const tabs = sortPinnedFirst(
-      state.tabs.filter(
-        (tab) => tab.type === 'files' || tab.type === 'terminal' || tab.type === 'ai-terminal' || tab.type === 'changes' || tab.type === 'subagents' || tab.type === 'empty' || tab.type === undefined
-      )
-    )
-    const activeTabId = tabs.some((tab) => tab.id === state.activeTabId) ? state.activeTabId! : tabs[tabs.length - 1]?.id ?? null
+    const normalizedTabs = state.tabs
+      .filter((tab) => tab.type === 'files' || tab.type === 'terminal' || tab.type === 'ai-terminal' || tab.type === 'changes' || tab.type === 'subagents' || tab.type === 'empty' || tab.type === undefined)
+      .map((tab) => tab.type === 'ai-terminal'
+        ? { ...tab, type: 'terminal' as const, title: 'Терминал', pinned: false, terminalView: tab.terminalView ?? 'commands' as const }
+        : tab.type === 'terminal'
+          ? { ...tab, terminalView: tab.terminalView ?? 'shell' as const }
+          : tab)
+    const terminalTabs = normalizedTabs.filter((tab) => tab.type === 'terminal')
+    const activeTerminal = terminalTabs.find((tab) => tab.id === state.activeTabId)
+    const retainedTerminal = activeTerminal ?? terminalTabs[0]
+    const withoutDuplicateTerminals = normalizedTabs.filter((tab) => tab.type !== 'terminal')
+    const collapsedTabs = retainedTerminal ? [...withoutDuplicateTerminals, retainedTerminal] : withoutDuplicateTerminals
+    const tabs = sortPinnedFirst(collapsedTabs)
+    const activeTabId = activeTerminal
+      ? retainedTerminal!.id
+      : tabs.some((tab) => tab.id === state.activeTabId) ? state.activeTabId! : tabs[tabs.length - 1]?.id ?? null
     return { ...(state as TabsState), tabs, activeTabId }
   } catch {
     return initialTabsState
@@ -83,17 +94,6 @@ export function loadTabs(): TabsState {
 
 export function useWorkspaceTabs() {
   const [state, setState] = useState<TabsState>(loadTabs)
-  useEffect(() => {
-    setState((previous) => {
-      if (previous.tabs.some((tab) => tab.type === 'ai-terminal')) return previous
-      const id = String(previous.nextId)
-      return {
-        tabs: sortPinnedFirst([...previous.tabs, { id, title: 'Zipply Терминал', type: 'ai-terminal', pinned: true }]),
-        activeTabId: previous.activeTabId ?? id,
-        nextId: previous.nextId + 1
-      }
-    })
-  }, [])
   useEffect(() => {
     try {
       appStorage.setItem(STORAGE_KEY, JSON.stringify(state))
@@ -121,7 +121,7 @@ export function useWorkspaceTabs() {
     () =>
       setState((previous) => {
         const id = String(previous.nextId)
-        return { tabs: [...previous.tabs, { id, title: 'Терминал', type: 'terminal' }], activeTabId: id, nextId: previous.nextId + 1 }
+        return { tabs: [...previous.tabs, { id, title: 'Терминал', type: 'terminal', terminalView: 'shell' }], activeTabId: id, nextId: previous.nextId + 1 }
       }),
     []
   )
@@ -141,20 +141,6 @@ export function useWorkspaceTabs() {
       }),
     []
   )
-  const addAiTerminalTab = useCallback(
-    () =>
-      setState((previous) => {
-        const existing = previous.tabs.find((tab) => tab.type === 'ai-terminal')
-        if (existing) return { ...previous, activeTabId: existing.id }
-        const id = String(previous.nextId)
-        return {
-          tabs: sortPinnedFirst([...previous.tabs, { id, title: 'Zipply Терминал', type: 'ai-terminal', pinned: true }]),
-          activeTabId: id,
-          nextId: previous.nextId + 1
-        }
-      }),
-    []
-  )
   const selectTab = useCallback(
     (id: string) => setState((previous) => (previous.tabs.some((tab) => tab.id === id) ? { ...previous, activeTabId: id } : previous)),
     []
@@ -171,7 +157,15 @@ export function useWorkspaceTabs() {
     (id: string) =>
       setState((previous) => ({
         ...previous,
-        tabs: previous.tabs.map((tab) => (tab.id === id ? { ...tab, type: 'terminal', title: 'Терминал', filesBySession: undefined } : tab))
+        tabs: previous.tabs.map((tab) => (tab.id === id ? { ...tab, type: 'terminal', title: 'Терминал', terminalView: 'shell', filesBySession: undefined } : tab))
+      })),
+    []
+  )
+  const setTerminalView = useCallback(
+    (id: string, terminalView: NonNullable<WorkspaceTab['terminalView']>) =>
+      setState((previous) => ({
+        ...previous,
+        tabs: previous.tabs.map((tab) => tab.id === id && tab.type === 'terminal' ? { ...tab, terminalView } : tab)
       })),
     []
   )
@@ -215,24 +209,12 @@ export function useWorkspaceTabs() {
       }),
     []
   )
-  const setTabAiTerminal = useCallback(
-    (id: string) =>
-      setState((previous) => ({
-        ...previous,
-        tabs: sortPinnedFirst(
-          previous.tabs.map((tab) =>
-            tab.id === id ? { ...tab, type: 'ai-terminal', title: 'Zipply Терминал', filesBySession: undefined } : tab
-          )
-        )
-      })),
-    []
-  )
   const togglePinTab = useCallback(
     (id: string) =>
       setState((previous) => ({
         ...previous,
         tabs: sortPinnedFirst(
-          previous.tabs.map((tab) => (tab.id === id && tab.type !== 'ai-terminal' ? { ...tab, pinned: !tab.pinned } : tab))
+          previous.tabs.map((tab) => (tab.id === id ? { ...tab, pinned: !tab.pinned } : tab))
         )
       })),
     []
@@ -266,7 +248,6 @@ export function useWorkspaceTabs() {
         const from = previous.tabs.findIndex((tab) => tab.id === id)
         const target = previous.tabs.findIndex((tab) => tab.id === targetId)
         if (from < 0 || target < 0 || from === target) return previous
-        if (previous.tabs[from]?.type === 'ai-terminal' || previous.tabs[target]?.type === 'ai-terminal') return previous
         if (Boolean(previous.tabs[from]?.pinned) !== Boolean(previous.tabs[target]?.pinned)) return previous
         const tabs = [...previous.tabs]
         const [tab] = tabs.splice(from, 1)
@@ -283,16 +264,15 @@ export function useWorkspaceTabs() {
     addTerminalTab,
     addChangesTab,
     addSubagentsTab,
-    addAiTerminalTab,
     selectTab,
     closeTab,
     moveTab,
     togglePinTab,
     setTabFiles,
     setTabTerminal,
+    setTerminalView,
     setTabChanges,
     setTabSubagents,
-    setTabAiTerminal,
     setTabFile,
     openFileInFilesTab
   }

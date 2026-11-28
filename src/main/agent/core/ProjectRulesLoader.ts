@@ -3,6 +3,7 @@ import * as path from 'path'
 import { Blackboard } from './Blackboard'
 import type { ChatConfig } from '../services/ChatService'
 import { inspectWorkspacePath } from '../tools/pathUtils'
+import { sliceUtf8ByBytes } from './AgentMemory'
 
 export const MAX_PROJECT_RULES_BYTES = 32 * 1024 // 32 KiB (OpenAI Codex standard)
 
@@ -16,18 +17,6 @@ export interface ProjectRulesSession {
   usedBytes: number
   remainingBytes: number
   initialPrompt: string
-}
-
-function sliceUtf8ByBytes(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  const buf = Buffer.from(text, 'utf8')
-  if (buf.length <= maxBytes) return text
-  let end = maxBytes
-  // Avoid cutting in the middle of a multi-byte UTF-8 character
-  while (end > 0 && (buf[end] & 0b1100_0000) === 0b1000_0000) {
-    end--
-  }
-  return buf.subarray(0, end).toString('utf8')
 }
 
 async function findGitRoot(startDir: string): Promise<string | null> {
@@ -87,7 +76,8 @@ async function readDirRuleFile(
     }
     if (!stat.isFile()) continue
 
-    if (inspected.external) {
+    const allowUnrestrictedExternal = config.accessMode === 'unrestricted' && !blackboard.getArtifact('planMode') && config.planMode !== true
+    if (inspected.external && !allowUnrestrictedExternal) {
       const confirm = config.confirmAction as ((action: {
         kind: 'file'
         command: string

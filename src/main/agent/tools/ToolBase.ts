@@ -90,6 +90,10 @@ export abstract class ToolBase {
     return undefined
   }
 
+  isAvailableInMode?(_readOnly: boolean): boolean {
+    return true
+  }
+
   abstract execute(
     argumentsJson: string,
     blackboard: Blackboard,

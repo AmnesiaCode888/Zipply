@@ -35,22 +35,22 @@
 }
 
 :root, [data-theme="obsidian"] {
-  --bg-canvas: #181818;
-  --bg-sidebar: #121212;
-  --bg-surface: #212121;
-  --bg-surface-elevated: #292929;
+  --bg-canvas: #101010;
+  --bg-sidebar: #0A0A0A;
+  --bg-surface: #181818;
+  --bg-surface-elevated: #202020;
   --bg-surface-secondary: #141414;
-  --bg-control: #2B2B2B;
-  --bg-control-hover: #363636;
-  --bg-hover: rgba(255, 255, 255, 0.05);
-  --bg-hover-strong: rgba(255, 255, 255, 0.09);
-  --bg-track: #2E2E2E;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-hairline: rgba(255, 255, 255, 0.05);
+  --bg-control: #222222;
+  --bg-control-hover: #2C2C2C;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-hover-strong: rgba(255, 255, 255, 0.08);
+  --bg-track: #262626;
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --border-hairline: rgba(255, 255, 255, 0.035);
 
-  --text-primary: #ECECEC;
-  --text-secondary: #949494;
-  --text-muted: #686868;
+  --text-primary: #F2F2F5;
+  --text-secondary: #94949B;
+  --text-muted: #6E6E76;
   --text-white: #FFFFFF;
   --text-strong: #FFFFFF;
 
@@ -297,7 +297,8 @@ html, body, #root {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: var(--bg-canvas, #0A0A0A);
+  background-color: var(--bg-canvas, #101010);
+  color: var(--text-primary, #F2F2F5);
   user-select: none;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
@@ -521,6 +522,9 @@ svg {
 .composer-container { container: composer / inline-size; }
 @media (max-height: 420px) {
   .question-content { flex-shrink: 0; overflow: visible; }
+  .approval-dialog { overflow-y: auto; }
+  .approval-body { flex-shrink: 0; overflow: visible; }
+  .approval-body > * { overflow: visible; }
 }
 .composer-access-compact { display: none; }
 @container composer (max-width: 430px) {
@@ -536,6 +540,7 @@ svg {
 @container composer (max-width: 340px) {
   .composer-access-full { display: none; }
   .composer-access-compact { display: inline; white-space: nowrap; }
+  .composer-context-label { display: none; }
 }
 @container composer (max-width: 300px) {
   .composer-context-bar { display: none; }
@@ -561,4 +566,23 @@ svg {
 .diff-word-removed {
   background-color: color-mix(in srgb, var(--diff-remove, #FF453A) 28%, transparent);
   border-radius: 4px;
+}
+
+.mode-popover-stage {
+  animation: modePopoverStageEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes modePopoverStageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mode-popover-stage {
+    animation: none;
+  }
 }

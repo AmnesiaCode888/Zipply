@@ -69,6 +69,16 @@ export class AgentInteractionBroker {
     }
   }
 
+  rejectInteractionsForRequest(senderId: number, requestId: string): void {
+    this.rejectApprovalsForRequest(senderId, requestId)
+    for (const pending of this.questions.values()) {
+      if (pending.senderId === senderId && pending.requestId === requestId) pending.resolve(null)
+    }
+    for (const pending of this.uncensoredPrompts.values()) {
+      if (pending.senderId === senderId && pending.requestId === requestId) pending.resolve(false)
+    }
+  }
+
   createPromptUncensoredMode(ctx: InteractionContext): () => Promise<boolean> {
     return () => new Promise((resolve) => {
       const { sender, requestId, sessionId, signal, isCurrent } = ctx
@@ -123,20 +133,32 @@ export class AgentInteractionBroker {
     })
   }
 
+  private verifyMcpApproval(
+    serverId: string,
+    toolId: string,
+    trustFingerprint: string,
+    expectedInstanceId?: string
+  ): string | undefined {
+    try {
+      const instanceId = this.extensions.mcpRuntime?.getServerInstanceId(serverId)
+      if (!instanceId || (expectedInstanceId !== undefined && instanceId !== expectedInstanceId)) return undefined
+      const descriptor = this.extensions.mcpRuntime?.listTools(serverId).find(tool => tool.id === toolId)
+      const definition = this.extensions.mcpRuntime?.getServerDefinition?.(serverId) ?? this.extensions.mcpConfig?.getDefinition(serverId)
+      if (!descriptor || !definition) return undefined
+      return mcpToolTrustFingerprint(serverId, descriptor, definition) === trustFingerprint ? instanceId : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   createConfirmAction(ctx: InteractionContext): (action: ToolApprovalRequest) => Promise<boolean> {
     return (action) => new Promise((resolve) => {
       const { sender, requestId, signal, isCurrent, runSettings } = ctx
       if (!isCurrent() || signal.aborted || sender.isDestroyed()) return resolve(false)
       let mcpServerInstanceId: string | undefined
       if (action.kind === 'mcp' && action.serverId && action.toolId && action.trustFingerprint) {
-        try { mcpServerInstanceId = this.extensions.mcpRuntime?.getServerInstanceId(action.serverId) }
-        catch { return resolve(false) }
+        mcpServerInstanceId = this.verifyMcpApproval(action.serverId, action.toolId, action.trustFingerprint)
         if (!mcpServerInstanceId) return resolve(false)
-        const descriptor = this.extensions.mcpRuntime?.listTools(action.serverId).find(tool => tool.id === action.toolId)
-        const definition = this.extensions.mcpConfig?.getDefinition(action.serverId)
-        if (!descriptor || !definition || mcpToolTrustFingerprint(action.serverId, descriptor, definition) !== action.trustFingerprint) {
-          return resolve(false)
-        }
         try {
           if (this.extensions.mcpTrust?.isTrusted(action.serverId, action.toolId, action.trustFingerprint)) {
             return resolve(true)
@@ -183,23 +205,12 @@ export class AgentInteractionBroker {
 
       let accepted = approved === true
       if (accepted && pending.mcpServerInstanceId) {
-        try {
-          const descriptor = pending.serverId && pending.toolId
-            ? this.extensions.mcpRuntime?.listTools(pending.serverId).find(tool => tool.id === pending.toolId)
-            : undefined
-          const definition = pending.serverId ? this.extensions.mcpConfig?.getDefinition(pending.serverId) : undefined
-          accepted = Boolean(
-            pending.serverId &&
-            pending.toolId &&
-            pending.trustFingerprint &&
-            this.extensions.mcpRuntime?.getServerInstanceId(pending.serverId) === pending.mcpServerInstanceId &&
-            descriptor &&
-            definition &&
-            mcpToolTrustFingerprint(pending.serverId, descriptor, definition) === pending.trustFingerprint
-          )
-        } catch {
-          accepted = false
-        }
+        accepted = Boolean(
+          pending.serverId &&
+          pending.toolId &&
+          pending.trustFingerprint &&
+          this.verifyMcpApproval(pending.serverId, pending.toolId, pending.trustFingerprint, pending.mcpServerInstanceId)
+        )
       }
       if (accepted && trustTool === true && pending.serverId && pending.toolId && pending.toolName && pending.trustFingerprint) {
         try { this.extensions.mcpTrust?.trust(pending.serverId, pending.toolId, pending.toolName, pending.trustFingerprint) }

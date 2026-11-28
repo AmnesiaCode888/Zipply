@@ -64,8 +64,11 @@ export const isReadTool = (tool: { type?: string; label?: string }): boolean => 
 /**
  * Check if tool represents a search operation
  */
-export const isSearchTool = (tool: { type?: string; label?: string }): boolean => {
+export const isSearchTool = (tool: { type?: string; label?: string; toolName?: string }): boolean => {
   if (tool.type === 'search') return true
+  if (tool.toolName && tool.toolName !== 'search_web' && tool.toolName !== 'search_project' && tool.toolName !== 'find_files') {
+    return false
+  }
   const lowerLabel = (tool.label || '').toLowerCase().trim()
   return lowerLabel === 'search' || lowerLabel.startsWith('search ') || lowerLabel.includes('поиск')
 }

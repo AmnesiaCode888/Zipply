@@ -92,7 +92,6 @@ export interface ExtensionsManagementViewProps {
   error?: string
   onRefresh?: () => void
   onImportSkill?: () => void | Promise<void>
-  onSelectSkill?: (skill: SkillManagementItem) => void
   onAddServer?: (definition: McpServerInput, auth?: { headerName: string; headerValue: string }) => void | Promise<void>
   onSetServerAuth?: (serverId: string, headerName: string, headerValue: string) => void | Promise<void>
   onConnectServer?: (serverId: string) => void | Promise<void>
@@ -131,8 +130,8 @@ function splitLines(value: string): string[] {
 }
 
 function SkillSection({
-  skills, busy, searching, onImportSkill, onSelectSkill, heading = 'Навыки', compactWhenEmpty = false
-}: Pick<ExtensionsManagementViewProps, 'skills' | 'busy' | 'onImportSkill' | 'onSelectSkill'> & { searching: boolean; heading?: string; compactWhenEmpty?: boolean }) {
+  skills, busy, searching, onImportSkill, heading = 'Навыки', compactWhenEmpty = false
+}: Pick<ExtensionsManagementViewProps, 'skills' | 'busy' | 'onImportSkill'> & { searching: boolean; heading?: string; compactWhenEmpty?: boolean }) {
   const [importError, setImportError] = useState('')
   const importSkill = async (): Promise<void> => {
     setImportError('')
@@ -161,9 +160,6 @@ function SkillSection({
               Инструменты: {skill.toolRefs?.map(reference => reference.split('/').at(-1)?.replace(/^(?:core:|plugin:|mcp:)/, '')).join(', ')}
             </p>}
           </div>
-          <button type="button" disabled={busy || !onSelectSkill || skill.userInvocable === false} onClick={() => onSelectSkill?.(skill)} className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-full border-none px-3 text-[14px] font-medium text-secondary transition-colors hover:bg-control hover:text-primary active:scale-95 disabled:opacity-40" title={skill.userInvocable === false ? 'Этот навык нельзя запускать вручную' : 'Добавить навык в черновик'}>
-            <Plus size={16} aria-hidden="true" />Добавить
-          </button>
         </article>)}
       </div>}
       {skills.length > 0 && <p className="text-[12px] leading-[18px] text-muted">Навыки подхватываются агентом автоматически по задаче или по команде / в чате.</p>}
@@ -551,7 +547,7 @@ export function ExtensionsManagementView(props: ExtensionsManagementViewProps) {
       <div className="mt-9 space-y-9">
         {noAllSearchResults && <p role="status" className="text-[15px] leading-[22px] text-secondary">Ничего не найдено</p>}
         {showPluginSection && <PluginSection heading={props.page === 'plugins' ? 'Библиотека' : 'Плагины'} showCount={props.page !== 'plugins'} singleColumn={singlePluginInAll} items={visiblePlugins} installedPluginIds={props.installedPluginIds} pluginBusy={props.pluginBusy} onInstallPlugin={props.onInstallPlugin} onSelectPlugin={props.onSelectPlugin} searching={searching} />}
-        {showSkillSection && <SkillSection heading={props.page === 'skills' ? 'Список навыков' : 'Навыки'} compactWhenEmpty={props.page === 'all'} skills={skills} busy={props.busy} searching={searching} onImportSkill={props.onImportSkill} onSelectSkill={props.onSelectSkill} />}
+        {showSkillSection && <SkillSection heading={props.page === 'skills' ? 'Список навыков' : 'Навыки'} compactWhenEmpty={props.page === 'all'} skills={skills} busy={props.busy} searching={searching} onImportSkill={props.onImportSkill} />}
         {showMcpSection && <McpSection {...props} heading={props.page === 'mcp' ? 'Серверы' : 'MCP'} compactWhenEmpty={props.page === 'all'} servers={servers} configuredServerCount={props.servers?.length ?? 0} searching={searching} />}
       </div>
     </div>

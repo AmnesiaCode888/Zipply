@@ -11,10 +11,36 @@ export const terminalShells = {
   'git-bash': 'Git Bash',
   bash: 'Bash',
   zsh: 'Zsh',
-  sh: 'sh'
+  sh: 'sh',
+  fish: 'Fish'
 } as const
 
 export type TerminalShellPreference = keyof typeof terminalShells
+export type TerminalShellId = Exclude<TerminalShellPreference, 'auto'>
+export type TerminalShellKind = 'powershell' | 'cmd' | 'posix' | 'fish'
+export type TerminalShellSource = 'preference' | 'env' | 'git' | 'path' | 'system' | 'fallback'
+
+export interface DetectedTerminalShell {
+  id: TerminalShellId | string
+  name: string
+  path: string
+  kind: TerminalShellKind
+  source: TerminalShellSource
+  available: boolean
+}
+
+export interface TerminalShellOptionInfo {
+  id: TerminalShellId
+  name: string
+  path: string | null
+  available: boolean
+}
+
+export interface TerminalShellDiscovery {
+  platform: NodeJS.Platform
+  detected: DetectedTerminalShell
+  shells: TerminalShellOptionInfo[]
+}
 
 export function normalizeTerminalShell(value: unknown): TerminalShellPreference {
   return typeof value === 'string' && Object.hasOwn(terminalShells, value) ? value as TerminalShellPreference : 'auto'

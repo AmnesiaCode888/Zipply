@@ -191,7 +191,7 @@ const HunkCard: React.FC<{
                 <React.Fragment key={idx}>
                   <div
                     className={`flex items-stretch min-w-0 px-2.5 py-[1px] ${
-                      leftDel ? 'diff-line-removed' : !row.left ? 'bg-canvas/40' : 'hover:bg-hover'
+                      leftDel ? 'diff-line-removed' : !row.left ? 'bg-surface-secondary' : 'hover:bg-hover'
                     }`}
                   >
                     <span className="w-8 shrink-0 select-none pr-2.5 text-right text-[11px] tabular-nums text-muted">
@@ -206,7 +206,7 @@ const HunkCard: React.FC<{
                   </div>
                   <div
                     className={`flex items-stretch min-w-0 px-2.5 py-[1px] ${
-                      rightAdd ? 'diff-line-added' : !row.right ? 'bg-canvas/40' : 'hover:bg-hover'
+                      rightAdd ? 'diff-line-added' : !row.right ? 'bg-surface-secondary' : 'hover:bg-hover'
                     }`}
                   >
                     <span className="w-8 shrink-0 select-none pr-2.5 text-right text-[11px] tabular-nums text-muted">

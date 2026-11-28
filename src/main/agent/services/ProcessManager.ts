@@ -6,6 +6,7 @@ import { StringDecoder } from 'string_decoder'
 import { windowsJobCommand } from './WindowsProcessJob'
 import { processSandbox } from './ProcessSandbox'
 import { applyDependencyEnvironment } from './DependencyEnvironment'
+import { resolvePosixShell, resolveWindowsPowerShell } from './TerminalShell'
 import type { SandboxPolicy } from '../../../shared/sandbox'
 
 export interface ProcessOwner { senderId: number; sessionId: string; workspace: string }
@@ -37,7 +38,7 @@ export class ProcessManager {
     const live = [...this.entries.values()].filter(e => !e.endedAt)
     if (live.length >= 20 || live.filter(e => this.sameOwner(e.owner, owner)).length >= 5) throw new Error('Достигнут лимит активных процессов.')
     const win = process.platform === 'win32'
-    const shell = win ? 'powershell.exe' : '/bin/bash'
+    const shell = win ? resolveWindowsPowerShell() : resolvePosixShell()
     const rawArgs = win ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::UTF8; $OutputEncoding = [System.Text.UTF8Encoding]::UTF8; ${windowsJobCommand(command)}`] : ['-c', command]
     const policy: SandboxPolicy = sandboxPolicy ?? { profile: 'workspace-write', network: 'off', writableRoots: [path.resolve(owner.workspace || cwd)] }
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', FORCE_COLOR: '0', NO_COLOR: '1' } as Record<string, string>

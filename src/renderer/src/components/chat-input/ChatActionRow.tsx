@@ -1,6 +1,7 @@
 import React from 'react'
 import { Plus, ArrowUp, Square, X, ListChecks } from '../../icons'
 import { ModeSelector, AiMode, ReasoningEffort } from '../mode-selector'
+import type { CatalogModelOption, ModelCatalogStatus } from '../../../../shared/models'
 import type { AccessMode } from '../../services/settingsService'
 import type { Message } from '../../types/chat'
 import { AccessSelector } from './AccessSelector'
@@ -18,6 +19,11 @@ interface ChatActionRowProps {
   reasoningEffort?: ReasoningEffort
   onModelChange?: (modelId: string) => void
   onReasoningEffortChange?: (effort: ReasoningEffort) => void
+  catalogModels?: readonly CatalogModelOption[]
+  catalogStatus?: ModelCatalogStatus
+  catalogError?: string | null
+  catalogLoading?: boolean
+  onRefreshCatalog?: () => void
   uncensoredMode?: boolean
   onEnableUncensoredMode?: () => void
   hasText: boolean
@@ -43,6 +49,11 @@ export const ChatActionRow: React.FC<ChatActionRowProps> = ({
   reasoningEffort,
   onModelChange,
   onReasoningEffortChange,
+  catalogModels,
+  catalogStatus,
+  catalogError,
+  catalogLoading,
+  onRefreshCatalog,
   uncensoredMode,
   onEnableUncensoredMode,
   hasText,
@@ -81,7 +92,7 @@ export const ChatActionRow: React.FC<ChatActionRowProps> = ({
         />
         </button>
         <AccessSelector value={accessMode} onChange={onAccessModeChange} planMode={planMode} onExitPlan={onRemovePlan} disabled={disabled} />
-        {planMode && <div className="max-w-full overflow-hidden"><div className="plan-chip-slide flex items-center gap-1 max-w-full"><span aria-hidden="true" className="h-4 w-px shrink-0 rounded-full bg-divider" /><button type="button" disabled={disabled} onClick={onRemovePlan} aria-label="Выключить режим плана" title="Выключить режим плана" className="h-[34px] min-w-0 max-w-full inline-flex items-center gap-1.5 rounded-full bg-transparent px-2.5 text-[14.5px] text-primary hover:bg-control-hover active:scale-95 transition-colors border-none shadow-none cursor-pointer focus:outline-none"><ListChecks size={15} className="shrink-0" aria-hidden="true" /><span className="truncate">План</span><X size={14} className="shrink-0" aria-hidden="true" /></button></div></div>}
+        {planMode && <div className="max-w-full overflow-hidden"><div className="plan-chip-slide flex items-center gap-1 max-w-full"><span aria-hidden="true" className="h-4 w-px shrink-0 rounded-full bg-divider" /><button type="button" disabled={disabled} onClick={onRemovePlan} aria-label="Выключить режим плана" title="Выключить режим плана" className="h-[34px] min-w-0 max-w-full inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 text-[14.5px] font-medium text-accent hover:bg-accent-soft active:scale-95 transition-colors border-none shadow-none cursor-pointer focus:outline-none"><ListChecks size={15} className="shrink-0" aria-hidden="true" /><span className="truncate">План</span><X size={14} className="shrink-0" aria-hidden="true" /></button></div></div>}
       </div>
 
       {contextStatus && <div className="composer-actions-context flex-1 min-w-0 flex justify-end px-2">
@@ -95,6 +106,11 @@ export const ChatActionRow: React.FC<ChatActionRowProps> = ({
           reasoningEffort={reasoningEffort}
           onModelChange={onModelChange}
           onReasoningEffortChange={onReasoningEffortChange}
+          models={catalogModels}
+          catalogStatus={catalogStatus}
+          catalogError={catalogError}
+          catalogLoading={catalogLoading}
+          onRefreshCatalog={onRefreshCatalog}
           value={mode}
           onChange={onModeChange}
           uncensoredMode={uncensoredMode}
@@ -115,7 +131,8 @@ export const ChatActionRow: React.FC<ChatActionRowProps> = ({
           <button
             type="button"
             onClick={onSend}
-            aria-label={isStreaming ? 'Отправить поправку' : 'Отправить'}
+            aria-label={isStreaming ? 'Добавить в очередь' : 'Отправить'}
+            title={isStreaming ? 'Добавить в очередь' : 'Отправить'}
             disabled={!hasText}
             className={`
               w-[34px] h-[34px] rounded-full flex items-center justify-center

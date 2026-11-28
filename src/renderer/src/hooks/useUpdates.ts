@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { ZIPPLY_DOWNLOAD_URL, type UpdateState } from '../../../shared/updates'
 
 const INITIAL_UPDATE_STATE: UpdateState = {
-  currentVersion: '0.1.0',
+  currentVersion: '0.1.1',
   status: 'idle',
   latestVersion: null,
   releaseName: null,

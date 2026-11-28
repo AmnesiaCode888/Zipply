@@ -6,7 +6,6 @@ import { isTerminalLive, type TerminalSessionSnapshot, type TerminalSessionSumma
 import { TerminalConsole } from './TerminalConsole'
 
 interface WorkspaceTerminalProps {
-  mode: 'user' | 'ai'
   tabId: string
   sessionId?: string
   folderPath?: string
@@ -15,12 +14,13 @@ interface WorkspaceTerminalProps {
 }
 
 type TerminalApi = ReturnType<typeof useTerminalSessions>
-type TerminalSection = 'commands' | 'background' | 'history'
+type TerminalSection = 'shell' | 'commands' | 'background' | 'history'
 export interface AiTerminalSelection {
   section?: TerminalSection
   terminalId?: string
 }
 const sections = [
+  { id: 'shell', label: 'Личный', icon: Terminal },
   { id: 'commands', label: 'Команды', icon: Terminal },
   { id: 'background', label: 'Фоновые задачи', icon: Layers },
   { id: 'history', label: 'История', icon: History }
@@ -41,20 +41,19 @@ function TerminalEmpty({ children }: { children: string }) {
   return <div className="flex min-h-0 flex-1 items-center justify-center rounded-[20px] bg-canvas p-5 text-center text-[14px] leading-[21px] text-secondary">{children}</div>
 }
 
-function AgentTerminal({ api, selection, onSelect }: { api: TerminalApi; selection?: AiTerminalSelection; onSelect?: (selection: AiTerminalSelection) => void }) {
+function AiCommandTerminal({ api, selection, onSelect }: { api: TerminalApi; selection?: AiTerminalSelection; onSelect?: (selection: AiTerminalSelection) => void }) {
   const selectedId = selection?.terminalId
   const [stopState, setStopState] = useState<{ id: string; error?: string }>()
   const [refreshVersion, setRefreshVersion] = useState(0)
   const lastForeground = useRef<string>()
   const commands = api.sessions.filter(session => session.origin === 'ai' && !session.background).reverse()
   const background = api.sessions.filter(session => session.origin === 'ai' && session.background).reverse()
-  const activeBackground = background.filter(session => isTerminalLive(session.status)).length
   const promoted = !selectedId && (!selection?.section || selection.section === 'commands')
     ? background.find(session => session.id === lastForeground.current)
     : undefined
   const selected = commands.find(session => session.id === selectedId) ?? background.find(session => session.id === selectedId) ?? promoted
   const lookupMissing = Boolean(selectedId && !selected && !api.loading)
-  const defaultSection = commands.length || !background.length ? 'commands' : 'background'
+  const defaultSection: TerminalSection = commands.length || !background.length ? 'commands' : 'background'
   const section = selected ? (selected.background ? 'background' : 'commands')
     : selection?.section ?? (lookupMissing ? 'history' : defaultSection)
   const currentList = section === 'background' ? background : commands
@@ -63,7 +62,7 @@ function AgentTerminal({ api, selection, onSelect }: { api: TerminalApi; selecti
 
   useEffect(() => {
     lastForeground.current = current && !current.background ? current.id : undefined
-    if (promoted) onSelect?.({ terminalId: promoted.id })
+    if (promoted) onSelect?.({ section: 'background', terminalId: promoted.id })
   }, [current, promoted, onSelect])
 
   const stop = async (id: string) => {
@@ -78,17 +77,6 @@ function AgentTerminal({ api, selection, onSelect }: { api: TerminalApi; selecti
 
   return (
     <>
-      <div role="group" aria-label="Разделы терминала" className="mb-2 flex w-fit max-w-full flex-wrap items-center gap-1 rounded-[20px] bg-surface-secondary p-1">
-        {sections.map(({ id, label, icon: Icon }) => (
-          <button key={id} type="button" aria-pressed={id === section}
-            onClick={() => onSelect?.({ section: id })}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium border-none shadow-none hover:bg-control-hover ${id === section ? 'bg-control text-primary' : 'text-secondary'}`}>
-            <Icon size={14} aria-hidden="true" />
-            {label}
-            {id === 'background' && activeBackground > 0 && <span aria-label={`Активных задач: ${activeBackground}`} className="min-w-[18px] rounded-full bg-hover-strong px-1 text-center text-[11px] tabular-nums text-primary">{activeBackground}</span>}
-          </button>
-        ))}
-      </div>
       {section === 'history' ? (
         <>
           <div className="mb-2 flex min-w-0 items-center justify-between gap-2">
@@ -104,7 +92,7 @@ function AgentTerminal({ api, selection, onSelect }: { api: TerminalApi; selecti
           <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2">
             <div className="relative min-w-[110px] flex-1">
               <select aria-label={section === 'background' ? 'Выбрать фоновую задачу' : 'Выбрать команду'} title={current.command} value={current.id}
-                onChange={event => onSelect?.({ terminalId: event.target.value })}
+                onChange={event => onSelect?.({ section, terminalId: event.target.value })}
                 className="h-9 w-full min-w-0 appearance-none truncate rounded-full bg-control pl-3 pr-8 text-[14px] font-medium text-primary outline-none border-none shadow-none cursor-pointer focus-visible:underline underline-offset-4">
                 {currentList.map(session => <option key={session.id} value={session.id}>{session.title} · {statusLabel(session)}</option>)}
               </select>
@@ -195,11 +183,28 @@ function UserTerminal({ api, tabId, sessionId, folderPath }: { api: TerminalApi;
 
 export const WorkspaceTerminal = React.memo(function WorkspaceTerminal(props: WorkspaceTerminalProps) {
   const api = useTerminalSessions(props.sessionId, props.folderPath)
+  const section = props.selection?.section ?? 'commands'
+  const activeBackground = api.sessions.filter(session => session.origin === 'ai' && session.background && isTerminalLive(session.status)).length
   return (
     <div className="m-2 mt-0 flex min-h-0 min-w-0 flex-1 flex-col rounded-[20px] border-none shadow-none">
-      {!props.sessionId ? <TerminalEmpty>Выберите чат, чтобы открыть терминал.</TerminalEmpty>
-        : props.mode === 'ai' ? <AgentTerminal api={api} selection={props.selection} onSelect={props.onSelect} />
-          : <UserTerminal api={api} tabId={props.tabId} sessionId={props.sessionId} folderPath={props.folderPath} />}
+      <div role="group" aria-label="Разделы терминала" className="mb-2 flex w-fit max-w-full flex-wrap items-center gap-1 rounded-[20px] bg-surface-secondary p-1">
+        {sections.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" aria-pressed={id === section}
+            onClick={() => props.onSelect?.({ section: id })}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium border-none shadow-none hover:bg-control-hover ${id === section ? 'bg-control text-primary' : 'text-secondary'}`}>
+            <Icon size={14} aria-hidden="true" />
+            {label}
+            {id === 'background' && activeBackground > 0 && <span aria-label={`Активных задач: ${activeBackground}`} className="min-w-[18px] rounded-full bg-hover-strong px-1 text-center text-[11px] tabular-nums text-primary">{activeBackground}</span>}
+          </button>
+        ))}
+      </div>
+      {section === 'shell'
+        ? props.sessionId
+          ? <UserTerminal api={api} tabId={props.tabId} sessionId={props.sessionId} folderPath={props.folderPath} />
+          : <TerminalEmpty>Выберите чат, чтобы открыть терминал.</TerminalEmpty>
+        : props.sessionId
+          ? <AiCommandTerminal api={api} selection={props.selection} onSelect={props.onSelect} />
+          : <TerminalEmpty>Выберите чат, чтобы открыть терминал.</TerminalEmpty>}
     </div>
   )
 })

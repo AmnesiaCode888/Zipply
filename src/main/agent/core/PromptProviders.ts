@@ -1,7 +1,7 @@
 import { PromptSectionProvider } from './SystemPromptPipeline'
 import { AgentContext } from './AgentBase'
 import { ChatConfig } from '../services/ChatService'
-import { resolveTerminalShell } from '../services/TerminalShell'
+import { resolveTerminalShell, type TerminalShell } from '../services/TerminalShell'
 
 /**
  * 1. Identity & instruction boundaries (Zone 1A: global_static)
@@ -117,6 +117,26 @@ export const OutputStyleProvider: PromptSectionProvider = {
   }
 }
 
+/** Formats concise shell-syntax guidance tailored to the resolved terminal shell. */
+export function formatShellPromptHint(shell: Pick<TerminalShell, 'id' | 'kind' | 'name'>): string {
+  if (shell.id === 'pwsh') {
+    return 'Используй синтаксис PowerShell 7 (операторы && и || поддерживаются).'
+  }
+  if (shell.kind === 'powershell') {
+    return 'Используй синтаксис PowerShell. В Windows PowerShell 5.1 оператор && недоступен.'
+  }
+  if (shell.id === 'git-bash') {
+    return 'Используй POSIX-совместимый синтаксис Git Bash (доступны инструменты Windows).'
+  }
+  if (shell.kind === 'cmd') {
+    return 'Используй синтаксис cmd.exe с двойными кавычками и переменными %NAME%.'
+  }
+  if (shell.kind === 'fish') {
+    return 'Используй синтаксис fish.'
+  }
+  return 'Используй POSIX-совместимый синтаксис shell.'
+}
+
 /**
  * 7. Session-static environment metadata (Zone 1B: session_static — no volatile date!)
  */
@@ -128,12 +148,7 @@ export const EnvironmentProvider: PromptSectionProvider = {
     const workspace = (context.workspacePath as string)?.trim() || ''
     const osName = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'
     const shell = resolveTerminalShell(config?.terminalShell)
-    const shellHint = {
-      powershell: 'Используй синтаксис PowerShell. В Windows PowerShell 5.1 оператор && недоступен.',
-      cmd: 'Используй синтаксис cmd.exe с двойными кавычками и переменными %NAME%.',
-      posix: 'Используй POSIX-совместимый синтаксис shell.',
-      fish: 'Используй синтаксис fish.'
-    }[shell.kind]
+    const shellHint = formatShellPromptHint(shell)
 
     return `<environment>
 - Операционная система: ${osName}
@@ -163,6 +178,53 @@ ${summary}
 }
 
 /**
+ * 8b. Available skills catalog (Zone 1B: session_static)
+ */
+export const SkillsProvider: PromptSectionProvider = {
+  id: 'available_skills',
+  isStatic: true,
+  tier: 'session_static',
+  render(context: AgentContext, config?: ChatConfig): string | null {
+    const summary = (
+      typeof context.availableSkillsSummary === 'string'
+        ? context.availableSkillsSummary
+        : typeof config?.availableSkillsSummary === 'string'
+          ? config.availableSkillsSummary
+          : ''
+    ).trim()
+    if (summary) {
+      return `<available_skills>\n${summary}\n</available_skills>`
+    }
+    const canInstall = Boolean(context.canInstallSkills ?? config?.canInstallSkills)
+    const canSave = Boolean(context.canSaveSkills ?? config?.canSaveSkills)
+    if (canInstall || canSave) {
+      return `<available_skills>\nУстановленных навыков пока нет. Используй search_skills, install_skill или save_skill при необходимости.\n</available_skills>`
+    }
+    return null
+  }
+}
+
+/**
+ * 8c. Configured MCP servers catalog (Zone 1B: session_static)
+ */
+export const McpCatalogProvider: PromptSectionProvider = {
+  id: 'available_mcp',
+  isStatic: true,
+  tier: 'session_static',
+  render(context: AgentContext, config?: ChatConfig): string | null {
+    const summary = (
+      typeof context.availableMcpSummary === 'string'
+        ? context.availableMcpSummary
+        : typeof config?.availableMcpSummary === 'string'
+          ? config.availableMcpSummary
+          : ''
+    ).trim()
+    if (!summary) return null
+    return `<available_mcp>\n${summary}\n</available_mcp>`
+  }
+}
+
+/**
  * 9. User custom rules (Zone 1B: session_static)
  */
 export const UserRulesProvider: PromptSectionProvider = {
@@ -170,7 +232,9 @@ export const UserRulesProvider: PromptSectionProvider = {
   isStatic: true,
   tier: 'session_static',
   render(context: AgentContext, config?: ChatConfig): string | null {
-    const customInstruction = (config?.systemPrompt as string) || (context.userRulesPrompt as string) || ''
+    const customInstruction = typeof context.userRulesPrompt === 'string'
+      ? context.userRulesPrompt
+      : (config?.systemPrompt as string) || ''
     if (!customInstruction.trim()) return null
 
     return `<user_rules>
@@ -199,17 +263,71 @@ ${projectRules}
 }
 
 /**
- * 10b. Subagent role instructions (Zone 1B: session_static)
+ * 10a. Lightweight persistent memory (global userData/ZIPPLY.md + project ZIPPLY.md) (Zone 1B: session_static)
+ */
+export const ProjectMemoryProvider: PromptSectionProvider = {
+  id: 'project_memory',
+  isStatic: true,
+  tier: 'session_static',
+  render(context: AgentContext): string | null {
+    const projectMemory = typeof context.projectMemory === 'string' ? context.projectMemory.trim() : ''
+    const globalMemoryPath = typeof context.globalMemoryPath === 'string' ? context.globalMemoryPath.trim() : ''
+    const projectMemoryPath = typeof context.projectMemoryPath === 'string' ? context.projectMemoryPath.trim() : ''
+    const isSubagent = typeof context.roleInstructions === 'string' && context.roleInstructions.trim().length > 0
+
+    const sections: string[] = []
+    if (projectMemory) {
+      sections.push(`<project_memory path="ZIPPLY.md">\n${projectMemory}\n</project_memory>`)
+    }
+    if (!isSubagent && (globalMemoryPath || projectMemoryPath)) {
+      const targets: string[] = []
+      if (globalMemoryPath) {
+        targets.push(`- Общие предпочтения и правила для всех задач («Инструкция агенту»): ${globalMemoryPath}`)
+      }
+      if (projectMemoryPath) {
+        targets.push('- Факты, архитектура и решения по текущему проекту: ZIPPLY.md (в корне проекта)')
+      }
+      sections.push(
+        `<memory>\nПри появлении важных долговечных фактов, предпочтений или решений кратко фиксируй их обычными read_file/edit_file/write_file (тезисно, обновляя устаревшее; при правке глобального файла сохраняй базовые инструкции пользователя):\n${targets.join('\n')}\n</memory>`
+      )
+    }
+
+    return sections.length > 0 ? sections.join('\n\n') : null
+  }
+}
+
+/**
+ * 10b. Subagent role instructions & inherited loaded skills (Zone 1B: session_static)
  */
 export const RoleInstructionsProvider: PromptSectionProvider = {
   id: 'role_instructions',
   isStatic: true,
   tier: 'session_static',
-  render(context: AgentContext): string | null {
+  render(context: AgentContext, config?: ChatConfig): string | null {
     const instructions = typeof context.roleInstructions === 'string' ? context.roleInstructions.trim() : ''
-    if (!instructions) return null
-    const role = typeof context.role === 'string' && context.role.trim() ? context.role.trim() : 'worker'
-    return `<subagent_role role="${role}">\n${instructions}\n</subagent_role>`
+    const rawLoadedSkills = Array.isArray(context.loadedSkills)
+      ? context.loadedSkills
+      : Array.isArray(config?.loadedSkills)
+        ? config.loadedSkills
+        : []
+    const loadedSkills = rawLoadedSkills.filter((skill): skill is { name: string; scope?: string; body: string } =>
+      Boolean(skill && typeof skill === 'object' && typeof skill.name === 'string' && skill.name.trim() && typeof skill.body === 'string' && skill.body.trim())
+    )
+    if (!instructions && loadedSkills.length === 0) return null
+
+    const parts: string[] = []
+    if (instructions) {
+      const role = typeof context.role === 'string' && context.role.trim() ? context.role.trim() : 'worker'
+      parts.push(`<subagent_role role="${role}">\n${instructions}\n</subagent_role>`)
+    }
+    if (loadedSkills.length > 0) {
+      const rendered = loadedSkills.map((skill) => {
+        const scopeAttr = typeof skill.scope === 'string' && skill.scope.trim() ? ` scope=${JSON.stringify(skill.scope.trim())}` : ''
+        return `<loaded_skill name=${JSON.stringify(skill.name.trim())}${scopeAttr}>\n${skill.body.trim()}\n</loaded_skill>`
+      }).join('\n')
+      parts.push(`<inherited_skills>\n${rendered}\n</inherited_skills>`)
+    }
+    return parts.join('\n\n')
   }
 }
 

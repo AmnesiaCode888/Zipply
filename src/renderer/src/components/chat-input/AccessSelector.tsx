@@ -9,7 +9,7 @@ const OPTIONS: ReadonlyArray<{ value: AccessMode; label: string; description: st
   { value: 'read-only', label: 'Только чтение', description: 'Без изменений' },
   { value: 'confirm', label: 'С подтверждением', description: 'Спрашивать разрешение' },
   { value: 'automatic', label: 'Автоматически', description: 'Агент действует самостоятельно; распознанные опасные команды требуют подтверждения.' },
-  { value: 'unrestricted', label: 'Полный доступ', description: 'Команды и изменения без подтверждения; внешние пути по-прежнему запрашивают разрешение.' }
+  { value: 'unrestricted', label: 'Полный доступ', description: 'Команды, изменения и внешние пути без подтверждения; новые MCP-серверы и сетевые проверки спрашивают разрешение.' }
 ]
 
 interface AccessSelectorProps {

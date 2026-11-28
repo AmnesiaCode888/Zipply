@@ -5,16 +5,21 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate'
 import type { SkillCatalogItem } from '../../../shared/extensionCatalog'
+import { isStrictlyInsideDirectory } from '../core/ToolClassification'
 import { SkillRepository } from './SkillRepository'
+import {
+  MAX_SKILL_BYTES,
+  MAX_SUPPORT_FILE_BYTES,
+  SKILL_FILENAME,
+  SKILL_NAME_PATTERN,
+  validateRelativeSkillPath
+} from './skillValidation'
 
-const SKILL_FILE = 'SKILL.md'
+const SKILL_FILE = SKILL_FILENAME
 const PROVENANCE_FILE = '.zipply-install.json'
-const MAX_SKILL_BYTES = 1024 * 1024
-const MAX_SUPPORT_FILE_BYTES = 2 * 1024 * 1024
 const MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
 const MAX_ARCHIVE_OUTPUT_BYTES = 10 * 1024 * 1024
 const MAX_ARCHIVE_ENTRIES = 256
-const MAX_ARCHIVE_PATH_LENGTH = 1024
 const EOCD_SIGNATURE = 0x06054b50
 const CENTRAL_SIGNATURE = 0x02014b50
 const LOCAL_SIGNATURE = 0x04034b50
@@ -49,15 +54,21 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0
 }
 
-function validateArchivePath(name: string): void {
-  if (!name || name.length > MAX_ARCHIVE_PATH_LENGTH || name.includes('\0') || /[\u0000-\u001f\u007f]/.test(name) || name.includes('\\') ||
-    name.startsWith('/') || /^[a-zA-Z]:/.test(name)) throw invalidArchive('В ZIP обнаружен недопустимый путь.')
-  const segments = name.split('/')
-  if (segments.some((segment, index) => segment === '..' || segment === '.' || (!segment && index !== segments.length - 1) ||
-    /[:*?"<>|]/.test(segment) || /[. ]$/.test(segment) || segment.length > 255 ||
-    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(segment))) {
-    throw invalidArchive('В ZIP обнаружен путь вне архива.')
+function validateArchiveOrPackagePath(relativePath: string, errorMessage: string): void {
+  try {
+    validateRelativeSkillPath(relativePath)
+  } catch {
+    throw invalidArchive(errorMessage)
   }
+}
+
+function validateArchivePath(name: string): void {
+  if (!name || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw invalidArchive('В ZIP обнаружен недопустимый путь.')
+  }
+  const normalizedName = name.endsWith('/') ? name.slice(0, -1) : name
+  if (!normalizedName) throw invalidArchive('В ZIP обнаружен недопустимый путь.')
+  validateArchiveOrPackagePath(normalizedName, 'В ZIP обнаружен путь вне архива.')
 }
 
 function inspectZip(bytes: Uint8Array): ZipEntry[] {
@@ -281,7 +292,7 @@ async function unzipSelectedFiles(bytes: Uint8Array, selected: readonly ZipEntry
 }
 
 function skillFolderName(name: string, files: ReadonlyMap<string, Uint8Array>): string {
-  if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return name
+  if (SKILL_NAME_PATTERN.test(name)) return name
   const hash = createHash('sha256')
   for (const [relativePath, bytes] of [...files.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     hash.update(`${relativePath.length}:`).update(relativePath).update(`${bytes.byteLength}:`).update(bytes)
@@ -292,21 +303,8 @@ function skillFolderName(name: string, files: ReadonlyMap<string, Uint8Array>): 
   return `${slug}-${digest}`
 }
 
-function isInside(parent: string, target: string): boolean {
-  const relative = path.relative(parent, target)
-  return Boolean(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-}
-
 function validateSkillPackagePath(relativePath: string): void {
-  if (!relativePath || relativePath.length > MAX_ARCHIVE_PATH_LENGTH || relativePath.includes('\\') ||
-      /[\u0000-\u001f\u007f]/.test(relativePath) || relativePath.startsWith('/') || /^[a-zA-Z]:/.test(relativePath)) {
-    throw invalidArchive('В пакете навыка обнаружен недопустимый относительный путь.')
-  }
-  const segments = relativePath.split('/')
-  if (segments.some(segment => !segment || segment === '.' || segment === '..' || /[:*?"<>|]/.test(segment) ||
-      /[. ]$/.test(segment) || segment.length > 255 || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(segment))) {
-    throw invalidArchive('В пакете навыка обнаружен недопустимый относительный путь.')
-  }
+  validateArchiveOrPackagePath(relativePath, 'В пакете навыка обнаружен недопустимый относительный путь.')
 }
 
 export class SkillImportService {
@@ -319,10 +317,10 @@ export class SkillImportService {
     this.userDataPath = path.resolve(userDataPath)
     if (!path.isAbsolute(skillsPath)) throw new Error('Путь к библиотеке навыков должен быть абсолютным.')
     this.skillsPath = path.resolve(skillsPath)
-    if (isInside(this.userDataPath, this.skillsPath)) this.boundaryPath = this.userDataPath
+    if (isStrictlyInsideDirectory(this.userDataPath, this.skillsPath)) this.boundaryPath = this.userDataPath
     else {
       const homePath = path.resolve(os.homedir())
-      if (!isInside(homePath, this.skillsPath)) throw new Error('Библиотека навыков должна находиться в userData или домашнем каталоге пользователя.')
+      if (!isStrictlyInsideDirectory(homePath, this.skillsPath)) throw new Error('Библиотека навыков должна находиться в userData или домашнем каталоге пользователя.')
       this.boundaryPath = homePath
     }
   }
@@ -437,19 +435,19 @@ export class SkillImportService {
       const info = await lstat(nextPath)
       if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Каталог навыков не может проходить через ссылку или специальный объект.')
       const resolved = await realpath(nextPath)
-      if (!isInside(canonicalBoundary, resolved)) throw new Error('Каталог навыков находится вне разрешённой области.')
+      if (!isStrictlyInsideDirectory(canonicalBoundary, resolved)) throw new Error('Каталог навыков находится вне разрешённой области.')
       canonicalSkillsPath = resolved
     }
 
     const stagePath = path.join(canonicalSkillsPath, `.skill-import-${randomUUID()}`)
     const candidatePath = path.join(stagePath, 'candidate')
-    if (!isInside(canonicalSkillsPath, stagePath)) throw new Error('Недопустимый путь импорта навыка.')
+    if (!isStrictlyInsideDirectory(canonicalSkillsPath, stagePath)) throw new Error('Недопустимый путь импорта навыка.')
     try {
       await mkdir(candidatePath, { recursive: true, mode: 0o700 })
       for (const [relativePath, bytes] of files) {
         const segments = relativePath.split('/')
         const targetPath = path.join(candidatePath, ...segments)
-        if (!isInside(candidatePath, targetPath)) throw invalidArchive('Путь файла выходит за пределы каталога навыка.')
+        if (!isStrictlyInsideDirectory(candidatePath, targetPath)) throw invalidArchive('Путь файла выходит за пределы каталога навыка.')
         await mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 })
         const file = await open(targetPath, 'wx', 0o600)
         try { await file.writeFile(bytes); await file.sync() } finally { await file.close() }
@@ -464,11 +462,11 @@ export class SkillImportService {
       if ((await lstat(this.skillsPath)).isSymbolicLink()) throw new Error('Каталог навыков не может быть символьной ссылкой.')
       const currentBoundary = await realpath(this.boundaryPath)
       const currentSkillsPath = await realpath(this.skillsPath)
-      if (currentBoundary !== canonicalBoundary || currentSkillsPath !== canonicalSkillsPath || !isInside(canonicalBoundary, currentSkillsPath)) {
+      if (currentBoundary !== canonicalBoundary || currentSkillsPath !== canonicalSkillsPath || !isStrictlyInsideDirectory(canonicalBoundary, currentSkillsPath)) {
         throw new Error('Каталог навыков изменился во время импорта.')
       }
       const target = path.join(canonicalSkillsPath, folderName)
-      if (!isInside(canonicalSkillsPath, target)) throw new Error('Недопустимое имя навыка.')
+      if (!isStrictlyInsideDirectory(canonicalSkillsPath, target)) throw new Error('Недопустимое имя навыка.')
 
       let reusedExistingSkill = false
       try {
@@ -496,7 +494,7 @@ export class SkillImportService {
       return safe
     } finally {
       const stageAbsolute = path.resolve(stagePath)
-      if (isInside(canonicalSkillsPath, stageAbsolute)) await rm(stageAbsolute, { recursive: true, force: true }).catch(() => {})
+      if (isStrictlyInsideDirectory(canonicalSkillsPath, stageAbsolute)) await rm(stageAbsolute, { recursive: true, force: true }).catch(() => {})
     }
   }
 }

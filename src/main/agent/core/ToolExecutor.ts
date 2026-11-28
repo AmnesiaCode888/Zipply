@@ -1,6 +1,5 @@
 import { createHash } from 'crypto'
 import * as fs from 'fs/promises'
-import * as path from 'path'
 import { AgentBase } from './AgentBase'
 import { Blackboard } from './Blackboard'
 import { ContextCompactor, type OpenAiMessage } from './ContextCompactor'
@@ -13,8 +12,19 @@ import { requiresConfirmation, classifyCommand } from './CommandPolicy'
 import { resolveWorkspacePath, inspectWorkspacePath } from '../tools/pathUtils'
 import { executionArgumentKey } from './toolArguments'
 import { extractToolTargetPaths } from './ToolPathExtractor'
+import { resolveMemoryFileRole } from './AgentMemory'
 import { resolveSandboxPolicy, type SandboxPolicy } from '../../../shared/sandbox'
 import type { JournalToolStart, JournalToolResult } from './RunJournal'
+import {
+  DIR_OR_PATH_TOOLS,
+  FILE_PATH_TOOLS,
+  FILE_TOOLS_ALL,
+  SHELL_PROGRESS_TOOLS,
+  SHELL_START_TOOLS,
+  extractPrimaryTargetPath,
+  isWithinDirectory,
+  parseToolArgumentsObject
+} from './ToolClassification'
 
 interface ToolExecutionHooks {
   shouldYield: () => boolean
@@ -99,13 +109,9 @@ const DEFAULT_POLICY: ToolExecutionPolicy = {
   cacheable: true
 }
 
-function isWithinDirectory(root: string, target: string): boolean {
-  const relative = path.relative(root, target)
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-}
-
 function isAllowedExternalRead(blackboard: Blackboard, actualPath: string, mutates: boolean, toolName: string): boolean {
   if (mutates || (toolName !== 'read_file' && toolName !== 'read_files')) return false
+  if (resolveMemoryFileRole(blackboard, actualPath) === 'global') return true
   const allowedPaths = blackboard.getArtifact('allowedExternalReadPaths') as Set<string> | undefined
   if (allowedPaths?.has(actualPath)) return true
   const allowedRoots = blackboard.getArtifact('allowedExternalReadRoots') as Set<string> | undefined
@@ -114,6 +120,11 @@ function isAllowedExternalRead(blackboard: Blackboard, actualPath: string, mutat
     if (isWithinDirectory(root, actualPath)) return true
   }
   return false
+}
+
+function isWritableMemoryFile(blackboard: Blackboard, actualPath: string, toolName: string): boolean {
+  if (toolName !== 'edit_file' && toolName !== 'write_file') return false
+  return resolveMemoryFileRole(blackboard, actualPath) !== null
 }
 
 function modelToolContent(content: string, error: boolean, data?: unknown): string {
@@ -146,7 +157,9 @@ export class ToolExecutor {
   }
 
   static buildToolDefs(agent: AgentBase, extraTools: ToolBase[] = [], readOnly = false): OpenAiToolDefinition[] {
-    const allTools = [...agent.getTools(), ...extraTools].filter((tool) => !readOnly || !tool.getExecutionPolicy().mutates)
+    const allTools = [...agent.getTools(), ...extraTools].filter(
+      (tool) => !readOnly || (!tool.getExecutionPolicy().mutates && tool.isAvailableInMode?.(true) !== false)
+    )
     const serializeSchemaProperties = (props: Record<string, ToolParameterDef> | undefined): Record<string, unknown> => {
       const result: Record<string, unknown> = {}
       if (!props) return result
@@ -234,22 +247,17 @@ export class ToolExecutor {
       while (index < toolCalls.length && group.length < 4) {
         const call = toolCalls[index]
         const tool = agent.getHandler(call.name)
-        let args: Record<string, unknown>
-        try {
-          if (!call.argumentsJson || !call.argumentsJson.trim()) break
-          const parsed: unknown = JSON.parse(call.argumentsJson)
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) break
-          args = parsed as Record<string, unknown>
-        } catch { break }
+        const args = parseToolArgumentsObject(call.argumentsJson)
+        if (!args) break
         if (!tool) break
         const policy = tool.getExecutionPolicy(args)
         if (policy.mutates || !policy.parallelSafe) break
         // External reads/commands or dangerous checks may open confirmation dialogs, which must be serial.
-        const isCmd = ['exec_command', 'terminal', 'run_command', 'process_start'].includes(tool.name)
+        const isCmd = SHELL_START_TOOLS.has(tool.name)
         const paths = call.name === 'read_files' && Array.isArray(args.files)
           ? (args.files as Array<{ path?: unknown }>).map(f => f?.path)
-          : ['read_file', 'list_dir', 'search_project', 'find_files', 'code_intelligence'].includes(tool.name)
-            ? [args.path || '.']
+          : FILE_PATH_TOOLS.has(tool.name) || DIR_OR_PATH_TOOLS.has(tool.name)
+            ? [extractPrimaryTargetPath(args, '.')]
             : isCmd
               ? [args.cwd || args.workdir || '.']
               : []
@@ -318,20 +326,8 @@ export class ToolExecutor {
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
 
       const tool = agent.getHandler(call.name)
-      let parsedArgs: Record<string, unknown> = {}
-      let invalidArgs = false
-      try {
-        if (!call.argumentsJson || !call.argumentsJson.trim()) {
-          invalidArgs = true
-        } else {
-          const parsed: unknown = JSON.parse(call.argumentsJson)
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) invalidArgs = true
-          else parsedArgs = parsed as Record<string, unknown>
-        }
-      } catch {
-        invalidArgs = true
-      }
-
+      const parsedObject = parseToolArgumentsObject(call.argumentsJson)
+      const parsedArgs = parsedObject ?? {}
       const displayInfo = tool?.getDisplayInfo?.(parsedArgs)
       this.safeEmit(onEvent, {
         type: 'tool_start',
@@ -341,178 +337,15 @@ export class ToolExecutor {
         ...(displayInfo ? { displayLabel: displayInfo.label, displayTarget: displayInfo.targetName } : {})
       })
 
-      if (invalidArgs) {
-        const result = 'Ошибка: аргументы инструмента должны быть JSON-объектом.'
-        messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: result })
-        this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true })
+      const auth = await this.authorizeToolCall(agent, call, tool, parsedObject, parsedArgs, blackboard, abortSignal)
+      if (!auth.approved) {
+        if (hooks?.shouldYield()) return false
+        messages.push({ role: 'tool', tool_call_id: call.id, name: auth.toolName, content: auth.errorResult })
+        this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result: auth.errorResult, error: true })
         continue
       }
 
-      const accessConfig = blackboard.getArtifact('config') as { accessMode?: string } | undefined
-      if (tool && (blackboard.getArtifact('planMode') || accessConfig?.accessMode === 'read-only') && tool.getExecutionPolicy(parsedArgs).mutates) {
-        const result = blackboard.getArtifact('planMode')
-          ? 'Ошибка: инструмент недоступен в режиме планирования.'
-          : 'Ошибка: инструмент недоступен в режиме только для чтения.'
-        messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: result })
-        this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true })
-        continue
-      }
-
-      if (!tool) {
-        const errResult = `Ошибка: инструмент '${call.name}' не найден.`
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          name: call.name,
-          content: errResult
-        })
-        this.safeEmit(onEvent, {
-          type: 'tool_result',
-          callId: call.id,
-          result: errResult,
-          error: true
-        })
-        continue
-      }
-
-      const executionArguments = executionArgumentKey(call.argumentsJson)
-      const valErr = tool.validate(executionArguments)
-      if (valErr) {
-        messages.push({
-          role: 'tool',
-          tool_call_id: call.id,
-          name: tool.name,
-          content: valErr
-        })
-        this.safeEmit(onEvent, {
-          type: 'tool_result',
-          callId: call.id,
-          result: valErr,
-          error: true
-        })
-        continue
-      }
-
-      const policy = this.getPolicy(agent, call.name, parsedArgs)
-      const rawCommand = parsedArgs.command || parsedArgs.cmd || ''
-      const commandText = Array.isArray(rawCommand) ? rawCommand.join(' ') : String(rawCommand)
-      const isCommand = tool.name === 'exec_command' || tool.name === 'terminal' || tool.name === 'run_command' || tool.name === 'process_start'
-      const config = blackboard.getArtifact('config') as {
-        accessMode?: string
-        planMode?: boolean
-        sandbox?: Partial<SandboxPolicy>
-        workspacePath?: string
-        confirmCommand?: (command: string) => Promise<boolean>
-        confirmAction?: (action: ToolApprovalRequest) => Promise<boolean>
-        onBeforeMutate?: (targets: string[]) => Promise<void>
-      } | undefined
-      const workspaceRoot = resolveWorkspacePath(blackboard, '.').absPath
-      const sandboxPolicy = resolveSandboxPolicy(
-        { accessMode: config?.accessMode, planMode: config?.planMode ?? Boolean(blackboard.getArtifact('planMode')), sandbox: config?.sandbox },
-        workspaceRoot
-      )
-      const commandAssessment = isCommand ? classifyCommand(commandText, workspaceRoot) : undefined
-      const isAllowedSpillRead = (actual: string): boolean => isAllowedExternalRead(blackboard, actual, policy.mutates, tool.name)
-      const isBatchRead = tool.name === 'read_files'
-      const isFileTool = ['read_file', 'read_files', 'write_file', 'edit_file', 'verify_file', 'list_dir', 'search_project', 'find_files'].includes(tool.name)
-      let external = false
-      let actualTarget = String(parsedArgs.path || parsedArgs.filePath || parsedArgs.file_path || parsedArgs.filepath || parsedArgs.filename || '.')
-      let resolvedFiles: Array<Record<string, unknown>> | undefined
-      const rawCwd = typeof parsedArgs.cwd === 'string' && parsedArgs.cwd.trim()
-        ? parsedArgs.cwd
-        : typeof parsedArgs.workdir === 'string' && parsedArgs.workdir.trim()
-          ? parsedArgs.workdir
-          : ''
-      if (isCommand && rawCwd) {
-        try {
-          const inspectedCwd = await inspectWorkspacePath(blackboard, rawCwd)
-          external = inspectedCwd.external
-        } catch (err) {
-          const result = `Ошибка проверки пути cwd: ${err instanceof Error ? err.message : String(err)}`
-          messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
-          this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true }); continue
-        }
-      }
-      if (isCommand && commandAssessment?.externalPaths?.length) {
-        external = true
-        actualTarget = commandAssessment.externalPaths[0]
-      }
-      if (isBatchRead && Array.isArray(parsedArgs.files)) {
-        resolvedFiles = []
-        let denied = false
-        try {
-          for (const value of parsedArgs.files) {
-            const file = value as Record<string, unknown>
-            const inspected = await inspectWorkspacePath(blackboard, String(file.path))
-            if (inspected.external && !isAllowedSpillRead(inspected.actualPath)) {
-              const action = { kind: 'file' as const, command: '', target: inspected.actualPath, cwd: workspaceRoot, details: 'Чтение файла в пакетном запросе' }
-              if (!config?.confirmAction || !await config.confirmAction(action) || abortSignal?.aborted) { denied = true; break }
-            }
-            resolvedFiles.push({ ...file, path: inspected.actualPath })
-          }
-        } catch (err) {
-          const result = `Ошибка проверки пути: ${err instanceof Error ? err.message : String(err)}`
-          messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
-          this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true }); continue
-        }
-        if (denied) {
-          const result = 'Доступ к файлу отклонён пользователем или подтверждение недоступно.'
-          messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
-          this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true }); continue
-        }
-      } else if (isFileTool) {
-        try {
-          const inspected = await inspectWorkspacePath(blackboard, actualTarget)
-          actualTarget = inspected.actualPath
-          external = inspected.external && !isAllowedSpillRead(inspected.actualPath)
-        }
-        catch (err) {
-          const result = `Ошибка проверки пути: ${err instanceof Error ? err.message : String(err)}`
-          messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
-          this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true }); continue
-        }
-      }
-      const networkRequired = Boolean(isCommand && sandboxPolicy.network === 'off' && commandAssessment?.requiresNetwork)
-      let execBoard: Blackboard = blackboard
-      let askedEscalation = false
-      const explicitApproval = tool.getApprovalRequest?.(parsedArgs)
-      const requiresExplicitApproval = Boolean(explicitApproval && (
-        explicitApproval.approvalPolicy !== 'respect_access_mode' || config?.accessMode !== 'unrestricted'
-      ))
-      if (requiresExplicitApproval || external || (config?.accessMode === 'confirm' && policy.mutates && !policy.skipApproval && tool.name !== 'apply_patch') || (isCommand && config?.accessMode !== 'unrestricted' && ((commandAssessment?.requiresConfirmation ?? requiresConfirmation(commandText, workspaceRoot)) || networkRequired))) {
-        const isLanguageServer = tool.name === 'code_intelligence' && policy.mutates
-        const kind: 'command' | 'file' | 'network' = networkRequired && !external
-          ? 'network'
-          : isCommand || isLanguageServer
-            ? 'command'
-            : 'file'
-        const details = isLanguageServer
-          ? 'Языковой сервер может запускать программы и читать конфигурацию проекта.'
-          : isCommand
-            ? [commandAssessment?.reason, networkRequired ? commandAssessment?.networkReason : undefined].filter(Boolean).join(' ')
-            : JSON.stringify(parsedArgs, null, 2)
-        const action: ToolApprovalRequest = explicitApproval ?? { kind, command: isLanguageServer ? `Анализ кода: ${String(parsedArgs.path || '')}` : commandText, target: isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name), cwd: resolveWorkspacePath(blackboard, isCommand ? String(rawCwd || '.') : '.').absPath, details }
-        const approved = config?.confirmAction ? await config.confirmAction(action) : isCommand && config?.confirmCommand ? await config.confirmCommand(commandText) : false
-        askedEscalation = true
-        if (!approved || abortSignal?.aborted) {
-          const result = action.kind === 'mcp_connection'
-            ? 'Подключение MCP отклонено или отменено. Не повторяй запрос без нового указания пользователя.'
-            : 'Команда отклонена пользователем или подтверждение недоступно.'
-          messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
-          this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true })
-          continue
-        }
-        if (isCommand && (external || networkRequired)) {
-          const escalatedSandbox: SandboxPolicy = {
-            profile: external ? 'unrestricted' : sandboxPolicy.profile,
-            network: networkRequired || external ? 'on' : sandboxPolicy.network,
-            writableRoots: sandboxPolicy.writableRoots
-          }
-          execBoard = createScopedBlackboard(blackboard, { ...(config || {}), sandbox: escalatedSandbox })
-        }
-      }
-      const cacheKey = policy.cacheable ? `${call.name}:${executionArgumentKey(call.argumentsJson)}` : null
-
+      const cacheKey = auth.policy.cacheable ? `${call.name}:${auth.executionArguments}` : null
       if (cacheKey && resultCache.has(cacheKey)) {
         const cached = resultCache.get(cacheKey)!
         if (await areFileVersionsFresh(cached.fileVersions)) {
@@ -520,7 +353,7 @@ export class ToolExecutor {
           messages.push({
             role: 'tool',
             tool_call_id: call.id,
-            name: tool.name,
+            name: auth.tool.name,
             content: modelToolContent(cached.resultStr, cached.isError, cached.data)
           })
           this.safeEmit(onEvent, {
@@ -538,154 +371,392 @@ export class ToolExecutor {
       // Execute the resolved target rather than following the originally
       // requested symlink again after the approval dialog.
       const { activity: _activity, ...toolArgs } = parsedArgs
-      const executionArgs = resolvedFiles ? JSON.stringify({ ...toolArgs, files: resolvedFiles }) : isFileTool && external ? JSON.stringify({ ...toolArgs, path: actualTarget }) : executionArguments
-      const targets = policy.mutates && (hooks?.onMutationStart || config?.onBeforeMutate)
-        ? extractToolTargetPaths(tool.name, executionArgs).filter(target => target.isFile)
-            .map(target => resolveWorkspacePath(execBoard, target.path).absPath)
+      const executionArgs = auth.resolvedFiles
+        ? JSON.stringify({ ...toolArgs, files: auth.resolvedFiles })
+        : auth.isFileTool && (auth.external || auth.memoryWriteAuthorized)
+          ? JSON.stringify({ ...toolArgs, path: auth.actualTarget })
+          : auth.executionArguments
+      const targets = auth.policy.mutates && (hooks?.onMutationStart || auth.config?.onBeforeMutate)
+        ? extractToolTargetPaths(auth.tool.name, executionArgs).filter(target => target.isFile)
+            .map(target => resolveWorkspacePath(auth.execBoard, target.path).absPath)
         : []
+
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
-      if (targets.length && config?.onBeforeMutate) await config.onBeforeMutate(targets).catch(() => {})
-      if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, tool.name, toolArgs)
+      if (targets.length && auth.config?.onBeforeMutate) await auth.config.onBeforeMutate(targets).catch(() => {})
+      if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, auth.tool.name, toolArgs)
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
-      const startMutation = policy.mutates ? hooks?.onMutationStart : undefined
+
+      const startMutation = auth.policy.mutates ? hooks?.onMutationStart : undefined
       if (startMutation) {
-        const reconciledResult = await startMutation({ callId: call.id, toolName: tool.name, argsJson: executionArgs, targetPaths: targets })
+        const reconciledResult = await startMutation({ callId: call.id, toolName: auth.tool.name, argsJson: executionArgs, targetPaths: targets })
         if (abortSignal?.aborted || hooks?.shouldYield()) {
           if (reconciledResult === undefined) await hooks?.onMutationResult?.({ callId: call.id, error: true, result: '', notStarted: true })
           return false
         }
         if (reconciledResult !== undefined) {
-          messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: reconciledResult })
+          messages.push({ role: 'tool', tool_call_id: call.id, name: auth.tool.name, content: reconciledResult })
           this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result: reconciledResult, data: { changed: false } })
           continue
         }
       }
 
-      let toolRes: ToolResult
-      try {
-        if (['exec_command', 'write_stdin', 'terminal', 'run_command', 'execute_command', 'bash', 'sh', 'process_poll'].includes(tool.name)) {
-          this.safeEmit(onEvent, { type: 'tool_progress', callId: call.id, executionStarted: true })
-        }
-        toolRes = await tool.execute(
-          executionArgs,
-          execBoard,
-          abortSignal,
-          (progress) => {
-            this.safeEmit(onEvent, {
-              type: 'tool_progress',
-              callId: call.id,
-              ...progress
-            })
-          }
-        )
-        if (
-          isCommand &&
-          toolRes.error &&
-          !askedEscalation &&
-          sandboxPolicy.profile !== 'unrestricted' &&
-          config?.accessMode !== 'read-only' &&
-          !blackboard.getArtifact('planMode') &&
-          config?.confirmAction &&
-          /\b(?:EPERM|EROFS|EACCES)\b|permission denied|operation not permitted|отказано в доступе|read-only|readonly/i.test(toolRes.formattedContent)
-        ) {
-          const retryApproved = await config.confirmAction({
-            kind: 'command',
-            command: commandText,
-            target: commandAssessment?.externalPaths?.[0] || workspaceRoot,
-            cwd: resolveWorkspacePath(blackboard, String(rawCwd || '.')).absPath,
-            details: 'Команда ограничена OS sandbox. Разрешить однократный запуск без изоляции?'
-          })
-          if (retryApproved && !abortSignal?.aborted && !hooks?.shouldYield()) {
-            const escalatedBoard = createScopedBlackboard(blackboard, {
-              ...(config || {}),
-              sandbox: { profile: 'unrestricted', network: 'on', writableRoots: [workspaceRoot] }
-            })
-            if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, tool.name, toolArgs)
-            if (!abortSignal?.aborted && !hooks?.shouldYield()) {
-              toolRes = await tool.execute(
-                executionArgs,
-                escalatedBoard,
-                abortSignal,
-                (progress) => {
-                  this.safeEmit(onEvent, {
-                    type: 'tool_progress',
-                    callId: call.id,
-                    ...progress
-                  })
-                }
-              )
-            }
-          }
-        }
-      } catch (err: unknown) {
-        const error = err instanceof Error ? err : new Error(String(err))
-        toolRes = {
-          formattedContent: `Ошибка исполнения: ${error.message}`,
-          error: true
-        }
-      }
-
-      if (abortSignal?.aborted && policy.mutates && toolRes.error) {
-        toolRes = { formattedContent: `Операция прервана во время выполнения; результат неизвестен, проверьте файл или состояние перед повтором.\n${toolRes.formattedContent}`, error: true }
-      }
-
-      const workspaceNotice = isFileTool && !config?.workspacePath?.trim()
-        ? `Рабочая папка не выбрана. Используется: ${resolveWorkspacePath(blackboard, '.').absPath}\n\n`
-        : ''
-      const rawOutputContent = workspaceNotice + toolRes.formattedContent
-      const outputContent = toolRes.noTruncate
-        ? OutputTruncator.truncate(rawOutputContent, Number.POSITIVE_INFINITY, 60, 140, 35000)
-        : OutputTruncator.truncate(rawOutputContent)
-      const isError = Boolean(toolRes.error)
-
-      const logPath = (toolRes.data as { logPath?: unknown } | undefined)?.logPath
-      if (typeof logPath === 'string' && logPath.trim()) {
-        const allowed = (blackboard.getArtifact('allowedExternalReadPaths') as Set<string> | undefined) || new Set<string>()
-        const canonical = await inspectWorkspacePath(blackboard, logPath).then(r => r.actualPath).catch(() => logPath)
-        allowed.add(canonical)
-        blackboard.setArtifact('allowedExternalReadPaths', allowed)
-      }
-
-      if (policy.mutates && policy.modifiesFiles !== false) {
-        resultCache.clear()
-      } else if (cacheKey && !isError) {
-        const cachedPaths = isBatchRead && resolvedFiles
-          ? resolvedFiles.map((f) => String(f.path))
-          : (tool.name === 'read_file' || tool.name === 'list_dir') && isFileTool
-            ? [actualTarget]
-            : []
-        const fileVersions = cachedPaths.length > 0 ? await captureFileVersions(cachedPaths) : undefined
-        resultCache.set(cacheKey, {
-          resultStr: outputContent,
-          isError,
-          data: toolRes.data,
-          images: toolRes.images,
-          ...(fileVersions ? { fileVersions } : {})
-        })
-      }
-
-      if (toolRes.images) images.push(...toolRes.images)
-      messages.push({
-        role: 'tool',
-        tool_call_id: call.id,
-        name: tool.name,
-        content: modelToolContent(outputContent, isError, toolRes.data)
-      })
-
-      if (startMutation) {
-        await hooks?.onMutationResult?.({
-          callId: call.id, result: outputContent, error: isError, interrupted: Boolean(abortSignal?.aborted && isError)
-        })
-      }
-      this.safeEmit(onEvent, {
-        type: 'tool_result',
-        callId: call.id,
-        result: toolRes.displayContent || outputContent,
-        error: isError,
-        data: toolRes.data
-      })
+      const toolRes = await this.executeToolWithRetry(auth, call, executionArgs, toolArgs, blackboard, onEvent, abortSignal, hooks)
+      await this.finalizeToolResult(auth, call, toolRes, cacheKey, resultCache, images, messages, blackboard, Boolean(startMutation), onEvent, abortSignal, hooks)
     }
 
     return true
+  }
+
+  private static async authorizeToolCall(
+    agent: AgentBase,
+    call: AgentToolCall,
+    tool: ToolBase | undefined,
+    parsedObject: Record<string, unknown> | null,
+    parsedArgs: Record<string, unknown>,
+    blackboard: Blackboard,
+    abortSignal?: AbortSignal
+  ): Promise<
+    | { approved: false; toolName: string; errorResult: string }
+    | {
+        approved: true
+        tool: ToolBase
+        policy: ToolExecutionPolicy
+        executionArguments: string
+        execBoard: Blackboard
+        askedEscalation: boolean
+        external: boolean
+        memoryWriteAuthorized: boolean
+        isCommand: boolean
+        isFileTool: boolean
+        isBatchRead: boolean
+        actualTarget: string
+        resolvedFiles?: Array<Record<string, unknown>>
+        commandText: string
+        commandAssessment?: ReturnType<typeof classifyCommand>
+        sandboxPolicy: SandboxPolicy
+        workspaceRoot: string
+        rawCwd: string
+        config: {
+          accessMode?: string
+          planMode?: boolean
+          sandbox?: Partial<SandboxPolicy>
+          workspacePath?: string
+          confirmCommand?: (command: string) => Promise<boolean>
+          confirmAction?: (action: ToolApprovalRequest) => Promise<boolean>
+          onBeforeMutate?: (targets: string[]) => Promise<void>
+        } | undefined
+      }
+  > {
+    if (!parsedObject) {
+      return { approved: false, toolName: call.name, errorResult: 'Ошибка: аргументы инструмента должны быть JSON-объектом.' }
+    }
+
+    const accessConfig = blackboard.getArtifact('config') as { accessMode?: string; planMode?: boolean } | undefined
+    const isReadOnlyMode = Boolean(blackboard.getArtifact('planMode')) || accessConfig?.planMode === true || accessConfig?.accessMode === 'read-only'
+    if (tool && isReadOnlyMode && (tool.getExecutionPolicy(parsedArgs).mutates || tool.isAvailableInMode?.(true) === false)) {
+      return {
+        approved: false,
+        toolName: call.name,
+        errorResult: blackboard.getArtifact('planMode') || accessConfig?.planMode === true
+          ? 'Ошибка: инструмент недоступен в режиме планирования.'
+          : 'Ошибка: инструмент недоступен в режиме только для чтения.'
+      }
+    }
+
+    if (!tool) {
+      return { approved: false, toolName: call.name, errorResult: `Ошибка: инструмент '${call.name}' не найден.` }
+    }
+
+    const executionArguments = executionArgumentKey(call.argumentsJson)
+    const valErr = tool.validate(executionArguments)
+    if (valErr) {
+      return { approved: false, toolName: tool.name, errorResult: valErr }
+    }
+
+    const policy = this.getPolicy(agent, call.name, parsedArgs)
+    const rawCommand = parsedArgs.command || parsedArgs.cmd || ''
+    const commandText = Array.isArray(rawCommand) ? rawCommand.join(' ') : String(rawCommand)
+    const isCommand = SHELL_START_TOOLS.has(tool.name)
+    const config = blackboard.getArtifact('config') as {
+      accessMode?: string
+      planMode?: boolean
+      sandbox?: Partial<SandboxPolicy>
+      workspacePath?: string
+      confirmCommand?: (command: string) => Promise<boolean>
+      confirmAction?: (action: ToolApprovalRequest) => Promise<boolean>
+      onBeforeMutate?: (targets: string[]) => Promise<void>
+    } | undefined
+    const workspaceRoot = resolveWorkspacePath(blackboard, '.').absPath
+    const sandboxPolicy = resolveSandboxPolicy(
+      { accessMode: config?.accessMode, planMode: config?.planMode ?? Boolean(blackboard.getArtifact('planMode')), sandbox: config?.sandbox },
+      workspaceRoot
+    )
+    const commandAssessment = isCommand ? classifyCommand(commandText, workspaceRoot) : undefined
+    const isAllowedSpillRead = (actual: string): boolean => isAllowedExternalRead(blackboard, actual, policy.mutates, tool.name)
+    const isBatchRead = tool.name === 'read_files'
+    const isFileTool = FILE_TOOLS_ALL.has(tool.name)
+    let external = false
+    let memoryWriteAuthorized = false
+    let actualTarget = extractPrimaryTargetPath(parsedArgs, '.')
+    let resolvedFiles: Array<Record<string, unknown>> | undefined
+    const rawCwd = typeof parsedArgs.cwd === 'string' && parsedArgs.cwd.trim()
+      ? parsedArgs.cwd
+      : typeof parsedArgs.workdir === 'string' && parsedArgs.workdir.trim()
+        ? parsedArgs.workdir
+        : ''
+
+    if (isCommand && rawCwd) {
+      try {
+        external = (await inspectWorkspacePath(blackboard, rawCwd)).external
+      } catch (err) {
+        return { approved: false, toolName: tool.name, errorResult: `Ошибка проверки пути cwd: ${err instanceof Error ? err.message : String(err)}` }
+      }
+    }
+    if (isCommand && commandAssessment?.externalPaths?.length) {
+      external = true
+      actualTarget = commandAssessment.externalPaths[0]
+    }
+    const allowUnrestrictedExternal = config?.accessMode === 'unrestricted' && !blackboard.getArtifact('planMode') && config?.planMode !== true
+    if (isBatchRead && Array.isArray(parsedArgs.files)) {
+      resolvedFiles = []
+      try {
+        for (const value of parsedArgs.files) {
+          const file = value as Record<string, unknown>
+          const inspected = await inspectWorkspacePath(blackboard, String(file.path))
+          if (inspected.external && !isAllowedSpillRead(inspected.actualPath) && !allowUnrestrictedExternal) {
+            const action = { kind: 'file' as const, command: '', target: inspected.actualPath, cwd: workspaceRoot, details: 'Чтение файла в пакетном запросе' }
+            if (!config?.confirmAction || !await config.confirmAction(action) || abortSignal?.aborted) {
+              return { approved: false, toolName: tool.name, errorResult: 'Доступ к файлу отклонён пользователем или подтверждение недоступно.' }
+            }
+          }
+          resolvedFiles.push({ ...file, path: inspected.actualPath })
+        }
+      } catch (err) {
+        return { approved: false, toolName: tool.name, errorResult: `Ошибка проверки пути: ${err instanceof Error ? err.message : String(err)}` }
+      }
+    } else if (isFileTool) {
+      try {
+        const inspected = await inspectWorkspacePath(blackboard, actualTarget)
+        actualTarget = inspected.actualPath
+        memoryWriteAuthorized = isWritableMemoryFile(blackboard, inspected.actualPath, tool.name)
+        external = inspected.external && !isAllowedSpillRead(inspected.actualPath) && !memoryWriteAuthorized
+      } catch (err) {
+        return { approved: false, toolName: tool.name, errorResult: `Ошибка проверки пути: ${err instanceof Error ? err.message : String(err)}` }
+      }
+    }
+
+    const networkRequired = Boolean(isCommand && sandboxPolicy.network === 'off' && commandAssessment?.requiresNetwork)
+    let execBoard: Blackboard = blackboard
+    let askedEscalation = false
+    const explicitApproval = tool.getApprovalRequest?.(parsedArgs)
+    const requiresExplicitApproval = Boolean(explicitApproval && (
+      explicitApproval.approvalPolicy !== 'respect_access_mode' || config?.accessMode !== 'unrestricted'
+    ))
+    const requiresExternalApproval = external && !allowUnrestrictedExternal
+    const needsApproval = requiresExplicitApproval
+      || requiresExternalApproval
+      || (config?.accessMode === 'confirm' && policy.mutates && !policy.skipApproval && !memoryWriteAuthorized && tool.name !== 'apply_patch')
+      || (isCommand && config?.accessMode !== 'unrestricted' && ((commandAssessment?.requiresConfirmation ?? requiresConfirmation(commandText, workspaceRoot)) || networkRequired))
+
+    if (needsApproval) {
+      const isLanguageServer = tool.name === 'code_intelligence' && policy.mutates
+      const kind: 'command' | 'file' | 'network' = networkRequired && !external
+        ? 'network'
+        : isCommand || isLanguageServer
+          ? 'command'
+          : 'file'
+      const details = isLanguageServer
+        ? 'Языковой сервер может запускать программы и читать конфигурацию проекта.'
+        : isCommand
+          ? [commandAssessment?.reason, networkRequired ? commandAssessment?.networkReason : undefined].filter(Boolean).join(' ')
+          : JSON.stringify(parsedArgs, null, 2)
+      const action: ToolApprovalRequest = explicitApproval ?? {
+        kind,
+        command: isLanguageServer ? `Анализ кода: ${String(parsedArgs.path || '')}` : commandText,
+        target: isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name),
+        cwd: resolveWorkspacePath(blackboard, isCommand ? String(rawCwd || '.') : '.').absPath,
+        details
+      }
+      const approved = config?.confirmAction
+        ? await config.confirmAction(action)
+        : isCommand && config?.confirmCommand
+          ? await config.confirmCommand(commandText)
+          : false
+      askedEscalation = true
+      if (!approved || abortSignal?.aborted) {
+        return {
+          approved: false,
+          toolName: tool.name,
+          errorResult: action.kind === 'mcp_connection'
+            ? 'Подключение MCP отклонено или отменено. Не повторяй запрос без нового указания пользователя.'
+            : 'Команда отклонена пользователем или подтверждение недоступно.'
+        }
+      }
+      if (isCommand && (external || networkRequired)) {
+        const escalatedSandbox: SandboxPolicy = {
+          profile: external ? 'unrestricted' : sandboxPolicy.profile,
+          network: networkRequired || external ? 'on' : sandboxPolicy.network,
+          writableRoots: sandboxPolicy.writableRoots
+        }
+        execBoard = createScopedBlackboard(blackboard, { ...(config || {}), sandbox: escalatedSandbox })
+      }
+    }
+
+    return {
+      approved: true,
+      tool,
+      policy,
+      executionArguments,
+      execBoard,
+      askedEscalation,
+      external,
+      memoryWriteAuthorized,
+      isCommand,
+      isFileTool,
+      isBatchRead,
+      actualTarget,
+      resolvedFiles,
+      commandText,
+      commandAssessment,
+      sandboxPolicy,
+      workspaceRoot,
+      rawCwd,
+      config
+    }
+  }
+
+  private static async executeToolWithRetry(
+    auth: Extract<Awaited<ReturnType<typeof ToolExecutor.authorizeToolCall>>, { approved: true }>,
+    call: AgentToolCall,
+    executionArgs: string,
+    toolArgs: Record<string, unknown>,
+    blackboard: Blackboard,
+    onEvent: (evt: AgentEvent) => void,
+    abortSignal?: AbortSignal,
+    hooks?: ToolExecutionHooks
+  ): Promise<ToolResult> {
+    const emitProgress = (progress: Record<string, unknown>): void => {
+      this.safeEmit(onEvent, { type: 'tool_progress', callId: call.id, ...progress })
+    }
+    let toolRes: ToolResult
+    try {
+      if (SHELL_PROGRESS_TOOLS.has(auth.tool.name)) {
+        this.safeEmit(onEvent, { type: 'tool_progress', callId: call.id, executionStarted: true })
+      }
+      toolRes = await auth.tool.execute(executionArgs, auth.execBoard, abortSignal, emitProgress)
+      if (
+        auth.isCommand &&
+        toolRes.error &&
+        !auth.askedEscalation &&
+        auth.sandboxPolicy.profile !== 'unrestricted' &&
+        auth.config?.accessMode !== 'read-only' &&
+        !blackboard.getArtifact('planMode') &&
+        auth.config?.confirmAction &&
+        /\b(?:EPERM|EROFS|EACCES)\b|permission denied|operation not permitted|отказано в доступе|read-only|readonly/i.test(toolRes.formattedContent)
+      ) {
+        const retryApproved = await auth.config.confirmAction({
+          kind: 'command',
+          command: auth.commandText,
+          target: auth.commandAssessment?.externalPaths?.[0] || auth.workspaceRoot,
+          cwd: resolveWorkspacePath(blackboard, String(auth.rawCwd || '.')).absPath,
+          details: 'Команда ограничена OS sandbox. Разрешить однократный запуск без изоляции?'
+        })
+        if (retryApproved && !abortSignal?.aborted && !hooks?.shouldYield()) {
+          const escalatedBoard = createScopedBlackboard(blackboard, {
+            ...(auth.config || {}),
+            sandbox: { profile: 'unrestricted', network: 'on', writableRoots: [auth.workspaceRoot] }
+          })
+          if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, auth.tool.name, toolArgs)
+          if (!abortSignal?.aborted && !hooks?.shouldYield()) {
+            toolRes = await auth.tool.execute(executionArgs, escalatedBoard, abortSignal, emitProgress)
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const error = err instanceof Error ? err : new Error(String(err))
+      toolRes = { formattedContent: `Ошибка исполнения: ${error.message}`, error: true }
+    }
+
+    if (abortSignal?.aborted && auth.policy.mutates && toolRes.error) {
+      toolRes = {
+        formattedContent: `Операция прервана во время выполнения; результат неизвестен, проверьте файл или состояние перед повтором.\n${toolRes.formattedContent}`,
+        error: true
+      }
+    }
+    return toolRes
+  }
+
+  private static async finalizeToolResult(
+    auth: Extract<Awaited<ReturnType<typeof ToolExecutor.authorizeToolCall>>, { approved: true }>,
+    call: AgentToolCall,
+    toolRes: ToolResult,
+    cacheKey: string | null,
+    resultCache: Map<string, CachedToolResult>,
+    images: string[],
+    messages: OpenAiMessage[],
+    blackboard: Blackboard,
+    startedMutation: boolean,
+    onEvent: (evt: AgentEvent) => void,
+    abortSignal?: AbortSignal,
+    hooks?: ToolExecutionHooks
+  ): Promise<void> {
+    const workspaceNotice = auth.isFileTool && !auth.config?.workspacePath?.trim()
+      ? `Рабочая папка не выбрана. Используется: ${resolveWorkspacePath(blackboard, '.').absPath}\n\n`
+      : ''
+    const rawOutputContent = workspaceNotice + toolRes.formattedContent
+    const outputContent = toolRes.noTruncate
+      ? OutputTruncator.truncate(rawOutputContent, Number.POSITIVE_INFINITY, 60, 140, 35000)
+      : OutputTruncator.truncate(rawOutputContent)
+    const isError = Boolean(toolRes.error)
+
+    const logPath = (toolRes.data as { logPath?: unknown } | undefined)?.logPath
+    if (typeof logPath === 'string' && logPath.trim()) {
+      const allowed = (blackboard.getArtifact('allowedExternalReadPaths') as Set<string> | undefined) || new Set<string>()
+      const canonical = await inspectWorkspacePath(blackboard, logPath).then(r => r.actualPath).catch(() => logPath)
+      allowed.add(canonical)
+      blackboard.setArtifact('allowedExternalReadPaths', allowed)
+    }
+
+    if (auth.policy.mutates && auth.policy.modifiesFiles !== false) {
+      resultCache.clear()
+    } else if (cacheKey && !isError) {
+      const cachedPaths = auth.isBatchRead && auth.resolvedFiles
+        ? auth.resolvedFiles.map((f) => String(f.path))
+        : (auth.tool.name === 'read_file' || auth.tool.name === 'list_dir') && auth.isFileTool
+          ? [auth.actualTarget]
+          : []
+      const fileVersions = cachedPaths.length > 0 ? await captureFileVersions(cachedPaths) : undefined
+      resultCache.set(cacheKey, {
+        resultStr: outputContent,
+        isError,
+        data: toolRes.data,
+        images: toolRes.images,
+        ...(fileVersions ? { fileVersions } : {})
+      })
+    }
+
+    if (toolRes.images) images.push(...toolRes.images)
+    messages.push({
+      role: 'tool',
+      tool_call_id: call.id,
+      name: auth.tool.name,
+      content: modelToolContent(outputContent, isError, toolRes.data)
+    })
+
+    if (startedMutation) {
+      await hooks?.onMutationResult?.({
+        callId: call.id,
+        result: outputContent,
+        error: isError,
+        interrupted: Boolean(abortSignal?.aborted && isError)
+      })
+    }
+    this.safeEmit(onEvent, {
+      type: 'tool_result',
+      callId: call.id,
+      result: toolRes.displayContent || outputContent,
+      error: isError,
+      data: toolRes.data
+    })
   }
 }

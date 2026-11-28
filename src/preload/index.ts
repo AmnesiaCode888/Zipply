@@ -1,8 +1,15 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
-import type { AgentHistoryMessage, QuestionAnswer } from '../shared/agentEvents'
+import type { AgentEvent, AgentHistoryMessage, QuestionAnswer } from '../shared/agentEvents'
 import type { AuthState } from '../shared/auth'
+import type { ModelCatalogSnapshot } from '../shared/models'
 import type { UpdateState } from '../shared/updates'
-import type { TerminalEvent, TerminalSessionSnapshot, TerminalSessionSummary, TerminalShellPreference } from '../shared/terminal'
+import type {
+  TerminalEvent,
+  TerminalSessionSnapshot,
+  TerminalSessionSummary,
+  TerminalShellDiscovery,
+  TerminalShellPreference
+} from '../shared/terminal'
 import type { ChangeScope, ChangeStatus, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
 import type { ExtensionRef } from '../shared/extensions'
 import type { ExtensionCatalog, McpServerDefinition, SkillCatalogItem } from '../shared/extensionCatalog'
@@ -20,6 +27,15 @@ const api = {
       const listener = (_: any, state: AuthState) => callback(state)
       ipcRenderer.on('auth:stateChanged', listener)
       return () => ipcRenderer.removeListener('auth:stateChanged', listener)
+    }
+  },
+  models: {
+    get: (): Promise<ModelCatalogSnapshot> => ipcRenderer.invoke('models:get'),
+    refresh: (): Promise<ModelCatalogSnapshot> => ipcRenderer.invoke('models:refresh'),
+    onUpdated: (callback: (snapshot: ModelCatalogSnapshot) => void): (() => void) => {
+      const listener = (_: unknown, snapshot: ModelCatalogSnapshot) => callback(snapshot)
+      ipcRenderer.on('models:updated', listener)
+      return () => ipcRenderer.removeListener('models:updated', listener)
     }
   },
   updates: {
@@ -76,14 +92,16 @@ const api = {
   agent: {
     chat: (history: any[], settings: any, requestId: string, agentId?: string, sessionId?: string, extensionRefs?: ExtensionRef[]): void =>
       ipcRenderer.send('agent:chat', { history, settings, requestId, agentId, sessionId, extensionRefs }),
-    steer: (requestId: string, sessionId: string, text: string): void =>
-      ipcRenderer.send('agent:steer', { requestId, sessionId, text }),
+    steer: (requestId: string, sessionId: string, text: string, options?: { immediate?: boolean; steerId?: string }): void =>
+      ipcRenderer.send('agent:steer', { requestId, sessionId, text, ...options }),
     resume: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[], extensionRefs?: ExtensionRef[]): void =>
       ipcRenderer.send('agent:resume', { sessionId, settings, requestId, agentId, fallbackHistory, extensionRefs }),
     getJournal: (sessionId: string): Promise<any> =>
       ipcRenderer.invoke('agent:getJournal', { sessionId }),
     listSubagents: (sessionId: string): Promise<SubagentSnapshot[]> =>
       ipcRenderer.invoke('agent:subagents:list', sessionId),
+    getSubagentEvents: (sessionId: string, agentId: string): Promise<AgentEvent[]> =>
+      ipcRenderer.invoke('agent:subagents:events', { sessionId, agentId }),
     controlSubagent: (sessionId: string, agentId: string, action: 'stop' | 'interrupt' | 'resume'): Promise<SubagentSnapshot> =>
       ipcRenderer.invoke('agent:subagents:control', { sessionId, agentId, action }),
     onSubagentEvent: (callback: (event: SubagentEvent) => void): (() => void) => {
@@ -100,6 +118,15 @@ const api = {
       ipcRenderer.invoke('agent:explainCommand', { requestId, approvalId }),
     generateTitle: (userMessage: string, settings: any): Promise<string | null> =>
       ipcRenderer.invoke('agent:generateTitle', { userMessage, settings }),
+    getGlobalPrompt: (): Promise<{ content: string; path: string } | null> =>
+      ipcRenderer.invoke('agent:getGlobalPrompt'),
+    setGlobalPrompt: (content: string): Promise<{ ok: boolean; path?: string }> =>
+      ipcRenderer.invoke('agent:setGlobalPrompt', content),
+    onGlobalPromptUpdated: (callback: (payload: { content: string; path?: string }) => void): (() => void) => {
+      const listener = (_: unknown, payload: { content: string; path?: string }) => callback(payload)
+      ipcRenderer.on('agent:globalPromptUpdated', listener)
+      return () => ipcRenderer.removeListener('agent:globalPromptUpdated', listener)
+    },
     onEvent: (callback: (event: any) => void): (() => void) => {
       const listener = (_: any, event: any) => callback(event)
       ipcRenderer.on('agent:event', listener)
@@ -150,6 +177,8 @@ const api = {
     }
   },
   terminal: {
+    discoverShells: (): Promise<TerminalShellDiscovery> =>
+      ipcRenderer.invoke('terminal:discoverShells'),
     list: (sessionId: string, workspace?: string): Promise<TerminalSessionSummary[]> =>
       ipcRenderer.invoke('terminal:list', { sessionId, workspace }),
     getAiLog: (sessionId: string): Promise<string> =>

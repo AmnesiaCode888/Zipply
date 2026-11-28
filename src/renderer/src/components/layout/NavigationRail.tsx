@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Clock3, LayoutGrid, LogIn, LogOut, Settings, UserRound } from '../../icons'
 import { useAuth } from '../../hooks/useAuth'
-import { getProfileBadge, getProfileDisplayName, getProfileInitial, getProfileSubtitle, getUsageWindows } from '../../services/authDisplay'
+import { getProfileBadge, getProfileDisplayName, getProfileInitial, getProfileSubtitle, getUsageRemainingPercent, getUsageWindows } from '../../services/authDisplay'
 import type { SettingsTab } from '../settings/types'
+import { UsageLimitsList } from '../subscription/UsageLimitsList'
 
 function HomeIcon({ active }: { active: boolean }) {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill={active ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -27,13 +28,14 @@ function NavigationRailView({ view, onNavigate, onSettings }: {
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const profileRef = useRef<HTMLButtonElement>(null)
-  const { auth, login, refresh, logout } = useAuth()
+  const { auth, busy, login, refresh, logout } = useAuth()
   const isAuthenticated = auth.status === 'authenticated'
   const displayName = getProfileDisplayName(auth.profile)
   const subtitle = getProfileSubtitle(auth.profile)
   const initial = getProfileInitial(auth.profile)
   const badge = getProfileBadge(auth.profile, auth.usage)
   const usageWindows = getUsageWindows(auth.usage)
+  const remainingPercent = getUsageRemainingPercent(auth.usage)
 
   useEffect(() => {
     if (!menuOpen) return
@@ -84,22 +86,10 @@ function NavigationRailView({ view, onNavigate, onSettings }: {
             )}
           </div>
         </div>
-        {isAuthenticated && usageWindows.length > 0 && (
-          <div className="mx-1.5 my-1 rounded-[16px] bg-hover px-3 py-2.5 space-y-2.5">
-            {usageWindows.map(w => (
-              <div key={w.label} className="space-y-1.5">
-                <div className="flex items-center justify-between text-[12.5px] leading-none">
-                  <span className="text-secondary">{w.label}</span>
-                  <span className="font-semibold text-primary">{w.remainingPercent}%</span>
-                </div>
-                <div className="w-full h-[5px] rounded-full bg-track overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-accent transition-all duration-500 ease-out"
-                    style={{ width: `${w.remainingPercent}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+        {isAuthenticated && (usageWindows.length > 0 || remainingPercent !== null || busy) && (
+          <div className="mx-1.5 my-1 rounded-[16px] bg-hover px-3 py-2.5 space-y-2">
+            <div className="text-[11.5px] font-medium text-secondary">Лимиты тарифа</div>
+            <UsageLimitsList usage={auth.usage} busy={busy} compact />
           </div>
         )}
         <div className="my-1 mx-2.5 h-px bg-divider opacity-45" />

@@ -1,7 +1,7 @@
 import React from 'react'
-import { Message, ChatSession, ImageAttachment } from '../../types/chat'
+import { Message, ChatSession, ImageAttachment, QueuedMessage } from '../../types/chat'
 import { MessageFeed } from './MessageFeed'
-import { ChatInput } from '../chat-input'
+import { ChatInput, QueuedMessages } from '../chat-input'
 import type { ChatDraft, ExtensionCommandOption, ExtensionManagementPage } from '../chat-input/ChatInput'
 import { CommandApproval } from './CommandApproval'
 import { UserQuestion } from './UserQuestion'
@@ -19,6 +19,9 @@ interface ChatCanvasProps {
   onChangeFolder?: () => void
   onOpenFolder?: () => void
   onSendMessage: (text: string, planMode?: boolean, attachments?: ImageAttachment[], extensionRefs?: ExtensionRef[]) => void
+  queuedMessages?: readonly QueuedMessage[]
+  onSendQueuedNow?: (id: string) => void
+  onRemoveQueuedMessage?: (id: string) => void
   extensionOptions?: readonly ExtensionCommandOption[]
   onManageExtensions?: (page: ExtensionManagementPage) => void
   isStreaming?: boolean
@@ -41,6 +44,9 @@ const ChatCanvasView: React.FC<ChatCanvasProps> = ({
   onChangeFolder,
   onOpenFolder,
   onSendMessage,
+  queuedMessages,
+  onSendQueuedNow,
+  onRemoveQueuedMessage,
   extensionOptions,
   onManageExtensions,
   isStreaming,
@@ -77,7 +83,15 @@ const ChatCanvasView: React.FC<ChatCanvasProps> = ({
 
       {/* Input Container */}
       <div className="p-4 pt-1 pb-4 flex justify-center w-full shrink-0">
-        <div className="w-full max-w-[760px]">
+        <div className="w-full max-w-[760px] flex flex-col gap-2">
+          {queuedMessages && queuedMessages.length > 0 && onSendQueuedNow && onRemoveQueuedMessage && (
+            <QueuedMessages
+              items={queuedMessages}
+              isStreaming={isStreaming}
+              onSendNow={onSendQueuedNow}
+              onRemove={onRemoveQueuedMessage}
+            />
+          )}
           <ChatInput
             key={activeSession?.id}
             initialDraft={initialDraft}

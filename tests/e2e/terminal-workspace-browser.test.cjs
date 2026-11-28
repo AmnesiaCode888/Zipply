@@ -7,17 +7,16 @@ const { buildSync } = require('esbuild')
 
 const browserPath = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(value => value && fs.existsSync(value))
 
-test('a chat card opens its own background terminal and stopping it leaves the other task active', { timeout: 30000, skip: !browserPath }, async () => {
+test('the unified workspace terminal keeps its background command controls', { timeout: 30000, skip: !browserPath }, async () => {
   const bundle = buildSync({
     stdin: { contents: `
       import React from 'react'
       import { createRoot } from 'react-dom/client'
       import { AppLayout } from './src/renderer/src/components/layout/AppLayout'
-      import { TerminalTool } from './src/renderer/src/components/tools/TerminalTool'
       const chat = { id: 'chat', folderPath: 'C:/workspace' }
       createRoot(document.getElementById('root')).render(
         <AppLayout activeSession={chat} isSidebarOpen={false} sidebarWidth={240} isResizing={false} onToggleSidebar={() => {}} onCreateChat={() => {}} startResizing={() => {}} resetWidth={() => {}} sidebar={null} onNavigate={() => {}} onOpenSettings={() => {}}>
-          <TerminalTool command="start first" terminalSessionId="first" background />
+          <div />
         </AppLayout>
       )`, resolveDir: process.cwd(), loader: 'tsx' },
     bundle: true, platform: 'browser', jsx: 'automatic', write: false, loader: { '.svg': 'dataurl' }
@@ -57,15 +56,15 @@ test('a chat card opens its own background terminal and stopping it leaves the o
       } }
     })
     await page.addScriptTag({ content: bundle })
-    await page.getByRole('button', { name: 'В терминале' }).click()
+    await page.getByRole('button', { name: 'Открыть рабочую панель' }).click()
     const panel = page.getByRole('region', { name: 'Рабочая панель' })
-    const fixed = panel.getByRole('tab', { name: 'Zipply Терминал', selected: true })
-    await fixed.waitFor()
-    assert.equal(await fixed.evaluate(tab => getComputedStyle(tab.parentElement).position), 'sticky')
-    assert.equal(await fixed.locator('.bg-accent').count(), 0)
+    const terminalTab = panel.getByRole('tab', { name: 'Терминал', selected: true })
+    await terminalTab.waitFor()
+    assert.notEqual(await terminalTab.evaluate(tab => getComputedStyle(tab.parentElement).position), 'sticky')
+    await panel.getByRole('button', { name: 'Фоновые задачи', exact: true }).click()
     const selection = panel.getByRole('combobox', { name: 'Выбрать фоновую задачу' })
     await selection.waitFor()
-    assert.equal(await selection.inputValue(), 'first')
+    await selection.selectOption('first')
     const output = panel.locator('.xterm-rows')
     await output.getByText('first live', { exact: true }).waitFor()
     assert.equal(await output.getByText('first output', { exact: true }).count(), 1)
@@ -84,7 +83,7 @@ test('a chat card opens its own background terminal and stopping it leaves the o
     assert.equal(await output.getByText('first output', { exact: true }).count(), 0)
     await panel.getByRole('button', { name: 'Остановить' }).waitFor()
     await panel.getByRole('button', { name: 'Добавить вкладку' }).click()
-    await panel.getByRole('tab', { name: 'Zipply Терминал' }).click()
+    await terminalTab.click()
     assert.equal(await selection.inputValue(), 'second')
     await panel.getByRole('button', { name: 'Команды', exact: true }).click()
     assert.equal(await panel.getByRole('combobox', { name: 'Выбрать команду' }).inputValue(), 'check')

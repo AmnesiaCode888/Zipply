@@ -39,3 +39,41 @@ test('code analysis identifies the requested operation and position', () => {
   const html = renderToStaticMarkup(React.createElement(ToolCallCard, { tool: blocks[0].tool }))
   assert.match(html, /Поиск использований/); assert.match(html, /12:4/)
 })
+
+test('extension and skill tools have accurate streaming presentation, activity labels, and result view', () => {
+  const { resolveToolPresentation } = load('src/shared/toolPresentation.ts')
+  const { inferToolActivity } = load('src/shared/activity.ts')
+  const { ToolCallCard } = load('src/renderer/src/components/tools/ToolCallCard.tsx')
+
+  assert.deepEqual(resolveToolPresentation({ toolName: 'load_skill', isStreaming: true }), {
+    type: 'terminal', label: 'Подключение навыка', targetName: ''
+  })
+  assert.deepEqual(resolveToolPresentation({ toolName: 'load_skill', args: { skillId: 'skill:abc12345' } }), {
+    type: 'terminal', label: 'Подключение навыка', targetName: ''
+  })
+  assert.deepEqual(resolveToolPresentation({ toolName: 'load_skill', args: { skillId: 'my-skill', resourcePath: 'ref.md' } }), {
+    type: 'terminal', label: 'Подключение навыка', targetName: 'my-skill/ref.md'
+  })
+  assert.equal(resolveToolPresentation({ toolName: 'search_skills', isStreaming: true }).label, 'Поиск навыка')
+  assert.equal(resolveToolPresentation({ toolName: 'install_skill', isStreaming: true }).label, 'Установка навыка')
+  assert.equal(resolveToolPresentation({ toolName: 'save_skill', args: { name: 'ts-check', scope: 'project' } }).targetName, 'ts-check (проект)')
+  assert.equal(resolveToolPresentation({ toolName: 'search_tools', args: { query: 'deepwiki' } }).label, 'Поиск инструментов')
+  assert.equal(resolveToolPresentation({ toolName: 'plugin_manager', isStreaming: true }).label, 'Плагин')
+  assert.equal(resolveToolPresentation({ toolName: 'manage_mcp', isStreaming: true }).label, 'Управление MCP')
+  assert.equal(resolveToolPresentation({ toolName: 'manage_mcp', args: { action: 'search', query: 'github' } }).label, 'Поиск MCP')
+
+  assert.equal(inferToolActivity('load_skill', { skillId: 'skill:abc12345' }), 'Подключаю навык')
+  assert.equal(inferToolActivity('load_skill', { skillId: 'review-ts' }), 'Подключаю навык review-ts')
+  assert.equal(inferToolActivity('manage_mcp', { action: 'connect', serverId: 'deepwiki' }), 'Подключаю MCP deepwiki')
+  assert.equal(inferToolActivity('manage_mcp', { action: 'search', query: 'linear' }), 'Ищу MCP linear')
+  assert.equal(inferToolActivity('manage_mcp', { action: 'list' }), 'Настройки MCP')
+
+  for (const [toolName, label] of [['manage_mcp', 'Инструмент'], ['search_tools', 'Поиск инструментов']]) {
+    const html = renderToStaticMarkup(React.createElement(ToolCallCard, {
+      tool: { id: toolName, toolName, type: 'terminal', label, content: 'Готово', status: 'completed' },
+      isExpanded: true
+    }))
+    assert.match(html, /Результат расширения/)
+    if (toolName === 'manage_mcp') assert.match(html, /Управление MCP/)
+  }
+})

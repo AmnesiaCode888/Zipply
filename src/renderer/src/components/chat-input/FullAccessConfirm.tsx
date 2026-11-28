@@ -11,7 +11,7 @@ interface FullAccessConfirmProps {
 export const FullAccessConfirm: React.FC<FullAccessConfirmProps> = ({ onCancel, onConfirm, container, placement = 'anchored' }) => {
   const content = <>
     <h2 id="full-access-title" className="text-[19px] font-semibold text-primary">Включить полный доступ?</h2>
-    <p id="full-access-description" className="mt-3 text-[15px] leading-[22px] text-secondary">Агент сможет изменять файлы и запускать команды без подтверждения. Терминал не изолирован; некоторые опасные команды могут не распознаться. Доступ к файлам вне выбранной папки по-прежнему требует разрешения.</p>
+    <p id="full-access-description" className="mt-3 text-[15px] leading-[22px] text-secondary">Агент сможет изменять файлы и запускать команды без подтверждения, включая пути вне выбранной папки. Терминал не изолирован; разрешение по-прежнему потребуется для новых MCP-серверов и сетевых проверок.</p>
     <div className="mt-5 flex justify-end gap-2">
       <button type="button" onClick={onCancel} className="rounded-full bg-control px-5 py-2 text-[15px] text-primary border-none shadow-none cursor-pointer hover:bg-control-hover">Отмена</button>
       <button type="button" onClick={onConfirm} className="rounded-full bg-accent px-5 py-2 text-[15px] font-medium text-on-accent border-none shadow-none cursor-pointer hover:bg-accent-hover active:scale-95">Включить</button>

@@ -177,6 +177,7 @@ export const ToolHeader: React.FC<ToolHeaderProps> = ({
     save_skill: 'Сохранение навыка',
     search_tools: 'Поиск инструментов',
     plugin_manager: 'Управление плагинами',
+    manage_mcp: 'Управление MCP',
     verify_file: 'Проверка файла',
     code_intelligence: 'Анализ кода',
     update_plan: 'План задачи',

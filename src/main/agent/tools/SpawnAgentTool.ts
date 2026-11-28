@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { AgentBase, type AgentContext } from '../core/AgentBase'
 import { AgentRunner } from '../core/AgentRunner'
+import { SystemPromptPipeline } from '../core/SystemPromptPipeline'
 import { Blackboard } from '../core/Blackboard'
 import { RunBudget } from '../core/RunBudget'
 import { WorktreeManager, type WorktreeHandle, type WorktreeSummary } from '../services/WorktreeManager'
@@ -9,12 +10,24 @@ import { processManager, type ProcessOwner } from '../services/ProcessManager'
 import { terminalSessionManager } from '../services/TerminalSessionManager'
 import type { SandboxPolicy } from '../../../shared/sandbox'
 import type { AgentEvent, AgentRunSummary } from '../../../shared/agentEvents'
+import { inferToolActivity } from '../../../shared/activity'
 import type { SubagentRole, SubagentSnapshot } from '../../../shared/subagents'
 import { ProgressCallback, ToolBase, ToolExecutionPolicy, ToolParameterDef, ToolResult } from './ToolBase'
 import { subagentManager, type SubagentManager } from '../services/SubagentManager'
 
-const MAX_SUBAGENT_DEPTH = 2
+const MAX_SUBAGENT_DEPTH = 1
 const MAX_BATCH_SIZE = 4
+const SUBAGENT_STRIPPED_TOOLS = new Set([
+  'ask_user',
+  'update_plan',
+  'plugin_manager',
+  'manage_mcp',
+  'install_skill',
+  'save_skill',
+  'search_skills',
+  'load_skill',
+  'search_tools'
+])
 
 const ROLE_INSTRUCTIONS: Record<SubagentRole, string> = {
   explorer: 'Ты — субагент-исследователь (explorer, только чтение). Быстро и точно изучи указанную область кодовой базы через инструменты поиска и чтения и верни сжатый отчёт с точными путями файлов, номерами строк и символами.',
@@ -171,6 +184,26 @@ export class SpawnAgentTool extends ToolBase {
     const wait = args.wait === true
     const parentConfig = (board.getArtifact('config') as ChatConfig | undefined) || {}
     const parentTools = (board.getArtifact('parentAgentTools') as ToolBase[] | undefined) || []
+    const liveRootsArtifact = board.getArtifact<Set<string> | string[]>('allowedExternalReadRoots')
+    const inheritedRoots = Array.from(new Set([
+      ...(Array.isArray(parentConfig.allowedExternalReadRoots) ? parentConfig.allowedExternalReadRoots : []),
+      ...(liveRootsArtifact instanceof Set ? liveRootsArtifact : Array.isArray(liveRootsArtifact) ? liveRootsArtifact : [])
+    ].filter((item): item is string => typeof item === 'string' && item.trim().length > 0)))
+    const liveLoadedSkills = board.getArtifact<Array<{ name?: unknown; scope?: unknown; body?: unknown }>>('loaded_skills')
+    const rawLoadedSkills = Array.isArray(liveLoadedSkills) && liveLoadedSkills.length > 0
+      ? liveLoadedSkills
+      : Array.isArray(parentConfig.loadedSkills)
+        ? parentConfig.loadedSkills
+        : []
+    const inheritedLoadedSkills = rawLoadedSkills
+      .filter((item): item is { name: string; scope?: string; body: string } =>
+        Boolean(item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim() && typeof item.body === 'string' && item.body.trim())
+      )
+      .map(item => ({
+        name: item.name.trim(),
+        ...(typeof item.scope === 'string' && item.scope.trim() ? { scope: item.scope.trim() } : {}),
+        body: item.body.trim()
+      }))
     const parentBudget = board.getArtifact('runBudget')
     const sharedBudget = parentBudget instanceof RunBudget ? parentBudget : undefined
     const rootRunId = String(board.getArtifact('rootAgentRunId') || board.getArtifact('agentRunId') || parentConfig.requestId || '')
@@ -219,12 +252,26 @@ export class SpawnAgentTool extends ToolBase {
       const childAgent = this.createChildAgent(role, readOnly, parentTools, depth + 1)
       const childBoard = board.createChild()
       childBoard.setArtifact('subagentDepth', depth + 1, false)
+      childBoard.setArtifact('allowedExternalReadRoots', new Set(inheritedRoots), false)
+      if (inheritedLoadedSkills.length > 0) {
+        childBoard.setArtifact('loaded_skills', inheritedLoadedSkills.map(skill => ({ ...skill })), false)
+      }
       if (reservation) childBoard.setArtifact('runBudget', reservation.budget, false)
 
       const remainingTime = sharedBudget?.remainingTimeMs() ?? parentConfig.runLimits?.timeMs
       const maxBudgetTokens = sharedBudget?.getMaxTokens() ?? parentConfig.runLimits?.tokens
+      const {
+        extensionRuntimeContext: _parentExtensionRuntimeContext,
+        extensionRefs: _parentExtensionRefs,
+        availableSkillsSummary: _parentAvailableSkillsSummary,
+        availableMcpSummary: _parentAvailableMcpSummary,
+        canInstallSkills: _parentCanInstallSkills,
+        canSaveSkills: _parentCanSaveSkills,
+        globalMemoryPath: _parentGlobalMemoryPath,
+        ...inheritedParentConfig
+      } = parentConfig
       const childConfig: ChatConfig = {
-        ...parentConfig,
+        ...inheritedParentConfig,
         workspacePath,
         requestId: childRequestId,
         processOwner: childProcessOwner,
@@ -238,6 +285,8 @@ export class SpawnAgentTool extends ToolBase {
         classifyUncensoredMode: false,
         promptUncensoredMode: undefined,
         askUser: undefined,
+        allowedExternalReadRoots: inheritedRoots,
+        ...(inheritedLoadedSkills.length > 0 ? { loadedSkills: inheritedLoadedSkills } : {}),
         taskState: {
           goal: task,
           constraints: readOnly ? ['Режим только для чтения: не изменяй файлы'] : [],
@@ -280,10 +329,12 @@ export class SpawnAgentTool extends ToolBase {
             signal.addEventListener('abort', onChildAbort, { once: true })
             try {
               await AgentRunner.run(childAgent, childHistory, childConfig, (event: AgentEvent) => {
+                this.manager.recordEvent(id, event)
                 if (event.type === 'tool_start') {
                   toolCallsCount++
-                  this.manager.update(id, { toolCallsCount, activity: `Инструмент: ${event.toolName}` })
-                  if (wait) onProgress?.({ statusText: `Субагент ${id.slice(0, 8)}: ${event.toolName}`, message: `Субагент ${id.slice(0, 8)}: ${event.toolName}` })
+                  const activity = inferToolActivity(event.toolName, event.args)
+                  this.manager.update(id, { toolCallsCount, activity })
+                  if (wait) onProgress?.({ statusText: `Субагент ${id.slice(0, 8)}: ${activity}`, message: `Субагент ${id.slice(0, 8)}: ${activity}` })
                 } else if (event.type === 'history') {
                   childHistory = event.messages as import('../core/ContextCompactor').OpenAiMessage[]
                   const latest = [...event.messages].reverse().find(message =>
@@ -411,19 +462,18 @@ export class SpawnAgentTool extends ToolBase {
         return { role, instructions: ROLE_INSTRUCTIONS[role] }
       }
       getSystemPrompt(context: AgentContext): string {
-        return [
-          ROLE_INSTRUCTIONS[role],
-          context.workspacePath ? `Рабочая директория: ${context.workspacePath}` : '',
-          context.projectRules ? `Правила проекта:\n${context.projectRules}` : '',
-          'Отвечай строго по фактам из прочитанных файлов и результатов инструментов.'
-        ].filter(Boolean).join('\n\n')
+        return SystemPromptPipeline.compile(this.id, {
+          ...context,
+          role,
+          roleInstructions: ROLE_INSTRUCTIONS[role]
+        }).systemPromptPrefix
       }
     }
 
     const child = new SubAgent()
     for (const tool of parentTools) {
-      if (['ask_user', 'update_plan', 'plugin_manager', 'manage_mcp'].includes(tool.name)) continue
-      if (tool.name === 'spawn_agent' && nextDepth >= MAX_SUBAGENT_DEPTH) continue
+      if (SUBAGENT_STRIPPED_TOOLS.has(tool.name)) continue
+      if ((tool.name === 'spawn_agent' || tool.name === 'manage_agents') && nextDepth >= MAX_SUBAGENT_DEPTH) continue
       if (readOnly && tool.getExecutionPolicy().mutates) continue
       child.addTool(tool)
     }

@@ -13,15 +13,29 @@ const SECRET_TOKENS_KEY = 'zipply_oauth_tokens_v1'
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000
 const TOKEN_EXPIRY_BUFFER_MS = 60 * 1000
 const PROACTIVE_REFRESH_AHEAD_MS = 5 * 60 * 1000
+const MIN_PROACTIVE_DELAY_MS = 1_000
+const TIMER_JITTER_TOLERANCE_MS = 1_500
 const MAX_TIMER_DELAY_MS = 6 * 60 * 60 * 1000
-const DEFAULT_RETRY_DELAYS_MS = [400, 1200]
+const DEFAULT_RETRY_DELAYS_MS = [400, 1200, 2500]
+const DEFAULT_REFRESH_TIMEOUT_MS = 15 * 1000
 const PROACTIVE_RETRY_BASE_MS = 30 * 1000
 const PROACTIVE_RETRY_MAX_MS = 10 * 60 * 1000
+const DEFAULT_FALLBACK_TTL_SEC = 3600
+const MAX_SEEN_REFRESH_TOKENS = 32
+const TRANSIENT_OAUTH_ERROR_CODES = new Set([
+  'temporarily_unavailable',
+  'server_error',
+  'rate_limit_exceeded',
+  'too_many_requests',
+  'slow_down',
+  'try_again'
+])
 
 interface StoredTokens {
   accessToken: string
   refreshToken: string
   expiresAt: number
+  issuedAt?: number
   scope: string
 }
 
@@ -30,6 +44,68 @@ export interface AuthServiceDeps {
   openExternal: (url: string) => Promise<void>
   fetchFn?: typeof fetch
   retryDelaysMs?: number[]
+  refreshTimeoutMs?: number
+}
+
+function parsePositiveSeconds(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim())
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+function parseJwtExpMs(token: string): number | null {
+  const parts = token.split('.')
+  if (parts.length !== 3 || !parts[1]) return null
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown }
+    if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp) && payload.exp > 0) {
+      return payload.exp * 1000
+    }
+  } catch {
+    // Opaque or malformed tokens fall back to expires_in / default TTL.
+  }
+  return null
+}
+
+function resolveExpiresAt(data: Record<string, any>, accessToken: string, now: number): number {
+  const expiresInSec = parsePositiveSeconds(data.expires_in)
+  if (expiresInSec !== null) return now + expiresInSec * 1000
+
+  const rawExpiresAt = data.expires_at ?? data.expiresAt
+  if (typeof rawExpiresAt === 'number' && Number.isFinite(rawExpiresAt) && rawExpiresAt > 0) {
+    return rawExpiresAt < 1e12 ? rawExpiresAt * 1000 : rawExpiresAt
+  }
+  if (typeof rawExpiresAt === 'string' && rawExpiresAt.trim()) {
+    const asNumber = Number(rawExpiresAt.trim())
+    if (Number.isFinite(asNumber) && asNumber > 0) {
+      return asNumber < 1e12 ? asNumber * 1000 : asNumber
+    }
+    const parsedDate = Date.parse(rawExpiresAt.trim())
+    if (Number.isFinite(parsedDate) && parsedDate > 0) return parsedDate
+  }
+
+  const jwtExpMs = parseJwtExpMs(accessToken)
+  if (jwtExpMs !== null) return jwtExpMs
+
+  return now + DEFAULT_FALLBACK_TTL_SEC * 1000
+}
+
+function parseStoredTokens(raw: string): StoredTokens | null {
+  if (!raw) return null
+  const parsed = JSON.parse(raw) as Partial<StoredTokens>
+  if (parsed && typeof parsed.accessToken === 'string' && typeof parsed.refreshToken === 'string') {
+    return {
+      accessToken: parsed.accessToken,
+      refreshToken: parsed.refreshToken,
+      expiresAt: typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) ? parsed.expiresAt : 0,
+      ...(typeof parsed.issuedAt === 'number' && Number.isFinite(parsed.issuedAt) ? { issuedAt: parsed.issuedAt } : {}),
+      scope: typeof parsed.scope === 'string' ? parsed.scope : OAUTH_SCOPES
+    }
+  }
+  return null
 }
 
 function escapeHtml(text: string): string {
@@ -104,14 +180,18 @@ export class AuthService extends EventEmitter {
   private activeLoginCancel: (() => void) | null = null
   private refreshTimer: ReturnType<typeof setTimeout> | null = null
   private proactiveFailureCount = 0
+  private lastRefreshAttemptAt = 0
+  private seenRefreshTokens = new Set<string>()
   private disposed = false
   private fetchFn: typeof fetch
   private retryDelaysMs: number[]
+  private refreshTimeoutMs: number
 
   constructor(private readonly deps: AuthServiceDeps) {
     super()
     this.fetchFn = deps.fetchFn || fetch
     this.retryDelaysMs = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS
+    this.refreshTimeoutMs = deps.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS
     this.loadStoredTokens()
     if (this.tokens) {
       this.scheduleProactiveRefresh()
@@ -128,36 +208,50 @@ export class AuthService extends EventEmitter {
     return this.getState()
   }
 
-  private loadStoredTokens(): void {
+  private rememberRefreshToken(token: string): void {
+    if (!token) return
+    this.seenRefreshTokens.delete(token)
+    this.seenRefreshTokens.add(token)
+    while (this.seenRefreshTokens.size > MAX_SEEN_REFRESH_TOKENS) {
+      const oldest = this.seenRefreshTokens.values().next().value
+      if (!oldest) break
+      this.seenRefreshTokens.delete(oldest)
+    }
+  }
+
+  private readPersistedTokens(): StoredTokens | null {
     try {
       const raw = this.deps.secrets.get(SECRET_TOKENS_KEY)
-      if (!raw) return
-      const parsed = JSON.parse(raw) as Partial<StoredTokens>
-      if (parsed && typeof parsed.accessToken === 'string' && typeof parsed.refreshToken === 'string') {
-        this.tokens = {
-          accessToken: parsed.accessToken,
-          refreshToken: parsed.refreshToken,
-          expiresAt: typeof parsed.expiresAt === 'number' ? parsed.expiresAt : 0,
-          scope: typeof parsed.scope === 'string' ? parsed.scope : OAUTH_SCOPES
-        }
-        this.state = {
-          ...this.state,
-          status: 'authenticated',
-          subscriptionReady: false,
-          scope: this.tokens.scope
-        }
-      }
+      return parseStoredTokens(raw)
     } catch {
+      return null
+    }
+  }
+
+  private loadStoredTokens(): void {
+    const parsed = this.readPersistedTokens()
+    if (!parsed) {
       this.tokens = null
+      return
+    }
+    this.tokens = parsed
+    this.rememberRefreshToken(parsed.refreshToken)
+    this.state = {
+      ...this.state,
+      status: 'authenticated',
+      subscriptionReady: false,
+      scope: this.tokens.scope
     }
   }
 
   private saveTokens(tokens: StoredTokens | null): void {
     this.tokens = tokens
     if (tokens) {
+      this.rememberRefreshToken(tokens.refreshToken)
       this.proactiveFailureCount = 0
       this.scheduleProactiveRefresh()
     } else {
+      this.seenRefreshTokens.clear()
       this.clearRefreshTimer()
     }
     try {
@@ -165,6 +259,57 @@ export class AuthService extends EventEmitter {
     } catch (error) {
       console.warn('[AuthService] Failed to persist OAuth tokens:', error)
     }
+  }
+
+  private syncTokensFromSecrets(expectedRefresh?: string): boolean {
+    const disk = this.readPersistedTokens()
+    if (!disk) return false
+    const activeRefresh = expectedRefresh ?? this.tokens?.refreshToken
+    if (disk.refreshToken === activeRefresh || this.seenRefreshTokens.has(disk.refreshToken)) {
+      return false
+    }
+    this.tokens = disk
+    this.rememberRefreshToken(disk.refreshToken)
+    this.proactiveFailureCount = 0
+    this.scheduleProactiveRefresh()
+    if (this.state.status !== 'authenticated' || this.state.scope !== disk.scope || this.state.error) {
+      this.setState({
+        status: 'authenticated',
+        scope: disk.scope,
+        error: null
+      })
+    }
+    return true
+  }
+
+  private getRefreshTiming(tokens: StoredTokens): { expiryBufferMs: number; proactiveAheadMs: number } {
+    if (typeof tokens.issuedAt !== 'number' || tokens.expiresAt <= tokens.issuedAt) {
+      return {
+        expiryBufferMs: TOKEN_EXPIRY_BUFFER_MS,
+        proactiveAheadMs: PROACTIVE_REFRESH_AHEAD_MS
+      }
+    }
+    const ttlMs = tokens.expiresAt - tokens.issuedAt
+    const expiryBufferMs = ttlMs >= 5 * 60 * 1000
+      ? TOKEN_EXPIRY_BUFFER_MS
+      : Math.max(1_000, Math.min(TOKEN_EXPIRY_BUFFER_MS, Math.floor(ttlMs * 0.15)))
+    const proactiveAheadMs = ttlMs >= 20 * 60 * 1000
+      ? PROACTIVE_REFRESH_AHEAD_MS
+      : Math.min(
+          Math.floor(ttlMs * 0.5),
+          Math.max(expiryBufferMs + 2_000, Math.min(PROACTIVE_REFRESH_AHEAD_MS, Math.floor(ttlMs * 0.25)))
+        )
+    return { expiryBufferMs, proactiveAheadMs }
+  }
+
+  private isTokenValid(tokens: StoredTokens, now = Date.now()): boolean {
+    const { expiryBufferMs } = this.getRefreshTiming(tokens)
+    return now < tokens.expiresAt - expiryBufferMs
+  }
+
+  private isDueForProactiveRefresh(tokens: StoredTokens, toleranceMs = 0, now = Date.now()): boolean {
+    const { proactiveAheadMs } = this.getRefreshTiming(tokens)
+    return now >= tokens.expiresAt - proactiveAheadMs - toleranceMs
   }
 
   private clearRefreshTimer(): void {
@@ -182,8 +327,9 @@ export class AuthService extends EventEmitter {
     if (typeof overrideDelayMs === 'number') {
       delayMs = overrideDelayMs
     } else {
-      const targetAt = this.tokens.expiresAt - PROACTIVE_REFRESH_AHEAD_MS
-      delayMs = Math.max(1_000, targetAt - Date.now())
+      const { proactiveAheadMs } = this.getRefreshTiming(this.tokens)
+      const targetAt = this.tokens.expiresAt - proactiveAheadMs
+      delayMs = Math.max(MIN_PROACTIVE_DELAY_MS, targetAt - Date.now())
     }
     const clampedDelay = Math.min(delayMs, MAX_TIMER_DELAY_MS)
 
@@ -191,7 +337,7 @@ export class AuthService extends EventEmitter {
       this.refreshTimer = null
       if (this.disposed || !this.tokens) return
       // If we hit the MAX_TIMER_DELAY_MS cap and the token is not yet due, re-arm the timer.
-      if (Date.now() < this.tokens.expiresAt - PROACTIVE_REFRESH_AHEAD_MS) {
+      if (!this.isDueForProactiveRefresh(this.tokens, TIMER_JITTER_TOLERANCE_MS)) {
         this.scheduleProactiveRefresh()
         return
       }
@@ -212,11 +358,19 @@ export class AuthService extends EventEmitter {
     this.scheduleProactiveRefresh(backoff)
   }
 
-  async ensureFreshSession(): Promise<void> {
+  async ensureFreshSession(options?: { minRetryIntervalMs?: number }): Promise<void> {
     if (this.disposed || !this.tokens) return
-    if (Date.now() >= this.tokens.expiresAt - PROACTIVE_REFRESH_AHEAD_MS) {
+    this.syncTokensFromSecrets(this.tokens.refreshToken)
+    if (this.isDueForProactiveRefresh(this.tokens)) {
+      if (
+        options?.minRetryIntervalMs &&
+        this.proactiveFailureCount > 0 &&
+        Date.now() - this.lastRefreshAttemptAt < options.minRetryIntervalMs
+      ) {
+        return
+      }
       await this.runProactiveRefresh()
-    } else {
+    } else if (!this.refreshTimer) {
       this.scheduleProactiveRefresh()
     }
   }
@@ -388,13 +542,16 @@ export class AuthService extends EventEmitter {
       throw new Error(data.error_description || data.error || `Ошибка обмена кода (${response.status})`)
     }
 
-    const expiresInSec = typeof data.expires_in === 'number' && data.expires_in > 0 ? data.expires_in : 3600
+    const now = Date.now()
+    const accessToken = String(data.access_token)
     const nextTokens: StoredTokens = {
-      accessToken: String(data.access_token),
+      accessToken,
       refreshToken: String(data.refresh_token),
-      expiresAt: Date.now() + expiresInSec * 1000,
+      expiresAt: resolveExpiresAt(data, accessToken, now),
+      issuedAt: now,
       scope: typeof data.scope === 'string' ? data.scope : OAUTH_SCOPES
     }
+    this.seenRefreshTokens.clear()
     this.saveTokens(nextTokens)
     this.setState({
       status: 'authenticated',
@@ -406,45 +563,83 @@ export class AuthService extends EventEmitter {
 
   async getValidAccessToken(): Promise<string | null> {
     if (!this.tokens) return null
-    if (Date.now() < this.tokens.expiresAt - TOKEN_EXPIRY_BUFFER_MS) {
+    if (this.syncTokensFromSecrets(this.tokens.refreshToken) && this.isTokenValid(this.tokens)) {
+      return this.tokens.accessToken
+    }
+    if (this.isTokenValid(this.tokens)) {
       return this.tokens.accessToken
     }
     return this.refreshAccessToken()
   }
 
-  private isTransientOAuthError(status: number, errorCode: unknown): boolean {
-    if (status === 429 || status >= 500) return true
-    if (typeof errorCode === 'string') {
-      const normalized = errorCode.toLowerCase()
-      return normalized === 'temporarily_unavailable' || normalized === 'server_error'
+  private isTransientOAuthResponse(
+    status: number,
+    errorCode: unknown,
+    contentType: string,
+    rawText: string,
+    parsedJson: boolean
+  ): boolean {
+    if (status === 408 || status === 429 || status >= 500) return true
+    if (typeof errorCode === 'string' && TRANSIENT_OAUTH_ERROR_CODES.has(errorCode.toLowerCase())) {
+      return true
+    }
+    if ((status === 400 || status === 401) && !parsedJson && (/text\/html/i.test(contentType) || /^\s*</.test(rawText))) {
+      return true
     }
     return false
   }
 
+  private async postRefreshToken(refreshToken: string): Promise<Response> {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => {
+      controller.abort(new Error('OAuth refresh timeout'))
+    }, this.refreshTimeoutMs)
+    timeoutId.unref?.()
+    try {
+      return await this.fetchFn(`${OAUTH_API_BASE_URL}/api/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grant_type: 'refresh_token',
+          client_id: OAUTH_CLIENT_ID,
+          refresh_token: refreshToken
+        }),
+        signal: controller.signal
+      })
+    } finally {
+      clearTimeout(timeoutId)
+    }
+  }
+
   async refreshAccessToken(): Promise<string | null> {
-    if (!this.tokens?.refreshToken) return null
+    if (this.disposed || !this.tokens?.refreshToken) return null
+    if (this.syncTokensFromSecrets(this.tokens.refreshToken) && this.isTokenValid(this.tokens)) {
+      return this.tokens.accessToken
+    }
     if (this.refreshPromise) return this.refreshPromise
 
-    const currentRefresh = this.tokens.refreshToken
+    let currentRefresh = this.tokens.refreshToken
+    let adoptedOnce = false
     this.refreshPromise = (async () => {
       try {
         const maxAttempts = this.retryDelaysMs.length + 1
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          if (this.disposed) return null
           if (this.tokens?.refreshToken !== currentRefresh) {
             return this.tokens?.accessToken ?? null
           }
+          if (!adoptedOnce && this.syncTokensFromSecrets(currentRefresh) && this.tokens) {
+            adoptedOnce = true
+            if (this.isTokenValid(this.tokens)) {
+              return this.tokens.accessToken
+            }
+            currentRefresh = this.tokens.refreshToken
+          }
 
+          this.lastRefreshAttemptAt = Date.now()
           let response: Response
           try {
-            response = await this.fetchFn(`${OAUTH_API_BASE_URL}/api/oauth/token`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                grant_type: 'refresh_token',
-                client_id: OAUTH_CLIENT_ID,
-                refresh_token: currentRefresh
-              })
-            })
+            response = await this.postRefreshToken(currentRefresh)
           } catch {
             if (attempt < this.retryDelaysMs.length) {
               await new Promise(resolve => setTimeout(resolve, this.retryDelaysMs[attempt]))
@@ -453,9 +648,24 @@ export class AuthService extends EventEmitter {
             return null
           }
 
-          const data = (await response.json().catch(() => ({}))) as Record<string, any>
+          const rawText = await response.text().catch(() => '')
+          let data: Record<string, any> = {}
+          let parsedJson = false
+          if (rawText.trim()) {
+            try {
+              const parsed = JSON.parse(rawText)
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                data = parsed as Record<string, any>
+                parsedJson = true
+              }
+            } catch {
+              // Non-JSON body (e.g., HTML proxy/captive portal page) is inspected below.
+            }
+          }
+
           if (!response.ok || !data.access_token) {
-            if (this.isTransientOAuthError(response.status, data.error)) {
+            const contentType = response.headers.get('content-type') || ''
+            if (this.isTransientOAuthResponse(response.status, data.error, contentType, rawText, parsedJson)) {
               if (attempt < this.retryDelaysMs.length) {
                 await new Promise(resolve => setTimeout(resolve, this.retryDelaysMs[attempt]))
                 continue
@@ -464,6 +674,9 @@ export class AuthService extends EventEmitter {
             }
 
             if (response.status === 400 || response.status === 401) {
+              if (this.syncTokensFromSecrets(currentRefresh) && this.tokens) {
+                return this.tokens.accessToken
+              }
               if (this.tokens?.refreshToken === currentRefresh) {
                 this.saveTokens(null)
                 this.setState({
@@ -483,18 +696,21 @@ export class AuthService extends EventEmitter {
             return null
           }
 
+          if (this.disposed) return null
           if (this.tokens?.refreshToken !== currentRefresh) {
             return this.tokens?.accessToken ?? null
           }
 
-          const expiresInSec = typeof data.expires_in === 'number' && data.expires_in > 0 ? data.expires_in : 3600
-          const nextRefreshToken = typeof data.refresh_token === 'string' && data.refresh_token
-            ? data.refresh_token
+          const now = Date.now()
+          const accessToken = String(data.access_token)
+          const nextRefreshToken = typeof data.refresh_token === 'string' && data.refresh_token.trim()
+            ? data.refresh_token.trim()
             : currentRefresh
           const nextTokens: StoredTokens = {
-            accessToken: String(data.access_token),
+            accessToken,
             refreshToken: nextRefreshToken,
-            expiresAt: Date.now() + expiresInSec * 1000,
+            expiresAt: resolveExpiresAt(data, accessToken, now),
+            issuedAt: now,
             scope: typeof data.scope === 'string' ? data.scope : this.tokens?.scope || OAUTH_SCOPES
           }
           this.saveTokens(nextTokens)

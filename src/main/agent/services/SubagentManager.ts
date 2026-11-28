@@ -1,7 +1,10 @@
 import { EventEmitter } from 'events'
 import { randomUUID } from 'crypto'
-import type { AgentRunCheck, AgentUsage, AgentVerificationStatus } from '../../../shared/agentEvents'
-import type { SubagentRole, SubagentSnapshot, SubagentStatus } from '../../../shared/subagents'
+import * as fs from 'fs/promises'
+import * as fsSync from 'fs'
+import * as path from 'path'
+import type { AgentEvent, AgentRunCheck, AgentUsage, AgentVerificationStatus } from '../../../shared/agentEvents'
+import type { SubagentEvent, SubagentRole, SubagentSnapshot, SubagentStatus } from '../../../shared/subagents'
 
 export type { SubagentRole, SubagentSnapshot, SubagentStatus } from '../../../shared/subagents'
 
@@ -48,17 +51,78 @@ interface InternalSubagent {
   run: SubagentSpawnInput['run']
   onTerminal?: SubagentSpawnInput['onTerminal']
   steers: string[]
+  events: AgentEvent[]
+  persisted?: boolean
   finalized: boolean
+}
+
+interface PersistedSessionSubagents {
+  version: 1
+  sessionId: string
+  items: Array<{
+    snapshot: SubagentSnapshot
+    events: AgentEvent[]
+  }>
 }
 
 const TERMINAL = new Set<SubagentStatus>(['completed', 'failed', 'cancelled'])
 const ACTIVE = new Set<SubagentStatus>(['queued', 'running', 'stopping'])
+const RECORDED_SUBAGENT_EVENTS = new Set<AgentEvent['type']>([
+  'reasoning',
+  'token',
+  'round_end',
+  'tool_call_stream',
+  'tool_baseline',
+  'tool_start',
+  'tool_progress',
+  'tool_result',
+  'run_summary',
+  'done',
+  'error'
+])
 const DEFAULT_MAX_PER_ROOT = 4
 const DEFAULT_MAX_GLOBAL = 12
 const MAX_RETAINED_PER_OWNER = 80
+const MAX_SUBAGENT_EVENTS = 1000
 
 function isTerminal(status: SubagentStatus): boolean {
   return TERMINAL.has(status)
+}
+
+function appendCompactEvent(events: AgentEvent[], event: AgentEvent): void {
+  const last = events[events.length - 1]
+  if ((event.type === 'token' || event.type === 'reasoning') && last?.type === event.type && last.roundId === event.roundId) {
+    events[events.length - 1] = { ...last, content: last.content + event.content }
+    return
+  }
+  if (event.type === 'tool_call_stream') {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const candidate = events[i]
+      if (candidate.type === 'tool_start' || candidate.type === 'tool_result') {
+        if (candidate.callId === event.callId) break
+        continue
+      }
+      if (candidate.type === 'tool_call_stream' && candidate.callId === event.callId) {
+        const mergedBuffer = event.argsBuffer ?? `${candidate.argsBuffer ?? candidate.argsDelta ?? ''}${event.argsDelta ?? ''}`
+        events[i] = {
+          ...candidate,
+          toolName: event.toolName || candidate.toolName,
+          roundId: event.roundId ?? candidate.roundId,
+          argsBuffer: mergedBuffer,
+          argsDelta: undefined
+        }
+        return
+      }
+    }
+  }
+  if (event.type === 'tool_progress' && last?.type === 'tool_progress' && last.callId === event.callId) {
+    events[events.length - 1] = { ...event }
+    return
+  }
+  events.push({ ...event })
+  if (events.length > MAX_SUBAGENT_EVENTS) {
+    events.splice(0, events.length - MAX_SUBAGENT_EVENTS)
+  }
 }
 
 /** Owns child-run lifecycle and keeps user-visible snapshots separate from child transcripts. */
@@ -66,12 +130,57 @@ export class SubagentManager extends EventEmitter {
   private readonly records = new Map<string, InternalSubagent>()
   private readonly maxConcurrentPerRoot: number
   private readonly maxConcurrentGlobal: number
+  private storageDir?: string
+  private readonly loadedSessions = new Set<string>()
+  private readonly persistTimers = new Map<string, NodeJS.Timeout>()
+  private readonly writeQueues = new Map<string, Promise<void>>()
 
-  constructor(options: { maxConcurrentPerRoot?: number; maxConcurrentGlobal?: number } = {}) {
+  constructor(options: { maxConcurrentPerRoot?: number; maxConcurrentGlobal?: number; storageDir?: string } = {}) {
     super()
     this.setMaxListeners(0)
     this.maxConcurrentPerRoot = Math.max(1, Math.floor(options.maxConcurrentPerRoot ?? DEFAULT_MAX_PER_ROOT))
     this.maxConcurrentGlobal = Math.max(1, Math.floor(options.maxConcurrentGlobal ?? DEFAULT_MAX_GLOBAL))
+    if (options.storageDir) this.storageDir = path.resolve(options.storageDir)
+  }
+
+  setStorageDirectory(dir?: string): void {
+    this.storageDir = dir ? path.resolve(dir) : undefined
+    this.loadedSessions.clear()
+  }
+
+  async flushAll(): Promise<void> {
+    const pendingSessions = [...this.persistTimers.keys()]
+    for (const sessionId of pendingSessions) {
+      const timer = this.persistTimers.get(sessionId)
+      if (timer) clearTimeout(timer)
+      this.persistTimers.delete(sessionId)
+      void this.persistSession(sessionId)
+    }
+    await Promise.allSettled([...this.writeQueues.values()])
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    if (!sessionId) return
+    const timer = this.persistTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.persistTimers.delete(sessionId)
+    }
+    for (const [id, record] of this.records.entries()) {
+      if (record.snapshot.sessionId === sessionId) {
+        if (ACTIVE.has(record.snapshot.status)) {
+          record.intent = 'stop'
+          record.controller?.abort()
+        }
+        this.records.delete(id)
+      }
+    }
+    this.loadedSessions.delete(sessionId)
+    if (!this.storageDir) return
+    const target = this.sessionFilePath(sessionId)
+    await this.enqueueWrite(sessionId, async () => {
+      await fs.rm(target, { force: true })
+    })
   }
 
   spawn(input: SubagentSpawnInput): SubagentSnapshot {
@@ -80,6 +189,7 @@ export class SubagentManager extends EventEmitter {
     if (!rootRunId) throw new Error('Не задан корневой запуск субагентов.')
     if (!task) throw new Error('Поручение субагенту не может быть пустым.')
     if (typeof input.run !== 'function') throw new Error('Не задан исполнитель субагента.')
+    this.ensureSessionLoaded(input.sessionId)
 
     const active = [...this.records.values()].filter(record => ACTIVE.has(record.snapshot.status))
     const activeForRoot = active.filter(record => record.snapshot.rootRunId === rootRunId).length
@@ -110,6 +220,7 @@ export class SubagentManager extends EventEmitter {
       run: input.run,
       onTerminal: input.onTerminal,
       steers: [],
+      events: [],
       finalized: false
     }
     this.records.set(id, record)
@@ -134,6 +245,7 @@ export class SubagentManager extends EventEmitter {
 
   list(scope: SubagentScope, parentId?: string): SubagentSnapshot[] {
     this.validateScope(scope)
+    this.ensureSessionLoaded(scope.sessionId)
     return [...this.records.values()]
       .filter(record => this.matches(record, scope))
       .filter(record => !parentId || this.isDescendant(record, parentId))
@@ -148,6 +260,29 @@ export class SubagentManager extends EventEmitter {
   get(scope: SubagentScope, id: string): SubagentSnapshot {
     const record = this.require(scope, id)
     return this.toSnapshot(record)
+  }
+
+  getEvents(scope: SubagentScope, id: string): AgentEvent[] {
+    const record = this.require(scope, id)
+    return record.events.map(event => ({ ...event }))
+  }
+
+  getEventsForOwner(senderId: number, sessionId: string, id: string): AgentEvent[] {
+    return this.getEvents({ senderId, sessionId }, id)
+  }
+
+  recordEvent(id: string, event: AgentEvent): void {
+    const record = this.records.get(id)
+    if (!record || isTerminal(record.snapshot.status) || !RECORDED_SUBAGENT_EVENTS.has(event.type)) return
+    appendCompactEvent(record.events, event)
+    this.schedulePersist(record.snapshot.sessionId, false)
+    const payload: SubagentEvent = {
+      type: 'agent_event',
+      ...(record.snapshot.sessionId ? { sessionId: record.snapshot.sessionId } : {}),
+      subagentId: id,
+      event
+    }
+    try { this.emit('agent_event', payload, record.senderId) } catch {}
   }
 
   async wait(scope: SubagentScope, id: string, timeoutMs = 30_000, signal?: AbortSignal): Promise<SubagentSnapshot> {
@@ -298,6 +433,7 @@ export class SubagentManager extends EventEmitter {
       record.snapshot.activity = 'Прервано; можно продолжить в этом запуске.'
       record.snapshot.error = result?.error
       this.applyResult(record, result)
+      this.ensureTerminalEvent(record, false)
       this.publish(record)
       record.controller = undefined
       this.prune()
@@ -318,6 +454,7 @@ export class SubagentManager extends EventEmitter {
       record.parentAbortSignal.removeEventListener('abort', record.parentAbortListener)
       record.parentAbortListener = undefined
     }
+    this.ensureTerminalEvent(record, !wasStopped)
     record.finalized = true
     try {
       const enrichment = await record.onTerminal?.(record.snapshot.status, result)
@@ -376,6 +513,7 @@ export class SubagentManager extends EventEmitter {
 
   private require(scope: SubagentScope, id: string): InternalSubagent {
     this.validateScope(scope)
+    this.ensureSessionLoaded(scope.sessionId)
     const record = this.records.get(id)
     if (!record || !this.matches(record, scope)) throw new Error('Субагент не найден в текущем запуске или чате.')
     return record
@@ -389,8 +527,24 @@ export class SubagentManager extends EventEmitter {
 
   private matches(record: InternalSubagent, scope: SubagentScope): boolean {
     return (!scope.rootRunId || record.snapshot.rootRunId === scope.rootRunId) &&
-      (scope.senderId === undefined || record.senderId === scope.senderId) &&
+      (scope.senderId === undefined || record.persisted || record.senderId === scope.senderId) &&
       (!scope.sessionId || record.snapshot.sessionId === scope.sessionId)
+  }
+
+  private ensureTerminalEvent(record: InternalSubagent, emitErrorIfFailed: boolean): void {
+    const last = record.events[record.events.length - 1]
+    if (last?.type === 'done' || last?.type === 'error') return
+    const terminalEvent: AgentEvent = emitErrorIfFailed && record.snapshot.error
+      ? { type: 'error', message: record.snapshot.error }
+      : { type: 'done', ...(record.snapshot.usage ? { usage: { ...record.snapshot.usage } } : {}) }
+    appendCompactEvent(record.events, terminalEvent)
+    const payload: SubagentEvent = {
+      type: 'agent_event',
+      ...(record.snapshot.sessionId ? { sessionId: record.snapshot.sessionId } : {}),
+      subagentId: record.snapshot.id,
+      event: terminalEvent
+    }
+    try { this.emit('agent_event', payload, record.senderId) } catch {}
   }
 
   private toSnapshot(record: InternalSubagent): SubagentSnapshot {
@@ -399,7 +553,112 @@ export class SubagentManager extends EventEmitter {
 
   private publish(record: InternalSubagent): void {
     record.snapshot.updatedAt = Date.now()
+    this.schedulePersist(record.snapshot.sessionId, isTerminal(record.snapshot.status) || record.snapshot.status === 'interrupted')
     try { this.emit('update', this.toSnapshot(record), record.senderId) } catch {}
+  }
+
+  private sessionFilePath(sessionId: string): string {
+    const safe = encodeURIComponent(sessionId).replace(/\./g, '%2E') || 'default'
+    return path.join(this.storageDir!, `${safe}.json`)
+  }
+
+  private ensureSessionLoaded(sessionId?: string): void {
+    if (!this.storageDir || !sessionId || this.loadedSessions.has(sessionId)) return
+    this.loadedSessions.add(sessionId)
+    let raw: string
+    try {
+      raw = fsSync.readFileSync(this.sessionFilePath(sessionId), 'utf8')
+    } catch {
+      return
+    }
+    try {
+      const parsed = JSON.parse(raw) as PersistedSessionSubagents
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items)) return
+      for (const item of parsed.items) {
+        const snapshot = item?.snapshot
+        if (!snapshot || typeof snapshot.id !== 'string' || typeof snapshot.task !== 'string' || typeof snapshot.role !== 'string') continue
+        if (this.records.has(snapshot.id)) continue
+        const normalizedSnapshot: SubagentSnapshot = {
+          ...snapshot,
+          sessionId: snapshot.sessionId || sessionId
+        }
+        const events: AgentEvent[] = Array.isArray(item.events) ? item.events.map(event => ({ ...event })) : []
+        if (!isTerminal(normalizedSnapshot.status)) {
+          normalizedSnapshot.status = 'cancelled'
+          normalizedSnapshot.activity = 'Прервано при перезапуске.'
+          const last = events[events.length - 1]
+          if (last?.type !== 'done' && last?.type !== 'error') {
+            events.push({ type: 'done' })
+          }
+        }
+        this.records.set(normalizedSnapshot.id, {
+          snapshot: normalizedSnapshot,
+          steers: [],
+          events,
+          persisted: true,
+          finalized: true,
+          run: async () => ({})
+        })
+      }
+    } catch {
+      // Ignore corrupted persisted subagent state for a single session.
+    }
+  }
+
+  private enqueueWrite(sessionId: string, operation: () => Promise<void>): Promise<void> {
+    const previous = this.writeQueues.get(sessionId) ?? Promise.resolve()
+    const current = previous.then(operation, operation)
+    this.writeQueues.set(sessionId, current)
+    void current.finally(() => {
+      if (this.writeQueues.get(sessionId) === current) this.writeQueues.delete(sessionId)
+    }).catch(() => {})
+    return current
+  }
+
+  private schedulePersist(sessionId?: string, immediate = false): void {
+    if (!this.storageDir || !sessionId) return
+    const existing = this.persistTimers.get(sessionId)
+    if (immediate) {
+      if (existing) {
+        clearTimeout(existing)
+        this.persistTimers.delete(sessionId)
+      }
+      void this.persistSession(sessionId)
+      return
+    }
+    if (existing) return
+    const timer = setTimeout(() => {
+      this.persistTimers.delete(sessionId)
+      void this.persistSession(sessionId)
+    }, 350)
+    timer.unref?.()
+    this.persistTimers.set(sessionId, timer)
+  }
+
+  private persistSession(sessionId: string): Promise<void> {
+    if (!this.storageDir || !sessionId) return Promise.resolve()
+    const target = this.sessionFilePath(sessionId)
+    const items = [...this.records.values()]
+      .filter(record => record.snapshot.sessionId === sessionId)
+      .sort((a, b) => b.snapshot.updatedAt - a.snapshot.updatedAt)
+      .slice(0, MAX_RETAINED_PER_OWNER)
+      .sort((a, b) => a.snapshot.createdAt - b.snapshot.createdAt)
+      .map(record => ({
+        snapshot: this.toSnapshot(record),
+        events: record.events.map(event => ({ ...event }))
+      }))
+    const payload: PersistedSessionSubagents = { version: 1, sessionId, items }
+    const serialized = `${JSON.stringify(payload)}\n`
+    return this.enqueueWrite(sessionId, async () => {
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      const temp = `${target}.${randomUUID()}.tmp`
+      try {
+        await fs.writeFile(temp, serialized, 'utf8')
+        await fs.rename(temp, target)
+      } finally {
+        await fs.unlink(temp).catch(() => {})
+      }
+    })
   }
 
   private prune(): void {

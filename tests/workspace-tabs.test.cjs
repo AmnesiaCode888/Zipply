@@ -53,7 +53,7 @@ test('file tab restores its per-chat selection and renders the filename', () => 
   assert.match(html, /Изменить ширину списка файлов/)
 })
 
-test('terminal and Zipply Терминал tabs restore cleanly and render WorkspaceTerminal view', () => {
+test('legacy terminal tabs merge into one unified terminal view', () => {
   const { loadTabs } = load('src/renderer/src/hooks/useWorkspaceTabs.ts')
   const state = {
     tabs: [
@@ -64,25 +64,34 @@ test('terminal and Zipply Терминал tabs restore cleanly and render Works
     nextId: 3
   }
   global.localStorage = { getItem: () => JSON.stringify(state) }
-  try { assert.deepEqual(loadTabs(), state) } finally { delete global.localStorage }
+  let restored
+  try {
+    restored = loadTabs()
+    assert.deepEqual(restored, {
+      ...state,
+      tabs: [{ id: '2', title: 'Терминал', type: 'terminal', pinned: false, terminalView: 'commands' }]
+    })
+  } finally { delete global.localStorage }
   const { WorkspacePanel } = load('src/renderer/src/components/layout/WorkspacePanel.tsx')
-  const html = renderToStaticMarkup(React.createElement(WorkspacePanel, { width: 440, maxWidth: 600, tabs: state.tabs, activeTabId: '2', sessionId: 'chat1', folderPath: 'C:/project' }))
-  assert.match(html, /Zipply Терминал/)
-  assert.match(html, /Закреплённый терминал Zipply/)
-  assert.doesNotMatch(html, /Открепить вкладку Zipply Терминал/)
+  const html = renderToStaticMarkup(React.createElement(WorkspacePanel, { width: 440, maxWidth: 600, tabs: restored.tabs, activeTabId: '2', sessionId: 'chat1', folderPath: 'C:/project' }))
+  assert.match(html, /Закрыть вкладку Терминал/)
+  assert.doesNotMatch(html, /Zipply Терминал/)
+  assert.match(html, /Личный/)
   assert.match(html, /Фоновые задачи/)
   assert.match(html, /role="tabpanel"/)
   assert.match(html, /bg-canvas/)
 })
 
-test('default workspace tabs pin Zipply Терминал by default', () => {
+test('default workspace opens a unified terminal tab in the commands view', () => {
   const { loadTabs } = load('src/renderer/src/hooks/useWorkspaceTabs.ts')
   global.localStorage = { getItem: () => null }
   try {
     const state = loadTabs()
     assert.equal(state.tabs.length, 1)
-    assert.equal(state.tabs[0].type, 'ai-terminal')
-    assert.equal(state.tabs[0].pinned, true)
+    assert.equal(state.tabs[0].type, 'terminal')
+    assert.equal(state.tabs[0].title, 'Терминал')
+    assert.equal(state.tabs[0].terminalView, 'commands')
+    assert.equal(state.tabs[0].pinned, false)
   } finally {
     delete global.localStorage
   }

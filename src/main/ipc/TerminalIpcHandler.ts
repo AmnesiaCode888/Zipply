@@ -1,6 +1,7 @@
 import { ipcMain, webContents, type IpcMainInvokeEvent, type IpcMainEvent, type WebContents } from 'electron'
 import * as path from 'path'
 import { terminalSessionManager } from '../agent/services/TerminalSessionManager'
+import { discoverTerminalShells } from '../agent/services/TerminalShell'
 import { normalizeTerminalShell, type TerminalEvent, type TerminalOwner } from '../../shared/terminal'
 
 function assertMainFrame(event: IpcMainInvokeEvent | IpcMainEvent): void {
@@ -44,6 +45,11 @@ export class TerminalIpcHandler {
 
   register(): void {
     terminalSessionManager.on('terminal_event', this.onTerminalEvent)
+
+    ipcMain.handle('terminal:discoverShells', (event) => {
+      assertMainFrame(event)
+      return discoverTerminalShells()
+    })
 
     ipcMain.handle('terminal:list', (event, payload: { sessionId?: string; workspace?: string }) => {
       assertMainFrame(event)

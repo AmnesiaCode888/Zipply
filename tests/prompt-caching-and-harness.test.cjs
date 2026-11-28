@@ -135,6 +135,54 @@ test('AgentRunner keeps messages[0] and tools[] byte-identical across rounds, pl
   assert.match(JSON.stringify(prefixes[1].messages.slice(1)), /<planning_mode>/)
 })
 
+test('AgentRunner preserves byte-identical messages[0] and earlier conversation turns across Turn 1 -> Turn 2', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const originalFetch = global.fetch
+  const bodies = []
+  let turn1History = []
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    bodies.push(body)
+    return Response.json({
+      choices: [{ message: { content: bodies.length === 1 ? 'Answer 1' : 'Answer 2' } }]
+    })
+  }
+  const agent = { id: 'zipply', getTools: () => [], getHandler: () => undefined }
+  try {
+    const turn1Messages = [{ role: 'user', content: 'First turn question' }]
+    await AgentRunner.run(
+      agent,
+      turn1Messages,
+      { model: 'gpt-5', stream: false, workspacePath: process.cwd(), accessMode: 'confirm' },
+      (evt) => { if (evt.type === 'history') turn1History = evt.messages }
+    )
+    const accumulatedHistory = [
+      ...turn1Messages,
+      ...turn1History,
+      { role: 'user', content: 'Second turn follow-up' }
+    ]
+    await AgentRunner.run(
+      agent,
+      accumulatedHistory,
+      { model: 'gpt-5', stream: false, workspacePath: process.cwd(), accessMode: 'confirm' },
+      () => {}
+    )
+  } finally {
+    global.fetch = originalFetch
+  }
+
+  assert.equal(bodies.length, 2)
+  assert.equal(bodies[0].messages[0].role, 'developer')
+  assert.equal(bodies[0].messages[0].content, bodies[1].messages[0].content)
+  assert.equal(bodies[1].messages[1].role, 'user')
+  assert.equal(bodies[1].messages[1].content, 'First turn question')
+  assert.equal(bodies[1].messages[2].role, 'assistant')
+  assert.equal(bodies[1].messages[2].content, 'Answer 1')
+  assert.equal(bodies[1].messages.at(-1).role, 'user')
+  assert.match(bodies[1].messages.at(-1).content, /Second turn follow-up/)
+  assert.match(bodies[1].messages.at(-1).content, /<runtime_context>/)
+})
+
 test('AgentRunner detects 2-step A->B->A->B oscillation and warns before stopping', async () => {
   const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
   const originalFetch = global.fetch

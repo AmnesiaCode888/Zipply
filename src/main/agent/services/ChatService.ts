@@ -175,7 +175,7 @@ export class ChatService {
       'Content-Type': 'application/json',
       'HTTP-Referer': 'https://zipply.my',
       'X-Title': 'Zipply',
-      'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
+      'User-Agent': 'Zipply/0.1.1 (https://zipply.my)'
     }
 
     if (config.apiKey && config.apiKey.trim()) {

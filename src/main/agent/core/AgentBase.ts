@@ -3,14 +3,28 @@
  */
 import { ToolBase } from '../tools/ToolBase'
 
+export interface LoadedSkillSnapshot {
+  name: string
+  scope?: string
+  body: string
+}
+
 export interface AgentContext {
   agentId?: string
   role?: string
   roleInstructions?: string
   workspacePath?: string
   userRulesPrompt?: string
+  globalMemoryPath?: string
   projectRules?: string
+  projectMemory?: string
+  projectMemoryPath?: string
   availablePluginsSummary?: string
+  availableSkillsSummary?: string
+  availableMcpSummary?: string
+  canInstallSkills?: boolean
+  canSaveSkills?: boolean
+  loadedSkills?: readonly LoadedSkillSnapshot[]
   [key: string]: unknown
 }
 

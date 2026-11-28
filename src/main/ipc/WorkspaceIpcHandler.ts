@@ -8,6 +8,7 @@ import { createChatArchive, restoreChatArchive } from '../services/ChatArchive'
 import { getDefaultWorkspacesDir } from '../services/PlatformPaths'
 import { diagnoseWorkspaceFile, listWorkspaceFiles, readWorkspacePreview, readWorkspaceText, resolveWorkspaceRevealPath, writeWorkspaceText } from '../services/WorkspaceFiles'
 import { PluginManager } from '../agent/plugins/PluginManager'
+import { subagentManager } from '../agent/services/SubagentManager'
 import type { WorkspaceChangesService } from '../services/changes/WorkspaceChangesService'
 import { FolderWatcher } from '../services/FolderWatcher'
 import { resolveInsideRoot } from '../services/changes/diffUtils'
@@ -148,6 +149,7 @@ export class WorkspaceIpcHandler {
         await this.sessionStore!.remove(sessionId)
         this.plugins?.removeChat(sessionId)
         await this.changes?.deleteSession(sessionId)
+        await subagentManager.deleteSession(sessionId)
         return { success: true }
       }
       catch (err: unknown) { return { success: false, error: err instanceof Error ? err.message : String(err) } }

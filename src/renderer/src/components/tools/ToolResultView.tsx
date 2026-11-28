@@ -185,7 +185,16 @@ function GenericToolResult({ tool }: { tool: ToolCall }) {
     </ResultShell>
   }
 
-  if (name.startsWith('plugin_') || name === 'plugin_manager' || name === 'load_skill' || name === 'save_skill' || name === 'install_skill') {
+  if (
+    name.startsWith('plugin_') ||
+    name === 'plugin_manager' ||
+    name === 'load_skill' ||
+    name === 'search_skills' ||
+    name === 'save_skill' ||
+    name === 'install_skill' ||
+    name === 'manage_mcp' ||
+    name === 'search_tools'
+  ) {
     return <ResultShell>
       <div className="mb-2 text-[14px] leading-[20px] font-medium text-primary">Результат расширения</div>
       <pre className="m-0 whitespace-pre-wrap break-words font-sans text-[14px] leading-[22px] text-secondary">{tool.content || 'Нет дополнительных сведений.'}</pre>

@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import { runAgent } from '../agent/index'
+import * as fs from 'fs/promises'
+import { runAgent, ensureGlobalMemoryFile, writeGlobalMemoryFile } from '../agent/index'
 import { ChatService } from '../agent/services/ChatService'
 import type { AgentEvent } from '../../shared/agentEvents'
 import { processManager } from '../agent/services/ProcessManager'
@@ -39,7 +40,12 @@ export class AgentIpcHandler {
 
   private activeControllers: Map<string, AbortController> = new Map()
   private activeSessionSteers = new Map<string, {
-    sessionId: string; requestId: string; runId: string; controller: AbortController; queue: string[]
+    sessionId: string
+    requestId: string
+    runId: string
+    controller: AbortController
+    queue: Array<{ id?: string; content: string }>
+    interruptForSteer?: () => void
   }>()
   private watchedSenders = new Set<number>()
   private subagentUpdatesAttached = false
@@ -60,8 +66,16 @@ export class AgentIpcHandler {
       try { event.sender.send('agent:event', { type: 'error', message: error instanceof Error ? error.message : 'Некорректные ссылки на расширения.', requestId }) } catch {}
       return
     }
+    const rawReasoningEffort = typeof settings?.reasoningEffort === 'string' ? settings.reasoningEffort : undefined
+    const validatedReasoningEffort = this.extensions.modelCatalog
+      ? await this.extensions.modelCatalog.resolveReasoningEffortForRun(
+          typeof settings?.model === 'string' ? settings.model : undefined,
+          rawReasoningEffort
+        )
+      : rawReasoningEffort
     const runSettings = {
       ...(settings || {}),
+      reasoningEffort: validatedReasoningEffort,
       extensionRefs,
       subagentDependencyPaths: undefined,
       // The renderer cannot choose another window's owner identity.
@@ -87,7 +101,7 @@ export class AgentIpcHandler {
     const controller = new AbortController()
     const runId = `run_${randomUUID()}`
     this.activeControllers.set(requestKey, controller)
-    const steerQueue: string[] = []
+    const steerQueue: Array<{ id?: string; content: string }> = []
     if (sessionKey && sessionId) {
       this.activeSessionSteers.set(sessionKey, { sessionId, requestId, runId, controller, queue: steerQueue })
     }
@@ -122,7 +136,16 @@ export class AgentIpcHandler {
       runSettings
     }
 
+    const globalMemoryPath = this.extensions.globalMemoryPath
+    let beforeGlobalMemory: string | undefined
+
     try {
+      if (globalMemoryPath) {
+        const fallback = typeof settings?.systemPrompt === 'string'
+          ? settings.systemPrompt
+          : this.extensions.readFallbackSystemPrompt?.() ?? ''
+        beforeGlobalMemory = await ensureGlobalMemoryFile(globalMemoryPath, fallback).catch(() => undefined)
+      }
       if (journal && sessionId) {
         const latestUser = (history || []).findLast(message => message?.role === 'user')
         const goal = typeof latestUser?.content === 'string' ? latestUser.content : settings?.taskState?.goal || ''
@@ -138,13 +161,14 @@ export class AgentIpcHandler {
           resumeRunId: resume?.record.runId,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
-        steerQueue.unshift(...record.pendingSteers.map(steer => steer.content))
+        steerQueue.unshift(...record.pendingSteers.map(steer => ({ id: steer.id, content: steer.content })))
       }
       await runAgent(
         agentId || 'zipply',
         history || [],
         {
           ...runSettings,
+          ...(globalMemoryPath ? { globalMemoryPath } : {}),
           ...(this.auth ? {
             authFetch: (pathOrUrl: string, init?: RequestInit) => this.auth!.authorizedFetch(pathOrUrl, init),
             onUsageUpdated: () => void this.auth!.refreshProfileAndUsage()
@@ -154,7 +178,13 @@ export class AgentIpcHandler {
             : undefined,
           resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
           ...(resume ? { workspacePath, classifyUncensoredMode: false } : {}),
-          consumeSteers: () => steerQueue.splice(0),
+          consumeSteers: () => steerQueue.splice(0).map(item => item.content),
+          consumeSteerEntries: () => steerQueue.splice(0),
+          registerSteerInterrupt: (interrupt) => {
+            if (!sessionKey) return
+            const active = this.activeSessionSteers.get(sessionKey)
+            if (active && active.runId === runId) active.interruptForSteer = interrupt ?? undefined
+          },
           onRunCheckpoint: journal && sessionId
             ? checkpoint => journal.updateProgress(sessionId, checkpoint, runId)
             : undefined,
@@ -217,6 +247,14 @@ export class AgentIpcHandler {
                 : 'completed'
         await journal.finishRun(sessionId, finalStatus, lastSummary, undefined, runId).catch(() => {})
       }
+      if (globalMemoryPath) {
+        try {
+          const afterGlobalMemory = await fs.readFile(globalMemoryPath, 'utf8')
+          if (afterGlobalMemory !== beforeGlobalMemory) {
+            this.broadcastGlobalPromptUpdated(afterGlobalMemory, globalMemoryPath)
+          }
+        } catch {}
+      }
       if (terminalEvent) send(terminalEvent)
       event.sender.removeListener('destroyed', onSenderDestroyed)
       if (this.activeControllers.get(requestKey) === controller) this.activeControllers.delete(requestKey)
@@ -226,14 +264,28 @@ export class AgentIpcHandler {
     }
   }
 
+  private broadcastGlobalPromptUpdated(content: string, filePath: string): void {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) continue
+      try { win.webContents.send('agent:globalPromptUpdated', { content, path: filePath }) } catch {}
+    }
+  }
+
+  private sendToOwner(senderId: number | undefined, channel: string, payload: unknown): void {
+    if (senderId === undefined) return
+    const owner = BrowserWindow.getAllWindows().find(window => window.webContents.id === senderId)
+    if (!owner || owner.isDestroyed() || owner.webContents.isDestroyed()) return
+    try { owner.webContents.send(channel, payload) } catch {}
+  }
+
   register(): void {
     if (!this.subagentUpdatesAttached) {
       this.subagentUpdatesAttached = true
       subagentManager.on('update', (subagent, senderId: number | undefined) => {
-        if (senderId === undefined) return
-        const owner = BrowserWindow.getAllWindows().find(window => window.webContents.id === senderId)
-        if (!owner || owner.isDestroyed() || owner.webContents.isDestroyed()) return
-        try { owner.webContents.send('agent:subagent', { type: 'update', subagent }) } catch {}
+        this.sendToOwner(senderId, 'agent:subagent', { type: 'update', subagent })
+      })
+      subagentManager.on('agent_event', (eventPayload, senderId: number | undefined) => {
+        this.sendToOwner(senderId, 'agent:subagent', eventPayload)
       })
     }
 
@@ -241,6 +293,15 @@ export class AgentIpcHandler {
       requireMainFrame(event)
       if (typeof sessionId !== 'string' || !sessionId.trim()) throw new Error('Не задан ID чата.')
       return subagentManager.listForOwner(event.sender.id, sessionId)
+    })
+    ipcMain.handle('agent:subagents:events', (event, payload: unknown) => {
+      requireMainFrame(event)
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Некорректный запрос событий субагента.')
+      const value = payload as Record<string, unknown>
+      if (typeof value.sessionId !== 'string' || !value.sessionId.trim() || typeof value.agentId !== 'string' || !value.agentId.trim()) {
+        throw new Error('Не заданы чат и субагент.')
+      }
+      return subagentManager.getEventsForOwner(event.sender.id, value.sessionId, value.agentId)
     })
     ipcMain.handle('agent:subagents:control', async (event, payload: unknown) => {
       requireMainFrame(event)
@@ -257,22 +318,41 @@ export class AgentIpcHandler {
     this.mcpHandler.register()
     this.interactions.register()
 
+    ipcMain.handle('agent:getGlobalPrompt', async (event) => {
+      requireMainFrame(event)
+      const filePath = this.extensions.globalMemoryPath
+      if (!filePath) return null
+      const fallback = this.extensions.readFallbackSystemPrompt?.() ?? ''
+      const content = await ensureGlobalMemoryFile(filePath, fallback)
+      return { content, path: filePath }
+    })
+    ipcMain.handle('agent:setGlobalPrompt', async (event, content: unknown) => {
+      requireMainFrame(event)
+      const filePath = this.extensions.globalMemoryPath
+      if (!filePath) return { ok: false }
+      if (typeof content !== 'string') throw new Error('Содержимое инструкции должно быть строкой.')
+      await writeGlobalMemoryFile(filePath, content)
+      this.broadcastGlobalPromptUpdated(content, filePath)
+      return { ok: true, path: filePath }
+    })
+
     ipcMain.on('agent:chat', async (event, payload) => {
       if (event.senderFrame !== event.sender.mainFrame) return
       try { await this.executeSessionRun(event, payload) }
       catch (error) { if (!event.sender.isDestroyed()) event.sender.send('agent:event', { type: 'error', message: error instanceof Error ? error.message : String(error), requestId: payload?.requestId }) }
     })
 
-    ipcMain.on('agent:steer', (event, { requestId, sessionId, text }) => {
+    ipcMain.on('agent:steer', (event, { requestId, sessionId, text, immediate, steerId }) => {
       if (event.senderFrame !== event.sender.mainFrame) return
       if (typeof text !== 'string' || !text.trim() || typeof sessionId !== 'string' || !sessionId) return
       const trimmed = text.trim()
       const sessionKey = `${event.sender.id}:${sessionId}`
       const active = this.activeSessionSteers.get(sessionKey)
       if (!active || active.requestId !== requestId || active.controller.signal.aborted) return
-      active.queue.push(trimmed)
+      active.queue.push({ ...(typeof steerId === 'string' && steerId ? { id: steerId } : {}), content: trimmed })
       void this.journal?.appendSteer(sessionId, trimmed, active.runId).catch(() => {})
-      this.interactions.rejectApprovalsForRequest(event.sender.id, requestId)
+      this.interactions.rejectInteractionsForRequest(event.sender.id, requestId)
+      if (immediate !== false) active.interruptForSteer?.()
     })
 
     const hasActiveRun = (sessionId: string): boolean =>
@@ -348,11 +428,16 @@ export class AgentIpcHandler {
         ]
         const rawModel = (settings?.fastModel && settings.fastModel.trim()) || settings?.model || 'base'
         const modelToUse = rawModel.replace(/^models\//, '').trim()
+        const rawTitleEffort = typeof settings?.reasoningEffort === 'string' ? settings.reasoningEffort : undefined
+        const titleReasoningEffort = this.extensions.modelCatalog
+          ? await this.extensions.modelCatalog.resolveReasoningEffortForRun(modelToUse, rawTitleEffort)
+          : rawTitleEffort
         const res = await ChatService.chat(
           {
             ...settings,
             ...(this.auth ? { authFetch: (pathOrUrl: string, init?: RequestInit) => this.auth!.authorizedFetch(pathOrUrl, init) } : {}),
             model: modelToUse,
+            reasoningEffort: titleReasoningEffort,
             maxTokens: 40,
             stream: false
           },

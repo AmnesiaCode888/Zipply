@@ -67,6 +67,11 @@ export class PluginManagerTool extends ToolBase {
     }
   }
 
+  getTool(pluginId: string, toolId: string): ToolBase | undefined {
+    if (!this.options.installedPluginIds.includes(pluginId)) return undefined
+    return this.toolsFor(pluginId).find(item => item.name === toolId)
+  }
+
   loadTool(pluginId: string, toolId: string): { tool: ToolBase; alreadyLoaded: boolean } {
     if (!this.options.installedPluginIds.includes(pluginId)) throw new Error(`Плагин ${pluginId} не установлен.`)
     const tool = this.toolsFor(pluginId).find(item => item.name === toolId)

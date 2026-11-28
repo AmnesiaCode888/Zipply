@@ -140,7 +140,10 @@ export const TokenActivityCard: React.FC<{ history: UsageHistory | null }> = ({ 
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[15px] font-semibold text-primary">Активность токенов</h2>
+        <div>
+          <h2 className="text-[15px] font-semibold text-primary">Активность токенов</h2>
+          <p className="text-[12.5px] text-secondary">Счётчик запросов и единиц расхода по дням</p>
+        </div>
         <div role="tablist" aria-label="Режим отображения активности" className="flex items-center gap-4 text-[13.5px]">
           {([
             ['daily', 'По дням'],

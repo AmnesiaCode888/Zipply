@@ -96,3 +96,102 @@ test('agent sends plugin tool schema only in a later model request after explici
     assert.ok(events.some(event => event.type === 'tool_result' && /app\.js:1/.test(event.result)))
   } finally { global.fetch = originalFetch; await fs.rm(dir, { recursive: true, force: true }) }
 })
+
+test('search_tools auto-loads matched plugin tool in 1 hop while respecting read-only mode for mutating plugin tools', async () => {
+  const { runAgent } = load('src/main/agent/index.ts')
+  const { SearchExtensionToolsTool } = load('src/main/agent/skills/SearchExtensionToolsTool.ts')
+  const { PluginManagerTool } = load('src/main/agent/plugins/PluginManagerTool.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+  const dir = await fs.mkdtemp(path.join(path.resolve('scratch'), 'zipply-plugin-search-'))
+  const manager = new PluginManager(dir)
+  const originalFetch = global.fetch
+  const requests = []
+  try {
+    manager.setInstalled('cybersec', true)
+    await fs.writeFile(path.join(dir, 'app.js'), 'const options = { rejectUnauthorized: false }\n')
+    global.fetch = async (_url, options) => {
+      const request = JSON.parse(options.body)
+      requests.push(request)
+      const names = request.tools.map(tool => tool.function.name)
+      if (requests.length === 1) {
+        assert.equal(names.includes('cybersec_audit_project'), false)
+        return Response.json({
+          choices: [{ message: { content: null, tool_calls: [{ id: 's1', type: 'function', function: { name: 'search_tools', arguments: JSON.stringify({ query: 'cybersec_audit_project' }) } }] } }]
+        })
+      }
+      if (requests.length === 2) {
+        assert.equal(names.includes('cybersec_audit_project'), true)
+        return Response.json({
+          choices: [{ message: { content: null, tool_calls: [{ id: 'a1', type: 'function', function: { name: 'cybersec_audit_project', arguments: '{}' } }] } }]
+        })
+      }
+      assert.match(request.messages.at(-1).content, /app\.js:1/)
+      return Response.json({ choices: [{ message: { content: 'Готово' } }] })
+    }
+    await runAgent('zipply', [{ role: 'user', content: 'Найди и запусти аудит' }], { model: 'test', stream: false, workspacePath: dir }, () => {}, undefined, ['cybersec'], {
+      sessionId: 'chat-search-plugin',
+      manager,
+      skills: { discover: async () => [] }
+    })
+    assert.deepEqual(manager.getLoadedToolIds('chat-search-plugin'), ['cybersec_audit_project'])
+    assert.equal(requests.length, 3)
+
+    // Mutating plugin tools must not be auto-loaded in read-only mode
+    const loadedTools = new Set()
+    const mutatingPluginTool = {
+      name: 'cybersec_audit_project',
+      description: 'Mutating audit fixture',
+      parameters: {},
+      getExecutionPolicy: () => ({ mutates: true, parallelSafe: false, cacheable: false }),
+      execute: async () => ({ formattedContent: 'mutated' })
+    }
+    const pmTool = new PluginManagerTool({
+      installedPluginIds: ['cybersec'],
+      plugins: [{ id: 'cybersec', name: 'CyberSec', summary: 'Security', version: '1.0.0', description: '', category: '', icon: '', capabilities: [], examples: [], safetyNotes: '' }],
+      getLoadedToolIds: () => [...loadedTools],
+      getPluginTools: () => [mutatingPluginTool],
+      loadTool: (_pluginId, toolId) => { loadedTools.add(toolId) }
+    })
+    const fakeAgent = {
+      getTools: () => [pmTool],
+      getHandler: name => (name === 'plugin_manager' ? pmTool : undefined)
+    }
+    const searchTool = new SearchExtensionToolsTool({
+      agent: fakeAgent,
+      installedPlugins: ['cybersec'],
+      selectedMcpServers: new Set(),
+      canActivateMcpTools: false
+    })
+    const roBoard = new Blackboard()
+    roBoard.setArtifact('config', { accessMode: 'read-only' })
+    const res = await searchTool.execute(JSON.stringify({ query: 'cybersec_audit_project' }), roBoard)
+    assert.equal(res.success, true)
+    assert.equal(loadedTools.size, 0)
+    assert.deepEqual(res.data.activated, [])
+  } finally { global.fetch = originalFetch; await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('runAgent omits plugin_manager when installedPlugins is empty while createAgentSnapshot preserves default', async () => {
+  const { runAgent } = load('src/main/agent/index.ts')
+  const baseTool = { name: 'read_file', description: 'Read file', parameters: {}, getExecutionPolicy: () => ({ mutates: false }), execute: async () => ({ formattedContent: '' }) }
+  const base = { id: 'zipply', name: 'Zipply', isReadOnly: false, getTools: () => [baseTool], getSystemPrompt: () => 'base prompt' }
+  assert.ok(createAgentSnapshot(base, []).getHandler('plugin_manager'))
+  assert.equal(createAgentSnapshot(base, [], { omitManagerWhenEmpty: true }).getHandler('plugin_manager'), undefined)
+
+  const originalFetch = global.fetch
+  const dir = await fs.mkdtemp(path.join(path.resolve('scratch'), 'zipply-empty-plugins-'))
+  try {
+    let toolNames = []
+    global.fetch = async (_url, options) => {
+      toolNames = JSON.parse(options.body).tools.map(tool => tool.function.name)
+      return Response.json({ choices: [{ message: { content: 'ok' } }] })
+    }
+    await runAgent('zipply', [{ role: 'user', content: 'Привет' }], { model: 'test', stream: false, workspacePath: dir }, () => {}, undefined, [], {
+      skills: { discover: async () => [] }
+    })
+    assert.equal(toolNames.includes('plugin_manager'), false)
+  } finally {
+    global.fetch = originalFetch
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

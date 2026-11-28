@@ -112,15 +112,22 @@ export class McpConnectionService {
     return status.state === 'connected'
   }
 
-  /** Connect only remote profile servers that match a capability search. */
+  /** Connect only remote profile servers that match a capability search, while surfacing connected & unstarted stdio/http servers. */
   async connectConfigured(query: string, signal?: AbortSignal): Promise<{ connected: string[]; failed: string[]; notAttempted: string[] }> {
     // Local processes remain an explicit Extensions action; a metadata search
     // must never start every saved stdio server or fan out to the whole profile.
-    const configured = this.config.list().filter(server => server.transport === 'http')
-    const configuredIds = new Set(configured.map(server => server.id))
-    const active = new Set(this.runtime.listServers().filter(server => server.state === 'connected' && configuredIds.has(server.id)).map(server => server.id))
+    const allConfigured = this.config.list()
+    const allConfiguredIds = new Set(allConfigured.map(server => server.id))
+    const active = new Set(
+      this.runtime.listServers()
+        .filter(server => server.state === 'connected' && allConfiguredIds.has(server.id))
+        .map(server => server.id)
+    )
+    const httpConfigured = allConfigured.filter(
+      (server): server is Extract<StoredMcpServer, { transport: 'http' }> => server.transport === 'http'
+    )
     const terms = [...new Set(query.toLocaleLowerCase().match(/[\p{L}\p{N}._-]{2,}/gu) ?? [])]
-    const scored = configured.filter(server => !active.has(server.id)).map(server => {
+    const scored = httpConfigured.filter(server => !active.has(server.id)).map(server => {
       let host = ''
       let pathname = ''
       try { const endpoint = new URL(server.url); host = endpoint.hostname.toLocaleLowerCase(); pathname = endpoint.pathname.toLocaleLowerCase() } catch {}
@@ -128,7 +135,7 @@ export class McpConnectionService {
       return { server, score }
     }).sort((left, right) => right.score - left.score || left.server.id.localeCompare(right.server.id))
     const matching = scored.filter(item => item.score > 0)
-    if (configured.length === 1 && matching.length === 0 && scored[0]) matching.push(scored[0])
+    if (httpConfigured.length === 1 && matching.length === 0 && scored[0]) matching.push(scored[0])
     const selected = matching.slice(0, MAX_SEARCH_CONNECTIONS)
     const selectedIds = new Set(selected.map(item => item.server.id))
     const connected = [...active]
@@ -149,7 +156,7 @@ export class McpConnectionService {
     }
     await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_STARTS, selected.length) }, () => worker()))
     signal?.throwIfAborted()
-    const notAttempted = configured.map(server => server.id).filter(id => !active.has(id) && !selectedIds.has(id))
+    const notAttempted = allConfigured.map(server => server.id).filter(id => !active.has(id) && !selectedIds.has(id))
     return { connected, failed, notAttempted }
   }
 

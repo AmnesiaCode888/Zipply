@@ -17,14 +17,16 @@ test('MCP adapter preserves schema, requires explicit approval and returns the s
     inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Search text', minLength: 2 } }, required: ['query'] },
     mutates: true, parallelSafe: false, cacheable: false
   }
+  const definition = { id: 'linear', transport: 'http', url: 'https://mcp.linear.app/mcp' }
+  const { mcpToolTrustFingerprint } = load('src/main/agent/mcp/McpTrustStore.ts')
   let called
-  const adapter = new McpToolAdapter('linear', descriptor, { getServerInstanceId: () => 'instance-1', callTool: async (...args) => { called = args; return { content: [{ type: 'text', text: 'found 2 issues' }] } } })
+  const adapter = new McpToolAdapter('linear', descriptor, { getServerInstanceId: () => 'instance-1', getServerDefinition: () => definition, callTool: async (...args) => { called = args; return { content: [{ type: 'text', text: 'found 2 issues' }] } } })
   assert.equal(adapter.name, descriptor.id)
   assert.equal(adapter.parameters.query.required, true)
   assert.equal(adapter.parameters.query.minLength, 2)
   assert.deepEqual(adapter.getExecutionPolicy(), { mutates: true, parallelSafe: false, cacheable: false })
   assert.deepEqual(adapter.getApprovalRequest({ query: 'timeout' }), {
-    kind: 'mcp', command: 'linear · search_issues', target: 'linear', serverId: 'linear', toolId: descriptor.id, toolName: 'search_issues', details: '{\n  "query": "timeout"\n}'
+    kind: 'mcp', approvalPolicy: 'respect_access_mode', command: 'linear · search_issues', target: 'linear', serverId: 'linear', toolId: descriptor.id, toolName: 'search_issues', trustFingerprint: mcpToolTrustFingerprint('linear', descriptor, definition), details: '{\n  "query": "timeout"\n}'
   })
   assert.deepEqual(adapter.getDisplayInfo(), { label: 'MCP · search_issues', targetName: 'linear' })
   const result = await adapter.execute('{"query":"timeout"}', {}, undefined)

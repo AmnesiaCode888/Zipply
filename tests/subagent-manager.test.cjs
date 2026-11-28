@@ -3,6 +3,8 @@ const assert = require('node:assert/strict')
 const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
+const os = require('node:os')
+const fs = require('node:fs/promises')
 
 function load(file) {
   const source = path.resolve(file)
@@ -176,4 +178,92 @@ test('SubagentManager stops all work owned by a discarded chat without touching 
   assert.equal(stopped.status, 'cancelled')
   await manager.stopForOwner(2, 'chat-b')
   await manager.wait({ senderId: 2, sessionId: 'chat-b' }, other.id, 1000)
+})
+
+test('SubagentManager compacts and scopes recorded AgentEvents and emits live deltas', async () => {
+  const { SubagentManager } = load('src/main/agent/services/SubagentManager.ts')
+  const manager = new SubagentManager()
+  const entered = deferred()
+  const release = deferred()
+  const liveEvents = []
+  manager.on('agent_event', payload => liveEvents.push(payload))
+
+  const child = manager.spawn({
+    rootRunId: 'root-a',
+    senderId: 42,
+    sessionId: 'chat-a',
+    role: 'explorer',
+    task: 'Inspect tools',
+    run: async ({ id }) => {
+      entered.resolve(id)
+      await release.promise
+      return { summary: 'Done.' }
+    }
+  })
+  await entered.promise
+
+  manager.recordEvent(child.id, { type: 'reasoning', roundId: 'r1', content: 'Смотрю ' })
+  manager.recordEvent(child.id, { type: 'reasoning', roundId: 'r1', content: 'файлы.' })
+  manager.recordEvent(child.id, { type: 'tool_call_stream', roundId: 'r1', callId: 'c1', toolName: 'read_file', argsDelta: '{"path":' })
+  manager.recordEvent(child.id, { type: 'tool_call_stream', roundId: 'r1', callId: 'c1', toolName: 'read_file', argsDelta: '"a.ts"}' })
+  manager.recordEvent(child.id, { type: 'tool_start', roundId: 'r1', callId: 'c1', toolName: 'read_file', args: { path: 'a.ts' } })
+  manager.recordEvent(child.id, { type: 'tool_result', callId: 'c1', result: 'ok' })
+  manager.recordEvent(child.id, { type: 'history', messages: [{ role: 'user', content: 'secret' }] })
+  manager.recordEvent(child.id, { type: 'token', roundId: 'r2', content: 'Привет' })
+  manager.recordEvent(child.id, { type: 'token', roundId: 'r2', content: ', мир' })
+
+  assert.equal(liveEvents.length, 8)
+  const storedBeforeEnd = manager.getEventsForOwner(42, 'chat-a', child.id)
+  assert.deepEqual(storedBeforeEnd.map(e => e.type), ['reasoning', 'tool_call_stream', 'tool_start', 'tool_result', 'token'])
+  assert.equal(storedBeforeEnd[0].content, 'Смотрю файлы.')
+  assert.equal(storedBeforeEnd[1].argsBuffer, '{"path":"a.ts"}')
+  assert.equal(storedBeforeEnd[4].content, 'Привет, мир')
+  assert.throws(() => manager.getEventsForOwner(99, 'chat-a', child.id), /не найден/i)
+
+  release.resolve()
+  await manager.wait({ senderId: 42, sessionId: 'chat-a' }, child.id, 1000)
+  const storedAfterEnd = manager.getEventsForOwner(42, 'chat-a', child.id)
+  assert.equal(storedAfterEnd.at(-1).type, 'done')
+})
+
+test('SubagentManager persists subagents and events across restarts and cleans up on deleteSession', async () => {
+  const { SubagentManager } = load('src/main/agent/services/SubagentManager.ts')
+  const storageDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-subagent-store-'))
+
+  try {
+    const firstManager = new SubagentManager({ storageDir })
+    const doneChild = firstManager.spawn({
+      rootRunId: 'root-1',
+      senderId: 10,
+      sessionId: 'chat-persist',
+      role: 'reviewer',
+      task: 'Audit auth module',
+      run: async ({ id }) => {
+        firstManager.recordEvent(id, { type: 'tool_start', roundId: 'r1', callId: 'c1', toolName: 'read_file', args: { path: 'auth.ts' } })
+        firstManager.recordEvent(id, { type: 'tool_result', callId: 'c1', result: 'ok' })
+        firstManager.recordEvent(id, { type: 'token', roundId: 'r2', content: 'Все проверки пройдены.' })
+        return { summary: 'Все проверки пройдены.', rounds: 2, toolCallsCount: 1 }
+      }
+    })
+    await firstManager.wait({ senderId: 10, sessionId: 'chat-persist' }, doneChild.id, 1000)
+    await firstManager.flushAll()
+
+    // Simulate app restart with a fresh SubagentManager and a new window senderId (99).
+    const restartedManager = new SubagentManager({ storageDir })
+    const restoredList = restartedManager.listForOwner(99, 'chat-persist')
+    assert.equal(restoredList.length, 1)
+    assert.equal(restoredList[0].id, doneChild.id)
+    assert.equal(restoredList[0].status, 'completed')
+    assert.equal(restoredList[0].summary, 'Все проверки пройдены.')
+
+    const restoredEvents = restartedManager.getEventsForOwner(99, 'chat-persist', doneChild.id)
+    assert.deepEqual(restoredEvents.map(event => event.type), ['tool_start', 'tool_result', 'token', 'done'])
+
+    await restartedManager.deleteSession('chat-persist')
+    assert.deepEqual(restartedManager.listForOwner(99, 'chat-persist'), [])
+    const afterDelete = new SubagentManager({ storageDir })
+    assert.deepEqual(afterDelete.listForOwner(99, 'chat-persist'), [])
+  } finally {
+    await fs.rm(storageDir, { recursive: true, force: true })
+  }
 })

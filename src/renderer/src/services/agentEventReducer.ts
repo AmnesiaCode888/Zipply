@@ -364,6 +364,45 @@ export function applyEventsToMessages(messages: Message[], events: AgentEvent[],
     if (index < 0 || updated[index].role !== 'assistant') continue
     const current = updated[index]
 
+    if (event.type === 'steer_applied') {
+      const content = event.content.trim()
+      if (!content) continue
+      const currentBlocks = finalizeBlocks(current.blocks || []).map(block =>
+        block.type === 'tool' && block.tool.status === 'running'
+          ? { ...block, tool: { ...block.tool, status: 'error' as const } }
+          : block
+      )
+      const hasVisibleActivity =
+        currentBlocks.length > 0 ||
+        Boolean(current.content?.trim()) ||
+        Boolean(current.tools?.length) ||
+        Boolean(current.isProgressUpdate) ||
+        Boolean(current.agentHistory?.length)
+
+      const steerUserId = event.steerId ? `user-${event.steerId}` : `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      if (updated[index + 1]?.role === 'user' && updated[index + 1]?.id === steerUserId) {
+        if (updated[index + 2]?.role === 'assistant') activeMessageId = updated[index + 2].id
+        continue
+      }
+      const userMessage: Message = { id: steerUserId, role: 'user', content }
+      const placeholderId = nextAssistantMessageId('assistant')
+      const placeholder: Message = { id: placeholderId, role: 'assistant', content: '', blocks: [], isStreaming: true }
+
+      if (hasVisibleActivity) {
+        updated[index] = {
+          ...current,
+          isStreaming: false,
+          blocks: currentBlocks,
+          ...(current.tools ? { tools: current.tools.map(t => t.status === 'running' ? { ...t, status: 'error' as const } : t) } : {})
+        }
+        updated.splice(index + 1, 0, userMessage, placeholder)
+      } else {
+        updated.splice(index, 1, userMessage, placeholder)
+      }
+      activeMessageId = placeholderId
+      continue
+    }
+
     if (event.type === 'assistant_commentary') {
       const content = event.content.trim()
       if (!content) continue

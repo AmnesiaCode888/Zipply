@@ -16,7 +16,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ accessMode, onAccessMo
           ['read-only', 'Только чтение', 'Агент изучает файлы и ищет информацию, но не изменяет файлы и не запускает команды.'],
           ['confirm', 'С подтверждением', 'Перед каждой командой и изменением файла потребуется ваше разрешение.'],
           ['automatic', 'Автоматически', 'Агент изменяет файлы и запускает команды самостоятельно; распознанные опасные команды требуют подтверждения.'],
-          ['unrestricted', 'Полный доступ', 'Команды и изменения выполняются без подтверждения; внешние пути по-прежнему требуют разрешения.']
+          ['unrestricted', 'Полный доступ', 'Команды, изменения и внешние пути выполняются без подтверждения; новые MCP-серверы и сетевые проверки требуют разрешения.']
         ] as const).map(([value, label, description]) => (
           <label key={value} className={`flex items-center justify-between gap-5 p-4 rounded-[18px] cursor-pointer ${accessMode === value ? 'bg-surface-elevated' : ''}`}>
             <span><span className="block text-[15px] font-medium text-primary">{label}</span><span className="block mt-1 text-[14px] leading-[21px] text-secondary">{description}</span></span>

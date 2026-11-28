@@ -6,14 +6,17 @@ import { WindowManager } from './services/WindowManager'
 import { WindowIpcHandler } from './ipc/WindowIpcHandler'
 import { AgentIpcHandler } from './ipc/AgentIpcHandler'
 import { AuthIpcHandler } from './ipc/AuthIpcHandler'
+import { ModelsIpcHandler } from './ipc/ModelsIpcHandler'
 import { UpdateIpcHandler } from './ipc/UpdateIpcHandler'
 import { WorkspaceIpcHandler } from './ipc/WorkspaceIpcHandler'
 import { TerminalIpcHandler } from './ipc/TerminalIpcHandler'
 import { AuthService } from './services/AuthService'
+import { ModelCatalogService } from './services/ModelCatalogService'
 import { UpdateService } from './services/UpdateService'
 import { SecretStore } from './services/SecretStore'
 import { processManager } from './agent/services/ProcessManager'
 import { terminalSessionManager } from './agent/services/TerminalSessionManager'
+import { subagentManager } from './agent/services/SubagentManager'
 import { setupLinuxUserDataPath, migrateLegacyLinuxFolders } from './services/PlatformPaths'
 import { PluginManager } from './agent/plugins/PluginManager'
 import { RunJournalStore } from './agent/core/RunJournal'
@@ -28,13 +31,26 @@ import { SkillImportService } from './agent/skills/SkillImportService'
 import { McpConnectionService } from './agent/mcp/McpConnectionService'
 import { McpRegistryClient } from './agent/mcp/McpRegistryClient'
 import { registerRendererSecretIpc } from './ipc/RendererSecretIpc'
+import { DEFAULT_AGENT_INSTRUCTION } from '../shared/agentDefaults'
 
 setupLinuxUserDataPath()
 
 const windowManager = new WindowManager()
 const windowIpcHandler = new WindowIpcHandler()
+const gotSingleInstanceLock = process.env.ZIPPLY_E2E_ROOT ? true : app.requestSingleInstanceLock()
 
-app.whenReady().then(async () => {
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    const mainWindow = windowManager.getMainWindow()
+    if (!mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  })
+}
+
+if (gotSingleInstanceLock) app.whenReady().then(async () => {
   await migrateLegacyLinuxFolders()
 
   const storage = new AppStorage(app.getPath('userData'))
@@ -79,6 +95,15 @@ app.whenReady().then(async () => {
     openExternal: (url) => shell.openExternal(url)
   })
   new AuthIpcHandler(authService).register()
+  const modelCatalogService = new ModelCatalogService({
+    getAuthStatus: () => authService.getState().status,
+    authorizedFetch: (pathOrUrl, init) => authService.authorizedFetch(pathOrUrl, init),
+    onAuthStateChanged: (listener) => {
+      authService.on('stateChanged', listener)
+      return () => authService.removeListener('stateChanged', listener)
+    }
+  })
+  new ModelsIpcHandler(modelCatalogService).register()
   void authService.initialize()
   const updateService = new UpdateService({
     currentVersion: app.getVersion(),
@@ -90,7 +115,14 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', () => {
     void authService.ensureFreshSession()
   })
+  powerMonitor.on('unlock-screen', () => {
+    void authService.ensureFreshSession()
+  })
+  app.on('browser-window-focus', () => {
+    void authService.ensureFreshSession({ minRetryIntervalMs: 10_000 })
+  })
   app.on('before-quit', () => {
+    modelCatalogService.dispose()
     authService.dispose()
     updateService.dispose()
   })
@@ -114,18 +146,31 @@ app.whenReady().then(async () => {
     mcpRuntime, mcpConfig, mcpTrust,
     mcpConnections: new McpConnectionService(mcpConfig, mcpRuntime, new McpRegistryClient()),
     createSkillRepository: workspacePath => createSkillRepository(workspacePath, app.getPath('userData')),
-    skillImport: new SkillImportService(app.getPath('userData'), path.join(app.getPath('home'), '.agents', 'skills'))
+    skillImport: new SkillImportService(app.getPath('userData'), path.join(app.getPath('home'), '.agents', 'skills')),
+    modelCatalog: modelCatalogService,
+    globalMemoryPath: path.join(app.getPath('userData'), 'ZIPPLY.md'),
+    readFallbackSystemPrompt: () => {
+      try {
+        const stored = storage.get('zipply_app_settings_v1')
+        if (stored.exists && stored.value) {
+          const parsed = JSON.parse(stored.value) as { systemPrompt?: unknown }
+          if (typeof parsed?.systemPrompt === 'string') return parsed.systemPrompt
+        }
+      } catch {}
+      return DEFAULT_AGENT_INSTRUCTION
+    }
   }).register()
   const workspaceIpcHandler = new WorkspaceIpcHandler(pluginManager, sessions, workspaceChanges)
   workspaceIpcHandler.register()
   terminalSessionManager.setLogDirectory(path.join(app.getPath('userData'), 'terminal-logs'))
+  subagentManager.setStorageDirectory(path.join(app.getPath('userData'), 'subagents'))
   new TerminalIpcHandler().register()
   windowManager.createMainWindow()
 
   shutdownExtensions = async () => {
     workspaceIpcHandler.closeAllWatchers()
     workspaceChanges.closeAllWatchers()
-    await mcpRuntime.dispose()
+    await Promise.allSettled([mcpRuntime.dispose(), subagentManager.flushAll()])
   }
 
   app.on('activate', () => {
@@ -135,21 +180,24 @@ app.whenReady().then(async () => {
   })
 })
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
-})
-
 let stoppingProcesses = false
 let shutdownExtensions: (() => Promise<void>) | undefined
-app.on('before-quit', (event) => {
-  if (stoppingProcesses) return
-  event.preventDefault()
-  stoppingProcesses = true
-  void Promise.allSettled([
-    processManager.shutdown(),
-    terminalSessionManager.shutdown(),
-    shutdownExtensions?.()
-  ]).finally(() => app.quit())
-})
+
+if (gotSingleInstanceLock) {
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
+  })
+
+  app.on('before-quit', (event) => {
+    if (stoppingProcesses) return
+    event.preventDefault()
+    stoppingProcesses = true
+    void Promise.allSettled([
+      processManager.shutdown(),
+      terminalSessionManager.shutdown(),
+      shutdownExtensions?.()
+    ]).finally(() => app.quit())
+  })
+}

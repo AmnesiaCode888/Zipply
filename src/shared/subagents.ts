@@ -1,4 +1,4 @@
-import type { AgentRunCheck, AgentUsage, AgentVerificationStatus } from './agentEvents'
+import type { AgentEvent, AgentRunCheck, AgentUsage, AgentVerificationStatus } from './agentEvents'
 
 export type SubagentRole = 'explorer' | 'reviewer' | 'worker'
 export type SubagentStatus = 'queued' | 'running' | 'stopping' | 'interrupted' | 'completed' | 'failed' | 'cancelled'
@@ -24,7 +24,14 @@ export interface SubagentSnapshot {
   resultData?: Record<string, unknown>
 }
 
-export interface SubagentEvent {
-  type: 'update'
-  subagent: SubagentSnapshot
-}
+export type SubagentEvent =
+  | {
+      type: 'update'
+      subagent: SubagentSnapshot
+    }
+  | {
+      type: 'agent_event'
+      sessionId?: string
+      subagentId: string
+      event: AgentEvent
+    }

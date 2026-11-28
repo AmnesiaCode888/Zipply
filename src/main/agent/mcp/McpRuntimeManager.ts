@@ -92,7 +92,7 @@ export function validateMcpServerDefinition(definition: McpServerDefinition): Mc
 }
 
 function createConnection(def: McpServerDefinition, options: ClientOptions, headers?: Record<string, string>): Connection {
-  const client = new Client({ name: 'zipply', version: '0.1.0' }, options)
+  const client = new Client({ name: 'zipply', version: '0.1.1' }, options)
   const transport = def.transport === 'stdio'
     ? new StdioClientTransport({ command: def.command, args: def.args, cwd: def.cwd, stderr: 'ignore' })
     : new StreamableHTTPClientTransport(new URL(def.url), { requestInit: { headers } })

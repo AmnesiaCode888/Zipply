@@ -10,14 +10,14 @@ interface TerminalConsoleProps extends Pick<TerminalApi, 'attachSession' | 'load
 
 function readXtermTheme() {
   if (typeof window === 'undefined') {
-    return { background: '#181818', foreground: '#ECECEC', cursor: '#ECECEC' }
+    return { background: '#101010', foreground: '#F2F2F5', cursor: '#F2F2F5' }
   }
   const styles = getComputedStyle(document.documentElement)
   const read = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback
   const isLight = document.documentElement.getAttribute('data-theme') === 'light'
-  const bg = read('--bg-canvas', '#181818')
-  const fg = read('--text-primary', '#ECECEC')
-  const muted = read('--text-muted', '#686868')
+  const bg = read('--bg-canvas', '#101010')
+  const fg = read('--text-primary', '#F2F2F5')
+  const muted = read('--text-muted', '#6E6E76')
   const selection = isLight ? 'rgba(0, 0, 0, 0.16)' : 'rgba(255, 255, 255, 0.16)'
   const add = read('--diff-add', isLight ? '#1A7F37' : '#30D158')
   const remove = read('--diff-remove', isLight ? '#CF222E' : '#FF453A')

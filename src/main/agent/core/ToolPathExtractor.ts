@@ -1,5 +1,12 @@
 import type { AgentBase } from './AgentBase'
 import { parseCodexPatch } from '../tools/ApplyPatchTool'
+import {
+  DIR_OR_PATH_TOOLS,
+  FILE_PATH_TOOLS,
+  SHELL_START_TOOLS,
+  extractPrimaryTargetPath,
+  parseToolArgumentsObject
+} from './ToolClassification'
 
 export interface ExtractedToolTarget {
   path: string
@@ -7,40 +14,13 @@ export interface ExtractedToolTarget {
   isMutation: boolean
 }
 
-const FILE_PATH_TOOLS = new Set([
-  'read_file',
-  'write_file',
-  'edit_file',
-  'verify_file',
-  'code_intelligence'
-])
-
-const DIR_OR_PATH_TOOLS = new Set([
-  'list_dir',
-  'search_project',
-  'find_files'
-])
-
-const CMD_TOOLS = new Set([
-  'exec_command',
-  'terminal',
-  'run_command',
-  'process_start'
-])
-
 export function extractToolTargetPaths(
   toolName: string,
   rawArgumentsJson: string,
   agent?: Pick<AgentBase, 'getHandler'>
 ): ExtractedToolTarget[] {
-  let args: Record<string, unknown>
-  try {
-    const parsed: unknown = JSON.parse(rawArgumentsJson || '{}')
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
-    args = parsed as Record<string, unknown>
-  } catch {
-    return []
-  }
+  const args = parseToolArgumentsObject(rawArgumentsJson || '{}')
+  if (!args) return []
 
   const handler = agent?.getHandler(toolName)
   const mutatesByPolicy = handler ? handler.getExecutionPolicy(args).mutates : false
@@ -79,8 +59,8 @@ export function extractToolTargetPaths(
   }
 
   if (FILE_PATH_TOOLS.has(toolName)) {
-    const p = args.path || args.filePath || args.file_path || args.filepath || args.filename || args.file
-    if (typeof p === 'string' && p.trim()) {
+    const p = extractPrimaryTargetPath(args)
+    if (p) {
       const isMutation = toolName === 'write_file' || toolName === 'edit_file' ? true : mutatesByPolicy
       return [{ path: p, isFile: true, isMutation }]
     }
@@ -95,7 +75,7 @@ export function extractToolTargetPaths(
     return []
   }
 
-  if (CMD_TOOLS.has(toolName)) {
+  if (SHELL_START_TOOLS.has(toolName)) {
     const cwd = args.cwd || args.workdir
     if (typeof cwd === 'string' && cwd.trim()) {
       return [{ path: cwd, isFile: false, isMutation: mutatesByPolicy }]

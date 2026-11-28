@@ -114,13 +114,12 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({
         if (tool.patchFiles?.length) return <PatchFiles files={tool.patchFiles} />
         if (tool.toolName?.startsWith('process_')) return <ProcessResult result={tool.processResult} content={tool.content} />
         if (tool.toolName && !shellToolNames.has(tool.toolName)) return <ToolResultView tool={tool} />
-        const termData = tool.toolData as { terminalSessionId?: string; background?: boolean; exitCode?: number | null; elapsedMs?: number } | undefined
+        const termData = tool.toolData as { background?: boolean; exitCode?: number | null; elapsedMs?: number } | undefined
         return (
           <TerminalTool
             command={tool.targetName}
             output={tool.content}
             status={tool.status}
-            terminalSessionId={termData?.terminalSessionId}
             background={termData?.background}
             exitCode={termData?.exitCode}
             elapsedMs={termData?.elapsedMs}

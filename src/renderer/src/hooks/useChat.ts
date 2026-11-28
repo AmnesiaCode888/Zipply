@@ -1,7 +1,9 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
-import { Message, ChatSession, ImageAttachment } from '../types/chat'
+import { Message, ChatSession, ImageAttachment, QueuedMessage } from '../types/chat'
 import { loadSettings, toChatConfig } from '../services/settingsService'
-import type { AgentEvent, AgentHistoryMessage, QuestionAnswer, QuestionRequest } from '../../../shared/agentEvents'
+import { getCachedModelCatalogSnapshot } from './useModelCatalog'
+import { resolveCatalogModel } from '../../../shared/models'
+import type { AgentEvent, AgentHistoryMessage, AgentRunReason, QuestionAnswer, QuestionRequest } from '../../../shared/agentEvents'
 import { buildAgentHistory } from '../services/agentHistory'
 import type { ExtensionRef } from '../../../shared/extensions'
 import { checkpointSessionMessages, reportStorageError } from '../services/chatStorageService'
@@ -28,6 +30,9 @@ interface ChatRuntime {
   sessionId: string
   requestId: string
   assistantMessageId: string
+  planMode: boolean
+  lastRunReason?: AgentRunReason
+  pendingRestartCorrection: QueuedMessage | null
   messages: Message[]
   pending: AgentEvent[]
   approval: PendingApproval | null
@@ -52,7 +57,9 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
   const historyGenerationRef = useRef(0)
   const runtimesRef = useRef(new Map<string, ChatRuntime>())
   const requestsRef = useRef(new Map<string, ChatRuntime>())
+  const queuesRef = useRef(new Map<string, QueuedMessage[]>())
   const restartCorrectionRef = useRef<(runtime: ChatRuntime) => void>(() => {})
+  const advanceQueueRef = useRef<(runtime: ChatRuntime) => void>(() => {})
   const titleRequestsRef = useRef(new Map<string, object>())
   const approvalChatIdsCacheRef = useRef<{ signature: string; ids: string[] }>({ signature: '[]', ids: [] })
   const generatingTitleChatIdsCacheRef = useRef<{ signature: string; ids: string[] }>({ signature: '[]', ids: [] })
@@ -77,12 +84,47 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
   const processRuntime = (runtime: ChatRuntime, forceCheckpoint = false): void => {
     const batch = runtime.pending.splice(0)
     const activeMessageId = runtime.assistantMessageId
+    let hasSteerApplied = false
     if (batch.length) {
-      const cancelledForCorrection = runtime.restartAfterCorrection && batch.some(event => event.type === 'run_summary' && event.summary.reason === 'cancelled')
+      for (const event of batch) {
+        if (event.type === 'run_summary') runtime.lastRunReason = event.summary.reason
+        if (event.type === 'steer_applied') hasSteerApplied = true
+      }
+      const cancelledForCorrection = runtime.restartAfterCorrection && (
+        runtime.lastRunReason === 'cancelled' ||
+        batch.some(event => event.type === 'run_summary' && event.summary.reason === 'cancelled')
+      )
       const visibleBatch = cancelledForCorrection
         ? batch.map(event => event.type === 'error' ? { type: 'done' as const, requestId: event.requestId } : event)
         : batch
       runtime.messages = applyEventsToMessages(runtime.messages, visibleBatch, runtime.assistantMessageId)
+      if (hasSteerApplied) {
+        const queue = queuesRef.current.get(runtime.sessionId)
+        if (queue?.length) {
+          const nextQueue = [...queue]
+          for (const event of batch) {
+            if (event.type !== 'steer_applied') continue
+            const matchedIndex = event.steerId
+              ? nextQueue.findIndex(item => item.id === event.steerId)
+              : nextQueue.findIndex(item => item.status === 'sending' && item.content.trim() === event.content.trim())
+            const fallbackIndex = matchedIndex >= 0 ? matchedIndex : nextQueue.findIndex(item => item.content.trim() === event.content.trim())
+            if (fallbackIndex >= 0) {
+              const [removed] = nextQueue.splice(fallbackIndex, 1)
+              if (removed.planMode) {
+                const insertedId = event.steerId ? `user-${event.steerId}` : undefined
+                const msgIndex = insertedId
+                  ? runtime.messages.findIndex(message => message.id === insertedId)
+                  : runtime.messages.findLastIndex(message => message.role === 'user' && message.content === event.content.trim())
+                if (msgIndex >= 0) {
+                  runtime.messages = runtime.messages.map((message, idx) => idx === msgIndex ? { ...message, planMode: true } : message)
+                }
+              }
+            }
+          }
+          if (nextQueue.length) queuesRef.current.set(runtime.sessionId, nextQueue)
+          else queuesRef.current.delete(runtime.sessionId)
+        }
+      }
       if (cancelledForCorrection) {
         const message = runtime.messages.find(item => item.id === activeMessageId)
         if (message?.blocks) message.blocks = message.blocks.map(block => block.type === 'tool' && block.tool.status === 'running'
@@ -100,8 +142,14 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
       runtime.question = null
       runtime.uncensoredPrompt = null
       requestsRef.current.delete(runtime.requestId)
+      if (!runtime.restartAfterCorrection) {
+        const queue = queuesRef.current.get(runtime.sessionId)
+        if (queue?.some(item => item.status === 'sending')) {
+          queuesRef.current.set(runtime.sessionId, queue.map(item => item.status === 'sending' ? { ...item, status: 'queued' } : item))
+        }
+      }
     }
-    if (terminal || forceCheckpoint) checkpoint(runtime, terminal)
+    if (terminal || forceCheckpoint || hasSteerApplied) checkpoint(runtime, terminal)
     if (batch.length || terminal) refresh()
   }
 
@@ -122,6 +170,7 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
       runtimesRef.current.delete(sessionId)
       if (runtime.running) window.api?.agent?.cancel(runtime.requestId)
     }
+    queuesRef.current.delete(sessionId)
     viewsRef.current.delete(sessionId)
     titleRequestsRef.current.delete(sessionId)
   }
@@ -131,6 +180,7 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current)
     rafIdRef.current = null
     for (const sessionId of [...runtimesRef.current.keys()]) discardChat(sessionId)
+    queuesRef.current.clear()
     viewsRef.current.clear()
     titleRequestsRef.current.clear()
     refresh()
@@ -147,8 +197,11 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
     if (!sessionsRef.current) return
     const existing = new Set(sessionsRef.current.map(session => session.id))
     let removed = false
-    for (const sessionId of runtimesRef.current.keys()) {
+    for (const sessionId of [...runtimesRef.current.keys()]) {
       if (!existing.has(sessionId)) { discardChat(sessionId); removed = true }
+    }
+    for (const sessionId of [...queuesRef.current.keys()]) {
+      if (!existing.has(sessionId)) { queuesRef.current.delete(sessionId); removed = true }
     }
     if (removed) refresh()
   }, [sessions])
@@ -200,7 +253,11 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
       }
       if (event.type === 'done' || event.type === 'error') {
         processRuntime(runtime)
-        restartCorrectionRef.current(runtime)
+        if (runtime.restartAfterCorrection) {
+          restartCorrectionRef.current(runtime)
+        } else if (event.type === 'done' && !runtime.cancelling && (runtime.lastRunReason === undefined || runtime.lastRunReason === 'completed')) {
+          advanceQueueRef.current(runtime)
+        }
         return
       }
       if (rafIdRef.current === null) {
@@ -234,10 +291,17 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
     const runtime = sessionId ? runtimesRef.current.get(sessionId) : undefined
     if (!runtime?.running || runtime.cancelling) return
     processRuntime(runtime)
+    if (!runtime.running) return
     runtime.approval = null
     runtime.question = null
     runtime.uncensoredPrompt = null
+    runtime.restartAfterCorrection = false
+    runtime.pendingRestartCorrection = null
     runtime.cancelling = true
+    const queue = queuesRef.current.get(runtime.sessionId)
+    if (queue?.some(item => item.status === 'sending')) {
+      queuesRef.current.set(runtime.sessionId, queue.map(item => item.status === 'sending' ? { ...item, status: 'queued' } : item))
+    }
     window.api?.agent?.cancel(runtime.requestId)
     refresh()
   }, [])
@@ -256,15 +320,16 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
     const settings = loadSettings()
     const requestId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9)
     const runtime: ChatRuntime = {
-      sessionId: session.id, requestId, assistantMessageId, messages, pending: [],
+      sessionId: session.id, requestId, assistantMessageId, planMode, pendingRestartCorrection: null, messages, pending: [],
       approval: null, question: null, uncensoredPrompt: null, running: true, cancelling: false,
       restartAfterCorrection: false, checkpointTimer: null
     }
     runtimesRef.current.set(session.id, runtime)
     requestsRef.current.set(requestId, runtime)
     refresh()
+    const activeModel = resolveCatalogModel(getCachedModelCatalogSnapshot().models, settings.defaultModel)
     const config = {
-      ...toChatConfig(settings, settings.defaultModel, session.folderPath),
+      ...toChatConfig(settings, activeModel.id, session.folderPath, activeModel),
       planMode,
       uncensoredMode: session.uncensoredMode === true,
       classifyUncensoredMode: classifyUncensoredMode && session.uncensoredMode !== true,
@@ -286,35 +351,17 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
     if (activeRuntime?.running) {
       processRuntime(activeRuntime)
       if (activeRuntime.running) {
-        const correction: Message = {
-          id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          role: 'user', content: trimmed,
+        const currentQueue = queuesRef.current.get(session.id) || []
+        const queuedItem: QueuedMessage = {
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          content: trimmed,
           ...(planMode ? { planMode: true } : {}),
           ...(attachments.length ? { attachments } : {}),
-          ...(extensionRefs.length ? { extensionRefs } : {})
+          ...(extensionRefs.length ? { extensionRefs } : {}),
+          status: 'queued',
+          createdAt: Date.now()
         }
-        activeRuntime.messages = [...activeRuntime.messages, correction]
-        viewsRef.current.set(session.id, activeRuntime.messages)
-        checkpoint(activeRuntime)
-        updateRef.current?.(session.id, activeRuntime.messages)
-        if (!activeRuntime.cancelling && !attachments.length && !extensionRefs.length && trimmed && window.api?.agent?.steer) {
-          activeRuntime.approval = null
-          window.api.agent.steer(activeRuntime.requestId, session.id, trimmed)
-          refresh()
-          return
-        }
-        activeRuntime.restartAfterCorrection = true
-        if (!activeRuntime.cancelling) {
-          if (activeRuntime.uncensoredPrompt) {
-            const prompt = activeRuntime.uncensoredPrompt
-            window.api?.agent?.answerUncensoredMode(prompt.requestId, prompt.sessionId, prompt.promptId, false)
-          }
-          activeRuntime.approval = null
-          activeRuntime.question = null
-          activeRuntime.uncensoredPrompt = null
-          activeRuntime.cancelling = true
-          window.api?.agent?.cancel(activeRuntime.requestId)
-        }
+        queuesRef.current.set(session.id, [...currentQueue, queuedItem])
         refresh()
         return
       }
@@ -340,8 +387,9 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
 
     if (previous.length === 0 && session.title === 'Новый чат' && trimmed && window.api?.agent?.generateTitle) {
       const settings = loadSettings()
+      const activeTitleModel = resolveCatalogModel(getCachedModelCatalogSnapshot().models, settings.defaultModel)
       const titleConfig = {
-        ...toChatConfig(settings, settings.defaultModel, session.folderPath),
+        ...toChatConfig(settings, activeTitleModel.id, session.folderPath, activeTitleModel),
         planMode,
         uncensoredMode: session.uncensoredMode === true,
         classifyUncensoredMode: false
@@ -368,14 +416,119 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
   restartCorrectionRef.current = runtime => {
     if (!runtime.restartAfterCorrection || runtime.running || runtimesRef.current.get(runtime.sessionId) !== runtime) return
     const session = sessionsRef.current?.find(item => item.id === runtime.sessionId)
+      ?? (activeSessionRef.current?.id === runtime.sessionId ? activeSessionRef.current : undefined)
+    const correction = runtime.pendingRestartCorrection
+    runtime.restartAfterCorrection = false
+    runtime.pendingRestartCorrection = null
+    if (correction) {
+      const queue = queuesRef.current.get(runtime.sessionId)
+      if (queue?.length) {
+        const remaining = queue.filter(item => item.id !== correction.id)
+        if (remaining.length) queuesRef.current.set(runtime.sessionId, remaining)
+        else queuesRef.current.delete(runtime.sessionId)
+      }
+      if (!session) { refresh(); return }
+      const currentMessages = viewsRef.current.get(session.id) || runtime.messages
+      const last = currentMessages[currentMessages.length - 1]
+      if (last?.role === 'assistant' && !last.blocks?.length && !last.content?.trim() && !last.tools?.length && !last.isProgressUpdate && !last.agentHistory?.length) {
+        viewsRef.current.set(session.id, currentMessages.slice(0, -1))
+      }
+      sendMessageForSession(session, correction.content, correction.planMode === true, correction.attachments || [], true, false, false, correction.extensionRefs || [])
+      return
+    }
     const latestUser = [...runtime.messages].reverse().find(message => message.role === 'user')
     if (!session || !latestUser) return
     sendMessageForSession(session, latestUser.content || '', latestUser.planMode === true, latestUser.attachments || [], true, true, false, latestUser.extensionRefs || [])
   }
 
+  advanceQueueRef.current = runtime => {
+    if (runtime.running || runtimesRef.current.get(runtime.sessionId) !== runtime) return
+    const queue = queuesRef.current.get(runtime.sessionId)
+    if (!queue?.length) return
+    const session = sessionsRef.current?.find(item => item.id === runtime.sessionId)
+      ?? (activeSessionRef.current?.id === runtime.sessionId ? activeSessionRef.current : undefined)
+    if (!session) return
+    const [next, ...rest] = queue
+    if (rest.length) queuesRef.current.set(runtime.sessionId, rest)
+    else queuesRef.current.delete(runtime.sessionId)
+    sendMessageForSession(session, next.content, next.planMode === true, next.attachments || [], true, false, false, next.extensionRefs || [])
+  }
+
   const sendMessage = useCallback((text: string, planMode = false, attachments: ImageAttachment[] = [], extensionRefs: ExtensionRef[] = []) => {
     sendMessageForSession(activeSessionRef.current, text, planMode, attachments, true, false, false, extensionRefs)
   }, [sendMessageForSession])
+
+  const sendNowFromQueue = useCallback((queueItemId: string) => {
+    const session = activeSessionRef.current
+    if (!session) return
+    const queue = queuesRef.current.get(session.id)
+    const item = queue?.find(entry => entry.id === queueItemId)
+    if (!item || item.status === 'sending') return
+
+    const activeRuntime = runtimesRef.current.get(session.id)
+    if (activeRuntime?.running) {
+      processRuntime(activeRuntime)
+    }
+    if (!activeRuntime?.running) {
+      const remaining = (queuesRef.current.get(session.id) || []).filter(entry => entry.id !== queueItemId)
+      if (remaining.length) queuesRef.current.set(session.id, remaining)
+      else queuesRef.current.delete(session.id)
+      sendMessageForSession(session, item.content, item.planMode === true, item.attachments || [], true, false, false, item.extensionRefs || [])
+      return
+    }
+
+    if (activeRuntime.cancelling) return
+
+    const trimmed = item.content.trim()
+    const canLiveSteer =
+      Boolean(trimmed) &&
+      !item.attachments?.length &&
+      !item.extensionRefs?.length &&
+      Boolean(item.planMode) === activeRuntime.planMode &&
+      Boolean(window.api?.agent?.steer)
+
+    queuesRef.current.set(
+      session.id,
+      (queuesRef.current.get(session.id) || []).map(entry =>
+        entry.id === queueItemId ? { ...entry, status: 'sending' as const } : entry
+      )
+    )
+
+    if (canLiveSteer) {
+      activeRuntime.approval = null
+      activeRuntime.question = null
+      activeRuntime.uncensoredPrompt = null
+      window.api!.agent!.steer!(activeRuntime.requestId, session.id, trimmed, { immediate: true, steerId: item.id })
+      refresh()
+      return
+    }
+
+    activeRuntime.pendingRestartCorrection = item
+    activeRuntime.restartAfterCorrection = true
+    if (activeRuntime.uncensoredPrompt) {
+      const prompt = activeRuntime.uncensoredPrompt
+      window.api?.agent?.answerUncensoredMode(prompt.requestId, prompt.sessionId, prompt.promptId, false)
+    }
+    activeRuntime.approval = null
+    activeRuntime.question = null
+    activeRuntime.uncensoredPrompt = null
+    activeRuntime.cancelling = true
+    window.api?.agent?.cancel(activeRuntime.requestId)
+    refresh()
+  }, [sendMessageForSession])
+
+  const removeQueuedMessage = useCallback((queueItemId: string) => {
+    const session = activeSessionRef.current
+    if (!session) return
+    const queue = queuesRef.current.get(session.id)
+    if (!queue?.length) return
+    const target = queue.find(entry => entry.id === queueItemId)
+    if (!target || target.status === 'sending') return
+    const remaining = queue.filter(entry => entry.id !== queueItemId)
+    if (remaining.length) queuesRef.current.set(session.id, remaining)
+    else queuesRef.current.delete(session.id)
+    refresh()
+  }, [])
 
   const retry = useCallback(async () => {
     const session = activeSessionRef.current
@@ -452,6 +605,7 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
   const sessionId = activeSession?.id
   const current = sessionId ? runtimesRef.current.get(sessionId) : undefined
   const messages = sessionId ? (viewsRef.current.get(sessionId) || activeSession?.messages || []) : []
+  const queuedMessages = sessionId ? (queuesRef.current.get(sessionId) || []) : []
   const currentApprovalChatIds = [...runtimesRef.current.values()]
     .filter(runtime => runtime.running && (runtime.approval || runtime.question || runtime.uncensoredPrompt))
     .map(runtime => runtime.sessionId)
@@ -489,9 +643,12 @@ export function useChat({ activeSession, sessions, onUpdateSessionMessages, onEn
 
   return {
     messages,
+    queuedMessages,
     isStreaming: Boolean(current?.running),
     sendMessage,
     sendMessageForSession,
+    sendNowFromQueue,
+    removeQueuedMessage,
     retry,
     cancelStream,
     discardChat,

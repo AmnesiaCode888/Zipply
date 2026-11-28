@@ -2,20 +2,66 @@ import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { stringify as stringifyYaml } from 'yaml'
 import { Blackboard } from '../core/Blackboard'
+import { isWithinDirectory, parseToolArgumentsObject } from '../core/ToolClassification'
 import { ToolBase, type ToolDisplayInfo, type ToolParameterDef, type ToolResult } from '../tools/ToolBase'
-import { SkillRepository, type SkillDescriptor } from './SkillRepository'
+import {
+  SKILL_FILENAME,
+  parseSkillFrontmatter,
+  parseSkillToolRefs,
+  type ParsedSkillFrontmatter
+} from './skillValidation'
 
-const MAX_SKILL_BYTES = 64 * 1024
-const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-
-function isWithin(boundary: string, target: string): boolean {
-  const relative = path.relative(boundary, target)
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-}
+const MAX_SAVED_SKILL_BYTES = 64 * 1024
+const MAX_ARRAY_ITEMS = 20
 
 function invalid(message: string): Error {
   return Object.assign(new Error(message), { code: 'INVALID_SKILL' })
+}
+
+function normalizeOptionalStringList(value: unknown, fieldName: string, maxItemLength = 160): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    throw invalid(`Параметр ${fieldName} должен быть массивом строк.`)
+  }
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw invalid(`Каждый элемент ${fieldName} должен быть строкой.`)
+    }
+    const clean = item.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxItemLength)
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    result.push(clean)
+    if (result.length >= MAX_ARRAY_ITEMS) break
+  }
+  return result.length > 0 ? result : undefined
+}
+
+function buildMarkdownFromArgs(args: Record<string, unknown>): string {
+  if (typeof args.markdown === 'string' && args.markdown.trim()) {
+    return args.markdown
+  }
+  const name = typeof args.name === 'string' ? args.name.trim() : ''
+  const description = typeof args.description === 'string' ? args.description.trim() : ''
+  const instructions = typeof args.instructions === 'string' ? args.instructions : ''
+  if (!name || !description || !instructions.trim()) {
+    throw invalid('Передай name, description и instructions (либо полный текст SKILL.md в параметре markdown).')
+  }
+  const frontmatter: Record<string, unknown> = { name, description }
+  const triggers = normalizeOptionalStringList(args.triggers, 'triggers', 160)
+  const globs = normalizeOptionalStringList(args.globs, 'globs', 160)
+  const tags = normalizeOptionalStringList(args.tags, 'tags', 80)
+  if (triggers) frontmatter.triggers = triggers
+  if (globs) frontmatter.globs = globs
+  if (tags) frontmatter.tags = tags
+
+  const yamlHeader = stringifyYaml(frontmatter).trimEnd()
+  const body = instructions.replace(/^\r?\n+/, '')
+  const normalizedBody = body.endsWith('\n') ? body : `${body}\n`
+  return `---\n${yamlHeader}\n---\n${normalizedBody}`
 }
 
 async function ensureDirectory(parent: string, name: string, boundary: string): Promise<string> {
@@ -30,40 +76,39 @@ async function ensureDirectory(parent: string, name: string, boundary: string): 
     await fs.mkdir(target)
   }
   const canonical = await fs.realpath(target)
-  if (!isWithin(boundary, canonical)) throw invalid(`Каталог ${name} находится вне допустимой области.`)
+  if (!isWithinDirectory(boundary, canonical)) throw invalid(`Каталог ${name} находится вне допустимой области.`)
   return canonical
 }
 
-async function validateSkillMarkdown(markdown: string, userSkillsRoot: string): Promise<SkillDescriptor> {
-  if (typeof markdown !== 'string' || !markdown.trim() || Buffer.byteLength(markdown, 'utf8') > MAX_SKILL_BYTES) {
-    throw invalid(`Текст навыка должен занимать от 1 байта до ${MAX_SKILL_BYTES} байт.`)
+function validateSkillMarkdown(markdown: string): ParsedSkillFrontmatter {
+  if (typeof markdown !== 'string' || !markdown.trim() || Buffer.byteLength(markdown, 'utf8') > MAX_SAVED_SKILL_BYTES) {
+    throw invalid(`Текст навыка должен занимать от 1 байта до ${MAX_SAVED_SKILL_BYTES} байт.`)
   }
-  await fs.mkdir(userSkillsRoot, { recursive: true, mode: 0o700 })
-  const canonicalRoot = await fs.realpath(userSkillsRoot)
-  const stagingPath = await fs.mkdtemp(path.join(canonicalRoot, '.skill-validate-'))
+  let parsed: ParsedSkillFrontmatter
   try {
-    const candidatePath = path.join(stagingPath, 'candidate')
-    await fs.mkdir(candidatePath)
-    const skillFile = path.join(candidatePath, 'SKILL.md')
-    await fs.writeFile(skillFile, markdown, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    const repo = new SkillRepository([{ path: stagingPath, scope: 'user', source: 'zipply' }])
-    const candidates = await repo.discover()
-    if (candidates.length !== 1) throw invalid('SKILL.md должен содержать корректные YAML-метаданные (name и description) и непустую инструкцию.')
-    const candidate = candidates[0]
-    const body = await repo.loadBody(candidate, candidate.revision)
-    if (!body.trim()) throw invalid('После YAML frontmatter добавь инструкцию навыка.')
-    if (!SKILL_NAME_PATTERN.test(candidate.name) || candidate.name.length > 64 || candidate.description.length > 1024) {
+    parsed = parseSkillFrontmatter(markdown, {
+      strictName: true,
+      maxNameLength: 64,
+      maxDescriptionLength: 1024,
+      requireNonEmptyBody: true
+    })
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : ''
+    if (msg.includes('non-empty instruction body')) {
+      throw invalid('После YAML frontmatter добавь инструкцию навыка.')
+    }
+    if (msg.includes('kebab-case name')) {
       throw invalid('Укажи name в kebab-case до 64 символов и description до 1024 символов.')
     }
-    const declaredToolRefs = candidate.metadata.zipply_tools
-    if (declaredToolRefs !== undefined && (typeof declaredToolRefs !== 'string' ||
-      declaredToolRefs.split(/\s+/).filter(Boolean).length !== candidate.toolRefs.length)) {
-      throw invalid('В metadata.zipply_tools есть нераспознанные ссылки на инструменты.')
-    }
-    return candidate
-  } finally {
-    await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => {})
+    throw invalid('SKILL.md должен содержать корректные YAML-метаданные (name и description) и непустую инструкцию.')
   }
+  const toolRefs = parseSkillToolRefs(parsed.metadata)
+  const declaredToolRefs = parsed.metadata.zipply_tools
+  if (declaredToolRefs !== undefined && (typeof declaredToolRefs !== 'string' ||
+    declaredToolRefs.split(/\s+/).filter(Boolean).length !== toolRefs.length)) {
+    throw invalid('В metadata.zipply_tools есть нераспознанные ссылки на инструменты.')
+  }
+  return parsed
 }
 
 export class SaveSkillTool extends ToolBase {
@@ -79,16 +124,51 @@ export class SaveSkillTool extends ToolBase {
 
   get name(): string { return 'save_skill' }
   get description(): string {
-    return 'Создаёт или обновляет активный Agent Skill (SKILL.md) напрямую, без черновиков и подтверждений. Используй, когда пользователь просит создать, сохранить или обновить навык, либо для фиксации проверенной повторяемой процедуры. Навык сразу доступен через load_skill.'
+    return 'Создаёт или обновляет активный Agent Skill (SKILL.md) напрямую, без черновиков и подтверждений. Предпочитай структурированные поля name, description и instructions (опционально triggers, globs, tags) или передай полный markdown. Навык сразу доступен через load_skill.'
   }
   get parameters(): Record<string, ToolParameterDef> {
     return {
+      name: {
+        type: 'string',
+        description: 'Kebab-case имя навыка до 64 символов (например "deploy-check"). Используй вместе с description и instructions.',
+        minLength: 1,
+        maxLength: 64
+      },
+      description: {
+        type: 'string',
+        description: 'Краткое описание до 1024 символов: что делает навык и когда его применять.',
+        minLength: 1,
+        maxLength: 1024
+      },
+      instructions: {
+        type: 'string',
+        description: 'Инструкция навыка в Markdown (без YAML frontmatter).',
+        minLength: 1,
+        maxLength: MAX_SAVED_SKILL_BYTES
+      },
+      triggers: {
+        type: 'array',
+        description: 'Необязательный список триггерных фраз для поиска и активации навыка (до 20 строк).',
+        maxItems: MAX_ARRAY_ITEMS,
+        items: { type: 'string', minLength: 1, maxLength: 160 }
+      },
+      globs: {
+        type: 'array',
+        description: 'Необязательный список glob-шаблонов файлов для релевантности навыка (до 20 строк).',
+        maxItems: MAX_ARRAY_ITEMS,
+        items: { type: 'string', minLength: 1, maxLength: 160 }
+      },
+      tags: {
+        type: 'array',
+        description: 'Необязательный список тегов для поиска (до 20 строк).',
+        maxItems: MAX_ARRAY_ITEMS,
+        items: { type: 'string', minLength: 1, maxLength: 80 }
+      },
       markdown: {
         type: 'string',
-        description: 'Полный SKILL.md со стандартным YAML frontmatter (kebab-case name до 64 символов, description до 1024 символов) и чёткими шагами инструкции.',
-        required: true,
+        description: 'Необязательный полный SKILL.md со стандартным YAML frontmatter (альтернатива полям name, description, instructions для обратной совместимости).',
         minLength: 1,
-        maxLength: MAX_SKILL_BYTES
+        maxLength: MAX_SAVED_SKILL_BYTES
       },
       scope: {
         type: 'string',
@@ -113,17 +193,15 @@ export class SaveSkillTool extends ToolBase {
   }
 
   getDisplayInfo(args: Record<string, unknown> = {}): ToolDisplayInfo {
+    const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : ''
     const scope = args.scope === 'user' ? 'личные' : args.scope === 'project' ? 'проект' : ''
-    return { label: 'Сохранение навыка', ...(scope ? { targetName: scope } : {}) }
+    const targetName = name && scope ? `${name} (${scope})` : name || scope
+    return { label: 'Сохранение навыка', ...(targetName ? { targetName } : {}) }
   }
 
   async execute(argumentsJson: string, _board: Blackboard): Promise<ToolResult> {
-    let args: { markdown?: unknown; scope?: unknown; overwrite?: unknown }
-    try { args = JSON.parse(argumentsJson || '{}') }
-    catch { return { error: true, formattedContent: 'Некорректные аргументы save_skill.' } }
-    if (typeof args.markdown !== 'string' || !args.markdown.trim()) {
-      return { error: true, formattedContent: 'Передай полный текст SKILL.md в параметре markdown.' }
-    }
+    const args = parseToolArgumentsObject(argumentsJson || '{}')
+    if (!args) return { error: true, formattedContent: 'Некорректные аргументы save_skill.' }
     if (args.scope !== undefined && args.scope !== 'project' && args.scope !== 'user') {
       return { error: true, formattedContent: 'Параметр scope должен быть "project" или "user".' }
     }
@@ -137,7 +215,8 @@ export class SaveSkillTool extends ToolBase {
     const overwrite = args.overwrite !== false
 
     try {
-      const descriptor = await validateSkillMarkdown(args.markdown, this.userSkillsRoot)
+      const skillMarkdown = buildMarkdownFromArgs(args)
+      const descriptor = validateSkillMarkdown(skillMarkdown)
       let skillsDir: string
       let boundary: string
       if (targetScope === 'project') {
@@ -154,7 +233,7 @@ export class SaveSkillTool extends ToolBase {
       }
 
       const skillDir = await ensureDirectory(skillsDir, descriptor.name, boundary)
-      const destinationFile = path.join(skillDir, 'SKILL.md')
+      const destinationFile = path.join(skillDir, SKILL_FILENAME)
       let existed = false
       try {
         const existing = await fs.lstat(destinationFile)
@@ -171,7 +250,7 @@ export class SaveSkillTool extends ToolBase {
 
       const tempPath = path.join(skillDir, `.SKILL.md.${randomUUID()}.tmp`)
       try {
-        await fs.writeFile(tempPath, args.markdown, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+        await fs.writeFile(tempPath, skillMarkdown, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
         await fs.rename(tempPath, destinationFile)
       } finally {
         await fs.unlink(tempPath).catch(() => {})

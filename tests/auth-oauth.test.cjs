@@ -345,3 +345,303 @@ test('AuthService preserves session on omitted refresh_token, transient errors, 
     auth.dispose()
   }
 })
+
+test('AuthService does not storm-refresh or treat short-lived tokens (expires_in <= 300s) as immediately expired', async () => {
+  const { AuthService } = load('src/main/services/AuthService.ts')
+  const secrets = createMemorySecrets()
+  let refreshCount = 0
+
+  const auth = new AuthService({
+    secrets,
+    fetchFn: async (url, init = {}) => {
+      if (String(url).endsWith('/api/oauth/token')) {
+        const payload = JSON.parse(init.body)
+        if (payload.grant_type === 'authorization_code') {
+          return new Response(JSON.stringify({
+            access_token: 'access-short-120',
+            refresh_token: 'refresh-short-1',
+            expires_in: 120,
+            scope: 'profile:read'
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        refreshCount += 1
+        return new Response(JSON.stringify({
+          access_token: `access-short-${refreshCount}`,
+          refresh_token: `refresh-short-${refreshCount + 1}`,
+          expires_in: 120
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (String(url).endsWith('/api/auth/me')) {
+        return new Response(JSON.stringify({ displayName: 'Daniel' }), { status: 200 })
+      }
+      return new Response('Not found', { status: 404 })
+    },
+    openExternal: async (authUrl) => {
+      const parsed = new URL(authUrl)
+      const cb = `${parsed.searchParams.get('redirect_uri')}?code=c1&state=${encodeURIComponent(parsed.searchParams.get('state'))}`
+      await fetch(cb)
+    }
+  })
+
+  try {
+    await auth.login()
+    assert.equal(refreshCount, 0)
+
+    await auth.ensureFreshSession()
+    assert.equal(refreshCount, 0, 'fresh 120s token must not trigger immediate proactive refresh')
+
+    const token = await auth.getValidAccessToken()
+    assert.equal(token, 'access-short-120')
+    assert.equal(refreshCount, 0, 'fresh 120s token must not trigger immediate token refresh')
+
+    await new Promise(resolve => setTimeout(resolve, 1150))
+    assert.equal(refreshCount, 0, 'fresh 120s token must not enter a 1-second refresh loop')
+
+    // Even a 45s token should be usable immediately after issuance without immediate refresh.
+    secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+      accessToken: 'access-45s',
+      refreshToken: 'refresh-45s',
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 45_000,
+      scope: 'profile:read'
+    }))
+    let short45RefreshCount = 0
+    const auth45 = new AuthService({
+      secrets,
+      fetchFn: async () => {
+        short45RefreshCount += 1
+        return new Response(JSON.stringify({ access_token: 'next', expires_in: 45 }), { status: 200 })
+      },
+      openExternal: async () => {}
+    })
+    try {
+      const valid45 = await auth45.getValidAccessToken()
+      assert.equal(valid45, 'access-45s')
+      assert.equal(short45RefreshCount, 0, 'fresh 45s token must not immediately refresh')
+    } finally {
+      auth45.dispose()
+    }
+  } finally {
+    auth.dispose()
+  }
+})
+
+test('AuthService parses numeric-string expires_in and JWT exp when expires_in is omitted', async () => {
+  const { AuthService } = load('src/main/services/AuthService.ts')
+  const secrets = createMemorySecrets()
+  const expSec = Math.floor(Date.now() / 1000) + 180
+  const jwtPayload = Buffer.from(JSON.stringify({ sub: 'u1', exp: expSec })).toString('base64url')
+  const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${jwtPayload}.sig`
+
+  let step = 0
+  const auth = new AuthService({
+    secrets,
+    fetchFn: async (url) => {
+      if (String(url).endsWith('/api/oauth/token')) {
+        step += 1
+        if (step === 1) {
+          return new Response(JSON.stringify({
+            access_token: fakeJwt,
+            refresh_token: 'refresh-jwt-1'
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          access_token: 'access-str-ttl',
+          refresh_token: 'refresh-str-2',
+          expires_in: '240'
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (String(url).endsWith('/api/auth/me')) {
+        return new Response(JSON.stringify({ displayName: 'Daniel' }), { status: 200 })
+      }
+      return new Response('Not found', { status: 404 })
+    },
+    openExternal: async (authUrl) => {
+      const parsed = new URL(authUrl)
+      const cb = `${parsed.searchParams.get('redirect_uri')}?code=c1&state=${encodeURIComponent(parsed.searchParams.get('state'))}`
+      await fetch(cb)
+    }
+  })
+
+  try {
+    await auth.login()
+    const persistedJwt = JSON.parse(secrets.get('zipply_oauth_tokens_v1'))
+    assert.ok(Math.abs(persistedJwt.expiresAt - expSec * 1000) <= 2000, 'should derive expiresAt from JWT exp')
+
+    await auth.refreshAccessToken()
+    const persistedStr = JSON.parse(secrets.get('zipply_oauth_tokens_v1'))
+    const remainingMs = persistedStr.expiresAt - Date.now()
+    assert.ok(remainingMs > 200_000 && remainingMs <= 245_000, `expected ~240s expiry, got ${remainingMs}ms`)
+  } finally {
+    auth.dispose()
+  }
+})
+
+test('AuthService preserves session on rate-limit 400 and HTML 400/401 while logging out on invalid_grant', async () => {
+  const { AuthService } = load('src/main/services/AuthService.ts')
+  const secrets = createMemorySecrets()
+  secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+    accessToken: 'access-1',
+    refreshToken: 'refresh-1',
+    expiresAt: Date.now() - 1000,
+    scope: 'profile:read'
+  }))
+
+  let mode = 'rate_limit'
+  const auth = new AuthService({
+    secrets,
+    retryDelaysMs: [1],
+    fetchFn: async () => {
+      if (mode === 'rate_limit') {
+        return new Response(JSON.stringify({ error: 'rate_limit_exceeded' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+      if (mode === 'html_portal') {
+        return new Response('<!doctype html><html><body>Captive Portal</body></html>', {
+          status: 401,
+          headers: { 'Content-Type': 'text/html' }
+        })
+      }
+      return new Response(JSON.stringify({ error: 'invalid_grant' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    },
+    openExternal: async () => {}
+  })
+
+  try {
+    assert.equal(await auth.refreshAccessToken(), null)
+    assert.equal(auth.getState().status, 'authenticated')
+    assert.ok(secrets.get('zipply_oauth_tokens_v1'))
+
+    mode = 'html_portal'
+    assert.equal(await auth.refreshAccessToken(), null)
+    assert.equal(auth.getState().status, 'authenticated')
+    assert.ok(secrets.get('zipply_oauth_tokens_v1'))
+
+    mode = 'invalid_grant'
+    assert.equal(await auth.refreshAccessToken(), null)
+    assert.equal(auth.getState().status, 'anonymous')
+    assert.equal(secrets.get('zipply_oauth_tokens_v1'), '')
+  } finally {
+    auth.dispose()
+  }
+})
+
+test('AuthService adopts newer refresh_token rotated on disk by another process instead of replaying stale token', async () => {
+  const { AuthService } = load('src/main/services/AuthService.ts')
+  const secrets = createMemorySecrets()
+  secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+    accessToken: 'access-1',
+    refreshToken: 'refresh-1',
+    issuedAt: Date.now() - 3600_000,
+    expiresAt: Date.now() - 1000,
+    scope: 'profile:read'
+  }))
+
+  const tokenRequests = []
+  let seenAuthHeader = ''
+  const auth = new AuthService({
+    secrets,
+    fetchFn: async (url, init = {}) => {
+      if (String(url).endsWith('/api/oauth/token')) {
+        tokenRequests.push(JSON.parse(init.body))
+        return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 })
+      }
+      seenAuthHeader = new Headers(init.headers).get('Authorization') || ''
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    },
+    openExternal: async () => {}
+  })
+
+  try {
+    // Another process rotated tokens on disk while this instance was still holding refresh-1.
+    secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+      accessToken: 'access-2-from-disk',
+      refreshToken: 'refresh-2-from-disk',
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 3600_000,
+      scope: 'profile:read'
+    }))
+
+    const res = await auth.authorizedFetch('/api/test')
+    assert.equal(res.status, 200)
+    assert.equal(seenAuthHeader, 'Bearer access-2-from-disk')
+    assert.equal(tokenRequests.length, 0, 'must not replay stale refresh-1 when disk already holds refresh-2')
+    assert.equal(auth.getState().status, 'authenticated')
+  } finally {
+    auth.dispose()
+  }
+})
+
+test('AuthService times out stalled OAuth refresh requests and recovers on subsequent call', async () => {
+  const { AuthService } = load('src/main/services/AuthService.ts')
+  const secrets = createMemorySecrets()
+  secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+    accessToken: 'access-1',
+    refreshToken: 'refresh-1',
+    expiresAt: Date.now() - 1000,
+    scope: 'profile:read'
+  }))
+
+  let hang = true
+  const auth = new AuthService({
+    secrets,
+    retryDelaysMs: [],
+    refreshTimeoutMs: 40,
+    fetchFn: async (_url, init = {}) => {
+      if (hang) {
+        return await new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true })
+        })
+      }
+      return new Response(JSON.stringify({
+        access_token: 'access-recovered',
+        refresh_token: 'refresh-recovered',
+        expires_in: 3600
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    },
+    openExternal: async () => {}
+  })
+
+  try {
+    const first = await Promise.race([
+      auth.refreshAccessToken(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('refresh hung without timeout')), 300))
+    ])
+    assert.equal(first, null)
+    assert.equal(auth.getState().status, 'authenticated')
+
+    hang = false
+    const second = await auth.refreshAccessToken()
+    assert.equal(second, 'access-recovered')
+  } finally {
+    auth.dispose()
+  }
+})
+
+test('SecretStore writes via unique temp file so stale secrets.json.tmp never blocks token persistence', async () => {
+  const fs = require('node:fs/promises')
+  const os = require('node:os')
+  const { SecretStore } = load('src/main/services/SecretStore.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-secret-lock-'))
+  try {
+    // Simulate a leftover/locked secrets.json.tmp directory from a crashed or concurrent process
+    await fs.mkdir(path.join(dir, 'secrets.json.tmp'))
+    const codec = {
+      isEncryptionAvailable: () => true,
+      encryptString: value => Buffer.from(value, 'utf8'),
+      decryptString: data => data.toString('utf8')
+    }
+    const store = new SecretStore(dir, codec)
+    store.set('zipply_oauth_tokens_v1', 'token-payload')
+    assert.equal(store.get('zipply_oauth_tokens_v1'), 'token-payload')
+    const entries = await fs.readdir(dir)
+    assert.deepEqual(entries.sort(), ['secrets.json', 'secrets.json.tmp'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

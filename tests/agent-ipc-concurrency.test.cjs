@@ -6,11 +6,12 @@ const path = require('node:path')
 const Module = require('node:module')
 const { EventEmitter } = require('node:events')
 
-function harness(plugins = { list: () => [], setInstalled: () => [] }) {
+function harness(plugins = { list: () => [], setInstalled: () => [] }, extensions = {}) {
   const handlers = {}; const runs = []; const subagentCalls = []
   const ipcMain = { on: (name, fn) => { handlers[name] = fn }, handle: (name, fn) => { handlers[name] = fn } }
   const subagentManager = new EventEmitter()
   subagentManager.listForOwner = (senderId, sessionId) => { subagentCalls.push(['list', senderId, sessionId]); return [] }
+  subagentManager.getEventsForOwner = (senderId, sessionId, agentId) => { subagentCalls.push(['events', senderId, sessionId, agentId]); return [] }
   subagentManager.controlForOwner = (senderId, sessionId, agentId, action) => {
     subagentCalls.push(['control', senderId, sessionId, agentId, action])
     return Promise.resolve({ id: agentId, status: action === 'stop' ? 'cancelled' : action === 'interrupt' ? 'interrupted' : 'queued' })
@@ -33,7 +34,7 @@ function harness(plugins = { list: () => [], setInstalled: () => [] }) {
       }
       if (id === 'electron') return { ipcMain, BrowserWindow: { getAllWindows: () => [] } }
       if (id === '../agent/services/SubagentManager') return { subagentManager }
-      if (id === '../agent/mcp/McpTrustStore') return { mcpToolTrustFingerprint: () => '' }
+      if (id === '../agent/mcp/McpTrustStore') return { mcpToolTrustFingerprint: (serverId, descriptor) => descriptor ? `fp:${serverId}:${descriptor.id}` : '' }
       if (id === '../agent/index') return { runAgent: (...args) => new Promise(resolve => runs.push({ signal: args[4], resolve, config: args[2], emit: args[3], plugins: args[5] })) }
       if (id === '../agent/services/ChatService') return { ChatService: {} }
       if (id === '../agent/services/CommandExplanation') return { explainCommand: async () => '' }
@@ -43,7 +44,7 @@ function harness(plugins = { list: () => [], setInstalled: () => [] }) {
     }
     const file = path.resolve('src/main/ipc/AgentIpcHandler.ts'); const mod = new Module(file, module); mod.filename = file; mod.paths = module.paths
     mod._compile(transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code, file)
-    new mod.exports.AgentIpcHandler(plugins).register()
+    new mod.exports.AgentIpcHandler(plugins, undefined, undefined, undefined, extensions).register()
   } finally { Module._load = original }
   const sender = id => { const s = new EventEmitter(); s.id = id; s.isDestroyed = () => false; s.send = () => {}; return s }
   return { handlers, runs, sender, subagentCalls }
@@ -82,17 +83,20 @@ test('process owner is assigned by IPC and scoped to the sender and chat', async
   runs[0].resolve(); await run
 })
 
-test('subagent IPC scopes list and controls to the calling renderer and chat', async () => {
+test('subagent IPC scopes list, events and controls to the calling renderer and chat', async () => {
   const { handlers, sender, subagentCalls } = harness()
   const owner = sender(11); owner.mainFrame = {}
   const event = { sender: owner, senderFrame: owner.mainFrame }
   assert.deepEqual(handlers['agent:subagents:list'](event, 'chat-a'), [])
+  assert.deepEqual(handlers['agent:subagents:events'](event, { sessionId: 'chat-a', agentId: 'child-a' }), [])
   await handlers['agent:subagents:control'](event, { sessionId: 'chat-a', agentId: 'child-a', action: 'resume' })
   assert.deepEqual(subagentCalls, [
     ['list', 11, 'chat-a'],
+    ['events', 11, 'chat-a', 'child-a'],
     ['control', 11, 'chat-a', 'child-a', 'resume']
   ])
   assert.throws(() => handlers['agent:subagents:list']({ sender: owner, senderFrame: {} }, 'chat-a'), /источник/)
+  assert.throws(() => handlers['agent:subagents:events']({ sender: owner, senderFrame: {} }, { sessionId: 'chat-a', agentId: 'child-a' }), /источник/)
 })
 
 test('discarding a chat stops its subagents in that owner scope', () => {
@@ -169,4 +173,60 @@ test('group answers require the owning request and one nonempty answer per quest
   handlers['agent:cancel']({ sender: owner }, { requestId: 'two' }); assert.equal(await cancelled, null)
   runs[1].resolve(); await otherRun
   runs[0].resolve(); await run
+})
+
+test('AgentInteractionBroker fails closed without throwing when mcpConfig.getDefinition throws and prefers mcpRuntime.getServerDefinition', async () => {
+  const throwingExtensions = {
+    mcpRuntime: {
+      getServerInstanceId: () => 'inst-1',
+      listTools: () => [{ id: 'tool_1', serverId: 'srv', remoteName: 'tool_1', description: '', inputSchema: { type: 'object', properties: {} }, mutates: true, parallelSafe: false, cacheable: false }]
+    },
+    mcpConfig: {
+      getDefinition: () => { throw new Error('Corrupt MCP config') }
+    }
+  }
+  const { handlers, runs, sender } = harness(undefined, throwingExtensions)
+  const owner = sender(21); owner.mainFrame = {}
+  const sent = []; owner.send = (_, evt) => sent.push(evt)
+  const run = handlers['agent:chat']({ sender: owner, senderFrame: owner.mainFrame }, { requestId: 'mcp-err' })
+  const approved = await runs[0].config.confirmAction({
+    kind: 'mcp',
+    command: 'Call MCP tool',
+    serverId: 'srv',
+    toolId: 'tool_1',
+    toolName: 'tool_1',
+    trustFingerprint: 'fp:srv:tool_1'
+  })
+  assert.equal(approved, false)
+  assert.equal(sent.some(evt => evt.type === 'approval_request'), false)
+  runs[0].resolve(); await run
+
+  // When mcpRuntime.getServerDefinition is available, it is used first without calling throwing mcpConfig.getDefinition
+  const runtimeDefExtensions = {
+    mcpRuntime: {
+      getServerInstanceId: () => 'inst-2',
+      getServerDefinition: () => ({ id: 'srv', transport: 'http', url: 'https://mcp.example/mcp' }),
+      listTools: () => [{ id: 'tool_1', serverId: 'srv', remoteName: 'tool_1', description: '', inputSchema: { type: 'object', properties: {} }, mutates: true, parallelSafe: false, cacheable: false }]
+    },
+    mcpConfig: {
+      getDefinition: () => { throw new Error('Should not be called when runtime definition exists') }
+    }
+  }
+  const h2 = harness(undefined, runtimeDefExtensions)
+  const owner2 = h2.sender(22); owner2.mainFrame = {}
+  const sent2 = []; owner2.send = (_, evt) => sent2.push(evt)
+  const run2 = h2.handlers['agent:chat']({ sender: owner2, senderFrame: owner2.mainFrame }, { requestId: 'mcp-ok' })
+  const approvalPromise = h2.runs[0].config.confirmAction({
+    kind: 'mcp',
+    command: 'Call MCP tool',
+    serverId: 'srv',
+    toolId: 'tool_1',
+    toolName: 'tool_1',
+    trustFingerprint: 'fp:srv:tool_1'
+  })
+  const req = sent2.find(evt => evt.type === 'approval_request')
+  assert.ok(req)
+  h2.handlers['agent:approval']({ sender: owner2, senderFrame: owner2.mainFrame }, { requestId: 'mcp-ok', approvalId: req.approvalId, approved: true })
+  assert.equal(await approvalPromise, true)
+  h2.runs[0].resolve(); await run2
 })

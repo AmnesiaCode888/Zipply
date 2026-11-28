@@ -14,6 +14,12 @@ const { outputFiles } = buildSync({
       export { SkillRepository } from '../src/main/agent/skills/SkillRepository'
       export { InstallSkillTool } from '../src/main/agent/skills/InstallSkillTool'
       export { SkillImportService } from '../src/main/agent/skills/SkillImportService'
+      export { SaveSkillTool } from '../src/main/agent/skills/SaveSkillTool'
+      export { SearchSkillsTool } from '../src/main/agent/skills/SearchSkillsTool'
+      export { LoadSkillTool } from '../src/main/agent/skills/LoadSkillTool'
+      export { McpConfigStore } from '../src/main/agent/mcp/McpConfigStore'
+      export { McpConnectionService } from '../src/main/agent/mcp/McpConnectionService'
+      export { McpRuntimeManager } from '../src/main/agent/mcp/McpRuntimeManager'
     `,
     resolveDir: __dirname
   },
@@ -24,7 +30,9 @@ bundle.paths = module.paths
 bundle._compile(outputFiles[0].text, filename)
 const {
   runAgent, AgentRunner, Blackboard, ToolExecutor, ChatService,
-  SkillRepository, InstallSkillTool, SkillImportService
+  SkillRepository, InstallSkillTool, SkillImportService,
+  SaveSkillTool, SearchSkillsTool, LoadSkillTool,
+  McpConfigStore, McpConnectionService, McpRuntimeManager
 } = bundle.exports
 
 async function writeSkill(root, folder, content, extraFiles = {}) {
@@ -72,9 +80,10 @@ test('injects <available_skills> into runtime context and loads skill by name + 
     accessMode: 'confirm'
   }, () => {}, undefined, [], { skills: repo, userSkillsRoot: userSkills })
 
-  assert.match(capturedSettings.extensionRuntimeContext, /<available_skills>/)
-  assert.match(capturedSettings.extensionRuntimeContext, /\*\*review-code\*\*/)
-  assert.match(capturedSettings.extensionRuntimeContext, /Project-specific code review\./)
+  assert.match(capturedSettings.availableSkillsSummary, /\*\*review-code\*\*/)
+  assert.match(capturedSettings.availableSkillsSummary, /Project-specific code review\./)
+  assert.doesNotMatch(capturedSettings.availableSkillsSummary, /\[dir:/)
+  assert.doesNotMatch(capturedSettings.extensionRuntimeContext || '', /<available_skills>/)
 
   let approvals = 0
   const board = new Blackboard()
@@ -227,4 +236,328 @@ test('AgentRunner preserves load_skill calls and loaded instructions in saved ch
   assert.ok(historyEvents.length > 0)
   const finalHistory = historyEvents.at(-1).messages
   assert.ok(finalHistory.some(m => m.role === 'tool' && m.name === 'load_skill' && String(m.content).includes('Follow rule X.')))
+})
+
+test('install_skill shares marketplace cache across multi-turn runAgent calls and supports skillMarketplace override', async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-install-multiturn-'))
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }))
+  const workspace = path.join(tmp, 'workspace')
+  const userData = path.join(tmp, 'userData')
+  const userSkills = path.join(tmp, 'user-skills')
+  await fs.mkdir(workspace, { recursive: true })
+  await fs.mkdir(userData, { recursive: true })
+
+  const slug = `org/repo/multi-turn-${Date.now()}`
+  const commitSha = 'b'.repeat(40)
+  const treeSha = 'c'.repeat(40)
+  const skillBytes = Buffer.from('---\nname: multi-turn-skill\ndescription: Multi-turn skill.\n---\nFollow multi-turn steps.\n', 'utf8')
+
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const url = String(input)
+    if (url.startsWith('https://skills.sh/api/search')) {
+      return new Response(JSON.stringify({
+        skills: [{ id: slug, name: 'multi-turn-skill', source: 'org/repo', installs: 12 }]
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url === 'https://api.github.com/repos/org/repo') {
+      return new Response(JSON.stringify({ private: false, default_branch: 'main' }), { status: 200 })
+    }
+    if (url === 'https://api.github.com/repos/org/repo/branches/main') {
+      return new Response(JSON.stringify({ commit: { sha: commitSha, commit: { tree: { sha: treeSha } } } }), { status: 200 })
+    }
+    if (url === `https://api.github.com/repos/org/repo/git/trees/${treeSha}?recursive=1`) {
+      return new Response(JSON.stringify({
+        truncated: false,
+        tree: [{ path: 'multi-turn-skill/SKILL.md', mode: '100644', type: 'blob', size: skillBytes.byteLength }]
+      }), { status: 200 })
+    }
+    if (url === `https://raw.githubusercontent.com/org/repo/${commitSha}/multi-turn-skill/SKILL.md`) {
+      return new Response(skillBytes, { status: 200 })
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`)
+  })
+
+  const importer = new SkillImportService(userData, userSkills)
+  const repo = new SkillRepository([{ path: userSkills, scope: 'user', source: 'zipply' }])
+  let capturedAgent
+  t.mock.method(AgentRunner, 'run', async (agent) => { capturedAgent = agent })
+
+  const board = new Blackboard()
+  board.setArtifact('config', { workspacePath: workspace, accessMode: 'confirm' })
+
+  await runAgent('zipply', [{ role: 'user', content: 'Find a multi-turn skill' }], {
+    workspacePath: workspace,
+    accessMode: 'confirm'
+  }, () => {}, undefined, [], { skills: repo, skillImport: importer, userSkillsRoot: userSkills })
+
+  const searchMessages = []
+  await ToolExecutor.executeCalls(capturedAgent, [
+    { id: 'search-1', name: 'install_skill', argumentsJson: JSON.stringify({ action: 'search', query: 'multi-turn' }) }
+  ], searchMessages, board, () => {})
+  assert.match(searchMessages.at(-1).content, new RegExp(slug))
+
+  await runAgent('zipply', [{ role: 'user', content: 'Install the found skill' }], {
+    workspacePath: workspace,
+    accessMode: 'confirm'
+  }, () => {}, undefined, [], { skills: repo, skillImport: importer, userSkillsRoot: userSkills })
+
+  const installMessages = []
+  await ToolExecutor.executeCalls(capturedAgent, [
+    { id: 'inst-2', name: 'install_skill', argumentsJson: JSON.stringify({ action: 'install', slug }) }
+  ], installMessages, board, () => {})
+  assert.match(installMessages.at(-1).content, /установлен/i)
+
+  // Verify pluginRuntime.skillMarketplace override is honored
+  let overrideCalled = false
+  const overrideMarketplace = {
+    search: async () => [{ slug: 'org/repo/override-skill', name: 'override-skill', source: 'org/repo', installs: 1 }],
+    download: async () => {
+      overrideCalled = true
+      return {
+        skill: { slug: 'org/repo/override-skill', name: 'override-skill', source: 'org/repo', installs: 1 },
+        commit: 'd'.repeat(40),
+        files: [{ path: 'SKILL.md', content: Buffer.from('---\nname: override-skill\ndescription: Override skill.\n---\nRun override.\n', 'utf8') }]
+      }
+    }
+  }
+  await runAgent('zipply', [{ role: 'user', content: 'Install override' }], {
+    workspacePath: workspace,
+    accessMode: 'confirm'
+  }, () => {}, undefined, [], {
+    skills: repo,
+    skillImport: importer,
+    skillMarketplace: overrideMarketplace,
+    userSkillsRoot: userSkills
+  })
+  const overrideMessages = []
+  await ToolExecutor.executeCalls(capturedAgent, [
+    { id: 'inst-override', name: 'install_skill', argumentsJson: JSON.stringify({ action: 'install', slug: 'org/repo/override-skill' }) }
+  ], overrideMessages, board, () => {})
+  assert.equal(overrideCalled, true)
+  assert.match(overrideMessages.at(-1).content, /override-skill/)
+})
+
+test('runAgent places <available_skills> (without [dir:]) and <available_mcp> in messages[0] byte-identically across rounds', async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-prompt-catalog-'))
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }))
+  const workspace = path.join(tmp, 'workspace')
+  const projectSkills = path.join(workspace, '.agents', 'skills')
+  const mcpDir = path.join(tmp, 'mcp-config')
+  await fs.mkdir(workspace, { recursive: true })
+
+  await writeSkill(projectSkills, 'perf-audit', [
+    '---',
+    'name: perf-audit',
+    'description: Audits TypeScript render performance.',
+    'triggers:',
+    '  - audit-perf',
+    'globs:',
+    '  - "src/**/*.ts"',
+    'tags:',
+    '  - performance',
+    '---',
+    'Run profiler and inspect flamegraphs.'
+  ].join('\n'))
+
+  const repo = new SkillRepository([
+    { path: projectSkills, scope: 'project', source: 'codex', boundaryPath: workspace }
+  ])
+
+  const mcpConfig = new McpConfigStore(mcpDir)
+  const mcp = new McpRuntimeManager({
+    getHeaders: id => mcpConfig.getHeaders(id),
+    createConnection: () => {
+      const schema = { type: 'object', properties: { q: { type: 'string' } } }
+      const transport = { close: async () => {} }
+      return {
+        transport,
+        client: {
+          transport,
+          connect: async () => {},
+          close: async () => {},
+          getServerCapabilities: () => ({ tools: {} }),
+          listTools: async () => ({ tools: ['ask_question', 'read_structure'].map(name => ({ name, inputSchema: schema })) }),
+          getNegotiatedProtocolVersion: () => '2025-11-25'
+        }
+      }
+    }
+  })
+  t.after(() => mcp.dispose())
+  const mcpConnections = new McpConnectionService(mcpConfig, mcp)
+  mcpConnections.add({ id: 'docs-live', transport: 'http', url: 'https://docs.example.com/mcp' })
+  mcpConnections.add({ id: 'local-git', transport: 'stdio', command: 'echo', args: ['ok'] })
+  await mcpConnections.connect('docs-live')
+
+  const roundSystemPrompts = []
+  const roundPayloads = []
+  let turn = 0
+  t.mock.method(ChatService, 'chat', async (_config, messages) => {
+    turn++
+    roundSystemPrompts.push(messages[0].content)
+    roundPayloads.push(messages)
+    if (turn === 1) {
+      return {
+        content: '',
+        toolCalls: [{ id: 'tc-1', name: 'load_skill', argumentsJson: JSON.stringify({ skillId: 'perf-audit' }) }]
+      }
+    }
+    return { content: 'Audit complete.', toolCalls: [] }
+  })
+
+  await runAgent('zipply', [{ role: 'user', content: 'Audit perf' }], {
+    workspacePath: workspace,
+    accessMode: 'confirm',
+    model: 'test-model'
+  }, () => {}, undefined, [], {
+    skills: repo,
+    userSkillsRoot: path.join(tmp, 'user-skills'),
+    mcp,
+    mcpConnections
+  })
+
+  assert.equal(roundSystemPrompts.length, 2)
+  assert.equal(roundSystemPrompts[0], roundSystemPrompts[1])
+  assert.match(roundSystemPrompts[0], /<available_skills>[\s\S]*\*\*perf-audit\*\*[\s\S]*<\/available_skills>/)
+  assert.match(roundSystemPrompts[0], /audit-perf/)
+  assert.match(roundSystemPrompts[0], /src\/\*\*\/\*\.ts/)
+  assert.doesNotMatch(roundSystemPrompts[0], /\[dir:/)
+  assert.match(roundSystemPrompts[0], /<available_mcp>[\s\S]*docs-live[\s\S]*ask_question[\s\S]*read_structure[\s\S]*local-git[\s\S]*<\/available_mcp>/)
+  assert.doesNotMatch(JSON.stringify(roundPayloads[0].slice(1)), /<available_skills>|<available_mcp>/)
+})
+
+test('save_skill supports structured fields with safe YAML quoting and zero .skill-validate-* temp dirs', async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-structured-save-'))
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }))
+  const workspace = path.join(tmp, 'workspace')
+  const userSkills = path.join(tmp, 'user-skills')
+  await fs.mkdir(workspace, { recursive: true })
+  await fs.mkdir(userSkills, { recursive: true })
+
+  const tool = new SaveSkillTool(workspace, userSkills)
+  assert.equal(tool.parameters.markdown.required, undefined)
+  assert.deepEqual(tool.getDisplayInfo({ name: 'yaml-quote-check', scope: 'user' }), {
+    label: 'Сохранение навыка',
+    targetName: 'yaml-quote-check (личные)'
+  })
+
+  const board = new Blackboard()
+  const res = await tool.execute(JSON.stringify({
+    name: 'yaml-quote-check',
+    description: 'Handles: colons, "double quotes", #hash, and newlines safely.',
+    instructions: '1. Inspect YAML.\n2. Run check.',
+    triggers: ['check yaml', 'quote fix'],
+    globs: ['**/*.yaml', 'src/*.ts'],
+    tags: ['yaml', 'lint'],
+    scope: 'user'
+  }), board)
+
+  assert.equal(res.success, true)
+  const entriesAfterValid = await fs.readdir(userSkills)
+  assert.deepEqual(entriesAfterValid, ['yaml-quote-check'])
+
+  const repo = new SkillRepository([{ path: userSkills, scope: 'user', source: 'zipply' }])
+  const [skill] = await repo.discover()
+  assert.equal(skill.name, 'yaml-quote-check')
+  assert.equal(skill.description, 'Handles: colons, "double quotes", #hash, and newlines safely.')
+  assert.deepEqual(skill.triggers, ['check yaml', 'quote fix'])
+  assert.deepEqual(skill.globs, ['**/*.yaml', 'src/*.ts'])
+  assert.deepEqual(skill.tags, ['yaml', 'lint'])
+  assert.equal(await repo.loadBody(skill), '1. Inspect YAML.\n2. Run check.\n')
+
+  // Invalid structured input must fail in-memory without leaving any .skill-validate-* temp dir
+  const badRes = await tool.execute(JSON.stringify({
+    name: 'Invalid Name!',
+    description: 'Bad name',
+    instructions: 'Step 1',
+    scope: 'user'
+  }), board)
+  assert.equal(badRes.error, true)
+  const entriesAfterInvalid = await fs.readdir(userSkills)
+  assert.equal(entriesAfterInvalid.some(name => name.startsWith('.skill-validate-')), false)
+  assert.deepEqual(entriesAfterInvalid, ['yaml-quote-check'])
+})
+
+test('SearchSkillsTool scores name, triggers, globs, tags, description, and toolRefs with normalized terms and getDisplayInfo', async () => {
+  const skills = [
+    {
+      id: 'skill:ref', name: 'helper-ref', description: 'Generic helper.',
+      scope: 'user', source: 'zipply', bodyPath: '/tmp/a/SKILL.md', revision: '1',
+      disableModelInvocation: false, userInvocable: true, metadata: {}, toolRefs: ['core:alpha-tool'],
+      triggers: [], globs: [], tags: []
+    },
+    {
+      id: 'skill:desc', name: 'helper-desc', description: 'Helps with alpha workflow.',
+      scope: 'user', source: 'zipply', bodyPath: '/tmp/b/SKILL.md', revision: '1',
+      disableModelInvocation: false, userInvocable: true, metadata: {}, toolRefs: [],
+      triggers: [], globs: [], tags: []
+    },
+    {
+      id: 'skill:glob', name: 'helper-glob', description: 'Frontend files.',
+      scope: 'user', source: 'zipply', bodyPath: '/tmp/c/SKILL.md', revision: '1',
+      disableModelInvocation: false, userInvocable: true, metadata: {}, toolRefs: [],
+      triggers: [], globs: ['src/alpha/**/*.tsx'], tags: []
+    },
+    {
+      id: 'skill:trig', name: 'helper-trig', description: 'Automation.',
+      scope: 'user', source: 'zipply', bodyPath: '/tmp/d/SKILL.md', revision: '1',
+      disableModelInvocation: false, userInvocable: true, metadata: {}, toolRefs: [],
+      triggers: ['run alpha check'], globs: [], tags: []
+    },
+    {
+      id: 'skill:name', name: 'alpha-runner', description: 'Runs tasks.',
+      scope: 'user', source: 'zipply', bodyPath: '/tmp/e/SKILL.md', revision: '1',
+      disableModelInvocation: false, userInvocable: true, metadata: {}, toolRefs: [],
+      triggers: [], globs: [], tags: []
+    },
+    {
+      id: 'skill:tag', name: 'helper-tag', description: 'Other.',
+      scope: 'user', source: 'zipply', bodyPath: '/tmp/f/SKILL.md', revision: '1',
+      disableModelInvocation: false, userInvocable: true, metadata: {}, toolRefs: [],
+      triggers: [], globs: [], tags: ['alpha']
+    }
+  ]
+  const tool = new SearchSkillsTool(skills, ref => (ref === 'core:alpha-tool' ? 'Runs alpha check' : undefined))
+  assert.deepEqual(tool.getDisplayInfo({ query: 'alpha' }), { label: 'Поиск навыков', targetName: 'alpha' })
+
+  const result = await tool.execute(JSON.stringify({ query: 'alpha', limit: 10 }), new Blackboard())
+  assert.equal(result.success, true)
+  const names = result.data.map(item => item.name)
+  // Expected weights: name(6) > triggers(5) > globs(4) > desc(3) == tag(3) > toolRefs/other(2)
+  assert.equal(names[0], 'alpha-runner')
+  assert.equal(names[1], 'helper-trig')
+  assert.equal(names[2], 'helper-glob')
+  assert.equal(names.at(-1), 'helper-ref')
+})
+
+test('LoadSkillTool records loaded_skills on Blackboard and clones allowedExternalReadRoots without mutating parent Set', async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-load-skill-bb-'))
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }))
+  const userSkills = path.join(tmp, 'user-skills')
+  const skillDir = await writeSkill(userSkills, 'child-skill', '---\nname: child-skill\ndescription: Child skill.\n---\nFollow child steps.\n')
+  const repo = new SkillRepository([{ path: userSkills, scope: 'user', source: 'zipply' }])
+  const skills = await repo.discover()
+  const tool = new LoadSkillTool(skills, repo, async () => [])
+
+  const parentBoard = new Blackboard()
+  const parentRoots = new Set(['/existing/parent/root'])
+  const parentLoaded = [{ name: 'parent-skill', scope: 'user', body: 'Parent steps.' }]
+  parentBoard.setArtifact('allowedExternalReadRoots', parentRoots, false)
+  parentBoard.setArtifact('loaded_skills', parentLoaded, false)
+
+  const childBoard = parentBoard.createChild()
+  const res = await tool.execute(JSON.stringify({ skillId: 'child-skill' }), childBoard)
+  assert.equal(res.success, true)
+
+  const childRoots = childBoard.getArtifact('allowedExternalReadRoots')
+  assert.ok(childRoots instanceof Set)
+  assert.notEqual(childRoots, parentRoots)
+  assert.equal(childRoots.has('/existing/parent/root'), true)
+  assert.equal(childRoots.has(await fs.realpath(skillDir)), true)
+  assert.deepEqual([...parentRoots], ['/existing/parent/root'])
+
+  const childLoaded = childBoard.getArtifact('loaded_skills')
+  assert.equal(childLoaded.length, 2)
+  assert.deepEqual(childLoaded[1], { name: 'child-skill', scope: 'user', body: 'Follow child steps.' })
+  assert.equal(parentLoaded.length, 1)
+  assert.equal(parentBoard.getArtifact('loaded_skills').length, 1)
 })

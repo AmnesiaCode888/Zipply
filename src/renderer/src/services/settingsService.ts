@@ -1,12 +1,20 @@
 import { appStorage } from './appStorage'
 import { isValidChatSessions } from '../../../shared/chatValidation'
-import { DEFAULT_MODEL_CONTEXT_LENGTH, getModelContextLength } from '../../../shared/models'
+import {
+  DEFAULT_MODEL_CONTEXT_LENGTH,
+  getModelContextLength,
+  resolveSupportedReasoningEffort,
+  type CatalogModelOption
+} from '../../../shared/models'
 import { normalizeTerminalShell, type TerminalShellPreference } from '../../../shared/terminal'
+import { DEFAULT_AGENT_INSTRUCTION } from '../../../shared/agentDefaults'
 import { ChatSession } from '../types/chat'
+
+export { DEFAULT_AGENT_INSTRUCTION }
 
 export type AppTheme = 'obsidian' | 'light' | 'oled' | 'claude' | 'codex' | 'custom'
 export type AccessMode = 'read-only' | 'confirm' | 'automatic' | 'unrestricted'
-export type ReasoningEffort = 'off' | 'low' | 'high' | 'max'
+export type ReasoningEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | (string & {})
 
 export interface CustomThemeColors {
   name: string
@@ -35,6 +43,7 @@ export interface AppSettings {
   customTheme?: CustomThemeColors
   defaultModel: string
   reasoningEffort?: ReasoningEffort
+  modelReasoningEfforts?: Record<string, string>
   systemPrompt: string
   localOnly: boolean
   accessMode: AccessMode
@@ -45,8 +54,6 @@ const SETTINGS_KEY = 'zipply_app_settings_v1'
 export const DEFAULT_CONTEXT_LENGTH = DEFAULT_MODEL_CONTEXT_LENGTH
 export const DEFAULT_ZIPPLY_MODEL = 'deepseek-v4-1-flash-1017-uncensored'
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'high'
-
-export const DEFAULT_AGENT_INSTRUCTION = 'Помогай с вопросами, исследованиями и разработкой. Подбирай глубину ответа под задачу и честно сообщай о проверках и ограничениях.'
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'obsidian',
@@ -60,6 +67,15 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 const VALID_THEMES: ReadonlySet<string> = new Set(['obsidian', 'light', 'oled', 'claude', 'codex', 'custom'])
 
+function sanitizeModelReasoningEfforts(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const entries = Object.entries(raw as Record<string, unknown>).filter(
+    ([key, val]) => typeof key === 'string' && key.trim() && typeof val === 'string' && val.trim()
+  )
+  if (entries.length === 0) return undefined
+  return Object.fromEntries(entries.map(([key, val]) => [key.trim(), (val as string).trim()]))
+}
+
 export function loadSettings(): AppSettings {
   try {
     const raw = appStorage.getItem(SETTINGS_KEY)
@@ -70,9 +86,11 @@ export function loadSettings(): AppSettings {
     delete parsed.openRouterModel
     delete parsed.classifierModel
     delete parsed.baseUrl
+    const modelReasoningEfforts = sanitizeModelReasoningEfforts(parsed.modelReasoningEfforts)
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      ...(modelReasoningEfforts ? { modelReasoningEfforts } : { modelReasoningEfforts: undefined }),
       theme: VALID_THEMES.has(parsed.theme) ? parsed.theme : 'obsidian',
       customTheme: parsed.customTheme && typeof parsed.customTheme === 'object'
         ? { ...DEFAULT_CUSTOM_THEME, ...parsed.customTheme }
@@ -86,11 +104,30 @@ export function loadSettings(): AppSettings {
   }
 }
 
-export function toChatConfig(settings: AppSettings, mode?: string, workspacePath?: string) {
+export function getModelReasoningEffort(
+  settings: AppSettings,
+  model?: Pick<CatalogModelOption, 'id' | 'reasoningLevels' | 'defaultReasoningEffort'>
+): ReasoningEffort | undefined {
+  if (!model) return settings.reasoningEffort || DEFAULT_REASONING_EFFORT
+  const preferred = settings.modelReasoningEfforts?.[model.id] ?? settings.reasoningEffort
+  const resolved = resolveSupportedReasoningEffort(model, preferred)
+  return resolved ?? undefined
+}
+
+export function toChatConfig(
+  settings: AppSettings,
+  mode?: string,
+  workspacePath?: string,
+  activeModel?: Pick<CatalogModelOption, 'id' | 'reasoningLevels' | 'defaultReasoningEffort'>
+) {
   const model = (mode || settings.defaultModel || DEFAULT_ZIPPLY_MODEL).trim() || DEFAULT_ZIPPLY_MODEL
+  const perModelPreferred = settings.modelReasoningEfforts?.[model] ?? settings.reasoningEffort
+  const reasoningEffort = activeModel
+    ? resolveSupportedReasoningEffort(activeModel, perModelPreferred) ?? undefined
+    : perModelPreferred || DEFAULT_REASONING_EFFORT
   return {
     model,
-    reasoningEffort: settings.reasoningEffort || DEFAULT_REASONING_EFFORT,
+    reasoningEffort,
     contextLength: getModelContextLength(model),
     systemPrompt: settings.systemPrompt,
     accessMode: settings.accessMode,
@@ -102,11 +139,13 @@ export function toChatConfig(settings: AppSettings, mode?: string, workspacePath
 
 export function saveSettings(settings: AppSettings): boolean {
   try {
+    const modelReasoningEfforts = sanitizeModelReasoningEfforts(settings.modelReasoningEfforts)
     const cleanSettings: AppSettings = {
       theme: settings.theme,
       ...(settings.customTheme ? { customTheme: settings.customTheme } : {}),
       defaultModel: settings.defaultModel || DEFAULT_ZIPPLY_MODEL,
       reasoningEffort: settings.reasoningEffort || DEFAULT_REASONING_EFFORT,
+      ...(modelReasoningEfforts ? { modelReasoningEfforts } : {}),
       systemPrompt: settings.systemPrompt,
       localOnly: settings.localOnly,
       accessMode: settings.accessMode,

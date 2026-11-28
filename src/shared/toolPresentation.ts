@@ -159,6 +159,73 @@ export function resolveToolPresentation(input: ToolPresentationInput): ToolPrese
   if (toolName === 'ask_user') {
     return { type: 'terminal', label: 'Уточнение', targetName: '' }
   }
+  if (toolName === 'load_skill') {
+    const skillId = str(args?.skillId).trim()
+    const cleanSkillId = skillId.startsWith('skill:') ? '' : skillId
+    const resourcePath = str(args?.resourcePath).trim()
+    return {
+      type: 'terminal',
+      label: 'Подключение навыка',
+      targetName: cleanSkillId ? (resourcePath ? `${cleanSkillId}/${resourcePath}` : cleanSkillId) : ''
+    }
+  }
+  if (toolName === 'search_skills') {
+    return {
+      type: 'terminal',
+      label: 'Поиск навыка',
+      targetName: (parsedQuery || str(args?.query).trim()).slice(0, 60)
+    }
+  }
+  if (toolName === 'install_skill') {
+    if (args?.action === 'search') {
+      return { type: 'terminal', label: 'Поиск навыка', targetName: str(args?.query).trim() }
+    }
+    return {
+      type: 'terminal',
+      label: 'Установка навыка',
+      targetName: str(args?.slug || args?.query).trim() || parsedQuery || ''
+    }
+  }
+  if (toolName === 'save_skill') {
+    const name = str(args?.name).trim()
+    const scope = args?.scope === 'user' ? 'личные' : args?.scope === 'project' ? 'проект' : ''
+    return {
+      type: 'terminal',
+      label: 'Сохранение навыка',
+      targetName: name && scope ? `${name} (${scope})` : name || scope
+    }
+  }
+  if (toolName === 'search_tools') {
+    return {
+      type: 'terminal',
+      label: 'Поиск инструментов',
+      targetName: (parsedQuery || str(args?.query).trim()).slice(0, 60)
+    }
+  }
+  if (toolName === 'plugin_manager') {
+    return {
+      type: 'terminal',
+      label: 'Плагин',
+      targetName: str(args?.toolId || args?.pluginId).trim()
+    }
+  }
+  if (toolName === 'manage_mcp') {
+    const action = str(args?.action).trim()
+    const label = action === 'install' || action === 'add' || action === 'connect'
+      ? 'Подключение MCP'
+      : action === 'load'
+        ? 'Загрузка схемы MCP'
+        : action === 'search'
+          ? 'Поиск MCP'
+          : action === 'list'
+            ? 'Настройки MCP'
+            : 'Управление MCP'
+    return {
+      type: 'terminal',
+      label,
+      targetName: str(args?.serverName || args?.serverId || args?.query || parsedQuery).trim()
+    }
+  }
   if (toolName.startsWith('mcp_')) {
     return { type: 'terminal', label: 'MCP', targetName: '' }
   }

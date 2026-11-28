@@ -3,6 +3,7 @@ import { PanelLeft, PanelRight, Folder, FolderOpen } from '../icons'
 import { useWindowControls } from '../hooks/useWindowControls'
 import { ChatSession } from '../types/chat'
 import packageJson from '../../../../package.json'
+import { TitleBarLimitsButton, type TitleBarLimitsProps } from './subscription/TitleBarLimitsButton'
 
 interface TitleBarProps {
   isSidebarOpen?: boolean
@@ -16,6 +17,7 @@ interface TitleBarProps {
   onOpenFolder?: () => void
   isWorkspaceOpen?: boolean
   onToggleWorkspace?: () => void
+  limits?: TitleBarLimitsProps
 }
 
 function formatFolderDisplay(folderPath?: string): string {
@@ -38,7 +40,8 @@ const TitleBarView: React.FC<TitleBarProps> = ({
   onChangeFolder,
   onOpenFolder,
   isWorkspaceOpen = false,
-  onToggleWorkspace
+  onToggleWorkspace,
+  limits
 }) => {
   const { close, minimize, maximize } = useWindowControls()
 
@@ -116,6 +119,7 @@ const TitleBarView: React.FC<TitleBarProps> = ({
         className="flex items-center gap-1 px-2"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
+        {limits && <TitleBarLimitsButton {...limits} />}
         {onToggleWorkspace && (
           <button type="button" onClick={onToggleWorkspace}
             aria-label={isWorkspaceOpen ? 'Закрыть рабочую панель' : 'Открыть рабочую панель'}

@@ -9,14 +9,24 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
   reasoningEffort,
   onModelChange,
   onReasoningEffortChange,
+  models,
+  catalogStatus,
+  catalogError,
+  catalogLoading,
+  onRefreshCatalog,
   uncensoredMode = false
 }) => {
   const {
     containerRef,
     trackRef,
     isOpen,
-    setIsOpen,
+    toggleOpen,
+    popoverView,
+    setPopoverView,
+    zipplyModels,
+    companyGroups,
     activeModel,
+    reasoningLevels,
     activeEffort,
     activeEffortInfo,
     setModel,
@@ -36,14 +46,20 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
     model,
     reasoningEffort,
     onModelChange,
-    onReasoningEffortChange
+    onReasoningEffortChange,
+    models
   })
 
   return (
     <div ref={containerRef} className="relative inline-flex items-center select-none">
       <ModePopover
         isOpen={isOpen}
+        popoverView={popoverView}
+        onChangeView={setPopoverView}
+        zipplyModels={zipplyModels}
+        companyGroups={companyGroups}
         activeModel={activeModel}
+        reasoningLevels={reasoningLevels}
         activeEffort={activeEffort}
         activeEffortInfo={activeEffortInfo}
         onSelectModel={setModel}
@@ -53,6 +69,10 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
         isUncensored={uncensoredMode}
         isResetSpinning={isResetSpinning}
         onReset={handleReset}
+        catalogStatus={catalogStatus}
+        catalogError={catalogError}
+        catalogLoading={catalogLoading}
+        onRefreshCatalog={onRefreshCatalog}
         trackRef={trackRef}
         pointerHandlers={pointerHandlers}
         isDragging={isDragging}
@@ -67,7 +87,7 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
         activeModel={activeModel}
         activeEffort={activeEffort}
         isOpen={isOpen}
-        onClick={() => setIsOpen(prev => !prev)}
+        onClick={toggleOpen}
       />
     </div>
   )

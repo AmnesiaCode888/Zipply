@@ -56,10 +56,20 @@ export function inferToolActivity(toolName: unknown, rawArgs?: unknown): string 
   if (name === 'update_plan') return 'Обновляю план задачи'
   if (name === 'spawn_agent') return withTarget('Запускаю субагента', value('role'))
   if (name === 'ask_user') return 'Уточняю детали'
-  if (name === 'load_skill') return withTarget('Подключаю навык', value('skillId'))
+  if (name === 'load_skill') {
+    const skillId = value('skillId')
+    return withTarget('Подключаю навык', skillId.startsWith('skill:') ? '' : skillId)
+  }
   if (name === 'search_skills') return withTarget('Ищу навык', value('query'))
   if (name === 'install_skill') return args.action === 'install' ? withTarget('Устанавливаю навык', value('slug')) : withTarget('Ищу навык в каталоге', value('query'))
   if (name === 'save_skill') return 'Сохраняю навык'
   if (name === 'search_tools') return withTarget('Ищу инструменты', value('query'))
+  if (name === 'manage_mcp') {
+    if (args.action === 'install' || args.action === 'add' || args.action === 'connect') {
+      return withTarget('Подключаю MCP', value('serverName', 'serverId'))
+    }
+    if (args.action === 'search') return withTarget('Ищу MCP', value('query'))
+    return withTarget('Настройки MCP', value('serverId', 'toolId'))
+  }
   return name ? `Выполняю: ${name}` : 'Выполняю действие'
 }

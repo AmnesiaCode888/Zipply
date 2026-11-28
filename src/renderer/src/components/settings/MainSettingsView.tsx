@@ -35,11 +35,19 @@ export const MainSettingsView: React.FC<MainSettingsViewProps> = ({ activeTab, o
   const [pendingImport, setPendingImport] = useState<File | null>(null)
   const [dataMessage, setDataMessage] = useState('')
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [globalPromptPath, setGlobalPromptPath] = useState('')
   const { auth, busy: authBusy, login, cancelLogin, refresh, logout } = useAuth()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const saverRef = useRef<ReturnType<typeof createSettingsAutosave<AppSettings>>>()
   if (!saverRef.current) {
-    saverRef.current = createSettingsAutosave(saveSettings, (ok, draft) => {
+    saverRef.current = createSettingsAutosave((draft) => {
+      const syncGlobalPrompt = changedKeys.current.has('systemPrompt')
+      const ok = saveSettings(draft)
+      if (ok && syncGlobalPrompt) {
+        void window.api?.agent?.setGlobalPrompt?.(draft.systemPrompt)
+      }
+      return ok
+    }, (ok, draft) => {
       if (ok) { unsavedChanges = null; changedKeys.current.clear() }
       else { unsavedChanges = Object.fromEntries([...changedKeys.current].map(key => [key, draft[key]])) as Partial<AppSettings> }
       setStorageError(ok ? null : 'draft')
@@ -53,6 +61,33 @@ export const MainSettingsView: React.FC<MainSettingsViewProps> = ({ activeTab, o
   useEffect(() => () => { saver.flush(); saver.dispose() }, [saver])
   useEffect(() => {
     setStorageSize(calculateStorageSize())
+  }, [activeTab])
+  useEffect(() => {
+    let active = true
+    const applyExternalPrompt = (content: string, filePath?: string) => {
+      if (filePath) setGlobalPromptPath(filePath)
+      if (changedKeys.current.has('systemPrompt') || content === settingsRef.current.systemPrompt) return
+      const next = { ...settingsRef.current, systemPrompt: content }
+      settingsRef.current = next
+      setSettings(next)
+      saveSettings(next)
+    }
+    if (activeTab === 'agent') {
+      void window.api?.agent?.getGlobalPrompt?.().then((res) => {
+        if (active && res && typeof res.content === 'string') {
+          applyExternalPrompt(res.content, res.path)
+        }
+      }).catch(() => {})
+    }
+    const unsubscribe = window.api?.agent?.onGlobalPromptUpdated?.((payload) => {
+      if (active && payload && typeof payload.content === 'string') {
+        applyExternalPrompt(payload.content, payload.path)
+      }
+    })
+    return () => {
+      active = false
+      unsubscribe?.()
+    }
   }, [activeTab])
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -132,7 +167,7 @@ export const MainSettingsView: React.FC<MainSettingsViewProps> = ({ activeTab, o
       {storageError && <div role="alert" className="p-4 rounded-[20px] bg-surface text-secondary text-[15px] leading-[23px]">{storageError === 'access' ? 'Не удалось изменить режим доступа. Проверьте защищённое хранилище и выберите режим снова.' : 'Не удалось сохранить настройки. Проверьте защищённое хранилище и попробуйте снова. Введённые значения сохранены в текущем сеансе.'} {storageError === 'draft' && <button type="button" onClick={() => saver.flush()} className="ml-2 rounded-full px-3 py-1 bg-surface-elevated text-primary border-none shadow-none">Повторить</button>}</div>}
       {activeTab === 'profile' && <ProfileTab auth={auth} busy={authBusy} onLogin={login} onCancelLogin={cancelLogin} onRefresh={refresh} onLogout={logout} updateState={updateState} onCheckUpdates={onCheckUpdates} onOpenUpdateDownload={onOpenUpdateDownload} />}
       {activeTab === 'themes' && <ThemesTab settings={settings} onThemeSelect={handleThemeSelect} onCustomThemeChange={handleCustomThemeChange} />}
-      {activeTab === 'agent' && <AgentTab instruction={settings.systemPrompt} onChange={value => handleSettingChange('systemPrompt', value)} terminalShell={settings.terminalShell} onShellChange={value => handleSettingChange('terminalShell', value)} />}
+      {activeTab === 'agent' && <AgentTab instruction={settings.systemPrompt} onChange={value => handleSettingChange('systemPrompt', value)} terminalShell={settings.terminalShell} onShellChange={value => handleSettingChange('terminalShell', value)} memoryFilePath={globalPromptPath} />}
       {activeTab === 'editor' && <EditorTab />}
       {activeTab === 'security' && <SecurityTab accessMode={settings.accessMode} onAccessModeChange={mode => mode === 'unrestricted' && settings.accessMode !== 'unrestricted' ? setConfirmFull(true) : handleSettingChange('accessMode', mode)} />}
       {activeTab === 'data' && <>{pendingImport && <ImportConfirm fileName={pendingImport.name} onCancel={() => setPendingImport(null)} onConfirm={confirmImport} />}{dataMessage && <p role="status" className="rounded-[20px] bg-surface px-5 py-4 text-[15px] text-secondary">{dataMessage}</p>}<DataTab storageSize={storageSize} chatCount={sessions.length} onExport={handleExport} onImportClick={() => fileInputRef.current?.click()} onClearAll={handleClearAll} /></>}

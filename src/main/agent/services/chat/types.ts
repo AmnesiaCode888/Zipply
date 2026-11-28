@@ -26,11 +26,15 @@ export interface ChatConfig {
   requestTransport?: typeof fetch
   tavilyKey?: string
   systemPrompt?: string
+  /** Canonical path to userData/ZIPPLY.md synced with Settings -> Agent instruction. */
+  globalMemoryPath?: string
   workspacePath?: string
   terminalShell?: TerminalShellPreference
   taskState?: AgentTaskState
   attachmentMeta?: AttachmentResolutionMap
   consumeSteers?: () => string[]
+  consumeSteerEntries?: () => Array<{ id?: string; content: string }>
+  registerSteerInterrupt?: (interrupt: (() => void) | null) => void
   resumeContext?: string
   resumeHasAppliedMutation?: boolean
   onRunCheckpoint?: (checkpoint: RunJournalCheckpoint) => Promise<void>
@@ -43,8 +47,13 @@ export interface ChatConfig {
   extensionRefs?: ExtensionRef[]
   /** Main-process-only, one-turn context resolved from selected extensions. */
   extensionRuntimeContext?: string
+  /** Session-static summaries compiled into messages[0] by SystemPromptPipeline. */
+  availableSkillsSummary?: string
+  availableMcpSummary?: string
   /** Canonical external directories (e.g., activated skill folders) readable without confirmation. */
   allowedExternalReadRoots?: string[]
+  /** Skills already loaded by a parent agent, forwarded cleanly to subagents. */
+  loadedSkills?: ReadonlyArray<{ name: string; scope?: string; body: string }>
   /** Main-process-only owner identity for subagent IPC scoping. */
   subagentOwner?: { senderId: number; sessionId?: string }
   /** Read-only dependency roots inherited by an isolated child worktree. */

@@ -10,7 +10,7 @@ const linuxUnpacked = path.join(distDir, 'linux-unpacked')
 const iconPath = path.join(rootDir, 'resources', 'icon.png')
 
 const pkgName = 'zipply'
-const pkgVersion = String(pkg.version || '0.1.0').replace(/-/g, '_')
+const pkgVersion = String(pkg.version || '0.1.1').replace(/-/g, '_')
 const pkgRel = '1'
 const arch = 'x86_64'
 const description = pkg.description || 'Zipply — Autonomous Desktop AI Coding Workspace'

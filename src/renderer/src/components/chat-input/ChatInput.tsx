@@ -5,7 +5,9 @@ import { ActionDrawer } from './ActionDrawer'
 import { ChatActionRow } from './ChatActionRow'
 import { ChatSession, ImageAttachment, Message } from '../../types/chat'
 import { X, FileText } from '../../icons'
-import { loadSettings, saveSettings, type AccessMode, type ReasoningEffort } from '../../services/settingsService'
+import { useModelCatalog } from '../../hooks/useModelCatalog'
+import { resolveCatalogModel } from '../../../../shared/models'
+import { getModelReasoningEffort, loadSettings, saveSettings, type AccessMode, type ReasoningEffort } from '../../services/settingsService'
 import type { ExtensionRef } from '../../../../shared/extensions'
 import { applyCommandChoice, CommandPalette, commandOptionId, extensionRefKey, getCommandChoices, readCommandToken } from './CommandPalette'
 import type { CommandChoice, ExtensionCommandOption, ExtensionManagementPage } from './CommandPalette'
@@ -73,9 +75,17 @@ const ChatInputView: React.FC<ChatInputProps> = ({
   const folderRef = useRef(activeSession?.folderPath)
   folderRef.current = activeSession?.folderPath
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
+  const { snapshot: modelCatalog, loading: catalogLoading, refresh: refreshModelCatalog } = useModelCatalog()
   const [accessMode, setAccessMode] = useState<AccessMode>(() => loadSettings().accessMode)
   const [selectedModel, setSelectedModel] = useState<string>(() => loadSettings().defaultModel)
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => loadSettings().reasoningEffort || 'high')
+  const activeCatalogModel = resolveCatalogModel(modelCatalog.models, selectedModel)
+  const selectedModelRef = useRef(activeCatalogModel.id)
+  selectedModelRef.current = activeCatalogModel.id
+  const effectiveReasoningEffort = getModelReasoningEffort(
+    { ...loadSettings(), defaultModel: activeCatalogModel.id, reasoningEffort },
+    activeCatalogModel
+  )
   const [planMode, setPlanMode] = useState(initialDraft?.planMode || false)
   const [extensionRefs, setExtensionRefs] = useState<ExtensionRef[]>(initialDraft?.extensionRefs ?? [])
   useEffect(() => { onDraftChange?.({ value, files, planMode, extensionRefs }) }, [value, files, planMode, extensionRefs, onDraftChange])
@@ -158,13 +168,33 @@ const ChatInputView: React.FC<ChatInputProps> = ({
   }
 
   const handleModelChange = (nextModel: string): void => {
-    if (saveSettings({ ...loadSettings(), defaultModel: nextModel })) {
-      setSelectedModel(nextModel)
+    const current = loadSettings()
+    const nextOption = resolveCatalogModel(modelCatalog.models, nextModel)
+    const nextEffort = getModelReasoningEffort(current, nextOption)
+    const updated = {
+      ...current,
+      defaultModel: nextOption.id,
+      ...(nextEffort ? { reasoningEffort: nextEffort } : {})
+    }
+    if (saveSettings(updated)) {
+      selectedModelRef.current = nextOption.id
+      setSelectedModel(nextOption.id)
+      if (nextEffort) setReasoningEffort(nextEffort)
     }
   }
 
   const handleReasoningEffortChange = (nextEffort: ReasoningEffort): void => {
-    if (saveSettings({ ...loadSettings(), reasoningEffort: nextEffort })) {
+    const current = loadSettings()
+    const modelId = selectedModelRef.current
+    const updated = {
+      ...current,
+      reasoningEffort: nextEffort,
+      modelReasoningEfforts: {
+        ...(current.modelReasoningEfforts || {}),
+        [modelId]: nextEffort
+      }
+    }
+    if (saveSettings(updated)) {
       setReasoningEffort(nextEffort)
     }
   }
@@ -470,10 +500,15 @@ const ChatInputView: React.FC<ChatInputProps> = ({
           buttonRef={buttonRef}
           mode={mode}
           onModeChange={onModeChange}
-          model={selectedModel}
-          reasoningEffort={reasoningEffort}
+          model={activeCatalogModel.id}
+          reasoningEffort={effectiveReasoningEffort}
           onModelChange={handleModelChange}
           onReasoningEffortChange={handleReasoningEffortChange}
+          catalogModels={modelCatalog.models}
+          catalogStatus={modelCatalog.status}
+          catalogError={modelCatalog.error}
+          catalogLoading={catalogLoading}
+          onRefreshCatalog={() => { void refreshModelCatalog() }}
           uncensoredMode={uncensoredMode}
           onEnableUncensoredMode={onEnableUncensoredMode}
           hasText={hasText && !isUploading && readingFiles === 0}

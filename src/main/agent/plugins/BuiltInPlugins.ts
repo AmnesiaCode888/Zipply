@@ -1,6 +1,7 @@
 import type { ToolBase } from '../tools/ToolBase'
 import { CyberSecCodeAudit, CyberSecPorts, CyberSecDns, CyberSecTls, CyberSecSecrets, CyberSecServerConfig, CyberSecHttpPosture } from './CyberSecTools'
 import { AgentBase, type AgentContext } from '../core/AgentBase'
+import { AvailablePluginsProvider } from '../core/PromptProviders'
 import { PluginManagerTool } from './PluginManagerTool'
 import { SqliteInspectDatabase } from './SqliteTools'
 import { PdfAnalyzeDocument } from './PdfTools'
@@ -60,7 +61,7 @@ const registryErrors = validatePluginRegistry()
 if (registryErrors.length) throw new Error(`Некорректный реестр плагинов: ${registryErrors.join(' ')}`)
 
 /** Build a run-scoped snapshot; never mutate the shared agent registry. */
-export function createAgentSnapshot(baseAgent: AgentBase, ids: readonly string[], options: { getLoadedToolIds?: () => readonly string[]; loadTool?: (pluginId: string, toolId: string) => void; runOnlyToolIds?: readonly string[] } = {}): AgentBase {
+export function createAgentSnapshot(baseAgent: AgentBase, ids: readonly string[], options: { getLoadedToolIds?: () => readonly string[]; loadTool?: (pluginId: string, toolId: string) => void; runOnlyToolIds?: readonly string[]; omitManagerWhenEmpty?: boolean } = {}): AgentBase {
   const allBaseToolNames = [...baseAgent.getTools(), ...(baseAgent.getLegacyTools?.() || [])].map(tool => tool.name)
   const registryErrors = validatePluginRegistry(allBaseToolNames)
   if (registryErrors.length) throw new Error(`Некорректный реестр плагинов для агента ${baseAgent.id}: ${registryErrors.join(' ')}`)
@@ -77,8 +78,9 @@ export function createAgentSnapshot(baseAgent: AgentBase, ids: readonly string[]
     getSystemPrompt(context: AgentContext): string {
       const summaries = this.getAvailablePluginsSummary()
       const basePrompt = baseAgent.getSystemPrompt({ ...context, availablePluginsSummary: summaries })
-      if (basePrompt.includes('<available_plugins>')) return basePrompt
-      return `${basePrompt}\n\n<available_plugins>\nУстановленные плагины; чтобы узнать детали или подключить отдельный инструмент, используй plugin_manager.\n${summaries}\n</available_plugins>`
+      if (basePrompt.includes('<available_plugins>') || (!summaries && options.omitManagerWhenEmpty)) return basePrompt
+      const pluginSection = AvailablePluginsProvider.render({ ...context, availablePluginsSummary: summaries })
+      return pluginSection ? `${basePrompt}\n\n${pluginSection}` : basePrompt
     }
   }
   const agent = new RunAgent()
@@ -89,24 +91,26 @@ export function createAgentSnapshot(baseAgent: AgentBase, ids: readonly string[]
     ...(options.getLoadedToolIds?.() || []),
     ...(options.runOnlyToolIds || [])
   ].filter(toolId => ids.some(pluginId => Boolean(createPluginTool(pluginId, toolId)))))
-  agent.addTool(new PluginManagerTool({
-    installedPluginIds: [...installed],
-    plugins: pluginCatalog,
-    getLoadedToolIds: () => [...loaded],
-    getPluginTools: pluginId => builtInPackages.find(plugin => plugin.id === pluginId)?.createTools() || [],
-    loadTool: (pluginId, toolId) => {
-      if (!installed.has(pluginId)) throw new Error(`Плагин ${pluginId} не установлен в этом чате.`)
-      const tool = createPluginTool(pluginId, toolId)
-      if (!tool) throw new Error(`Неизвестный инструмент ${toolId} в плагине ${pluginId}.`)
-      if (agent.getHandler(toolId)) {
-        if (!loaded.has(toolId)) throw new Error(`Инструмент ${toolId} уже занят базовым агентом.`)
-        return
+  if (installed.size > 0 || !options.omitManagerWhenEmpty) {
+    agent.addTool(new PluginManagerTool({
+      installedPluginIds: [...installed],
+      plugins: pluginCatalog,
+      getLoadedToolIds: () => [...loaded],
+      getPluginTools: pluginId => builtInPackages.find(plugin => plugin.id === pluginId)?.createTools() || [],
+      loadTool: (pluginId, toolId) => {
+        if (!installed.has(pluginId)) throw new Error(`Плагин ${pluginId} не установлен в этом чате.`)
+        const tool = createPluginTool(pluginId, toolId)
+        if (!tool) throw new Error(`Неизвестный инструмент ${toolId} в плагине ${pluginId}.`)
+        if (agent.getHandler(toolId)) {
+          if (!loaded.has(toolId)) throw new Error(`Инструмент ${toolId} уже занят базовым агентом.`)
+          return
+        }
+        options.loadTool?.(pluginId, toolId)
+        agent.addTool(tool)
+        loaded.add(toolId)
       }
-      options.loadTool?.(pluginId, toolId)
-      agent.addTool(tool)
-      loaded.add(toolId)
-    }
-  }))
+    }))
+  }
   for (const toolId of loaded) {
     const pluginId = ids.find(id => Boolean(createPluginTool(id, toolId)))
     const tool = pluginId ? createPluginTool(pluginId, toolId) : undefined

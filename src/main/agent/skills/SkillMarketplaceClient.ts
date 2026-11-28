@@ -1,3 +1,13 @@
+import {
+  MAX_SKILL_BYTES,
+  MAX_SUPPORT_FILE_BYTES,
+  MAX_SUPPORT_FILES,
+  MAX_SUPPORT_PATH_LENGTH,
+  SKILL_FILENAME,
+  normalizeSkillSlugName,
+  validateRelativeSkillPath
+} from './skillValidation'
+
 export interface MarketplaceSkill {
   slug: string
   name: string
@@ -46,11 +56,7 @@ const DEFAULT_GITHUB_API_URL = 'https://api.github.com'
 const MAX_QUERY_LENGTH = 120
 const MAX_RESULTS = 25
 const MAX_TREE_ENTRIES = 20_000
-const MAX_SKILL_BYTES = 1024 * 1024
-const MAX_SUPPORT_FILE_BYTES = 2 * 1024 * 1024
 const MAX_PACKAGE_BYTES = 10 * 1024 * 1024
-const MAX_FILES = 128
-const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -120,19 +126,11 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<U
 }
 
 function validateRelativePath(value: string): void {
-  if (!value || value.length > 1024 || value.startsWith('/') || value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) {
+  try {
+    validateRelativeSkillPath(value)
+  } catch {
     throw new Error('Источник навыка содержит недопустимый путь.')
   }
-  const segments = value.split('/')
-  if (segments.some(segment => !segment || segment === '.' || segment === '..' || /[:*?"<>|]/.test(segment) ||
-      segment.length > 255 || /[. ]$/.test(segment) || RESERVED_WINDOWS_NAME.test(segment))) {
-    throw new Error('Источник навыка содержит недопустимый путь.')
-  }
-}
-
-function normalizedName(value: string): string {
-  return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
 }
 
 function parseTreeEntries(value: unknown): GitTreeEntry[] {
@@ -141,7 +139,7 @@ function parseTreeEntries(value: unknown): GitTreeEntry[] {
   }
   const output: GitTreeEntry[] = []
   for (const entry of value.tree) {
-    if (!isRecord(entry) || !validText(entry.path, 1024) || typeof entry.mode !== 'string' || typeof entry.type !== 'string') {
+    if (!isRecord(entry) || !validText(entry.path, MAX_SUPPORT_PATH_LENGTH) || typeof entry.mode !== 'string' || typeof entry.type !== 'string') {
       throw new Error('GitHub вернул некорректную запись дерева репозитория.')
     }
     output.push({ path: entry.path, mode: entry.mode, type: entry.type, ...(typeof entry.size === 'number' ? { size: entry.size } : {}) })
@@ -178,7 +176,7 @@ export class SkillMarketplaceClient implements SkillSourceProvider {
     this.maxTreeBytes = Number.isFinite(options.maxTreeBytes) ? Math.min(Math.max(options.maxTreeBytes!, 1024), 8 * 1024 * 1024) : 4 * 1024 * 1024
     this.maxFileBytes = Number.isFinite(options.maxFileBytes) ? Math.min(Math.max(options.maxFileBytes!, MAX_SKILL_BYTES), MAX_SUPPORT_FILE_BYTES) : MAX_SUPPORT_FILE_BYTES
     this.maxPackageBytes = Number.isFinite(options.maxPackageBytes) ? Math.min(Math.max(options.maxPackageBytes!, MAX_SKILL_BYTES), MAX_PACKAGE_BYTES) : MAX_PACKAGE_BYTES
-    this.maxFiles = Number.isFinite(options.maxFiles) ? Math.min(Math.max(Math.floor(options.maxFiles!), 1), MAX_FILES) : MAX_FILES
+    this.maxFiles = Number.isFinite(options.maxFiles) ? Math.min(Math.max(Math.floor(options.maxFiles!), 1), MAX_SUPPORT_FILES) : MAX_SUPPORT_FILES
   }
 
   async search(query: string, signal?: AbortSignal): Promise<MarketplaceSkill[]> {
@@ -235,24 +233,24 @@ export class SkillMarketplaceClient implements SkillSourceProvider {
     treeUrl.searchParams.set('recursive', '1')
     const treeInfo = await this.getJson(treeUrl, signal, this.maxTreeBytes)
     const tree = parseTreeEntries(treeInfo)
-    const skillMdPaths = tree.filter(entry => entry.type === 'blob' && (entry.path.endsWith('/SKILL.md') || entry.path === 'SKILL.md'))
+    const skillMdPaths = tree.filter(entry => entry.type === 'blob' && (entry.path.endsWith(`/${SKILL_FILENAME}`) || entry.path === SKILL_FILENAME))
     for (const entry of skillMdPaths) validateRelativePath(entry.path)
     const slugParts = skill.slug.split('/')
     const targetParts = slugParts.slice(2)
     const targetTail = targetParts.join('/').toLocaleLowerCase('en')
-    const targetName = normalizedName(skill.name)
+    const targetName = normalizeSkillSlugName(skill.name)
     let matches = skillMdPaths.filter(entry => {
-      const parent = entry.path === 'SKILL.md' ? '' : entry.path.slice(0, -'/SKILL.md'.length)
+      const parent = entry.path === SKILL_FILENAME ? '' : entry.path.slice(0, -`/${SKILL_FILENAME}`.length)
       const lower = parent.toLocaleLowerCase('en')
-      return lower === targetTail || lower.endsWith(`/${targetTail}`) || normalizedName(parent.split('/').at(-1) ?? '') === targetName
+      return lower === targetTail || lower.endsWith(`/${targetTail}`) || normalizeSkillSlugName(parent.split('/').at(-1) ?? '') === targetName
     })
     if (matches.length !== 1 && targetParts.length > 1) {
-      const directPath = `${targetParts.join('/')}/SKILL.md`.toLocaleLowerCase('en')
+      const directPath = `${targetParts.join('/')}/${SKILL_FILENAME}`.toLocaleLowerCase('en')
       matches = skillMdPaths.filter(entry => entry.path.toLocaleLowerCase('en') === directPath || entry.path.toLocaleLowerCase('en').endsWith(`/${directPath}`))
     }
-    if (matches.length === 0 && skillMdPaths.length === 1 && skillMdPaths[0].path === 'SKILL.md') matches = [skillMdPaths[0]]
+    if (matches.length === 0 && skillMdPaths.length === 1 && skillMdPaths[0].path === SKILL_FILENAME) matches = [skillMdPaths[0]]
     if (matches.length !== 1) throw new Error(matches.length ? 'В репозитории несколько похожих skill-папок. Установка отменена из-за неоднозначного пути.' : 'В репозитории не найдена однозначная папка SKILL.md для выбранного навыка.')
-    const skillRoot = matches[0].path === 'SKILL.md' ? '' : matches[0].path.slice(0, -'/SKILL.md'.length)
+    const skillRoot = matches[0].path === SKILL_FILENAME ? '' : matches[0].path.slice(0, -`/${SKILL_FILENAME}`.length)
     const prefix = skillRoot ? `${skillRoot}/` : ''
     const selectedScope = tree.filter(entry => skillRoot ? entry.path.startsWith(prefix) : true)
     if (selectedScope.some(entry => entry.mode === '120000' || entry.mode === '160000' || entry.type === 'commit')) {
@@ -264,7 +262,7 @@ export class SkillMarketplaceClient implements SkillSourceProvider {
       validateRelativePath(entry.path)
       const relative = skillRoot ? entry.path.slice(prefix.length) : entry.path
       validateRelativePath(relative)
-      const maxBytes = relative === 'SKILL.md' ? MAX_SKILL_BYTES : this.maxFileBytes
+      const maxBytes = relative === SKILL_FILENAME ? MAX_SKILL_BYTES : this.maxFileBytes
       if (!Number.isSafeInteger(entry.size) || (entry.size ?? 0) < 0 || (entry.size ?? 0) > maxBytes) {
         throw new Error(`Файл ${relative} превышает допустимый размер.`)
       }

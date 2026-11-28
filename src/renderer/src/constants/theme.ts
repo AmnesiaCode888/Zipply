@@ -4,23 +4,23 @@
  * Strict Zero Chroma & Pure Neutral Obsidian Hierarchy:
  * - 0 Borders across controls and surfaces (border-none)
  * - 0 Shadows / 0 Glows across all components (shadow-none)
- * - Contrast established purely through dark tonal layers (#0A0A0A -> #0E0E0E -> #161616 -> #222222)
+ * - Contrast established purely through dark tonal layers (#0A0A0A -> #101010 -> #181818 -> #222222)
  */
 
 export const THEME_COLORS = {
   // Background surfaces
-  canvas: '#0A0A0A',           // Main chat canvas
-  sidebar: '#0E0E0E',          // App sidebar & titlebar
-  surface: '#161616',          // Cards, tool containers, input field
-  surfaceElevated: '#1C1C1C',  // Action drawer, popovers, dropdowns
-  surfaceSecondary: '#121214', // Inner consoles, code blocks, thinking body
+  canvas: '#101010',           // Main chat canvas
+  sidebar: '#0A0A0A',          // App sidebar & titlebar
+  surface: '#181818',          // Cards, tool containers, input field
+  surfaceElevated: '#202020',  // Action drawer, popovers, dropdowns
+  surfaceSecondary: '#141414', // Inner consoles, code blocks, thinking body
   control: '#222222',          // User message bubble, button bases
   controlHover: '#2C2C2C',     // Button hover state
 
   // Typography hierarchy
-  textPrimary: '#EDEDED',      // Main message text, titles, headings
-  textSecondary: '#8A8A8A',    // Metadata (Read, Search, Thought, Folder, Terminal), labels
-  textMuted: '#666666',        // Placeholders, disabled states
+  textPrimary: '#F2F2F5',      // Main message text, titles, headings
+  textSecondary: '#94949B',    // Metadata (Read, Search, Thought, Folder, Terminal), labels
+  textMuted: '#6E6E76',        // Placeholders, disabled states
   textWhite: '#FFFFFF',        // Pure white accents (active buttons, cursors)
 
   // Code Diff / Status accents

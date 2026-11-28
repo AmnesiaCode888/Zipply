@@ -1,7 +1,14 @@
 import type { AgentEvent, AgentHistoryMessage, QuestionAnswer } from '../shared/agentEvents'
 import type { AuthState } from '../shared/auth'
+import type { ModelCatalogSnapshot } from '../shared/models'
 import type { UpdateState } from '../shared/updates'
-import type { TerminalEvent, TerminalSessionSnapshot, TerminalSessionSummary, TerminalShellPreference } from '../shared/terminal'
+import type {
+  TerminalEvent,
+  TerminalSessionSnapshot,
+  TerminalSessionSummary,
+  TerminalShellDiscovery,
+  TerminalShellPreference
+} from '../shared/terminal'
 import type { ChangeScope, ChangeStatus, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
 import type { ExtensionRef } from '../shared/extensions'
 import type { ExtensionCatalog, McpServerDefinition, SkillCatalogItem } from '../shared/extensionCatalog'
@@ -16,6 +23,11 @@ export interface WindowApi {
     refresh: () => Promise<AuthState>
     logout: () => Promise<AuthState>
     onStateChanged: (callback: (state: AuthState) => void) => () => void
+  }
+  models?: {
+    get: () => Promise<ModelCatalogSnapshot>
+    refresh: () => Promise<ModelCatalogSnapshot>
+    onUpdated: (callback: (snapshot: ModelCatalogSnapshot) => void) => () => void
   }
   updates?: {
     getState: () => Promise<UpdateState>
@@ -61,10 +73,11 @@ export interface WindowApi {
   getZoom?: () => number
   agent: {
     chat: (history: any[], settings: any, requestId: string, agentId?: string, sessionId?: string, extensionRefs?: ExtensionRef[]) => void
-    steer?: (requestId: string, sessionId: string, text: string) => void
+    steer?: (requestId: string, sessionId: string, text: string, options?: { immediate?: boolean; steerId?: string }) => void
     resume?: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[], extensionRefs?: ExtensionRef[]) => void
     getJournal?: (sessionId: string) => Promise<any>
     listSubagents: (sessionId: string) => Promise<SubagentSnapshot[]>
+    getSubagentEvents?: (sessionId: string, agentId: string) => Promise<AgentEvent[]>
     controlSubagent: (sessionId: string, agentId: string, action: 'stop' | 'interrupt' | 'resume') => Promise<SubagentSnapshot>
     onSubagentEvent: (callback: (event: SubagentEvent) => void) => () => void
     discardSession: (sessionId: string) => void
@@ -74,6 +87,9 @@ export interface WindowApi {
     answerUncensoredMode: (requestId: string, sessionId: string, promptId: string, enabled: boolean) => void
     explainCommand: (requestId: string, approvalId: string) => Promise<{ explanation?: string; error?: string }>
     generateTitle: (userMessage: string, settings: any) => Promise<string | null>
+    getGlobalPrompt?: () => Promise<{ content: string; path: string } | null>
+    setGlobalPrompt?: (content: string) => Promise<{ ok: boolean; path?: string }>
+    onGlobalPromptUpdated?: (callback: (payload: { content: string; path?: string }) => void) => () => void
     onEvent: (callback: (event: AgentEvent) => void) => () => void
     removeListeners: () => void
   }
@@ -107,6 +123,7 @@ export interface WindowApi {
     onUpdated?: (callback: (payload: { folderPath: string }) => void) => () => void
   }
   terminal?: {
+    discoverShells?: () => Promise<TerminalShellDiscovery>
     list: (sessionId: string, workspace?: string) => Promise<TerminalSessionSummary[]>
     getAiLog?: (sessionId: string) => Promise<string>
     create: (sessionId: string, workspace?: string, cols?: number, rows?: number, shell?: TerminalShellPreference) => Promise<TerminalSessionSnapshot>

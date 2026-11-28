@@ -130,7 +130,7 @@ export const ChatItem: React.FC<ChatItemProps> = React.memo(({
           onKeyDown={(event) => { if (event.target === event.currentTarget && !isEditing && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onSelect(session.id) } }}
           className={`group relative w-full px-3 py-[7px] rounded-[10px] flex items-center gap-2 select-none cursor-pointer border-none shadow-none transition-colors duration-150 ${
             isActive
-              ? 'bg-control text-primary'
+              ? 'bg-control text-strong'
               : 'text-primary hover:bg-hover'
           }`}
         >
@@ -149,7 +149,7 @@ export const ChatItem: React.FC<ChatItemProps> = React.memo(({
               />
             ) : (
               <span
-                className="flex min-w-0 items-center text-[15px] leading-[22px] font-normal"
+                className={`flex min-w-0 items-center text-[15px] leading-[22px] ${isActive ? 'font-medium' : 'font-normal opacity-85 group-hover:opacity-100'}`}
               >
                 <ActivityLabel text={generatingTitle ? titleBeforeGeneration.current : (session.title || 'Новый чат')} shining={generatingTitle} />
               </span>
