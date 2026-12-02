@@ -146,7 +146,14 @@ function findExternalPaths(segments: string[], workspacePath?: string): string[]
     const isInlineCode = INTERPRETER_BINS.has(bin) && tokens.some((t) => /^(-c|-e|--eval|-command|-c)$/i.test(t))
     for (let i = 1; i < tokens.length; i++) {
       const tok = tokens[i]
-      if (isInlineCode && (tok.includes(' ') || tok.includes(';'))) continue
+      if (isInlineCode && !tok.startsWith('-')) {
+        // Scan string literals/args inside inline scripts like `python -c "open('/etc/passwd').read()"`.
+        for (const sub of tok.split(/[\s'"`()\[\]{};,]+/)) {
+          const extSub = isExternalPathToken(sub, root)
+          if (extSub && !found.includes(extSub)) found.push(extSub)
+        }
+        continue
+      }
       const ext = isExternalPathToken(tok, root)
       if (ext && !found.includes(ext)) found.push(ext)
     }

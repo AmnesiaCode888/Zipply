@@ -18,13 +18,12 @@ export interface CompletionsBodyOptions {
   isStreaming: boolean
   isOpenAI: boolean
   isOpenRouter: boolean
-  hasAuthFetch: boolean
   cacheSeed: string
 }
 
 export function buildCompletionsBody(options: CompletionsBodyOptions): Record<string, unknown> {
-  const { cleanModel, messages, tools, config, isStreaming, isOpenAI, isOpenRouter, hasAuthFetch, cacheSeed } = options
-  const supportsPromptCacheKey = isOpenAI || (!isOpenRouter && !hasAuthFetch && /^((openai\/)?(gpt-|o[134])|codex)/i.test(cleanModel))
+  const { cleanModel, messages, tools, config, isStreaming, isOpenAI, isOpenRouter, cacheSeed } = options
+  const supportsPromptCacheKey = isOpenAI || (!isOpenRouter && /^((openai\/)?(gpt-|o[134])|codex)/i.test(cleanModel))
   const wireMessages = isOpenRouter && /^anthropic\//i.test(cleanModel)
     ? applyAnthropicCacheControl(messages)
     : messages
@@ -53,8 +52,10 @@ export function buildCompletionsBody(options: CompletionsBodyOptions): Record<st
   }
   if (config.reasoningEffort && config.reasoningEffort !== 'default') {
     if (isOpenRouter) {
-      body.reasoning = { effort: config.reasoningEffort }
-    } else if (isOpenAI || hasAuthFetch) {
+      body.reasoning = config.reasoningEffort === 'none'
+        ? { enabled: false }
+        : { effort: config.reasoningEffort }
+    } else if (isOpenAI) {
       body.reasoning_effort = config.reasoningEffort
     }
   }
@@ -73,17 +74,26 @@ export async function parseCompletionsResponse(
     const json = await response.json()
     const choice = json?.choices?.[0]
     const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined
-    let content = choice?.message?.content || ''
+    const rawContent = choice?.message?.content
+    let content = typeof rawContent === 'string'
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent
+            .map((part: any) => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+            .join('')
+        : ''
     let reasoning =
       choice?.message?.reasoning_content ||
       choice?.message?.reasoning ||
       choice?.message?.thought ||
       ''
     if (content.includes('<think>')) {
-      const thinkMatch = content.match(/<think>([\s\S]*?)(?:<\/think>|$)/)
-      if (thinkMatch) {
-        if (!reasoning) reasoning = thinkMatch[1].trim()
-        content = content.replace(/<think>[\s\S]*?(?:<\/think>|$)/, '').trim()
+      const thinkBlocks = [...content.matchAll(/<think>([\s\S]*?)(?:<\/think>|$)/g)]
+        .map(match => match[1].trim())
+        .filter(Boolean)
+      if (thinkBlocks.length > 0) {
+        if (!reasoning) reasoning = thinkBlocks.join('\n\n')
+        content = content.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '').trim()
       }
     }
     const toolCallsRaw = choice?.message?.tool_calls
@@ -240,11 +250,11 @@ export async function parseCompletionsStream(
           if (tc.function?.arguments) toolCallsBuf[idx].argumentsJson += tc.function.arguments
         }
 
-        if ((tc.function?.arguments || (tc.function?.name && toolCallsBuf[idx].argumentsJson)) && onToolCallChunk) {
+        if ((tc.function?.arguments || tc.function?.name) && onToolCallChunk) {
           onToolCallChunk(
             toolCallsBuf[idx].streamId,
             toolCallsBuf[idx].name,
-            tc.function.arguments || '',
+            tc.function?.arguments || '',
             toolCallsBuf[idx].argumentsJson
           )
         }

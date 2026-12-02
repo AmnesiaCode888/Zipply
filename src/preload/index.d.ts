@@ -1,21 +1,41 @@
+import type { PersistedChatSession } from '../shared/chatSession'
 import type { AgentEvent, AgentHistoryMessage, QuestionAnswer } from '../shared/agentEvents'
-import type { AuthState } from '../shared/auth'
+import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
 import type { UpdateState } from '../shared/updates'
-import type { TerminalEvent, TerminalSessionSnapshot, TerminalSessionSummary, TerminalShellPreference } from '../shared/terminal'
+import type {
+  DetectedShellInfo,
+  TerminalEvent,
+  TerminalLaunchOptions,
+  TerminalSessionSnapshot,
+  TerminalSessionSummary,
+  TerminalShellPreference
+} from '../shared/terminal'
 import type { ChangeScope, ChangeStatus, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
-import type { ExtensionRef } from '../shared/extensions'
-import type { ExtensionCatalog, McpServerDefinition, SkillCatalogItem } from '../shared/extensionCatalog'
-import type { SubagentEvent, SubagentSnapshot } from '../shared/subagents'
+import type { InterfaceScale } from '../shared/appearanceSettings'
+import type { ScheduledTask, ScheduledTaskCheck } from '../shared/scheduledTasks'
+import type { NotificationSound } from '../shared/notificationSounds'
+import type { LocalSttDownloadProgress, LocalSttModelStatus } from '../shared/localSttModels'
+import type {
+  SpeakerModelDownloadProgress,
+  SpeakerModelStatus,
+  VoiceTranscribeRequest,
+  VoiceTranscribeResult,
+  WakeWordDetectionEvent
+} from '../shared/wakeWord'
+import type {
+  VoiceContextGateRequest,
+  VoiceContextGateResult,
+  VoiceOverlayStatePayload,
+  VoiceTtsChunkEvent,
+  VoiceTurnEvent,
+  VoiceTurnStartRequest
+} from '../shared/voiceAssistant'
 
 export interface WindowApi {
   platform?: NodeJS.Platform
-  auth: {
-    getState: () => Promise<AuthState>
-    login: () => Promise<AuthState>
-    cancelLogin: () => Promise<AuthState>
-    refresh: () => Promise<AuthState>
-    logout: () => Promise<AuthState>
-    onStateChanged: (callback: (state: AuthState) => void) => () => void
+  provider: {
+    getStatus: () => Promise<ProviderStatus>
+    save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>
   }
   updates?: {
     getState: () => Promise<UpdateState>
@@ -23,30 +43,32 @@ export interface WindowApi {
     openDownload: () => Promise<void>
     onStateChanged: (callback: (state: UpdateState) => void) => () => void
   }
+  debug?: {
+    getStatus: () => Promise<{
+      enabled: boolean
+      forcedByFlag: boolean
+      logDir: string
+      currentLogFile: string
+      totalBytes: number
+      fileCount: number
+    }>
+    setEnabled: (enabled: boolean) => Promise<{
+      enabled: boolean
+      forcedByFlag: boolean
+      logDir: string
+      currentLogFile: string
+      totalBytes: number
+      fileCount: number
+    }>
+    openFolder: () => Promise<boolean>
+    clearLogs: () => Promise<{ ok: boolean; error?: string }>
+    openDevTools: () => Promise<void>
+    log: (event: string, data?: unknown, level?: 'debug' | 'info' | 'warn' | 'error') => void
+  }
   storage: {
     get: (key: string) => { value?: string | null; exists?: boolean; error?: boolean }
     set: (key: string, value: string | null) => { ok?: boolean; error?: boolean }
     keys: () => { keys?: string[]; error?: boolean }
-    prepareCheckpoint?: (sessionId: string, messages: unknown[]) => Promise<{ status: 'ready' | 'missing' | 'superseded' | 'error'; token?: string; error?: string }>
-    commitCheckpoint?: (token: string) => { status: 'saved' | 'missing' | 'superseded' | 'error' }
-    discardCheckpoint?: (token: string) => void
-    onCheckpointBackupError?: (callback: () => void) => () => void
-  }
-  plugins: {
-    list: (legacy: string[]) => Promise<string[]>
-    setInstalled: (id: string, installed: boolean) => Promise<string[]>
-  }
-  extensions: {
-    list: (workspacePath?: string) => Promise<ExtensionCatalog>
-    importSkill: () => Promise<SkillCatalogItem | null>
-  }
-  mcp: {
-    addServer: (definition: McpServerDefinition, auth?: { headerName: string; headerValue: string }) => Promise<unknown>
-    setAuth: (serverId: string, headerName: string, headerValue: string) => Promise<boolean>
-    connect: (serverId: string) => Promise<unknown>
-    disconnect: (serverId: string) => Promise<unknown>
-    removeServer: (serverId: string) => Promise<boolean>
-    revokeToolTrust: (serverId: string, toolId: string) => Promise<boolean>
   }
   secrets: {
     get: (key: string) => { value?: string; error?: string }
@@ -55,25 +77,27 @@ export interface WindowApi {
   minimize: () => void
   maximize: () => void
   close: () => void
+  setInterfaceScale?: (scale: InterfaceScale) => void
   zoomIn?: () => void
   zoomOut?: () => void
   resetZoom?: () => void
   getZoom?: () => number
   agent: {
-    chat: (history: any[], settings: any, requestId: string, agentId?: string, sessionId?: string, extensionRefs?: ExtensionRef[]) => void
+    chat: (history: any[], settings: any, requestId: string, agentId?: string, sessionId?: string, scheduledTaskId?: string) => void
+    nextDueTask: (check: ScheduledTaskCheck) => Promise<ScheduledTask | null>
+    setVisibleSession: (sessionId: string) => void
+    onNotificationSound: (callback: (sound: NotificationSound) => void) => () => void
+    onScheduledTasksChanged: (callback: () => void) => () => void
     steer?: (requestId: string, sessionId: string, text: string) => void
-    resume?: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[], extensionRefs?: ExtensionRef[]) => void
+    resume?: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[]) => void
     getJournal?: (sessionId: string) => Promise<any>
-    listSubagents: (sessionId: string) => Promise<SubagentSnapshot[]>
-    controlSubagent: (sessionId: string, agentId: string, action: 'stop' | 'interrupt' | 'resume') => Promise<SubagentSnapshot>
-    onSubagentEvent: (callback: (event: SubagentEvent) => void) => () => void
     discardSession: (sessionId: string) => void
     cancel: (requestId: string) => void
-    approve: (requestId: string, approvalId: string, approved: boolean, trustTool?: boolean) => void
+    cancelSubagent?: (requestId: string, agentId: string) => void
+    approve: (requestId: string, approvalId: string, approved: boolean) => void
     answer: (requestId: string, questionId: string, answer: QuestionAnswer) => void
-    answerUncensoredMode: (requestId: string, sessionId: string, promptId: string, enabled: boolean) => void
-    explainCommand: (requestId: string, approvalId: string) => Promise<{ explanation?: string; error?: string }>
-    generateTitle: (userMessage: string, settings: any) => Promise<string | null>
+    generateTitle: (userMessage: string, settings?: any) => Promise<string | null>
+    polishVoiceText?: (rawText: string) => Promise<string | null>
     onEvent: (callback: (event: AgentEvent) => void) => () => void
     removeListeners: () => void
   }
@@ -81,8 +105,17 @@ export interface WindowApi {
     listFiles: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').WorkspaceFileEntry[]>>
     readText: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
     readPreview?: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').WorkspaceFilePreview>>
+    querySqlite?: (
+      folderPath: string,
+      relativePath: string,
+      query: import('../shared/workspaceFiles').SqliteQueryRequest
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').SqliteQueryResult>>
     revealFile?: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
     writeText: (folderPath: string, relativePath: string, expected: string, content: string, sessionId?: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
+    createFile?: (folderPath: string, relativePath: string, content?: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
+    createDir?: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
+    renameEntry?: (folderPath: string, oldRelativePath: string, newRelativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
+    deleteEntry?: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
     diagnostics: (folderPath: string, relativePath: string, runServer?: boolean, sourceText?: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').WorkspaceDiagnostics>>
     cancelDiagnostics: () => void
     exportArchive: (sessions: any[]) => Promise<{ bytes?: Uint8Array; error?: string }>
@@ -90,14 +123,15 @@ export interface WindowApi {
     saveDocument: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: { name: string; path: string }; error?: string }>
     saveImage: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: { name: string; path: string }; error?: string }>
     readImage: (folderPath: string, imagePath: string) => Promise<{ dataUrl?: string; error?: string }>
-    loadSessions: () => { sessions: any[]; errors: string[] }
+    initializeSessions?: (legacy?: string | null) => Promise<{ sessions: PersistedChatSession[]; errors: string[] }>
+    loadSessions?: () => { sessions: PersistedChatSession[]; errors: string[] }
     defaultDir: string
     create: (
       sessionId: string,
       title?: string,
       customPath?: string
     ) => Promise<{ success: boolean; folderPath?: string; error?: string }>
-    saveSession: (session: any) => Promise<{ success: boolean; error?: string }>
+    saveSession: (session: PersistedChatSession) => Promise<{ success: boolean; error?: string }>
     deleteSession: (sessionId: string) => Promise<{ success: boolean; error?: string }>
     selectFolder: () => Promise<string | null>
     openFolder: (folderPath: string) => Promise<{ success: boolean; error?: string }>
@@ -107,9 +141,17 @@ export interface WindowApi {
     onUpdated?: (callback: (payload: { folderPath: string }) => void) => () => void
   }
   terminal?: {
+    detectShells?: (refresh?: boolean) => Promise<DetectedShellInfo[]>
     list: (sessionId: string, workspace?: string) => Promise<TerminalSessionSummary[]>
-    getAiLog?: (sessionId: string) => Promise<string>
-    create: (sessionId: string, workspace?: string, cols?: number, rows?: number, shell?: TerminalShellPreference) => Promise<TerminalSessionSnapshot>
+    getAiLog?: (sessionId: string, workspace?: string) => Promise<string>
+    create: (
+      sessionId: string,
+      workspace?: string,
+      cols?: number,
+      rows?: number,
+      shell?: TerminalShellPreference,
+      launchOptions?: TerminalLaunchOptions
+    ) => Promise<TerminalSessionSnapshot>
     attach: (sessionId: string, terminalId: string, workspace?: string) => Promise<TerminalSessionSnapshot>
     write: (sessionId: string, terminalId: string, chars: string, workspace?: string) => void
     resize: (sessionId: string, terminalId: string, cols: number, rows: number, workspace?: string) => void
@@ -153,6 +195,25 @@ export interface WindowApi {
     unwatch: (folderPath: string) => void
     onUpdated: (callback: (payload: { folderPath: string }) => void) => () => void
   }
+  voice?: {
+    sendWakeWord: (payload: WakeWordDetectionEvent) => void
+    warmup?: () => Promise<{ ready: boolean; installed?: boolean }>
+    listSttModels?: () => Promise<LocalSttModelStatus[]>
+    downloadSttModel?: (modelId: string) => Promise<LocalSttModelStatus[]>
+    deleteSttModel?: (modelId: string) => Promise<LocalSttModelStatus[]>
+    onSttDownloadProgress?: (callback: (progress: LocalSttDownloadProgress) => void) => () => void
+    transcribe?: (payload: VoiceTranscribeRequest) => Promise<VoiceTranscribeResult>
+    startTurn?: (payload: VoiceTurnStartRequest) => Promise<void>
+    cancelTurn?: (turnId: string) => void
+    onTurnEvent?: (callback: (event: VoiceTurnEvent) => void) => () => void
+    onTtsChunk?: (callback: (chunk: VoiceTtsChunkEvent) => void) => () => void
+    sendOverlayState?: (payload: VoiceOverlayStatePayload) => void
+    getSpeakerModelStatus?: () => Promise<SpeakerModelStatus>
+    downloadSpeakerModel?: () => Promise<SpeakerModelStatus>
+    onSpeakerDownloadProgress?: (callback: (progress: SpeakerModelDownloadProgress) => void) => () => void
+    readSpeakerModelBytes?: () => Promise<Uint8Array | null>
+    checkContextGate?: (payload: VoiceContextGateRequest) => Promise<VoiceContextGateResult>
+  }
 }
 
 declare global {
@@ -160,4 +221,3 @@ declare global {
     api: WindowApi
   }
 }
-

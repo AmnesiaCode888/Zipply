@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import type { WorkspaceFileEntry, WorkspaceFilePreview, WorkspaceDiagnostics } from '../../shared/workspaceFiles'
+import { inspectSqliteBytes, querySqliteBytes } from './SqliteInspector'
+import type { SqliteQueryRequest, SqliteQueryResult, WorkspaceFileEntry, WorkspaceFilePreview, WorkspaceDiagnostics } from '../../shared/workspaceFiles'
 import { analyze } from '../agent/services/TypeScriptAnalysis'
 import { randomUUID } from 'crypto'
 import { analyzePython } from '../agent/services/PythonAnalysis'
@@ -8,7 +9,10 @@ import { analyzeGeneric, detectLanguageServer, hasLanguageServer, languageServer
 
 const MAX_FILE_SIZE = 2_000_000
 const MAX_IMAGE_PREVIEW_SIZE = 15_000_000
-const MAX_VIDEO_PREVIEW_SIZE = 50_000_000
+const MAX_VIDEO_PREVIEW_SIZE = 100_000_000
+const MAX_SQLITE_PREVIEW_SIZE = 50_000_000
+const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii')
+const SQLITE_EXTS = new Set(['.sqlite', '.sqlite3', '.db', '.s3db', '.db3'])
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -18,7 +22,8 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.gif': 'image/gif',
   '.bmp': 'image/bmp',
   '.ico': 'image/x-icon',
-  '.avif': 'image/avif'
+  '.avif': 'image/avif',
+  '.apng': 'image/apng'
 }
 
 const VIDEO_MIME_BY_EXT: Record<string, string> = {
@@ -26,7 +31,8 @@ const VIDEO_MIME_BY_EXT: Record<string, string> = {
   '.webm': 'video/webm',
   '.mov': 'video/quicktime',
   '.m4v': 'video/mp4',
-  '.ogv': 'video/ogg'
+  '.ogv': 'video/ogg',
+  '.mkv': 'video/x-matroska'
 }
 
 async function resolveInside(root: string, relative: string): Promise<string> {
@@ -36,6 +42,82 @@ async function resolveInside(root: string, relative: string): Promise<string> {
   const rel = path.relative(actualRoot, actual)
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Путь находится вне рабочей папки.')
   return actual
+}
+
+async function resolveTargetInsideRoot(root: string, relative: string): Promise<{ actualRoot: string; target: string; cleanRelative: string }> {
+  if (typeof root !== 'string' || !path.isAbsolute(root) || typeof relative !== 'string' || path.isAbsolute(relative)) {
+    throw new Error('Недопустимый путь.')
+  }
+  const cleanRelative = relative.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim()
+  if (!cleanRelative || cleanRelative === '.' || cleanRelative.split('/').some(seg => seg === '..' || seg === '.')) {
+    throw new Error('Недопустимое имя или путь.')
+  }
+  const actualRoot = await fs.realpath(root)
+  const target = path.resolve(actualRoot, cleanRelative)
+  const rel = path.relative(actualRoot, target)
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error('Путь находится вне рабочей папки.')
+  }
+  // Ensure existing ancestor does not symlink outside workspace root
+  const parts = rel.split(path.sep)
+  let current = actualRoot
+  for (let i = 0; i < parts.length - 1; i++) {
+    current = path.join(current, parts[i])
+    try {
+      const real = await fs.realpath(current)
+      const ancestorRel = path.relative(actualRoot, real)
+      if (ancestorRel === '..' || ancestorRel.startsWith(`..${path.sep}`) || path.isAbsolute(ancestorRel)) {
+        throw new Error('Путь ведёт за пределы рабочей папки.')
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') break
+      throw err
+    }
+  }
+  return { actualRoot, target, cleanRelative }
+}
+
+export async function createWorkspaceFile(root: string, relative: string, content = ''): Promise<string> {
+  const { target, cleanRelative } = await resolveTargetInsideRoot(root, relative)
+  await fs.mkdir(path.dirname(target), { recursive: true })
+  try {
+    await fs.writeFile(target, content, { encoding: 'utf8', flag: 'wx' })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      throw new Error(`Файл «${cleanRelative}» уже существует.`)
+    }
+    throw err
+  }
+  return cleanRelative
+}
+
+export async function createWorkspaceDir(root: string, relative: string): Promise<string> {
+  const { target, cleanRelative } = await resolveTargetInsideRoot(root, relative)
+  const existing = await fs.lstat(target).catch(() => null)
+  if (existing) {
+    throw new Error(`«${cleanRelative}» уже существует.`)
+  }
+  await fs.mkdir(target, { recursive: true })
+  return cleanRelative
+}
+
+export async function renameWorkspaceEntry(root: string, oldRelative: string, newRelative: string): Promise<string> {
+  const src = await resolveTargetInsideRoot(root, oldRelative)
+  const dst = await resolveTargetInsideRoot(root, newRelative)
+  await fs.lstat(src.target)
+  const dstExists = await fs.lstat(dst.target).catch(() => null)
+  if (dstExists && src.target.toLowerCase() !== dst.target.toLowerCase()) {
+    throw new Error(`«${dst.cleanRelative}» уже существует.`)
+  }
+  await fs.mkdir(path.dirname(dst.target), { recursive: true })
+  await fs.rename(src.target, dst.target)
+  return dst.cleanRelative
+}
+
+export async function deleteWorkspaceEntry(root: string, relative: string): Promise<void> {
+  const { target } = await resolveTargetInsideRoot(root, relative)
+  const real = await resolveInside(root, relative)
+  await fs.rm(real || target, { recursive: true, force: false })
 }
 
 export async function listWorkspaceFiles(root: string, relative: string): Promise<WorkspaceFileEntry[]> {
@@ -105,6 +187,18 @@ export async function readWorkspacePreview(root: string, relative: string): Prom
       return { kind: 'video', mime: videoMime, bytes: new Uint8Array(bytes), size: bytes.byteLength }
     }
 
+    const head = Buffer.alloc(16)
+    const { bytesRead: headRead } = await handle.read(head, 0, 16, 0)
+    const hasSqliteHeader = headRead >= 16 && head.subarray(0, 16).equals(SQLITE_HEADER)
+    if (hasSqliteHeader || (SQLITE_EXTS.has(ext) && stat.size === 0)) {
+      if (stat.size > MAX_SQLITE_PREVIEW_SIZE) {
+        return { kind: 'too-large', size: stat.size, maxSize: MAX_SQLITE_PREVIEW_SIZE, mediaType: 'sqlite' }
+      }
+      const bytes = await readExactBytes(handle, MAX_SQLITE_PREVIEW_SIZE, stat.size)
+      const info = await inspectSqliteBytes(new Uint8Array(bytes))
+      return { kind: 'sqlite', size: bytes.byteLength, ...info }
+    }
+
     if (stat.size > MAX_FILE_SIZE) {
       return { kind: 'too-large', size: stat.size, maxSize: MAX_FILE_SIZE, mediaType: 'text' }
     }
@@ -115,6 +209,26 @@ export async function readWorkspacePreview(root: string, relative: string): Prom
     } catch {
       return { kind: 'binary', size: bytes.byteLength }
     }
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function queryWorkspaceSqlite(
+  root: string,
+  relative: string,
+  req: SqliteQueryRequest
+): Promise<SqliteQueryResult> {
+  const file = await resolveInside(root, relative)
+  const handle = await fs.open(file, 'r')
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile()) throw new Error('Это не файл.')
+    if (stat.size > MAX_SQLITE_PREVIEW_SIZE) {
+      throw new Error('База SQLite превышает лимит 50 МБ.')
+    }
+    const bytes = await readExactBytes(handle, MAX_SQLITE_PREVIEW_SIZE, stat.size)
+    return await querySqliteBytes(new Uint8Array(bytes), req)
   } finally {
     await handle.close()
   }

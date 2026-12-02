@@ -184,7 +184,8 @@ test('CommandPolicy flags network commands and ToolExecutor asks confirmation be
   const fakeTool = {
     name: 'exec_command',
     validate: () => null,
-    getExecutionPolicy: () => ({ mutates: true, parallelSafe: false, cacheable: false }),
+    getExecutionPolicy: () => ({ mutates: true, parallelSafe: false, cacheable: false, domain: 'shell' }),
+    getCommandSpec: args => ({ command: args.command, sandboxed: true }),
     execute: async (_args, board) => {
       executedPolicy = board.getArtifact('config')?.sandbox
       return { formattedContent: 'ok', success: true }
@@ -252,7 +253,8 @@ test('ToolExecutor asks single-use escalation when sandbox blocks a command at r
   const fakeTool = {
     name: 'exec_command',
     validate: () => null,
-    getExecutionPolicy: () => ({ mutates: true, parallelSafe: false, cacheable: false }),
+    getExecutionPolicy: () => ({ mutates: true, parallelSafe: false, cacheable: false, domain: 'shell' }),
+    getCommandSpec: args => ({ command: args.command, sandboxed: true }),
     execute: async (_args, scopedBoard) => {
       const sbx = scopedBoard.getArtifact('config')?.sandbox
       calls.push(sbx?.profile || 'default')

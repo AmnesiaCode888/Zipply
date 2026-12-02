@@ -1,0 +1,52 @@
+import type { AgentContextStatus, AgentHistoryMessage } from './agentEvents'
+import type { SubagentSnapshot } from './subagents'
+
+export const CHAT_STORAGE_KEY = 'zipply_chat_sessions_v1'
+
+export type PersistedToolType = 'file_edit' | 'terminal' | 'file_read' | 'search' | 'thinking' | 'folder'
+
+export interface PersistedToolBlock {
+  type: 'tool'
+  id: string
+  roundId?: string
+  tool: {
+    id: string
+    type: PersistedToolType
+    label: string
+    targetName?: string
+    status?: 'running' | 'completed' | 'error'
+    diff?: { added?: number; removed?: number }
+  }
+}
+
+export interface PersistedTextBlock {
+  type: 'text' | 'thinking'
+  id: string
+  content: string
+  isActivity?: boolean
+  roundId?: string
+}
+
+export interface PersistedSubagentBlock { type: 'subagent'; id: string; agent: SubagentSnapshot }
+
+export type PersistedBlock = PersistedToolBlock | PersistedTextBlock | PersistedSubagentBlock
+
+export interface PersistedChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content?: string
+  blocks?: PersistedBlock[]
+  agentHistory?: AgentHistoryMessage[]
+  pollVotes?: (number | null)[]
+}
+
+export interface PersistedChatSession {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  folderPath?: string
+  contextStatus?: AgentContextStatus
+  messages: PersistedChatMessage[]
+}
+

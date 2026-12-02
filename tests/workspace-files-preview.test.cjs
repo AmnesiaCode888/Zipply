@@ -52,3 +52,41 @@ test('readWorkspacePreview handles text, safe image/video, too-large, binary and
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('readWorkspacePreview and queryWorkspaceSqlite inspect SQLite databases safely', async () => {
+  const initSqlJs = require('sql.js')
+  const { readWorkspacePreview, queryWorkspaceSqlite } = load('src/main/services/WorkspaceFiles.ts')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zipply-sqlite-'))
+  try {
+    const SQL = await initSqlJs({ locateFile: f => require.resolve(`sql.js/dist/${f}`) })
+    const db = new SQL.Database()
+    db.run('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL);')
+    db.run("INSERT INTO users (name, score) VALUES ('Alice', 9.5), ('Bob', NULL);")
+    db.run('CREATE VIEW top_users AS SELECT id, name FROM users WHERE score > 5;')
+    fs.writeFileSync(path.join(tmp, 'app.sqlite'), Buffer.from(db.export()))
+    db.close()
+
+    const preview = await readWorkspacePreview(tmp, 'app.sqlite')
+    assert.equal(preview.kind, 'sqlite')
+    assert.equal(preview.tables.length, 2)
+    assert.equal(preview.tables[0].name, 'users')
+    assert.equal(preview.tables[0].rowCount, 2)
+    assert.equal(preview.initialTable, 'users')
+    assert.equal(preview.initialData.rows.length, 2)
+    assert.equal(preview.initialData.rows[0][1], 'Alice')
+    assert.equal(preview.initialData.rows[1][2], null)
+
+    const paged = await queryWorkspaceSqlite(tmp, 'app.sqlite', { table: 'users', limit: 1, offset: 1 })
+    assert.equal(paged.rows.length, 1)
+    assert.equal(paged.rows[0][1], 'Bob')
+    assert.equal(paged.totalRows, 2)
+
+    const custom = await queryWorkspaceSqlite(tmp, 'app.sqlite', { sql: 'SELECT name FROM top_users' })
+    assert.deepEqual(custom.columns, ['name'])
+    assert.deepEqual(custom.rows, [['Alice']])
+
+    await assert.rejects(() => queryWorkspaceSqlite(tmp, 'app.sqlite', { sql: 'DELETE FROM users' }), /Разрешены только SELECT/)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

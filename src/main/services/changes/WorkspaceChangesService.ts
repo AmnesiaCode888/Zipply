@@ -23,7 +23,8 @@ export class WorkspaceChangesService {
   readonly git = new GitChangesDriver()
   readonly baseline: SessionBaselineDriver
   private readonly trashOrRemove: TrashOrRemoveFn
-  private readonly folderWatcher = new FolderWatcher({ shouldIgnore: shouldIgnoreWatchPath })
+  private readonly pendingSummaries = new Map<string, Map<string, Promise<WorkspaceChangesSummary>>>()
+  private readonly folderWatcher = new FolderWatcher()
 
   constructor(userDataDir: string, trashOrRemove?: TrashOrRemoveFn) {
     this.baseline = new SessionBaselineDriver(userDataDir)
@@ -69,8 +70,26 @@ export class WorkspaceChangesService {
     await this.baseline.capturePreEditBaseline(sessionId, folderPath, absTarget, source)
   }
 
-  async getSummary(sessionId: string, folderPath: string, includeNoise = false): Promise<WorkspaceChangesSummary> {
+  getSummary(sessionId: string, folderPath: string, includeNoise = false): Promise<WorkspaceChangesSummary> {
     const resolved = path.resolve(folderPath)
+    let byOptions = this.pendingSummaries.get(resolved)
+    if (!byOptions) {
+      byOptions = new Map()
+      this.pendingSummaries.set(resolved, byOptions)
+    }
+    const key = JSON.stringify([sessionId, includeNoise])
+    const pending = byOptions.get(key)
+    if (pending) return pending
+    const requests = byOptions
+    const request = this.readSummary(sessionId, resolved, includeNoise).finally(() => {
+      requests.delete(key)
+      if (!requests.size && this.pendingSummaries.get(resolved) === requests) this.pendingSummaries.delete(resolved)
+    })
+    requests.set(key, request)
+    return request
+  }
+
+  private async readSummary(sessionId: string, resolved: string, includeNoise: boolean): Promise<WorkspaceChangesSummary> {
     const { mode, gitInstalled, hasGitFolder, repoRoot } = await this.resolveMode(resolved)
     if (mode === 'git' && repoRoot) {
       const touched = sessionId ? await this.baseline.getTouchedPaths(sessionId, resolved).catch(() => new Set<string>()) : undefined
@@ -179,10 +198,22 @@ export class WorkspaceChangesService {
   }
 
   watch(folderPath: string, listener: (folderPath: string) => void): () => void {
-    return this.folderWatcher.watch(folderPath, listener)
+    return this.folderWatcher.watch(folderPath, changed => {
+      this.pendingSummaries.delete(changed)
+      listener(changed)
+    }, shouldIgnoreWatchPath)
+  }
+
+  watchWorkspaceFiles(
+    folderPath: string,
+    listener: (folderPath: string) => void,
+    shouldIgnore: (filename: string | null) => boolean
+  ): () => void {
+    return this.folderWatcher.watch(folderPath, listener, shouldIgnore)
   }
 
   notifyChanged(folderPath: string): void {
+    this.pendingSummaries.delete(path.resolve(folderPath))
     this.folderWatcher.notifyChanged(folderPath)
   }
 

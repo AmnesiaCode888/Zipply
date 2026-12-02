@@ -1,0 +1,61 @@
+.pack-icon {
+  display: block;
+  background: currentColor;
+  mask: var(--icon-image) center / contain no-repeat;
+}
+
+.icon-panel {
+  --icon-image: url('./openai-icons/community/sidebar.svg');
+  transform: scaleX(-1);
+}
+
+.icon-close { --icon-image: url('./openai-icons/community/console.svg'); }
+.icon-add { --icon-image: url('./openai-icons/community/plus.svg'); }
+.icon-attach { --icon-image: url('./openai-icons/community/attachment.svg'); }
+.icon-goal { --icon-image: url('./openai-icons/community/compass.svg'); }
+.icon-send { --icon-image: url('./openai-icons/community/arrowUp.svg'); }
+.icon-context { --icon-image: url('./openai-icons/community/Icon-11.svg'); }
+.icon-thinking { --icon-image: url('./openai-icons/community/thinking-1.svg'); }
+.icon-complete { --icon-image: url('./openai-icons/community/check.svg'); }
+.icon-chevron { --icon-image: url('./openai-icons/community/downArrow.svg'); }
+.icon-document { --icon-image: url('./openai-icons/community/icons-14.svg'); }
+.icon-new-file { --icon-image: url('./openai-icons/community/newFile.svg'); }
+.icon-folder { --icon-image: url('./openai-icons/community/files.svg'); }
+.icon-new-folder { --icon-image: url('./openai-icons/community/newFolder.svg'); }
+.icon-new-chat { --icon-image: url('./openai-icons/community/newChat.svg'); }
+.icon-scheduled { --icon-image: url('./openai-icons/community/personal.svg'); }
+.icon-voice { --icon-image: url('./openai-icons/community/mic.svg'); }
+.icon-voice-controls { --icon-image: url('./openai-icons/community/customize.svg'); }
+.icon-captions { --icon-image: url('./openai-icons/community/chatting.svg'); }
+.icon-voice-mode { --icon-image: url('./openai-icons/community/speechToText.svg'); }
+.icon-audio-bars { --icon-image: url('./openai-icons/community/Audio.svg'); }
+.icon-plugins { --icon-image: url('./openai-icons/community/icons-17.svg'); }
+.icon-agents { --icon-image: url('./openai-icons/agent.svg'); }
+.icon-search { --icon-image: url('./openai-icons/community/search.svg'); }
+.icon-settings { --icon-image: url('./openai-icons/community/settings.svg'); }
+.icon-branch { --icon-image: url('./openai-icons/community/relationship.svg'); }
+.icon-plan { --icon-image: url('./openai-icons/community/Icon-13.svg'); }
+.icon-code { --icon-image: url('./openai-icons/community/code.svg'); }
+.icon-link { --icon-image: url('./openai-icons/community/link.svg'); }
+.icon-data { --icon-image: url('./openai-icons/community/data.svg'); }
+.icon-asset { --icon-image: url('./openai-icons/community/apps.svg'); }
+.icon-edit { --icon-image: url('./openai-icons/community/notes.svg'); }
+.icon-palette { --icon-image: url('./openai-icons/community/icons-19.svg'); }
+.icon-patch { --icon-image: url('./openai-icons/community/icons-28.svg'); }
+.icon-diff { --icon-image: url('./openai-icons/community/icons-35.svg'); }
+.icon-format { --icon-image: url('./openai-icons/community/icons-34.svg'); }
+.icon-preview { --icon-image: url('./openai-icons/community/browaer.svg'); }
+.icon-layout { --icon-image: url('./openai-icons/community/icons-12.svg'); }
+.icon-keyboard { --icon-image: url('./openai-icons/community/keyboardShortcuts.svg'); }
+.icon-image { --icon-image: url('./openai-icons/community/Icon-2.svg'); }
+.icon-chart { --icon-image: url('./openai-icons/community/chart.svg'); }
+.icon-terminal { --icon-image: url('./openai-icons/community/terminal.svg'); }
+.icon-types { --icon-image: url('./openai-icons/community/Icon-4.svg'); }
+.icon-lint { --icon-image: url('./openai-icons/community/filter.svg'); }
+.icon-test { --icon-image: url('./openai-icons/community/testing.svg'); }
+.icon-build { --icon-image: url('./openai-icons/community/tools.svg'); }
+.icon-log { --icon-image: url('./openai-icons/community/Icon-1.svg'); }
+.icon-delete { --icon-image: url('./openai-icons/community/delete.svg'); }
+.icon-stop { --icon-image: url('./openai-icons/community/stop.svg'); }
+.icon-copy { --icon-image: url('./openai-icons/community/copy.svg'); }
+.icon-bot { --icon-image: url('./model-icons/zipply.svg'); }

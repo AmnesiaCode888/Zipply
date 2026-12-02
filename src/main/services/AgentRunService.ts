@@ -1,0 +1,320 @@
+import * as fs from 'fs'
+import * as path from 'path'
+import { randomUUID } from 'crypto'
+import { runAgent } from '../agent/index'
+import type { AgentEvent, AgentHistoryMessage, AgentRunSummary } from '../../shared/agentEvents'
+import { scheduledTaskMessage } from '../../shared/scheduledTasks'
+import { processManager } from '../agent/services/ProcessManager'
+import { terminalSessionManager } from '../agent/services/TerminalSessionManager'
+import type { RouterSettings } from './OpenRouterSettings'
+import { resolveSessionWorkspaceDir } from './PlatformPaths'
+import type { ChatConfig } from '../agent/services/chat/types'
+import { isAgentProfileId } from '../../shared/agentProfiles'
+import type { JournalReconciliation, RunJournalRecord, RunJournalStore } from '../agent/core/RunJournal'
+import type { WorkspaceChangesService } from './changes/WorkspaceChangesService'
+import type { AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
+import type { ScheduledTaskStore } from './ScheduledTaskStore'
+import { SubagentManager, TeamControlTool, TeamMessageTool } from '../agent/services/SubagentManager'
+import type { ToolBase } from '../agent/core/ToolBase'
+
+export class AgentRunService {
+  constructor(
+    private readonly interactions: AgentInteractionBroker,
+    private readonly provider?: RouterSettings,
+    private readonly journal?: RunJournalStore,
+    private readonly changes?: WorkspaceChangesService,
+    private readonly tasks?: ScheduledTaskStore,
+    private readonly onReplyCompleted?: (sender: Electron.WebContents, sessionId?: string) => void
+  ) {}
+
+  private activeControllers: Map<string, AbortController> = new Map()
+  private activeSessionSteers = new Map<string, {
+    sessionId: string; requestId: string; runId: string; controller: AbortController; queue: string[]
+  }>()
+  private watchedSenders = new Set<number>()
+  private readonly teams = new Map<string, SubagentManager>()
+
+  async execute(
+    sender: Electron.WebContents,
+    params: {
+      history?: any[]
+      settings?: any
+      requestId: string
+      agentId?: string
+      sessionId?: string
+      scheduledTaskId?: string
+      resume?: { record: RunJournalRecord; reconciliation: JournalReconciliation }
+    }
+  ): Promise<void> {
+    if (sender.isDestroyed()) return
+    const { settings, requestId, agentId, sessionId, resume, scheduledTaskId } = params
+    let { history } = params
+    let scheduledInput: AgentHistoryMessage | undefined
+    const selectedAgent = isAgentProfileId(agentId) ? agentId : 'zipply'
+    const {
+      subagentOwner: _ignoredSubagentOwner,
+      subagentDependencyPaths: _ignoredSubagentDeps,
+      processOwner: _ignoredProcessOwner,
+      ...safeRendererSettings
+    } = (settings && typeof settings === 'object' ? settings : {}) as Record<string, unknown>
+    const explicitWorkspace = resume?.record.workspacePath?.trim()
+      || (typeof safeRendererSettings.workspacePath === 'string' ? safeRendererSettings.workspacePath.trim() : '')
+    const workspacePath = path.resolve(explicitWorkspace || resolveSessionWorkspaceDir(sessionId))
+    const scheduled = scheduledTaskId !== undefined
+    if (scheduled) {
+      if (!this.tasks || !sessionId || typeof scheduledTaskId !== 'string' || this.hasActiveRun(sessionId)) {
+        throw new Error('Этот чат пока не может запустить отложенную задачу.')
+      }
+      const task = this.tasks.claim(sessionId, scheduledTaskId, workspacePath)
+      if (!task) throw new Error('Отложенная задача уже запущена, отменена или её срок ещё не наступил.')
+      if (task.kind === 'reminder') {
+        const content = task.prompt ? `Напоминание. ${task.prompt}` : 'Напоминание. Время вышло.'
+        sender.send('agent:event', { type: 'token', content, requestId })
+        sender.send('agent:event', { type: 'history', messages: [{ role: 'assistant', content }], requestId })
+        sender.send('agent:event', { type: 'done', requestId })
+        return
+      }
+      scheduledInput = { role: 'user', content: scheduledTaskMessage(task) }
+      history = [...(history || []), scheduledInput]
+    }
+    let providerConfig: ChatConfig | undefined
+    try { providerConfig = this.provider?.getChatConfig() }
+    catch (error) {
+      if (!sender.isDestroyed()) sender.send('agent:event', {
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Некорректные настройки роутера.',
+        requestId
+      })
+      return
+    }
+    const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig }
+    if (scheduled) {
+      if (runSettings.accessMode !== 'read-only') runSettings.accessMode = 'confirm'
+      runSettings.sandbox = undefined
+    }
+
+    if (!this.watchedSenders.has(sender.id)) {
+      const senderId = sender.id
+      this.watchedSenders.add(senderId)
+      sender.once('destroyed', () => {
+        this.watchedSenders.delete(senderId)
+        void processManager.stopSender(senderId)
+      })
+    }
+
+    const requestKey = `${sender.id}:${requestId}`
+    const sessionKey = typeof sessionId === 'string' && sessionId ? `${sender.id}:${sessionId}` : undefined
+    const previous = this.activeControllers.get(requestKey)
+    const previousSession = sessionKey ? this.activeSessionSteers.get(sessionKey) : undefined
+    const controller = new AbortController()
+    const runId = `run_${randomUUID()}`
+    this.activeControllers.set(requestKey, controller)
+    const steerQueue: string[] = []
+    if (sessionKey && sessionId) {
+      this.activeSessionSteers.set(sessionKey, { sessionId, requestId, runId, controller, queue: steerQueue })
+    }
+    try { previous?.abort() } catch {}
+    try { previousSession?.controller.abort() } catch {}
+    const isCurrent = (): boolean => this.activeControllers.get(requestKey) === controller &&
+      (!sessionKey || this.activeSessionSteers.get(sessionKey)?.runId === runId)
+    const onSenderDestroyed = (): void => controller.abort()
+    sender.once('destroyed', onSenderDestroyed)
+
+    try { fs.mkdirSync(workspacePath, { recursive: true }) } catch {}
+    const journal = typeof sessionId === 'string' && sessionId ? this.journal : undefined
+    if (typeof sessionId === 'string' && sessionId && this.changes) {
+      void this.changes.ensureSessionBaseline(sessionId, workspacePath).catch(() => {})
+    }
+    let lastSummary: AgentRunSummary | undefined
+    let hadError = false
+    let terminalEvent: AgentEvent | undefined
+    let replyCompleted = false
+    const send = (agentEvent: AgentEvent): void => {
+      try {
+        if (isCurrent() && !sender.isDestroyed()) {
+          sender.send('agent:event', { ...agentEvent, requestId })
+          if (agentEvent.type === 'done') replyCompleted = true
+        }
+      } catch {}
+    }
+
+    const interactionCtx = {
+      sender,
+      requestId,
+      sessionId,
+      signal: controller.signal,
+      isCurrent
+    }
+
+    let lastSubagentJournalKey = ''
+    const team = new SubagentManager(send, controller.signal, {
+      rootRunId: runId,
+      onSnapshotsChange: journal && sessionId
+        ? snapshots => {
+            const key = snapshots.map(item => `${item.id}:${item.status}:${item.result?.length ?? 0}`).join('|')
+            if (key === lastSubagentJournalKey) return
+            lastSubagentJournalKey = key
+            void journal.updateSubagents(
+              sessionId,
+              snapshots.map(item => ({
+                id: item.id,
+                parentId: item.parentId || 'parent',
+                name: item.name,
+                role: item.role,
+                task: item.task,
+                status: item.status,
+                ...(item.result ? { result: item.result } : {}),
+                updatedAt: item.updatedAt ?? Date.now()
+              })),
+              runId
+            ).catch(() => {})
+          }
+        : undefined
+    })
+    this.teams.set(requestKey, team)
+
+    try {
+      const tools: ToolBase[] = [new TeamControlTool(team), new TeamMessageTool(team)]
+      if (this.tasks && sessionId && !scheduled) {
+        const { ScheduleTaskTool } = await import('../agent/tools/ScheduleTaskTool')
+        tools.push(new ScheduleTaskTool(this.tasks, sessionId, workspacePath, (taskId, runAt) => {
+          send({ type: 'reminder_schedule', taskId, runAt })
+        }))
+      }
+      if (journal && sessionId) {
+        const latestUser = (history || []).findLast(message => message?.role === 'user')
+        const goal = typeof latestUser?.content === 'string' ? latestUser.content : settings?.taskState?.goal || ''
+        const record = await journal.startRun({
+          runId,
+          sessionId,
+          requestId,
+          agentId: selectedAgent,
+          workspacePath,
+          taskState: settings?.taskState || { goal, constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' },
+          history: history || [],
+          resumeRunId: resume?.record.runId,
+          recoveredWrites: resume?.reconciliation.recoveredWrites
+        })
+        steerQueue.unshift(...record.pendingSteers.map(steer => steer.content))
+      }
+      await runAgent(
+        selectedAgent,
+        history || [],
+        {
+          ...runSettings,
+          resumeContext: resume
+            ? resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>'
+            : undefined,
+          resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
+          workspacePath,
+          consumeAgentMessages: () => team.consumeParentMessages(),
+          beforeTeamFinal: async () => {
+            let messages = team.consumeParentMessages()
+            if (!team.hasRunning() && !messages.length) return undefined
+            const outcome = team.hasRunning()
+              ? await team.waitForCompletion(undefined, 30000, controller.signal)
+              : { timedOut: false, deadlock: false, message: 'готово', agents: team.list(), recentMessages: team.listRecentMessages(20) }
+            messages = [...messages, ...team.consumeParentMessages()]
+            return `Команда ещё работает или только что завершилась (${outcome.message}). Учти результаты и при необходимости дождись остальных через manage_agents.\n${messages.join('\n')}\nСостояние: ${JSON.stringify(outcome.agents.map(({ id, name, role, status, result }) => ({ id, name, role, status, result })))}`
+          },
+          consumeSteers: () => steerQueue.splice(0),
+          onRunCheckpoint: journal && sessionId
+            ? checkpoint => journal.updateProgress(sessionId, checkpoint, runId)
+            : undefined,
+          onMutationStart: journal && sessionId
+            ? (call, checkpoint) => journal.recordToolStart(sessionId, call, runId, checkpoint)
+            : undefined,
+          onMutationResult: journal && sessionId
+            ? async (result, checkpoint) => {
+                await journal.recordToolResult(sessionId, result, runId, checkpoint)
+                if (!result.notStarted && (!result.error || result.interrupted)) this.changes?.notifyChanged(workspacePath)
+              }
+            : undefined,
+          processOwner: typeof sessionId === 'string' && sessionId ? { senderId: sender.id, sessionId, workspace: workspacePath } : undefined,
+          requestId,
+          onBeforeMutate: typeof sessionId === 'string' && sessionId && this.changes
+            ? async (targets: string[]) => {
+                for (const absTarget of targets) {
+                  await this.changes!.capturePreEdit(sessionId, workspacePath, absTarget, 'agent')
+                }
+              }
+            : undefined,
+          askUser: this.interactions.createAskUser(interactionCtx),
+          confirmAction: this.interactions.createConfirmAction(interactionCtx)
+        },
+        (agentEvent: AgentEvent) => {
+          if (scheduledInput && agentEvent.type === 'history') {
+            send({ ...agentEvent, messages: [scheduledInput, ...agentEvent.messages] })
+            return
+          }
+          if (agentEvent.type === 'run_summary') lastSummary = agentEvent.summary
+          if (agentEvent.type === 'error') hadError = true
+          if (journal && (agentEvent.type === 'done' || agentEvent.type === 'error')) terminalEvent = agentEvent
+          else send(agentEvent)
+        },
+        controller.signal,
+        tools
+      )
+    } catch (err: unknown) {
+      hadError = true
+      const msg = err instanceof Error ? err.message : String(err)
+      terminalEvent = { type: 'error', message: msg }
+    } finally {
+      await team.close()
+      if (this.teams.get(requestKey) === team) this.teams.delete(requestKey)
+      if (journal && sessionId) {
+        const finalStatus = lastSummary?.reason === 'cancelled' || controller.signal.aborted
+          ? 'cancelled'
+          : lastSummary?.reason === 'incomplete'
+            ? 'incomplete'
+            : lastSummary?.reason === 'completed'
+              ? 'completed'
+              : hadError || lastSummary?.reason === 'error'
+                ? 'error'
+                : 'completed'
+        await journal.finishRun(sessionId, finalStatus, lastSummary, undefined, runId).catch(() => {})
+      }
+      if (terminalEvent) send(terminalEvent)
+      sender.removeListener('destroyed', onSenderDestroyed)
+      if (this.activeControllers.get(requestKey) === controller) this.activeControllers.delete(requestKey)
+      if (sessionKey && this.activeSessionSteers.get(sessionKey)?.runId === runId) {
+        this.activeSessionSteers.delete(sessionKey)
+      }
+      if (replyCompleted && !hadError && !controller.signal.aborted && !sender.isDestroyed()) {
+        this.onReplyCompleted?.(sender, sessionId)
+      }
+      this.tasks?.refresh()
+    }
+  }
+
+  hasActiveRun(sessionId: string): boolean {
+    return Array.from(this.activeSessionSteers.values()).some(run => run.sessionId === sessionId)
+  }
+
+  steer(senderId: number, sessionId: string, requestId: string, text: string): void {
+    const active = this.activeSessionSteers.get(`${senderId}:${sessionId}`)
+    if (!active || active.requestId !== requestId || active.controller.signal.aborted) return
+    active.queue.push(text)
+    void this.journal?.appendSteer(sessionId, text, active.runId).catch(() => {})
+    this.interactions.rejectApprovalsForRequest(senderId, requestId)
+  }
+
+  cancel(senderId: number, requestId: string): void {
+    const controller = this.activeControllers.get(`${senderId}:${requestId}`)
+    if (!controller) return
+    controller.abort()
+    void processManager.stopSenderRequest(senderId, requestId)
+    void terminalSessionManager.stopRequest(senderId, requestId)
+  }
+
+  cancelSubagent(senderId: number, requestId: string, agentId: string): void {
+    this.teams.get(`${senderId}:${requestId}`)?.stop(agentId)
+  }
+
+  discardSession(senderId: number, sessionId: string): void {
+    this.activeSessionSteers.get(`${senderId}:${sessionId}`)?.controller.abort()
+    void processManager.stopSession(senderId, sessionId)
+    void terminalSessionManager.stopSession(senderId, sessionId)
+    this.tasks?.discardSession(sessionId)
+  }
+}

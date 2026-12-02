@@ -46,9 +46,8 @@ export async function readDocumentBytes(workspace: string, relativePath: string)
   return fs.readFile(target)
 }
 
-export async function extractDocument(workspace: string, relativePath: string): Promise<string> {
-  const bytes = await readDocumentBytes(workspace, relativePath)
-  const ext = path.extname(relativePath).slice(1)
+export async function extractDocumentBytes(extInput: string, bytes: Buffer): Promise<string> {
+  const ext = extInput.replace(/^\./, '').toLowerCase()
   let text = ''
   if (ext === 'pdf') {
     const parse = require('pdf-parse') as (input: Buffer) => Promise<{ text: string }>
@@ -88,4 +87,10 @@ export async function extractDocument(workspace: string, relativePath: string): 
   }
   if (!text.trim()) throw new Error('В документе не найден текст; сканы без распознавания текста не поддерживаются.')
   return text.length > MAX_EXTRACTED ? `${text.slice(0, MAX_EXTRACTED)}\n[Документ усечён до 120 000 символов.]` : text
+}
+
+export async function extractDocument(workspace: string, relativePath: string): Promise<string> {
+  const bytes = await readDocumentBytes(workspace, relativePath)
+  const ext = path.extname(relativePath).slice(1)
+  return extractDocumentBytes(ext, bytes)
 }

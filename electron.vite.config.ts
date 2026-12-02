@@ -1,6 +1,5 @@
-import { resolve } from 'path'
+import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
-import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   main: {
@@ -17,9 +16,14 @@ export default defineConfig({
   renderer: {
     resolve: {
       alias: {
-        '@renderer': resolve('src/renderer/src')
+        'onnxruntime-web': resolve(__dirname, 'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs')
       }
     },
-    plugins: [react()]
+    optimizeDeps: {
+      exclude: ['onnxruntime-web']
+    },
+    build: {
+      assetsInlineLimit: 0
+    }
   }
 })

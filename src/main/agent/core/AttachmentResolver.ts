@@ -25,12 +25,16 @@ export class AttachmentResolver {
     return typeof url === 'string' && url.startsWith(GENERATED_IMAGE_PREFIX)
   }
 
-  static registerGeneratedPng(map: AttachmentResolutionMap, screenshot: Buffer): string | undefined {
-    if (!screenshot.length || screenshot.length > MAX_GENERATED_PNG_BYTES) return undefined
+  static registerGeneratedImage(map: AttachmentResolutionMap, imageBuffer: Buffer, mime = 'image/png'): string | undefined {
+    if (!imageBuffer.length || imageBuffer.length > MAX_GENERATED_PNG_BYTES) return undefined
     const ref = `${GENERATED_IMAGE_PREFIX}${randomUUID()}`
-    const dataUrl = `data:image/png;base64,${screenshot.toString('base64')}`
+    const dataUrl = `data:${mime};base64,${imageBuffer.toString('base64')}`
     map.images.set(ref, { dataUrl, estimatedChars: estimateImageChars(dataUrl) })
     return ref
+  }
+
+  static registerGeneratedPng(map: AttachmentResolutionMap, screenshot: Buffer): string | undefined {
+    return this.registerGeneratedImage(map, screenshot, 'image/png')
   }
 
   static withoutGeneratedImages(content: OpenAiMessage['content']): OpenAiMessage['content'] {

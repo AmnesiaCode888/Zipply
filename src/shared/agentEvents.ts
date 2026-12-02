@@ -1,4 +1,6 @@
-export type AgentApprovalKind = 'command' | 'file' | 'network' | 'mcp' | 'mcp_connection'
+import type { SubagentSnapshot } from './subagents'
+
+export type AgentApprovalKind = 'command' | 'file' | 'network' | 'mcp' | 'mcp_connection' | 'scheduled_task'
 
 export interface AgentUsage {
   promptTokens: number
@@ -12,6 +14,13 @@ export interface AgentUsage {
   estimated?: boolean
   /** Estimation rule used when exact provider usage was unavailable. */
   estimateMethod?: string
+}
+
+export interface AgentContextStatus {
+  estimatedTokens: number
+  promptTokens?: number
+  limit: number
+  compacted: boolean
 }
 
 export type AgentRunReason = 'completed' | 'incomplete' | 'cancelled' | 'error' | 'no_progress' | 'limit_rounds' | 'limit_tokens' | 'limit_time'
@@ -69,13 +78,15 @@ export interface PlanStep {
 }
 
 export type AgentEvent =
+  | { type: 'subagent_update'; agent: SubagentSnapshot; requestId?: string }
   | { type: 'uncensored_mode_prompt'; promptId: string; sessionId: string; requestId: string }
   | { type: 'uncensored_mode_enabled'; requestId?: string }
-  | { type: 'context_status'; estimatedTokens: number; limit: number; compacted: boolean; requestId?: string }
+  | ({ type: 'context_status'; requestId?: string } & AgentContextStatus)
   | { type: 'tool_baseline'; callId: string; content: string; requestId?: string }
   | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; serverId?: string; toolId?: string; toolName?: string; requestId?: string }
   | ({ type: 'question_request'; questionId: string; requestId?: string } & QuestionRequest)
   | { type: 'history'; messages: AgentHistoryMessage[]; requestId?: string }
+  | { type: 'reminder_schedule'; taskId: string; runAt?: number; requestId?: string }
   | { type: 'steer_applied'; content: string; requestId?: string }
   | { type: 'assistant_commentary'; content: string; roundId?: string; requestId?: string }
   | { type: 'token'; content: string; roundId?: string; requestId?: string }
@@ -88,6 +99,7 @@ export type AgentEvent =
       args: Record<string, unknown>
       displayLabel?: string
       displayTarget?: string
+      stageId?: string
       roundId?: string
       requestId?: string
     }
@@ -97,6 +109,10 @@ export type AgentEvent =
       toolName?: string
       argsDelta?: string
       argsBuffer?: string
+      targetPath?: string
+      previewContent?: string
+      additions?: number
+      deletions?: number
       roundId?: string
       requestId?: string
     }
@@ -109,6 +125,7 @@ export type AgentEvent =
       statusText?: string
       innerSteps?: unknown[]
       data?: unknown
+      stageId?: string
       requestId?: string
     })
   | {
@@ -117,6 +134,22 @@ export type AgentEvent =
       result: string
       error?: boolean
       data?: unknown
+      stageId?: string
+      requestId?: string
+    }
+  | {
+      type: 'stage_start'
+      stageId: string
+      message: string
+      roundId?: string
+      requestId?: string
+    }
+  | {
+      type: 'stage_rewrite'
+      stageId: string
+      message?: string
+      state: 'working' | 'done'
+      roundId?: string
       requestId?: string
     }
   | { type: 'run_summary'; summary: AgentRunSummary; requestId?: string }

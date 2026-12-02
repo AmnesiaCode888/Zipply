@@ -6,130 +6,243 @@ const path = require('node:path')
 const Module = require('node:module')
 const { EventEmitter } = require('node:events')
 
-function harness(plugins = { list: () => [], setInstalled: () => [] }) {
-  const handlers = {}; const runs = []; const subagentCalls = []
-  const ipcMain = { on: (name, fn) => { handlers[name] = fn }, handle: (name, fn) => { handlers[name] = fn } }
-  const subagentManager = new EventEmitter()
-  subagentManager.listForOwner = (senderId, sessionId) => { subagentCalls.push(['list', senderId, sessionId]); return [] }
-  subagentManager.controlForOwner = (senderId, sessionId, agentId, action) => {
-    subagentCalls.push(['control', senderId, sessionId, agentId, action])
-    return Promise.resolve({ id: agentId, status: action === 'stop' ? 'cancelled' : action === 'interrupt' ? 'interrupted' : 'queued' })
+function harness(options = {}) {
+  const handlers = {}
+  const runs = []
+  const stopCalls = []
+  const titleRequests = []
+  const ipcMain = {
+    on: (name, fn) => { handlers[name] = fn },
+    handle: (name, fn) => { handlers[name] = fn }
   }
-  subagentManager.stopForOwner = (senderId, sessionId) => { subagentCalls.push(['stop-owner', senderId, sessionId]) }
   const original = Module._load
   try {
     Module._load = function (id, ...args) {
-      if (id === './AgentInteractionBroker' || id === './McpIpcHandler' || id === './ExtensionsIpcHandler' || id === './agentIpcTypes') {
-        const ipcFile = path.resolve('src/main/ipc', `${path.basename(id)}.ts`); const local = new Module(ipcFile, module)
-        local.filename = ipcFile; local.paths = module.paths
+      if (id === './AgentInteractionBroker' || id === './agentIpcTypes') {
+        const ipcFile = path.resolve('src/main/ipc', `${path.basename(id)}.ts`)
+        const local = new Module(ipcFile, module)
+        local.filename = ipcFile
+        local.paths = module.paths
         local._compile(transformSync(fs.readFileSync(ipcFile, 'utf8'), { loader: 'ts', format: 'cjs' }).code, ipcFile)
         return local.exports
       }
-      if (id === '../../shared/chatTitle' || id === '../../shared/extensions') {
-        const sharedFile = path.resolve('src/shared', `${path.basename(id)}.ts`); const shared = new Module(sharedFile, module)
-        shared.filename = sharedFile; shared.paths = module.paths
+      if (id === './PlatformPaths' || id === '../services/AgentRunService') {
+        const svcFile = path.resolve('src/main/services', `${path.basename(id)}.ts`)
+        const svc = new Module(svcFile, module)
+        svc.filename = svcFile
+        svc.paths = module.paths
+        svc._compile(transformSync(fs.readFileSync(svcFile, 'utf8'), { loader: 'ts', format: 'cjs' }).code, svcFile)
+        return svc.exports
+      }
+      if (id === '../../shared/chatTitle' || id === '../../shared/agentProfiles' || id === '../../shared/scheduledTasks') {
+        const sharedFile = path.resolve('src/shared', `${path.basename(id)}.ts`)
+        const shared = new Module(sharedFile, module)
+        shared.filename = sharedFile
+        shared.paths = module.paths
         shared._compile(transformSync(fs.readFileSync(sharedFile, 'utf8'), { loader: 'ts', format: 'cjs' }).code, sharedFile)
         return shared.exports
       }
-      if (id === 'electron') return { ipcMain, BrowserWindow: { getAllWindows: () => [] } }
-      if (id === '../agent/services/SubagentManager') return { subagentManager }
-      if (id === '../agent/mcp/McpTrustStore') return { mcpToolTrustFingerprint: () => '' }
-      if (id === '../agent/index') return { runAgent: (...args) => new Promise(resolve => runs.push({ signal: args[4], resolve, config: args[2], emit: args[3], plugins: args[5] })) }
-      if (id === '../agent/services/ChatService') return { ChatService: {} }
-      if (id === '../agent/services/CommandExplanation') return { explainCommand: async () => '' }
-      if (id === '../agent/services/ProcessManager') return { processManager: { stopSender: async () => {}, stopSenderRequest: async () => {}, stopSession: async () => {} } }
-      if (id === '../agent/services/TerminalSessionManager') return { terminalSessionManager: { stopRequest: async () => {}, stopSession: async () => {} } }
+      if (id === 'electron') return { ipcMain, BrowserWindow: { getAllWindows: () => [], fromWebContents: () => null } }
+      if (id === '../agent/index') {
+        return {
+          runAgent: (...args) => new Promise(resolve => runs.push({ signal: args[4], resolve, config: args[2], emit: args[3] }))
+        }
+      }
+      if (id === '../agent/services/SubagentManager') {
+        class SubagentManager {
+          constructor() {}
+          async close() {}
+          stop() { return false }
+          hasRunning() { return false }
+          consumeParentMessages() { return [] }
+        }
+        class TeamControlTool { constructor() {} }
+        class TeamMessageTool { constructor() {} }
+        return { SubagentManager, TeamControlTool, TeamMessageTool }
+      }
+      if (id === '../agent/services/ChatService') {
+        return {
+          ChatService: {
+            chat: async (config, messages) => {
+              titleRequests.push({ config, messages })
+              if (options.chatHandler) return options.chatHandler(config, messages)
+              return { content: options.generatedTitle ?? '"Исправление диалога настроек."' }
+            }
+          }
+        }
+      }
+      if (id === '../agent/services/ProcessManager') {
+        return {
+          processManager: {
+            stopSender: async senderId => stopCalls.push(['process:sender', senderId]),
+            stopSenderRequest: async (senderId, requestId) => stopCalls.push(['process:request', senderId, requestId]),
+            stopSession: async (senderId, sessionId) => stopCalls.push(['process:session', senderId, sessionId])
+          }
+        }
+      }
+      if (id === '../agent/services/TerminalSessionManager') {
+        return {
+          terminalSessionManager: {
+            stopRequest: async (senderId, requestId) => stopCalls.push(['terminal:request', senderId, requestId]),
+            stopSession: async (senderId, sessionId) => stopCalls.push(['terminal:session', senderId, sessionId])
+          }
+        }
+      }
       return original.call(this, id, ...args)
     }
-    const file = path.resolve('src/main/ipc/AgentIpcHandler.ts'); const mod = new Module(file, module); mod.filename = file; mod.paths = module.paths
+    const file = path.resolve('src/main/ipc/AgentIpcHandler.ts')
+    const mod = new Module(file, module)
+    mod.filename = file
+    mod.paths = module.paths
     mod._compile(transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code, file)
-    new mod.exports.AgentIpcHandler(plugins).register()
-  } finally { Module._load = original }
-  const sender = id => { const s = new EventEmitter(); s.id = id; s.isDestroyed = () => false; s.send = () => {}; return s }
-  return { handlers, runs, sender, subagentCalls }
+    new mod.exports.AgentIpcHandler(options.provider).register()
+  } finally {
+    Module._load = original
+  }
+  const sender = id => {
+    const s = new EventEmitter()
+    s.id = id
+    s.isDestroyed = () => false
+    s.send = () => {}
+    return s
+  }
+  return { handlers, runs, sender, stopCalls, titleRequests }
 }
 
-test('agent receives the main-process plugin snapshot, not renderer-provided plugin IDs', async () => {
-  const { handlers, runs, sender } = harness({ list: () => [], setInstalled: () => [] })
-  const run = handlers['agent:chat']({ sender: sender(1) }, { requestId: 'plugin-check', settings: { installedPlugins: ['cybersec'] } })
-  assert.deepEqual(runs[0].plugins, [])
-  runs[0].resolve(); await run
-})
-
-test('plugin IPC rejects requests from a non-main frame', () => {
-  const { handlers, sender } = harness()
-  const s = sender(1); s.mainFrame = {}
-  assert.throws(() => handlers['plugins:list']({ sender: s, senderFrame: {} }, []), /источник/)
-  assert.throws(() => handlers['plugins:setInstalled']({ sender: s, senderFrame: {} }, 'cybersec', true), /источник/)
-})
-
 test('replacing an id retains the new controller after the old request finishes', async () => {
-  const { handlers, runs, sender } = harness(); const event = { sender: sender(1) }
-  const first = handlers['agent:chat'](event, { requestId: 'same' }); const second = handlers['agent:chat'](event, { requestId: 'same' })
-  assert.equal(runs[0].signal.aborted, true); runs[0].resolve(); await first
-  handlers['agent:cancel'](event, { requestId: 'same' }); assert.equal(runs[1].signal.aborted, true)
-  runs[1].resolve(); await second
+  const { handlers, runs, sender } = harness()
+  const event = { sender: sender(1) }
+  const first = handlers['agent:chat'](event, { requestId: 'same' })
+  const second = handlers['agent:chat'](event, { requestId: 'same' })
+  assert.equal(runs[0].signal.aborted, true)
+  runs[0].resolve()
+  await first
+  handlers['agent:cancel'](event, { requestId: 'same' })
+  assert.equal(runs[1].signal.aborted, true)
+  runs[1].resolve()
+  await second
 })
 
 test('process owner is assigned by IPC and scoped to the sender and chat', async () => {
-  const { handlers, runs, sender } = harness(); const s = sender(7)
-  const run = handlers['agent:chat']({ sender: s }, { requestId: 'request', sessionId: 'session', settings: { workspacePath: 'project', processOwner: { senderId: 99 }, subagentOwner: { senderId: 99, sessionId: 'other' }, subagentDependencyPaths: ['C:\\sensitive'] } })
+  const { handlers, runs, sender } = harness()
+  const s = sender(7)
+  const run = handlers['agent:chat'](
+    { sender: s },
+    {
+      requestId: 'request',
+      sessionId: 'session',
+      settings: {
+        workspacePath: 'project',
+        processOwner: { senderId: 99 },
+        subagentOwner: { senderId: 99, sessionId: 'other' },
+        subagentDependencyPaths: ['C:\\sensitive']
+      }
+    }
+  )
   assert.equal(runs[0].config.processOwner.senderId, 7)
   assert.equal(runs[0].config.processOwner.sessionId, 'session')
-  assert.deepEqual(runs[0].config.subagentOwner, { senderId: 7, sessionId: 'session' })
+  assert.equal(runs[0].config.subagentOwner, undefined)
   assert.equal(runs[0].config.subagentDependencyPaths, undefined)
   assert.equal(runs[0].config.requestId, 'request')
-  runs[0].resolve(); await run
+  runs[0].resolve()
+  await run
 })
 
-test('subagent IPC scopes list and controls to the calling renderer and chat', async () => {
-  const { handlers, sender, subagentCalls } = harness()
-  const owner = sender(11); owner.mainFrame = {}
-  const event = { sender: owner, senderFrame: owner.mainFrame }
-  assert.deepEqual(handlers['agent:subagents:list'](event, 'chat-a'), [])
-  await handlers['agent:subagents:control'](event, { sessionId: 'chat-a', agentId: 'child-a', action: 'resume' })
-  assert.deepEqual(subagentCalls, [
-    ['list', 11, 'chat-a'],
-    ['control', 11, 'chat-a', 'child-a', 'resume']
-  ])
-  assert.throws(() => handlers['agent:subagents:list']({ sender: owner, senderFrame: {} }, 'chat-a'), /источник/)
+test('agent:generateTitle uses provider light model config and cleans quotes', async () => {
+  const titleConfig = {
+    model: 'zipply-1-lite',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: 'secret',
+    apiMode: 'chat_completions'
+  }
+  const { handlers, sender, titleRequests } = harness({
+    provider: { getTitleConfig: () => titleConfig }
+  })
+  const owner = sender(5)
+  owner.mainFrame = {}
+  const title = await handlers['agent:generateTitle'](
+    { sender: owner, senderFrame: owner.mainFrame },
+    { userMessage: 'Почини закрытие диалога настроек при вставке текста' }
+  )
+  assert.equal(title, 'Исправление диалога настроек.')
+  assert.equal(titleRequests[0].config.model, 'zipply-1-lite')
+  assert.equal(titleRequests[0].config.reasoningEffort, 'none')
+
+  const rejected = await handlers['agent:generateTitle'](
+    { sender: owner, senderFrame: {} },
+    { userMessage: 'anything' }
+  )
+  assert.equal(rejected, null)
 })
 
-test('discarding a chat stops its subagents in that owner scope', () => {
-  const { handlers, sender, subagentCalls } = harness()
-  const owner = sender(13); owner.mainFrame = {}
+test('discarding a chat stops process and terminal sessions in that owner scope', () => {
+  const { handlers, sender, stopCalls } = harness()
+  const owner = sender(13)
+  owner.mainFrame = {}
   handlers['agent:discardSession']({ sender: owner, senderFrame: owner.mainFrame }, { sessionId: 'chat-a' })
-  assert.deepEqual(subagentCalls, [['stop-owner', 13, 'chat-a']])
+  assert.deepEqual(stopCalls, [
+    ['process:session', 13, 'chat-a'],
+    ['terminal:session', 13, 'chat-a']
+  ])
 })
 
 test('destroyed renderer aborts each of its active runs and cleans listeners after completion', async () => {
-  const { handlers, runs, sender, subagentCalls } = harness(); const s = sender(1); const event = { sender: s }
-  const first = handlers['agent:chat'](event, { requestId: 'one' }); const second = handlers['agent:chat'](event, { requestId: 'two' })
-  s.emit('destroyed'); assert.equal(runs[0].signal.aborted, true); assert.equal(runs[1].signal.aborted, true)
-  assert.deepEqual(subagentCalls, [['stop-owner', 1, undefined]])
-  runs.forEach(run => run.resolve()); await Promise.all([first, second]); assert.equal(s.listenerCount('destroyed'), 0)
+  const { handlers, runs, sender, stopCalls } = harness()
+  const s = sender(1)
+  const event = { sender: s }
+  const first = handlers['agent:chat'](event, { requestId: 'one' })
+  const second = handlers['agent:chat'](event, { requestId: 'two' })
+  s.emit('destroyed')
+  assert.equal(runs[0].signal.aborted, true)
+  assert.equal(runs[1].signal.aborted, true)
+  assert.deepEqual(stopCalls, [['process:sender', 1]])
+  runs.forEach(run => run.resolve())
+  await Promise.all([first, second])
+  assert.equal(s.listenerCount('destroyed'), 0)
 })
 
 test('a different renderer cannot cancel or replace another renderer request', async () => {
-  const { handlers, runs, sender } = harness(); const firstSender = { sender: sender(1) }; const secondSender = { sender: sender(2) }
-  const first = handlers['agent:chat'](firstSender, { requestId: 'same' }); handlers['agent:cancel'](secondSender, { requestId: 'same' }); assert.equal(runs[0].signal.aborted, false)
-  const second = handlers['agent:chat'](secondSender, { requestId: 'same' }); assert.equal(runs[0].signal.aborted, false)
-  handlers['agent:cancel'](firstSender, { requestId: 'same' }); assert.equal(runs[0].signal.aborted, true); assert.equal(runs[1].signal.aborted, false)
-  runs.forEach(run => run.resolve()); await Promise.all([first, second])
+  const { handlers, runs, sender } = harness()
+  const firstSender = { sender: sender(1) }
+  const secondSender = { sender: sender(2) }
+  const first = handlers['agent:chat'](firstSender, { requestId: 'same' })
+  handlers['agent:cancel'](secondSender, { requestId: 'same' })
+  assert.equal(runs[0].signal.aborted, false)
+  const second = handlers['agent:chat'](secondSender, { requestId: 'same' })
+  assert.equal(runs[0].signal.aborted, false)
+  handlers['agent:cancel'](firstSender, { requestId: 'same' })
+  assert.equal(runs[0].signal.aborted, true)
+  assert.equal(runs[1].signal.aborted, false)
+  runs.forEach(run => run.resolve())
+  await Promise.all([first, second])
 })
 
 test('superseded runs cannot emit or ask approval, while ordinary cancellation still emits its final event', async () => {
-  const { handlers, runs, sender } = harness(); const s = sender(1); const sent = []; s.send = (_channel, event) => sent.push(event); const event = { sender: s }
-  const first = handlers['agent:chat'](event, { requestId: 'same' }); const second = handlers['agent:chat'](event, { requestId: 'same' })
-  runs[0].emit({ type: 'error', message: 'old' }); const approved = await runs[0].config.confirmAction({ kind: 'file', command: '' }); assert.equal(approved, false)
+  const { handlers, runs, sender } = harness()
+  const s = sender(1)
+  const sent = []
+  s.send = (_channel, event) => sent.push(event)
+  const event = { sender: s }
+  const first = handlers['agent:chat'](event, { requestId: 'same' })
+  const second = handlers['agent:chat'](event, { requestId: 'same' })
+  runs[0].emit({ type: 'error', message: 'old' })
+  const approved = await runs[0].config.confirmAction({ kind: 'file', command: '' })
+  assert.equal(approved, false)
   assert.equal(sent.some(message => message.message === 'old' || message.type === 'approval_request'), false)
-  handlers['agent:cancel'](event, { requestId: 'same' }); runs[1].emit({ type: 'history', messages: [] }); runs[1].emit({ type: 'error', message: 'cancelled' })
-  assert.deepEqual(sent.map(message => message.type), ['history', 'error']); assert.equal(sent[1].message, 'cancelled')
-  runs.forEach(run => run.resolve()); await Promise.all([first, second])
+  handlers['agent:cancel'](event, { requestId: 'same' })
+  runs[1].emit({ type: 'history', messages: [] })
+  runs[1].emit({ type: 'error', message: 'cancelled' })
+  assert.deepEqual(sent.map(message => message.type), ['history', 'error'])
+  assert.equal(sent[1].message, 'cancelled')
+  runs.forEach(run => run.resolve())
+  await Promise.all([first, second])
 })
 
 test('questions accept only the owning sender and request and stop waiting on cancellation', async () => {
-  const { handlers, runs, sender } = harness(); const owner = sender(1); const events = []; owner.send = (_, event) => events.push(event)
+  const { handlers, runs, sender } = harness()
+  const owner = sender(1)
+  const events = []
+  owner.send = (_, event) => events.push(event)
   const run = handlers['agent:chat']({ sender: owner }, { requestId: 'one' })
   const answer = runs[0].config.askUser({ question: 'Выберите цвет', options: ['Белый', 'Чёрный'] })
   const question = events.find(event => event.type === 'question_request')
@@ -141,32 +254,91 @@ test('questions accept only the owning sender and request and stop waiting on ca
   const cancelled = runs[0].config.askUser({ question: 'Ещё вопрос', options: [] })
   handlers['agent:cancel']({ sender: owner }, { requestId: 'one' })
   assert.equal(await cancelled, null)
-  runs[0].resolve(); await run
+  runs[0].resolve()
+  await run
 })
 
 test('group answers require the owning request and one nonempty answer per question', async () => {
-  const { handlers, runs, sender } = harness(); const owner = sender(1); const events = []; owner.send = (_, event) => events.push(event)
+  const { handlers, runs, sender } = harness()
+  const owner = sender(1)
+  const events = []
+  owner.send = (_, event) => events.push(event)
   const run = handlers['agent:chat']({ sender: owner }, { requestId: 'one' })
   const pending = runs[0].config.askUser({ questions: [{ question: 'A', options: [] }, { question: 'B', options: [] }] })
   const id = events[0].questionId
-  let settled = false; pending.then(() => { settled = true })
-  for (const [source, requestId, answer] of [[sender(2), 'one', ['x', 'y']], [owner, 'other', ['x', 'y']], [owner, 'one', ['x']], [owner, 'one', ['x', ' ']], [owner, 'one', 'x']]) {
+  let settled = false
+  pending.then(() => { settled = true })
+  for (const [source, requestId, answer] of [
+    [sender(2), 'one', ['x', 'y']],
+    [owner, 'other', ['x', 'y']],
+    [owner, 'one', ['x']],
+    [owner, 'one', ['x', ' ']],
+    [owner, 'one', 'x']
+  ]) {
     handlers['agent:answer']({ sender: source }, { requestId, questionId: id, answer })
   }
-  await Promise.resolve(); assert.equal(settled, false)
+  await Promise.resolve()
+  assert.equal(settled, false)
   handlers['agent:answer']({ sender: owner }, { requestId: 'one', questionId: id, answer: [' x ', ' y '] })
   assert.deepEqual(await pending, ['x', 'y'])
   const otherRun = handlers['agent:chat']({ sender: owner }, { requestId: 'two' })
   const one = runs[0].config.askUser({ questions: [{ question: 'A', options: [] }] })
   const two = runs[1].config.askUser({ questions: [{ question: 'B', options: [] }] })
-  const idOne = events.at(-2).questionId; const idTwo = events.at(-1).questionId
+  const idOne = events.at(-2).questionId
+  const idTwo = events.at(-1).questionId
   handlers['agent:answer']({ sender: owner }, { requestId: 'two', questionId: idOne, answer: ['wrong'] })
   handlers['agent:answer']({ sender: owner }, { requestId: 'one', questionId: idOne, answer: null })
   assert.equal(await one, null)
   handlers['agent:answer']({ sender: owner }, { requestId: 'two', questionId: idTwo, answer: ['ok'] })
   assert.deepEqual(await two, ['ok'])
   const cancelled = runs[1].config.askUser({ questions: [{ question: 'C', options: [] }] })
-  handlers['agent:cancel']({ sender: owner }, { requestId: 'two' }); assert.equal(await cancelled, null)
-  runs[1].resolve(); await otherRun
-  runs[0].resolve(); await run
+  handlers['agent:cancel']({ sender: owner }, { requestId: 'two' })
+  assert.equal(await cancelled, null)
+  runs[1].resolve()
+  await otherRun
+  runs[0].resolve()
+  await run
+})
+
+test('agent:generateTitle retries without reasoningEffort, supports streaming-only endpoints, and falls back to main model', async () => {
+  const titleConfig = {
+    model: 'zipply-1-lite',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: 'secret',
+    apiMode: 'responses'
+  }
+  const { handlers, sender, titleRequests } = harness({
+    provider: {
+      getTitleConfig: () => titleConfig,
+      getChatConfig: () => ({ ...titleConfig, model: 'openai/gpt-4.1' })
+    },
+    chatHandler: async config => {
+      if (config.model === 'zipply-1-lite' && config.reasoningEffort === 'none') {
+        throw new Error('API error HTTP 400: Unsupported value: none')
+      }
+      if (config.model === 'zipply-1-lite' && config.reasoningEffort === 'default') {
+        return { content: '' }
+      }
+      if (config.model === 'openai/gpt-4.1' && config.stream === false) {
+        throw new Error('API error HTTP 400: Stream must be set to true')
+      }
+      return { content: 'Тема: **Настройка автоназвания чатов**' }
+    }
+  })
+  const owner = sender(21)
+  owner.mainFrame = {}
+  const title = await handlers['agent:generateTitle'](
+    { sender: owner, senderFrame: owner.mainFrame },
+    { userMessage: 'Почини автоназвание чатов' }
+  )
+  assert.equal(title, 'Настройка автоназвания чатов')
+  assert.deepEqual(
+    titleRequests.map(r => ({ model: r.config.model, effort: r.config.reasoningEffort, stream: r.config.stream })),
+    [
+      { model: 'zipply-1-lite', effort: 'none', stream: false },
+      { model: 'zipply-1-lite', effort: 'default', stream: false },
+      { model: 'openai/gpt-4.1', effort: 'default', stream: false },
+      { model: 'openai/gpt-4.1', effort: 'default', stream: true }
+    ]
+  )
 })

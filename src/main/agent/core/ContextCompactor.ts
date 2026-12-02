@@ -151,7 +151,7 @@ export class ContextCompactor {
     const result = messages.map(m => ({ ...m }))
     const toolIndices: number[] = []
     for (let i = 0; i < result.length; i++) {
-      if (result[i].role === 'tool') toolIndices.push(i)
+      if (result[i].role === 'tool' && result[i].name !== 'stage_message') toolIndices.push(i)
     }
     if (toolIndices.length <= keepRecentTools) return result
     const cutoff = toolIndices.length - keepRecentTools

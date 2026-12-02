@@ -116,6 +116,9 @@ test('FolderWatcher notifies on nested file changes, ignores filtered paths, and
       events.push(changedFolder)
     })
 
+    const filtered = []
+    const unwatchFiltered = watcher.watch(root, folder => filtered.push(folder), () => true)
+
     await fs.writeFile(path.join(root, 'ignored.tmp'), 'skip')
     await new Promise((r) => setTimeout(r, 120))
     assert.equal(events.length, 0)
@@ -127,7 +130,13 @@ test('FolderWatcher notifies on nested file changes, ignores filtered paths, and
     }
     assert.ok(events.length >= 1)
     assert.equal(events[0], path.resolve(root))
+    assert.deepEqual(filtered, [])
 
+    watcher.notifyChanged(root)
+    await new Promise((r) => setTimeout(r, 80))
+    assert.deepEqual(filtered, [path.resolve(root)])
+
+    unwatchFiltered()
     unwatch()
     const countAfterUnwatch = events.length
     watcher.notifyChanged(root)
@@ -135,6 +144,31 @@ test('FolderWatcher notifies on nested file changes, ignores filtered paths, and
     assert.equal(events.length, countAfterUnwatch)
   } finally {
     watcher.closeAll()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('create, rename, and delete workspace files/dirs safely enforce root containment', async () => {
+  const { createWorkspaceFile, createWorkspaceDir, renameWorkspaceEntry, deleteWorkspaceEntry, readWorkspaceText } = load('src/main/services/WorkspaceFiles.ts')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-file-crud-'))
+  try {
+    await createWorkspaceDir(root, 'nested/sub')
+    const created = await createWorkspaceFile(root, 'nested/sub/notes.txt', 'hello')
+    assert.equal(created, 'nested/sub/notes.txt')
+    assert.equal(await readWorkspaceText(root, 'nested/sub/notes.txt'), 'hello')
+    await assert.rejects(() => createWorkspaceFile(root, 'nested/sub/notes.txt', 'dup'), /уже существует/i)
+
+    const renamed = await renameWorkspaceEntry(root, 'nested/sub/notes.txt', 'nested/sub/readme.md')
+    assert.equal(renamed, 'nested/sub/readme.md')
+    assert.equal(await readWorkspaceText(root, 'nested/sub/readme.md'), 'hello')
+
+    await assert.rejects(() => createWorkspaceFile(root, '../escape.txt', 'x'))
+    await assert.rejects(() => renameWorkspaceEntry(root, 'nested/sub/readme.md', '../escape.md'))
+    await assert.rejects(() => deleteWorkspaceEntry(root, '.'))
+
+    await deleteWorkspaceEntry(root, 'nested')
+    await assert.rejects(() => readWorkspaceText(root, 'nested/sub/readme.md'))
+  } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
 })

@@ -2,6 +2,7 @@ import { PromptSectionProvider } from './SystemPromptPipeline'
 import { AgentContext } from './AgentBase'
 import { ChatConfig } from '../services/ChatService'
 import { resolveTerminalShell } from '../services/TerminalShell'
+import { resolveSandboxPolicy } from '../../../shared/sandbox'
 
 /**
  * 1. Identity & instruction boundaries (Zone 1A: global_static)
@@ -31,7 +32,7 @@ export const InteractionContractProvider: PromptSectionProvider = {
 - На вопрос дай прямой ответ. Если просят найти, исследовать или проверить, собери нужные сведения доступными инструментами. Если просят создать или изменить файлы, выполни работу в проекте и проверь результат. Если просят только пример кода, покажи его в чате.
 - В существующем проекте сначала изучи относящиеся к задаче правила, файлы и точки входа. Для новой работы в пустой папке создай нужные файлы и по возможности проверь запуск.
 - Доводи работу до результата в рамках текущего режима. Задай краткий уточняющий вопрос, если неоднозначность меняет результат и контекст её не разрешает. В остальных случаях выбери разумный вариант самостоятельно.
-- После сбоя проверь причину и выбери подходящую альтернативу. Не повторяй неудачное действие без новых данных. Если продолжение невозможно, объясни препятствие и уточни, какие данные или решение нужны от пользователя.
+- После сбоя инструмента прочитай текст ошибки, исправь недостающие или неверные аргументы либо выбери другой инструмент. Никогда не повторяй идентичный вызов с теми же аргументами. Если продолжение невозможно, объясни препятствие и уточни, какие данные или решение нужны от пользователя.
 </core_principles>`
   }
 }
@@ -43,15 +44,18 @@ export const ToolStrategyProvider: PromptSectionProvider = {
   id: 'tool_strategy',
   isStatic: true,
   tier: 'global_static',
-  render(): string {
+  render(context: AgentContext): string {
+    if (context.isSubagent) {
+      return `<tool_discipline>
+Действуй только доступными инструментами чтения и командного обмена (list_dir, find_files, grep_files, read_file с batch paths[] до 6 файлов, team_message, team_list, team_wait).
+Проверяй участников команды через team_list и сообщай важные находки или запросы через team_message.
+</tool_discipline>`
+    }
     return `<tool_discipline>
-Действуй инструментами этого запроса. Группируй независимые чтения и поиски; при усечении сузь запрос.
-- Изучение: list_dir, find_files, search_project, code_intelligence.
-- Файлы: write_file, edit_file, apply_patch.
-- exec_command: укажи короткий title; background=true для сервера, tty=true для интерактивной команды; продолжай сессии через write_stdin.
-- Сложное: update_plan; независимые задачи — spawn_agent (до 4), управляй через manage_agents и дождись wait. Осмотри патч worker перед интеграцией.
-- Проверки: verify_file/browser_verify; веб: search_web/read_page.
-- Если пользователь явно выбрал плагин, вызывай его инструмент напрямую без поиска замены или навыка; plugin_manager нужен только для незагруженного инструмента.
+Действуй доступными инструментами. Группируй независимые чтения и поиски (read_file batch paths[], grep_files с output_mode="files"/offset). При усечении вывода дочитывай через read_file с новыми offset/limit либо сужай поиск в grep_files.
+Маршрутизация: обзор папки — list_dir (depth 1–2, без дублей); поиск по имени — find_files; поиск по коду — grep_files; правки — read_file → edit_file (write_file только для новых файлов или полной замены); команды/тесты/сборка — terminal (не заменяй им read_file/grep_files); веб — web_search → web_fetch (вместо curl); спорный выбор — ask_user.
+Если доступен manage_agents, делегируй независимые исследования и ревью сабагентам (не для 1–2 простых чтений). Передавай в task конкретные пути и цель, общайся через team_message, дожидайся итогов через wait и проверяй их выводы.
+Если инструменты не подключены — отвечай напрямую.
 </tool_discipline>`
   }
 }
@@ -63,7 +67,8 @@ export const CodeEditingRulesProvider: PromptSectionProvider = {
   id: 'code_editing_rules',
   isStatic: true,
   tier: 'global_static',
-  render(): string {
+  render(context: AgentContext): string | null {
+    if (context.isSubagent) return null
     return `<code_and_editing_rules>
 - Перед правкой прочитай актуальную версию файла. Переиспользуй существующие решения, следуй стилю проекта и сохраняй совместимое поведение. Вноси изменения по задаче, без заглушек и ослабления проверок.
 - Сохраняй правки пользователя. Для удаления существующих файлов и необратимых операций с репозиторием требуется явное указание пользователя.
@@ -78,11 +83,15 @@ export const VerificationHonestyProvider: PromptSectionProvider = {
   id: 'verification_honesty',
   isStatic: true,
   tier: 'global_static',
-  render(): string {
+  render(context: AgentContext): string {
+    const checkRule = context.hasVerificationTools
+      ? '- После правок выбирай проверку, которая реально подтверждает достижение цели (тест, сборка, проверка типов, линтер). Обычное чтение файла не заменяет запуск проверки.'
+      : '- Для самопроверки после правок опирайся на содержимое файлов, read_file и встроенную диагностику инструментов. У тебя нет терминала — не пытайся запускать тесты/сборку и не пиши в ответе отчёт «Проверка» с извинениями о недоступных проверках.'
+
     return `<verification_and_honesty>
-- После правок выбери проверку, которая показывает, что требуемый результат достигнут. Это может быть тест, проверка типов, сборка, линтер, verify_file или browser_verify. Обычное чтение файла не подтверждает работу кода.
-- В плане формулируй критерии с проверяемым результатом, например "in packages/app: npm test passes" или "result.txt contains READY". При вызове verify_file для критерия из update_plan укажи его criterion_id.
-- Заявляй об успехе после подтверждения инструментом. Отмечай существенные предположения и проверки, которые не удалось выполнить.
+${checkRule}
+- Сначала заверши все вызовы инструментов и проверки, и только потом пиши итоговый ответ пользователю. В раундах с вызовами инструментов не пиши текст перед вызовами — оставляй текстовую часть пустой.
+- Сообщай только о реально выполненных действиях, файлах и результатах без выдуманных фактов.
 </verification_and_honesty>`
   }
 }
@@ -94,24 +103,29 @@ export const OutputStyleProvider: PromptSectionProvider = {
   id: 'output_style',
   isStatic: true,
   tier: 'global_static',
-  render(): string {
+  render(context: AgentContext): string {
+    if (context.isSubagent) {
+      return `<output_style>
+Отвечай родителю сверхкратко и точно: указывай конкретные пути файлов, символы, факты, найденные риски и что не удалось проверить в режиме только для чтения.
+</output_style>`
+    }
     return `<output_style>
-Пиши простыми фразами, конкретно и без вступлений. Используй технические термины, когда они нужны для точности. Не пересказывай внутренние размышления.
+Отвечай СВЕРХКРАТКО и строго по делу. Никаких приветствий («Привет! Вот что...»), воды, вводных фраз и длинных пересказов. Только сухая суть: 1–3 коротких предложения или 3–5 сжатых пунктов.
 
 <progress_updates>
-- На старте долгой задачи назови первый шаг. Дальше пиши при важной находке, смене подхода, перед существенным изменением или длительной проверкой. Показывай, что выяснилось или зачем нужен следующий шаг.
-- Пиши одно предложение, ориентир — до 12 слов. Для объяснения препятствия допустимы два коротких предложения. Используй один абзац без заголовков, списков и блоков кода.
-- Пиши реплику обычным текстом в том же ответе перед вызовами инструментов и сразу переходи к действию. Пропускай реплику при рутинном чтении, поиске или повторном опросе. Не повторяй прошлые реплики, план, логи и сведения из карточек инструментов.
-<examples>
-<example>Сверю настройки и журнал запуска, чтобы найти причину сбоя.</example>
-<example>Запрос отправляется дважды, уберу повторный вызов в обработчике.</example>
-<example>Серверу нужна база данных. Проверю маршрут локальным тестом.</example>
-</examples>
+- stage_message отображает видимые этапы работы в чате (изучение, планирование, реализация, проверка/исправление).
+- Для простого напоминания или управления отложенной задачей через schedule_task достаточно вызова инструмента и короткого ответа. Не открывай для этого этап через stage_message.
+- Открывай этап через stage_message(action="start", message="...") перед группой связанных действий и переключайся на новый этап через stage_message(action="start", previous_result="...", message="...") при переходе к следующей логической фазе (например, от изучения/плана к созданию кода, затем к запуску тестов или исправлению ошибок) — не складывай десятки разных шагов в один бесконечный этап.
+- В раундах, где вызываются инструменты, НЕ пиши обычный текст/комментарии («Создаю...», «Проверяю...», «Тест упал...») — оставляй текст ответа пустым, а статус сообщай только через stage_message.
+- Перед финальным ответом закрой текущий этап через stage_message(action="finish", message="...") и затем напиши один чистый итоговый ответ.
+- На простой вопрос без инструментов отвечай сразу обычным текстом. Если нужна визуализация, добавь её в этот же ответ.
 </progress_updates>
 
 <final_answer>
-- Начни с ответа или результата. После работы с проектом укажи, что изменилось и какие проверки прошли. Если остались препятствия, назови их. Отвечай так, чтобы итог был понятен без промежуточных реплик.
-- Подбирай объём под запрос. Используй короткие абзацы или список, если он упрощает чтение. Указывай значимые файлы и строки (\`path/file.ts:42\`), а для веб-источников давай ссылки рядом с утверждениями. Содержимое изменённых файлов приводи по запросу.
+- Финальный ответ пиши только в чистом Markdown. НЕ используй сырые HTML-теги (<details>, <summary>, <br>, <div> и т.п.) — они не рендерятся и отображаются как текст.
+- Если пользователь просит график, схему или опрос, пиши блок zipply-visual напрямую (не оборачивая в HTML). Для сравнения чисел или динамики такой график уместен и по инициативе.
+- Формат графика — {"type":"chart","title":"…","labels":["…"],"series":[{"label":"…","values":[1]}]} в блоке zipply-visual.
+- Сразу суть и результат; для веб-источников давай короткие ссылки [источник](url) рядом с фактом.
 </final_answer>
 </output_style>`
   }
@@ -150,15 +164,8 @@ export const AvailablePluginsProvider: PromptSectionProvider = {
   id: 'available_plugins',
   isStatic: true,
   tier: 'session_static',
-  render(context: AgentContext): string | null {
-    const summary = typeof context.availablePluginsSummary === 'string'
-      ? context.availablePluginsSummary.trim()
-      : ''
-    if (!summary) return null
-    return `<available_plugins>
-Если плагин выбран пользователем, вызывай его инструмент напрямую. plugin_manager используй только для другого незагруженного инструмента.
-${summary}
-</available_plugins>`
+  render(): string | null {
+    return null
   }
 }
 
@@ -209,7 +216,10 @@ export const RoleInstructionsProvider: PromptSectionProvider = {
     const instructions = typeof context.roleInstructions === 'string' ? context.roleInstructions.trim() : ''
     if (!instructions) return null
     const role = typeof context.role === 'string' && context.role.trim() ? context.role.trim() : 'worker'
-    return `<subagent_role role="${role}">\n${instructions}\n</subagent_role>`
+    const constraints = Array.isArray(context.subagentConstraints) && context.subagentConstraints.length
+      ? `\nОграничения поручения:\n${context.subagentConstraints.map(item => `- ${item}`).join('\n')}`
+      : ''
+    return `<subagent_role role="${role}">\n${instructions}${constraints}\n</subagent_role>`
   }
 }
 
@@ -220,17 +230,32 @@ export const RuntimeContextProvider: PromptSectionProvider = {
   id: 'runtime_context',
   isStatic: false,
   tier: 'runtime_dynamic',
-  render(_context: AgentContext, config?: ChatConfig): string {
-    const isoDate = new Date().toISOString().slice(0, 10)
+  render(context: AgentContext, config?: ChatConfig): string {
+    const localClock = new Intl.DateTimeFormat('sv-SE', {
+      dateStyle: 'short',
+      timeStyle: 'medium'
+    })
     const accessMode = typeof config?.accessMode === 'string' && config.accessMode.trim()
       ? config.accessMode.trim()
       : 'confirm'
     const planMode = config?.planMode === true
+    const sandbox = resolveSandboxPolicy(
+      { accessMode, planMode, sandbox: (config as (ChatConfig & { sandbox?: Record<string, unknown> }) | undefined)?.sandbox },
+      typeof context.workspacePath === 'string' && context.workspacePath.trim() ? context.workspacePath : process.cwd()
+    )
+    const fsBoundary =
+      sandbox.profile === 'read-only'
+        ? 'только чтение'
+        : sandbox.profile === 'workspace-write'
+          ? 'запись в воркспейс'
+          : 'без ограничений'
+    const netBoundary = sandbox.network === 'on' ? 'разрешена' : 'ограничена по умолчанию (для сети требуется подтверждение)'
 
     const lines = [
       `<runtime_context>`,
-      `- Текущая дата: ${isoDate}`,
+      `- Местные дата и время: ${localClock.format(new Date())} (${localClock.resolvedOptions().timeZone})`,
       `- Режим доступа: ${accessMode}`,
+      `- Песочница терминала: ${fsBoundary}; сеть: ${netBoundary}`,
       `- Режим планирования: ${planMode ? 'включён' : 'выключен'}`,
       `</runtime_context>`
     ]

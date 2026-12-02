@@ -5,6 +5,16 @@ import * as path from 'path'
 // CSI sequences, OSC sequences (BEL or ST terminated), and single-char ESC codes
 const ANSI_REGEX = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g
 
+export function redactTerminalSecrets(text: string): string {
+  if (!text) return text
+  return text
+    .replace(/\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/g, '[REDACTED]')
+    .replace(/\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)[^\s'"]+/gi, '$1[REDACTED]')
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._-]{16,}\b/g, '$1[REDACTED]')
+    .replace(/(https?:\/\/[^/\s:@]+:)([^@\s/]+)(@)/gi, '$1[REDACTED]$3')
+    .replace(/\b([A-Z0-9_]*(?:API_KEY|SECRET_KEY|ACCESS_KEY|AUTH_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)\s*=\s*)(['"]?)([^\s'"\r\n]{6,})\2/gi, '$1$2[REDACTED]$2')
+}
+
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_REGEX, '')
 }
@@ -12,13 +22,14 @@ export function stripAnsi(text: string): string {
 /**
  * Normalizes raw PTY/pipe output for LLM consumption:
  * - Strips ANSI/VT100 escape codes
+ * - Scrubs common API keys/tokens/passwords
  * - Converts CRLF to LF
  * - Resolves bare CR (\r) progress-bar overwrites by keeping the final segment per line
  */
 export function normalizeTerminalText(raw: string): string {
   if (!raw) return ''
   const clean = stripAnsi(raw).replace(/\r\n/g, '\n')
-  return clean
+  const collapsed = clean
     .split('\n')
     .map((line) => {
       if (!line.includes('\r')) return line
@@ -29,6 +40,7 @@ export function normalizeTerminalText(raw: string): string {
       return ''
     })
     .join('\n')
+  return redactTerminalSecrets(collapsed)
 }
 
 export interface FormatForLlmOptions {
@@ -36,6 +48,7 @@ export interface FormatForLlmOptions {
   maxChars?: number
   spillDir?: string
   sessionId?: string
+  isError?: boolean
 }
 
 export async function formatForLlm(
@@ -62,9 +75,13 @@ export async function formatForLlm(
     // Spill-to-disk is best-effort; truncation still protects LLM context.
   }
 
+  // Bias toward keeping the tail on errors so stack traces and failure summaries stay intact.
+  const lineHeadRatio = options.isError ? 0.2 : 0.3
+  const charHeadRatio = options.isError ? 0.2 : 0.35
+
   let result = normalized
   if (lines.length > maxLines) {
-    const headCount = Math.max(20, Math.floor(maxLines * 0.3))
+    const headCount = Math.max(12, Math.floor(maxLines * lineHeadRatio))
     const tailCount = Math.max(40, maxLines - headCount)
     const omitted = lines.length - headCount - tailCount
     if (omitted > 0) {
@@ -77,12 +94,12 @@ export async function formatForLlm(
   }
 
   if (result.length > maxChars) {
-    const headChars = Math.floor((maxChars - 240) * 0.35)
+    const headChars = Math.floor((maxChars - 240) * charHeadRatio)
     const tailChars = Math.max(200, maxChars - 240 - headChars)
     const omittedChars = result.length - headChars - tailChars
     result = `${result.slice(0, headChars)}\n\n... [пропущено ${omittedChars} символов] ...\n\n${result.slice(-tailChars)}`
   }
 
-  const notice = logPath ? `\n[Полный лог сохранён: ${logPath}]` : ''
+  const notice = logPath ? `\n[Полный лог сохранён: ${logPath} — можно читать через read_file или искать через grep_files]` : ''
   return { text: result + notice, truncated: true, logPath }
 }

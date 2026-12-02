@@ -1,0 +1,198 @@
+@property --composer-actions-offset {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+:root {
+  --composer-actions-height: 176px;
+  --composer-actions-gap: 8px;
+}
+
+.composer-actions {
+  --composer-actions-offset: 36px;
+  --composer-actions-motion: 210ms;
+  --composer-actions-inset: 6px;
+  --composer-actions-edge-radius: calc(var(--composer-radius) - var(--composer-actions-inset));
+  position: fixed;
+  position-anchor: --composer-field;
+  inset-inline: anchor(left) anchor(right);
+  inset-block: 12px calc(anchor(top) + var(--composer-actions-gap));
+  box-sizing: border-box;
+  inline-size: auto;
+  block-size: auto;
+  max-block-size: var(--composer-actions-height);
+  margin: auto 0 0;
+  padding: var(--composer-actions-inset);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--composer-actions-inset);
+  border: 0;
+  background: var(--control-surface);
+  color: #efefef;
+  font: 400 15px/20px Inter, system-ui, sans-serif;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(var(--composer-actions-offset));
+  /* Clip the moving edge at the panel's resting position. */
+  clip-path: inset(0 0 var(--composer-actions-offset) round var(--composer-radius));
+  transition:
+    opacity 165ms ease-out,
+    --composer-actions-offset var(--composer-actions-motion) cubic-bezier(0.36, 0.04, 0.25, 1),
+    display var(--composer-actions-motion) allow-discrete,
+    overlay var(--composer-actions-motion) allow-discrete,
+    var(--zipply-scroll-fade);
+}
+
+.composer-actions:popover-open {
+  --composer-actions-offset: 0px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@starting-style {
+  .composer-actions:popover-open {
+    --composer-actions-offset: 36px;
+    opacity: 0;
+  }
+}
+
+.composer-add {
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.composer-add:is(:hover, :focus-visible) {
+  color: #e1e1e1;
+}
+
+.composer-add:hover {
+  background-color: var(--hover-fill);
+}
+
+.composer-add .icon-add {
+  transition: transform 170ms cubic-bezier(0.36, 0.04, 0.25, 1);
+}
+
+.composer:has(.composer-actions:popover-open) .composer-add .icon-add {
+  transform: rotate(45deg);
+}
+
+.composer-action-list,
+.composer-files {
+  display: grid;
+  gap: 4px;
+}
+
+.composer-action,
+.composer-file-remove {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  transition: background-color 140ms ease;
+}
+
+.composer-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 38px;
+  padding-inline: 16px;
+  border-radius: 12px;
+  text-align: start;
+}
+
+.composer-action:first-child {
+  border-start-start-radius: var(--composer-actions-edge-radius);
+  border-start-end-radius: var(--composer-actions-edge-radius);
+}
+
+.composer-action:last-child {
+  border-end-start-radius: var(--composer-actions-edge-radius);
+  border-end-end-radius: var(--composer-actions-edge-radius);
+}
+
+.composer-action:disabled {
+  color: #adadad;
+}
+
+.composer-action:enabled,
+.composer-file-remove {
+  cursor: pointer;
+}
+
+.composer-action:enabled:hover,
+.composer-file-remove:hover {
+  background-color: var(--hover-fill);
+}
+
+.composer-add:focus-visible,
+.composer-actions button:focus-visible {
+  outline: 1px solid #828282;
+  outline-offset: -1px;
+}
+
+.composer-actions .ui-icon {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.composer-files {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.composer-files:empty {
+  display: none;
+}
+
+.composer-file {
+  --composer-file-radius: 10px;
+  --composer-file-inset: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-block-size: 32px;
+  padding-inline: 16px var(--composer-file-inset);
+  border-radius: var(--composer-file-radius);
+  background: rgb(255 255 255 / 4%);
+  color: #c8c8c8;
+  font-size: 13px;
+}
+
+.composer-file-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-file-remove {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: calc(var(--composer-file-radius) - var(--composer-file-inset));
+}
+
+.composer-actions .composer-file-remove .ui-icon {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-actions,
+  .composer-add,
+  .composer-add .icon-add,
+  .composer-action,
+  .composer-file-remove {
+    transition: none;
+  }
+}

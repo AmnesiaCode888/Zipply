@@ -22,6 +22,10 @@ asarUnpack:
   - 'node_modules/node-pty/**/*'
   - 'node_modules/playwright-core/**/*'
 
+extraResources:
+  - from: scripts/local-stt-server.py
+    to: scripts/local-stt-server.py
+
 extraMetadata:
   homepage: https://zipply.my
 
@@ -55,7 +59,7 @@ linux:
   vendor: Zipply
   category: Development
   synopsis: Autonomous Desktop AI Coding Workspace
-  description: Zipply — Autonomous Desktop AI Coding Workspace with subagent orchestration, MCP, dynamic skills, and integrated tools.
+  description: Zipply — Desktop AI coding workspace with file tools, a terminal, and a changes panel.
   desktop:
     entry:
       Name: Zipply

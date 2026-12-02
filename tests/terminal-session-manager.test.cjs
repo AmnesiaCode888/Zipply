@@ -175,11 +175,120 @@ test('persists AI terminal log across manager restarts', async () => {
     await mgr1.shutdown()
 
     const mgr2 = new TerminalSessionManager({ forceSpawnFallback: true, logDir })
-    const log = await mgr2.getAiLog('chat-persist')
+    const log = await mgr2.getAiLog('chat-persist', owner.workspace)
     assert.match(log, /persisted-line-1/)
     assert.match(log, /\[код 0\]/)
     await mgr2.shutdown()
   } finally {
     await fs.rm(logDir, { recursive: true, force: true })
   }
+})
+
+test('sanitizeEnv disables pagers, raw AI logs redact secrets per workspace, findReusableAiSession matches sandbox, and errors keep 80% tail', async () => {
+  const fs = require('node:fs/promises')
+  const os = require('node:os')
+  const { sanitizeEnv, TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
+  const { formatForLlm } = load('src/main/agent/services/TerminalOutputNormalizer.ts')
+
+  const env = sanitizeEnv({ PATH: process.env.PATH || '' }, true, true)
+  assert.equal(env.GIT_PAGER, 'cat')
+  assert.equal(env.PAGER, 'cat')
+  assert.equal(env.GIT_TERMINAL_PROMPT, '0')
+  assert.equal(env.CI, 'true')
+
+  const logDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-term-sec-'))
+  const wsA = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-ws-a-'))
+  const wsB = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-ws-b-'))
+  const ownerA = { senderId: 1, sessionId: 'chat-sec', workspace: wsA }
+  const ownerB = { senderId: 1, sessionId: 'chat-sec', workspace: wsB }
+  const mgr = new TerminalSessionManager({ forceSpawnFallback: true, logDir })
+  try {
+    await mgr.startCommand({
+      owner: ownerA,
+      command: 'node -e "console.log(\'sk-proj-abcdefghijklmnopqrstuvwxyz123456\')"',
+      cwd: wsA,
+      sandbox: { profile: 'unrestricted', network: 'on', writableRoots: [wsA] },
+      yieldTimeMs: 5000
+    })
+    await mgr.startCommand({
+      owner: ownerB,
+      command: 'node -e "console.log(\'workspace-b-only\')"',
+      cwd: wsB,
+      sandbox: { profile: 'unrestricted', network: 'on', writableRoots: [wsB] },
+      yieldTimeMs: 5000
+    })
+
+    const logA = await mgr.getAiLog('chat-sec', wsA)
+    const logB = await mgr.getAiLog('chat-sec', wsB)
+    assert.doesNotMatch(logA, /sk-proj-/)
+    assert.match(logA, /\[REDACTED\]/)
+    assert.doesNotMatch(logA, /workspace-b-only/)
+    assert.match(logB, /workspace-b-only/)
+
+    const openRes = await mgr.openAiShell({
+      owner: ownerA,
+      cwd: wsA,
+      sandbox: { profile: 'workspace-write', network: 'off', writableRoots: [wsA] },
+      yieldTimeMs: 1200
+    })
+    assert.ok(mgr.findReusableAiSession(ownerA, { profile: 'workspace-write', network: 'off', writableRoots: [wsA] }))
+    assert.equal(
+      mgr.findReusableAiSession(ownerA, { profile: 'unrestricted', network: 'on', writableRoots: [wsA] }),
+      undefined
+    )
+    assert.equal(openRes.session.sandboxNetwork, 'off')
+  } finally {
+    await mgr.shutdown()
+    await fs.rm(logDir, { recursive: true, force: true })
+    await fs.rm(wsA, { recursive: true, force: true })
+    await fs.rm(wsB, { recursive: true, force: true })
+  }
+
+  const manyLines = Array.from({ length: 120 }, (_, i) => `line-${i + 1}`).join('\n')
+  const errFmt = await formatForLlm(manyLines, { maxLines: 50, isError: true })
+  assert.equal(errFmt.truncated, true)
+  // 20% of 50 = 10 head lines, 40 tail lines -> line-10 included, line-15 omitted, line-85 included
+  assert.match(errFmt.text, /\bline-10\b/)
+  assert.doesNotMatch(errFmt.text, /\bline-15\b/)
+  assert.match(errFmt.text, /\bline-85\b/)
+})
+
+test('detectAvailableShells, custom shell resolution, interactiveShellArgs, and terminal normalizers work as expected', () => {
+  const { detectAvailableShells, resolveTerminalShell, interactiveShellArgs } = load('src/main/agent/services/TerminalShell.ts')
+  const {
+    parseShellArgs,
+    normalizeTerminalFontSize,
+    normalizeTerminalLineHeight,
+    normalizeTerminalScrollback,
+    normalizeTerminalCursorStyle,
+    normalizeTerminalCwdMode
+  } = load('src/shared/terminal.ts')
+
+  const detected = detectAvailableShells(true)
+  assert.ok(Array.isArray(detected) && detected.length > 0)
+  assert.ok(detected.some(s => s.available && s.isDefault))
+
+  const customPs = resolveTerminalShell('custom', 'C:\\Tools\\pwsh.exe')
+  assert.equal(customPs.kind, 'powershell')
+  assert.equal(customPs.shell, 'C:\\Tools\\pwsh.exe')
+
+  const psNoProfile = interactiveShellArgs(customPs, false, { loadProfile: false, extraArgs: ['-WorkingDirectory', 'C:\\Work'] })
+  assert.deepEqual(psNoProfile, ['-NoLogo', '-NoProfile', '-WorkingDirectory', 'C:\\Work'])
+
+  const bashShell = resolveTerminalShell('bash')
+  assert.deepEqual(interactiveShellArgs(bashShell, false, { loadProfile: false, extraArgs: ['--login'] }), [
+    '--noprofile',
+    '--norc',
+    '--login'
+  ])
+
+  assert.deepEqual(parseShellArgs('-NoLogo -Command "Write-Host \'hi\'"'), ['-NoLogo', '-Command', "Write-Host 'hi'"])
+  assert.equal(normalizeTerminalFontSize(6), 10)
+  assert.equal(normalizeTerminalFontSize(28), 20)
+  assert.equal(normalizeTerminalLineHeight(2.5), 1.8)
+  assert.equal(normalizeTerminalScrollback(100), 500)
+  assert.equal(normalizeTerminalCursorStyle('block'), 'block')
+  assert.equal(normalizeTerminalCursorStyle('invalid'), 'bar')
+  assert.equal(normalizeTerminalCwdMode('home'), 'home')
+  assert.equal(normalizeTerminalCwdMode('other'), 'workspace')
 })

@@ -1,5 +1,5 @@
+import type { AgentProfileId } from '../../../shared/agentProfiles'
 import type { AgentHistoryMessage, AgentRunSummary, PlanStep } from '../../../shared/agentEvents'
-import type { ExtensionRef } from '../../../shared/extensions'
 export type MessageRole = 'user' | 'assistant'
 
 export type ToolType = 'file_edit' | 'terminal' | 'file_read' | 'search' | 'thinking' | 'folder'
@@ -60,8 +60,6 @@ export interface Message {
   runSummary?: AgentRunSummary
   plan?: PlanStep[]
   attachments?: ImageAttachment[]
-  /** Turn-scoped extension references; expanded content is resolved in the main process. */
-  extensionRefs?: ExtensionRef[]
   activeFileToolId?: string
   agentHistory?: AgentHistoryMessage[]
   id: string
@@ -80,5 +78,6 @@ export interface ChatSession {
   messages: Message[]
   folderPath?: string
   uncensoredMode?: boolean
+  agentId?: AgentProfileId
 }
 

@@ -6,11 +6,11 @@ import { Blackboard } from './Blackboard'
 import { ContextCompactor, type OpenAiMessage } from './ContextCompactor'
 import { AttachmentResolver } from './AttachmentResolver'
 import { OutputTruncator } from './OutputTruncator'
-import { ToolExecutionPolicy, ToolResult, ToolBase, ToolParameterDef, ToolApprovalRequest } from '../tools/ToolBase'
+import { ToolExecutionPolicy, ToolResult, ToolBase, ToolParameterDef, ToolApprovalRequest } from './ToolBase'
 import type { OpenAiToolDefinition } from '../services/ChatService'
 import type { AgentEvent } from '../../../shared/agentEvents'
 import { requiresConfirmation, classifyCommand } from './CommandPolicy'
-import { resolveWorkspacePath, inspectWorkspacePath } from '../tools/pathUtils'
+import { resolveWorkspacePath, inspectWorkspacePath } from '../../services/pathUtils'
 import { executionArgumentKey } from './toolArguments'
 import { extractToolTargetPaths } from './ToolPathExtractor'
 import { resolveSandboxPolicy, type SandboxPolicy } from '../../../shared/sandbox'
@@ -104,8 +104,8 @@ function isWithinDirectory(root: string, target: string): boolean {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
 }
 
-function isAllowedExternalRead(blackboard: Blackboard, actualPath: string, mutates: boolean, toolName: string): boolean {
-  if (mutates || (toolName !== 'read_file' && toolName !== 'read_files')) return false
+function isAllowedExternalRead(blackboard: Blackboard, actualPath: string, mutates: boolean, domain?: string): boolean {
+  if (mutates || domain !== 'read') return false
   const allowedPaths = blackboard.getArtifact('allowedExternalReadPaths') as Set<string> | undefined
   if (allowedPaths?.has(actualPath)) return true
   const allowedRoots = blackboard.getArtifact('allowedExternalReadRoots') as Set<string> | undefined
@@ -139,7 +139,7 @@ export class ToolExecutor {
     }
   }
 
-  static getPolicy(agent: AgentBase, toolName: string, args: Record<string, unknown>): ToolExecutionPolicy {
+  static getPolicy(agent: AgentBase, toolName: string, args: Record<string, unknown> = {}): ToolExecutionPolicy {
     const handler = agent.getHandler(toolName)
     if (!handler) return DEFAULT_POLICY
     return handler.getExecutionPolicy(args)
@@ -231,7 +231,7 @@ export class ToolExecutor {
     while (index < toolCalls.length) {
       if (abortSignal?.aborted || hooks?.shouldYield()) return stop()
       const group: AgentToolCall[] = []
-      while (index < toolCalls.length && group.length < 4) {
+      while (index < toolCalls.length && group.length < 8) {
         const call = toolCalls[index]
         const tool = agent.getHandler(call.name)
         let args: Record<string, unknown>
@@ -245,27 +245,29 @@ export class ToolExecutor {
         const policy = tool.getExecutionPolicy(args)
         if (policy.mutates || !policy.parallelSafe) break
         // External reads/commands or dangerous checks may open confirmation dialogs, which must be serial.
-        const isCmd = ['exec_command', 'terminal', 'run_command', 'process_start'].includes(tool.name)
-        const paths = call.name === 'read_files' && Array.isArray(args.files)
-          ? (args.files as Array<{ path?: unknown }>).map(f => f?.path)
-          : ['read_file', 'list_dir', 'search_project', 'find_files', 'code_intelligence'].includes(tool.name)
+        const isCmd = policy.domain === 'shell'
+        const declaredTargets = tool.getTargetPaths?.(args)
+        const paths: unknown[] = declaredTargets?.length
+          ? declaredTargets.map(t => t.path)
+          : policy.domain === 'read' || policy.domain === 'analysis'
             ? [args.path || '.']
             : isCmd
-              ? [args.cwd || args.workdir || '.']
+              ? [tool.getCommandSpec?.(args)?.cwd || args.cwd || args.workdir || '.']
               : []
         let external = false
         for (const target of paths) {
           if (typeof target !== 'string') { external = true; break }
           try {
             const inspected = await inspectWorkspacePath(blackboard, target)
-            if (inspected.external && !isAllowedExternalRead(blackboard, inspected.actualPath, policy.mutates, call.name)) {
+            if (inspected.external && !isAllowedExternalRead(blackboard, inspected.actualPath, policy.mutates, policy.domain)) {
               external = true; break
             }
           }
           catch { external = true; break }
         }
         if (!external && isCmd) {
-          const rawCmd = args.command || args.cmd || ''
+          const spec = tool.getCommandSpec?.(args)
+          const rawCmd = spec?.command ?? (args.command || args.cmd || '')
           const cmdText = Array.isArray(rawCmd) ? rawCmd.join(' ') : String(rawCmd)
           const wsRoot = resolveWorkspacePath(blackboard, '.').absPath
           const assessment = classifyCommand(cmdText, wsRoot)
@@ -394,9 +396,10 @@ export class ToolExecutor {
       }
 
       const policy = this.getPolicy(agent, call.name, parsedArgs)
-      const rawCommand = parsedArgs.command || parsedArgs.cmd || ''
+      const commandSpec = tool.getCommandSpec?.(parsedArgs)
+      const rawCommand = commandSpec?.command ?? (parsedArgs.command || parsedArgs.cmd || '')
       const commandText = Array.isArray(rawCommand) ? rawCommand.join(' ') : String(rawCommand)
-      const isCommand = tool.name === 'exec_command' || tool.name === 'terminal' || tool.name === 'run_command' || tool.name === 'process_start'
+      const isCommand = policy.domain === 'shell'
       const config = blackboard.getArtifact('config') as {
         accessMode?: string
         planMode?: boolean
@@ -412,17 +415,18 @@ export class ToolExecutor {
         workspaceRoot
       )
       const commandAssessment = isCommand ? classifyCommand(commandText, workspaceRoot) : undefined
-      const isAllowedSpillRead = (actual: string): boolean => isAllowedExternalRead(blackboard, actual, policy.mutates, tool.name)
-      const isBatchRead = tool.name === 'read_files'
-      const isFileTool = ['read_file', 'read_files', 'write_file', 'edit_file', 'verify_file', 'list_dir', 'search_project', 'find_files'].includes(tool.name)
+      const isAllowedSpillRead = (actual: string): boolean => isAllowedExternalRead(blackboard, actual, policy.mutates, policy.domain)
+      const declaredTargets = tool.getTargetPaths?.(parsedArgs)
+      const isFileTool = policy.domain === 'read' || policy.domain === 'edit' || policy.domain === 'analysis'
       let external = false
-      let actualTarget = String(parsedArgs.path || parsedArgs.filePath || parsedArgs.file_path || parsedArgs.filepath || parsedArgs.filename || '.')
-      let resolvedFiles: Array<Record<string, unknown>> | undefined
-      const rawCwd = typeof parsedArgs.cwd === 'string' && parsedArgs.cwd.trim()
-        ? parsedArgs.cwd
-        : typeof parsedArgs.workdir === 'string' && parsedArgs.workdir.trim()
-          ? parsedArgs.workdir
-          : ''
+      let actualTarget = String(declaredTargets?.[0]?.path || parsedArgs.path || parsedArgs.filePath || parsedArgs.file_path || parsedArgs.filepath || parsedArgs.filename || '.')
+      let resolvedBatchTargets: string[] | undefined
+      const rawCwd = commandSpec?.cwd
+        ?? (typeof parsedArgs.cwd === 'string' && parsedArgs.cwd.trim()
+          ? parsedArgs.cwd
+          : typeof parsedArgs.workdir === 'string' && parsedArgs.workdir.trim()
+            ? parsedArgs.workdir
+            : '')
       if (isCommand && rawCwd) {
         try {
           const inspectedCwd = await inspectWorkspacePath(blackboard, rawCwd)
@@ -437,18 +441,17 @@ export class ToolExecutor {
         external = true
         actualTarget = commandAssessment.externalPaths[0]
       }
-      if (isBatchRead && Array.isArray(parsedArgs.files)) {
-        resolvedFiles = []
+      if (declaredTargets && declaredTargets.length > 1) {
+        resolvedBatchTargets = []
         let denied = false
         try {
-          for (const value of parsedArgs.files) {
-            const file = value as Record<string, unknown>
-            const inspected = await inspectWorkspacePath(blackboard, String(file.path))
+          for (const entry of declaredTargets) {
+            const inspected = await inspectWorkspacePath(blackboard, entry.path)
             if (inspected.external && !isAllowedSpillRead(inspected.actualPath)) {
               const action = { kind: 'file' as const, command: '', target: inspected.actualPath, cwd: workspaceRoot, details: 'Чтение файла в пакетном запросе' }
               if (!config?.confirmAction || !await config.confirmAction(action) || abortSignal?.aborted) { denied = true; break }
             }
-            resolvedFiles.push({ ...file, path: inspected.actualPath })
+            resolvedBatchTargets.push(inspected.actualPath)
           }
         } catch (err) {
           const result = `Ошибка проверки пути: ${err instanceof Error ? err.message : String(err)}`
@@ -479,25 +482,29 @@ export class ToolExecutor {
       const requiresExplicitApproval = Boolean(explicitApproval && (
         explicitApproval.approvalPolicy !== 'respect_access_mode' || config?.accessMode !== 'unrestricted'
       ))
-      if (requiresExplicitApproval || external || (config?.accessMode === 'confirm' && policy.mutates && !policy.skipApproval && tool.name !== 'apply_patch') || (isCommand && config?.accessMode !== 'unrestricted' && ((commandAssessment?.requiresConfirmation ?? requiresConfirmation(commandText, workspaceRoot)) || networkRequired))) {
-        const isLanguageServer = tool.name === 'code_intelligence' && policy.mutates
+      if (requiresExplicitApproval || external || (config?.accessMode === 'confirm' && policy.mutates && !policy.skipApproval) || (isCommand && config?.accessMode !== 'unrestricted' && ((commandAssessment?.requiresConfirmation ?? requiresConfirmation(commandText, workspaceRoot)) || networkRequired))) {
+        const isAnalysisMutate = policy.domain === 'analysis' && policy.mutates
         const kind: 'command' | 'file' | 'network' = networkRequired && !external
           ? 'network'
-          : isCommand || isLanguageServer
+          : isCommand || isAnalysisMutate
             ? 'command'
             : 'file'
-        const details = isLanguageServer
-          ? 'Языковой сервер может запускать программы и читать конфигурацию проекта.'
+        const details = isAnalysisMutate
+          ? 'Инструмент анализа может запускать фоновые процессы проекта.'
           : isCommand
             ? [commandAssessment?.reason, networkRequired ? commandAssessment?.networkReason : undefined].filter(Boolean).join(' ')
             : JSON.stringify(parsedArgs, null, 2)
-        const action: ToolApprovalRequest = explicitApproval ?? { kind, command: isLanguageServer ? `Анализ кода: ${String(parsedArgs.path || '')}` : commandText, target: isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name), cwd: resolveWorkspacePath(blackboard, isCommand ? String(rawCwd || '.') : '.').absPath, details }
+        const action: ToolApprovalRequest = explicitApproval ?? {
+          kind,
+          command: isAnalysisMutate ? `Анализ кода: ${String(parsedArgs.path || '')}` : commandText,
+          target: isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name),
+          cwd: resolveWorkspacePath(blackboard, isCommand ? String(rawCwd || '.') : '.').absPath,
+          details
+        }
         const approved = config?.confirmAction ? await config.confirmAction(action) : isCommand && config?.confirmCommand ? await config.confirmCommand(commandText) : false
         askedEscalation = true
         if (!approved || abortSignal?.aborted) {
-          const result = action.kind === 'mcp_connection'
-            ? 'Подключение MCP отклонено или отменено. Не повторяй запрос без нового указания пользователя.'
-            : 'Команда отклонена пользователем или подтверждение недоступно.'
+          const result = 'Операция отклонена пользователем или подтверждение недоступно.'
           messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
           this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true })
           continue
@@ -538,11 +545,12 @@ export class ToolExecutor {
       // Execute the resolved target rather than following the originally
       // requested symlink again after the approval dialog.
       const { activity: _activity, ...toolArgs } = parsedArgs
-      const executionArgs = resolvedFiles ? JSON.stringify({ ...toolArgs, files: resolvedFiles }) : isFileTool && external ? JSON.stringify({ ...toolArgs, path: actualTarget }) : executionArguments
-      const targets = policy.mutates && (hooks?.onMutationStart || config?.onBeforeMutate)
-        ? extractToolTargetPaths(tool.name, executionArgs).filter(target => target.isFile)
+      const executionArgs = isFileTool && external && !resolvedBatchTargets ? JSON.stringify({ ...toolArgs, path: actualTarget }) : executionArguments
+      const declaredTargetFiles = policy.mutates
+        ? extractToolTargetPaths(tool.name, executionArgs, agent).filter(target => target.isFile)
             .map(target => resolveWorkspacePath(execBoard, target.path).absPath)
         : []
+      const targets = (hooks?.onMutationStart || config?.onBeforeMutate) ? declaredTargetFiles : []
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
       if (targets.length && config?.onBeforeMutate) await config.onBeforeMutate(targets).catch(() => {})
       if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, tool.name, toolArgs)
@@ -563,7 +571,7 @@ export class ToolExecutor {
 
       let toolRes: ToolResult
       try {
-        if (['exec_command', 'write_stdin', 'terminal', 'run_command', 'execute_command', 'bash', 'sh', 'process_poll'].includes(tool.name)) {
+        if (isCommand) {
           this.safeEmit(onEvent, { type: 'tool_progress', callId: call.id, executionStarted: true })
         }
         toolRes = await tool.execute(
@@ -647,11 +655,24 @@ export class ToolExecutor {
       }
 
       if (policy.mutates && policy.modifiesFiles !== false) {
-        resultCache.clear()
+        if (declaredTargetFiles.length === 0 || policy.domain === 'shell') {
+          resultCache.clear()
+        } else {
+          const touchedSet = new Set(declaredTargetFiles.map(p => path.normalize(p)))
+          for (const [key, entry] of resultCache) {
+            if (!entry.fileVersions || entry.fileVersions.length === 0 || key.startsWith('list_dir:') || key.startsWith('find_files:') || key.startsWith('grep_files:')) {
+              resultCache.delete(key)
+              continue
+            }
+            if (entry.fileVersions.some(v => touchedSet.has(path.normalize(v.path)))) {
+              resultCache.delete(key)
+            }
+          }
+        }
       } else if (cacheKey && !isError) {
-        const cachedPaths = isBatchRead && resolvedFiles
-          ? resolvedFiles.map((f) => String(f.path))
-          : (tool.name === 'read_file' || tool.name === 'list_dir') && isFileTool
+        const cachedPaths = resolvedBatchTargets?.length
+          ? resolvedBatchTargets
+          : isFileTool
             ? [actualTarget]
             : []
         const fileVersions = cachedPaths.length > 0 ? await captureFileVersions(cachedPaths) : undefined

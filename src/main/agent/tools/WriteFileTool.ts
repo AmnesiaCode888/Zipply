@@ -1,35 +1,49 @@
 import * as fs from 'fs/promises'
-import * as path from 'path'
-import * as Diff from 'diff'
-import { ToolBase, ToolParameterDef, ToolResult, ToolExecutionPolicy } from './ToolBase'
-import { Blackboard } from '../core/Blackboard'
+import type { Blackboard } from '../core/Blackboard'
 import {
-  resolveWorkspacePath,
-  isBinaryFile,
-  assertFileNotStale,
-  writeFileAtomic,
-  recordReadFileState
-} from './pathUtils'
+  ToolBase,
+  type ToolDisplayInfo,
+  type ToolExecutionPolicy,
+  type ToolParameterDef,
+  type ToolResult,
+  type ToolTargetRef
+} from '../core/ToolBase'
+import { isBinaryFile, writeFileAtomic } from '../../services/pathUtils'
+import { buildFileDiff } from './fs/diffBuilder'
+import {
+  applyLineEndingAndBom,
+  collectPostEditDiagnostics,
+  detectLineEndingAndBom,
+  ensureFreshForEdit,
+  formatDiagnosticsNote,
+  markFileRead,
+  parseToolArgs,
+  resolveAndInspectPath
+} from './fs/fsShared'
 
+/**
+ * WriteFileTool (`write_file`) — creates a new file or atomically overwrites an existing one.
+ */
 export class WriteFileTool extends ToolBase {
   get name(): string {
     return 'write_file'
   }
 
   get description(): string {
-    return 'Создает новый файл или полностью перезаписывает существующий файл переданным содержимым.'
+    return 'Create/overwrite file (creates parent dirs). Prefer edit_file for existing files; read_file first.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       path: {
         type: 'string',
-        description: 'Относительный путь к файлу в рабочей директории (например: "src/App.tsx")',
+        description: 'File path.',
+        minLength: 1,
         required: true
       },
       content: {
         type: 'string',
-        description: 'Полное текстовое содержимое файла',
+        description: 'Full file content.',
         required: true
       }
     }
@@ -37,109 +51,133 @@ export class WriteFileTool extends ToolBase {
 
   getExecutionPolicy(): ToolExecutionPolicy {
     return {
+      domain: 'edit',
       mutates: true,
       parallelSafe: false,
-      cacheable: false
+      cacheable: false,
+      modifiesFiles: true
+    }
+  }
+
+  getTargetPaths(args: Record<string, unknown>): ToolTargetRef[] {
+    if (typeof args.path !== 'string' || !args.path.trim()) return []
+    return [{ path: args.path.trim(), isFile: true, isMutation: true }]
+  }
+
+  getDisplayInfo(args: Record<string, unknown>): ToolDisplayInfo {
+    const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
+    return {
+      label: 'Записываю файл',
+      ...(rawPath ? { targetName: rawPath } : {})
     }
   }
 
   validate(argumentsJson: string): string | null {
-    try {
-      const args = JSON.parse(argumentsJson || '{}')
-      const filePath = args.path || args.filePath || args.file_path || args.filepath || args.filename
-      if (!filePath || typeof filePath !== 'string') {
-        return 'Ошибка: параметр "path" обязателен и должен быть строкой.'
-      }
-      if (typeof args.content !== 'string') {
-        return 'Ошибка: параметр "content" обязателен и должен быть строкой.'
-      }
-      return null
-    } catch {
-      return 'Ошибка: невалидный JSON аргументов.'
+    const args = parseToolArgs(argumentsJson)
+    if (!args) return 'Ошибка: аргументы write_file должны быть JSON-объектом.'
+    if (typeof args.path !== 'string' || !args.path.trim()) {
+      return 'Ошибка: поле path обязательно и не должно быть пустым.'
     }
+    if (typeof args.content !== 'string') {
+      const editHint = args.old_string !== undefined || args.new_string !== undefined
+        ? ' Для точечной замены используйте edit_file.'
+        : ''
+      return `Ошибка: поле content должно быть строкой.${editHint}`
+    }
+    return null
   }
 
-  async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
-    const args = JSON.parse(argumentsJson)
-    const filePath = args.path || args.filePath || args.file_path || args.filepath || args.filename
-    const { absPath, relPath } = resolveWorkspacePath(blackboard, filePath)
-    const rawNewContent = String(args.content ?? '')
+  async execute(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    const valErr = this.validate(argumentsJson)
+    const args = parseToolArgs(argumentsJson)
+    if (!args || valErr) {
+      return { formattedContent: valErr || 'Ошибка параметров write_file.', error: true }
+    }
 
-    let oldContent: string | null = null
-    let isNewFile = true
-    let mode: number | undefined
+    const rawPath = (args.path as string).trim()
+    const content = args.content as string
+    const target = await resolveAndInspectPath(blackboard, rawPath)
 
+    let existingStat: Awaited<ReturnType<typeof fs.stat>> | null = null
     try {
-      const stat = await fs.stat(absPath)
-      if (!stat.isFile()) {
-        return { formattedContent: `Ошибка: '${relPath}' не является файлом.`, error: true }
+      existingStat = await fs.stat(target.actualPath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return { formattedContent: `Ошибка проверки '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`, error: true }
       }
-      if (await isBinaryFile(absPath)) {
-        return { formattedContent: `Ошибка: файл '${relPath}' является бинарным и не может быть перезаписан как текст.`, error: true }
+    }
+
+    if (existingStat?.isDirectory()) {
+      return {
+        formattedContent: `Ошибка: '${target.displayPath}' является директорией. Укажите путь к конкретному файлу (например, '${target.displayPath}/index.ts').`,
+        error: true
       }
-      mode = stat.mode
-      oldContent = await fs.readFile(absPath, 'utf-8')
-      isNewFile = false
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        const message = error instanceof Error ? error.message : String(error)
-        return {
-          formattedContent: `Ошибка: невозможно прочитать файл '${relPath}' перед записью: ${message}`,
-          error: true
+    }
+
+    const isNewFile = !existingStat
+    let beforeText = ''
+    let preserveEol: '\r\n' | '\n' = content.includes('\r\n') ? '\r\n' : '\n'
+    let preserveBom = false
+
+    if (existingStat) {
+      if (await isBinaryFile(target.actualPath)) {
+        return { formattedContent: `Ошибка: файл '${target.displayPath}' бинарный и не может быть перезаписан как текст.`, error: true }
+      }
+      if (existingStat.size > 0) {
+        const freshErr = await ensureFreshForEdit(blackboard, target.actualPath, target.displayPath, true)
+        if (freshErr) return { formattedContent: freshErr, error: true }
+      }
+      const bytes = await fs.readFile(target.actualPath)
+      try {
+        const decoded = detectLineEndingAndBom(bytes)
+        beforeText = decoded.text
+        preserveEol = content.includes('\r\n') ? '\r\n' : decoded.eol
+        preserveBom = decoded.bom
+      } catch {
+        beforeText = bytes.toString('utf8')
+      }
+    }
+
+    const afterLf = content.replace(/\r\n/g, '\n')
+    if (!isNewFile && beforeText === afterLf) {
+      return {
+        formattedContent: `Файл '${target.displayPath}' уже содержит этот текст — изменений нет.`,
+        success: true,
+        data: {
+          toolIcon: 'edit',
+          filePath: target.displayPath,
+          isNewFile: false,
+          changed: false,
+          diff: { additions: 0, deletions: 0, hunks: [] }
         }
       }
     }
 
-    if (!isNewFile) {
-      const staleError = await assertFileNotStale(blackboard, absPath, relPath)
-      if (staleError) return { formattedContent: staleError, error: true }
-    }
+    const outBuffer = applyLineEndingAndBom(afterLf, preserveEol, preserveBom)
+    const newSha = await writeFileAtomic(target.actualPath, outBuffer)
+    await markFileRead(blackboard, target.actualPath, newSha)
 
-    const hadCrlf = oldContent !== null && oldContent.includes('\r\n')
-    const normalizedOld = oldContent !== null ? oldContent.replace(/\r\n/g, '\n') : ''
-    const normalizedNew = rawNewContent.replace(/\r\n/g, '\n')
-    const contentToWrite = hadCrlf ? normalizedNew.replace(/\n/g, '\r\n') : rawNewContent
-
-    await fs.mkdir(path.dirname(absPath), { recursive: true })
-    const nextSha = await writeFileAtomic(absPath, contentToWrite, mode)
-    await recordReadFileState(blackboard, absPath, nextSha)
-
-    let addedCount = 0
-    let removedCount = 0
-    let patch = ''
-
-    if (isNewFile) {
-      addedCount = normalizedNew.split('\n').length
-      removedCount = 0
-    } else {
-      patch = Diff.createPatch(relPath, normalizedOld, normalizedNew)
-      const diffLines = Diff.diffLines(normalizedOld, normalizedNew)
-      for (const part of diffLines) {
-        const lines = part.value.replace(/\n$/, '').split('\n').length
-        if (part.added) addedCount += lines
-        else if (part.removed) removedCount += lines
-      }
-    }
-
-    const linesCount = normalizedNew.split('\n').length
-    const bytesCount = Buffer.byteLength(contentToWrite, 'utf-8')
-
-    const summary = isNewFile
-      ? `✅ Файл '${relPath}' успешно создан (${linesCount} строк, ${bytesCount} байт).`
-      : `✅ Файл '${relPath}' успешно перезаписан (+${addedCount} / -${removedCount} строк).`
+    const diff = buildFileDiff(target.displayPath, beforeText, afterLf)
+    const diag = await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
+    const diagNote = formatDiagnosticsNote(diag)
+    const actionWord = isNewFile ? 'Создан файл' : 'Перезаписан файл'
+    const lineCount = afterLf === '' ? 0 : afterLf.split('\n').length
+    const compactOnly = isNewFile || diff.unifiedDiff.length > 2500
+    const body = compactOnly
+      ? `${actionWord}: ${target.displayPath} (${lineCount} строк, +${diff.summary.additions}/-${diff.summary.deletions})${diagNote}`
+      : `${actionWord}: ${target.displayPath} (+${diff.summary.additions}/-${diff.summary.deletions})\n\n${diff.unifiedDiff}${diagNote}`
 
     return {
-      formattedContent: isNewFile ? summary : (patch.trim() || summary),
+      formattedContent: body,
+      success: true,
       data: {
-        path: relPath,
-        diff: { added: addedCount, removed: removedCount },
+        toolIcon: 'edit',
+        filePath: target.displayPath,
         isNewFile,
-        changed: isNewFile || oldContent !== contentToWrite,
-        lines: linesCount,
-        bytes: bytesCount
-      },
-      noTruncate: true,
-      success: true
+        changed: true,
+        diff: diff.summary,
+        diagnosticsCount: diag?.count ?? 0
+      }
     }
   }
 }

@@ -1,19 +1,887 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
   <head>
     <meta charset="UTF-8" />
     <title>Zipply</title>
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'self'; img-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:"
-    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: blob:; media-src 'self' blob:" />
+    <link rel="stylesheet" href="./src/assets/window.css" />
+    <link rel="stylesheet" href="./src/assets/sidebar.css" />
+    <link rel="stylesheet" href="./src/assets/workspace-panel.css" />
+    <link rel="stylesheet" href="./src/assets/text-reel.css" />
+    <link rel="stylesheet" href="./src/assets/composer.css" />
+    <link rel="stylesheet" href="./src/assets/composer-actions.css" />
+    <link rel="stylesheet" href="./src/assets/model-picker.css" />
+    <link rel="stylesheet" href="./src/assets/appearance-picker.css" />
+    <link rel="stylesheet" href="./src/assets/settings-dialog.css" />
+    <link rel="stylesheet" href="./src/assets/chat.css" />
+    <link rel="stylesheet" href="./src/assets/voice-workspace.css" />
+    <link rel="stylesheet" href="./src/assets/icons.css" />
   </head>
-  <body class="overflow-hidden select-none m-0 p-0">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+  <body>
+    <aside class="sidebar" aria-label="Боковая панель">
+      <nav class="sidebar-sections window-panel" aria-label="Разделы">
+        <button
+          class="sidebar-section"
+          id="sidebar-workspace"
+          type="button"
+          aria-label="Рабочая область"
+          title="Рабочая область"
+          aria-current="page"
+          aria-controls="sidebar-chats"
+          aria-expanded="false"
+        >
+          <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
+        </button>
+        <button
+          class="sidebar-section"
+          id="sidebar-voice"
+          type="button"
+          aria-label="Голосовой агент"
+          title="Голосовой агент"
+          aria-controls="voice-workspace"
+          aria-pressed="false"
+        >
+          <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
+        </button>
+        <button class="sidebar-section" type="button" aria-label="Плагины" title="Плагины" disabled>
+          <span class="ui-icon pack-icon icon-plugins" aria-hidden="true"></span>
+        </button>
+      </nav>
+      <div class="sidebar-body window-panel">
+        <section class="sidebar-chats" id="sidebar-chats" aria-label="Чаты" hidden inert>
+          <button class="sidebar-new-chat" type="button">
+            <span class="ui-icon pack-icon icon-new-chat" aria-hidden="true"></span>
+            Новый чат
+          </button>
+          <button class="sidebar-new-project" type="button">
+            <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
+            Новый проект
+          </button>
+          <p class="sidebar-group-label" id="sidebar-projects-label" hidden>Проекты</p>
+          <ul class="sidebar-project-list" aria-label="Проекты" hidden></ul>
+          <p class="sidebar-group-label" id="sidebar-chats-label" hidden>Чаты</p>
+          <ul class="sidebar-chat-list zipply-scroll" aria-label="Список чатов"></ul>
+        </section>
+        <div class="sidebar-footer">
+          <button
+            class="sidebar-profile"
+            id="sidebar-profile"
+            type="button"
+            aria-label="Настройки"
+            title="Настройки"
+            aria-haspopup="dialog"
+            aria-controls="settings-dialog"
+          >
+            <img src="./src/assets/sidebar-avatar.png" width="40" height="40" alt="" draggable="false" />
+            <span class="sidebar-profile-name">Amnesia</span>
+          </button>
+        </div>
+        <div
+          class="panel-resizer sidebar-resizer"
+          role="separator"
+          tabindex="0"
+          aria-label="Ширина панели чатов"
+          aria-orientation="vertical"
+          aria-controls="sidebar-chats"
+        ></div>
+      </div>
+      <div class="sidebar-collapsed-actions">
+        <button
+          class="sidebar-expand"
+          type="button"
+          aria-label="Развернуть панель"
+          aria-controls="sidebar-chats"
+        >
+          <span class="sidebar-expand-rail" aria-hidden="true"></span>
+          <span class="sidebar-expand-label">
+            <span class="ui-icon pack-icon icon-panel sidebar-expand-icon" aria-hidden="true"></span>
+            Развернуть панель
+          </span>
+        </button>
+        <button
+          class="sidebar-quick-new-chat"
+          id="sidebar-quick-new-chat"
+          type="button"
+          aria-label="Новый чат"
+          title="Новый чат"
+        >
+          <span class="sidebar-quick-new-chat-inner">
+            <span class="ui-icon pack-icon icon-new-chat sidebar-quick-new-chat-icon" aria-hidden="true"></span>
+          </span>
+        </button>
+      </div>
+    </aside>
+    <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
+      <aside class="settings-nav">
+        <div class="settings-title-row">
+          <h2 id="settings-title">Настройки</h2>
+        </div>
+        <div class="settings-tablist zipply-scroll" role="tablist" aria-label="Разделы настроек" aria-orientation="vertical">
+          <button class="settings-tab" id="settings-tab-general" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-general" data-panel="general">
+            <span class="ui-icon pack-icon icon-settings" aria-hidden="true"></span>
+            Основные
+          </button>
+          <button class="settings-tab" id="settings-tab-router" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-router" data-panel="router" tabindex="-1">
+            <span class="ui-icon pack-icon icon-thinking" aria-hidden="true"></span>
+            Роутер и модели
+          </button>
+          <button class="settings-tab" id="settings-tab-agent" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-agent" data-panel="agent" tabindex="-1">
+            <span class="ui-icon pack-icon icon-code" aria-hidden="true"></span>
+            Агент и терминал
+          </button>
+          <button class="settings-tab" id="settings-tab-data" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-data" data-panel="data" tabindex="-1">
+            <span class="ui-icon pack-icon icon-data" aria-hidden="true"></span>
+            Система и данные
+          </button>
+        </div>
+      </aside>
+      <div class="settings-main">
+        <header class="settings-header">
+          <div>
+            <h3 class="settings-panel-heading">Основные</h3>
+            <p class="settings-stub-note" id="settings-panel-subtitle">Оформление интерфейса и поведение диалогов</p>
+          </div>
+          <button class="settings-close" type="button" aria-label="Закрыть настройки" title="Закрыть">
+            <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+          </button>
+        </header>
+        <div class="settings-content zipply-scroll">
+          <section class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general">
+            <div class="settings-card appearance-picker" id="appearance-picker" aria-labelledby="settings-appearance-heading">
+              <h4 class="settings-card-title" id="settings-appearance-heading">Оформление</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="appearance-scale">Масштаб интерфейса</label>
+                  <p class="settings-row-desc">Размер элементов и текста в окне</p>
+                </div>
+                <div class="appearance-scale">
+                  <div class="appearance-scale-row">
+                    <output id="appearance-scale-value" for="appearance-scale">100%</output>
+                    <button class="appearance-auto" type="button" aria-pressed="true">Авто</button>
+                  </div>
+                  <input id="appearance-scale" type="range" value="100" aria-valuetext="100%" />
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label" id="appearance-accent-label">Цвет акцента</span>
+                  <p class="settings-row-desc">Сообщения пользователя, кнопка отправки и переключатели</p>
+                </div>
+                <div class="appearance-swatches" role="group" aria-labelledby="appearance-accent-label">
+                  <button class="appearance-swatch" type="button" data-accent="#0088ff" aria-label="Синий" title="Синий" aria-pressed="true"></button>
+                  <button class="appearance-swatch" type="button" data-accent="#8b6de9" aria-label="Сиреневый" title="Сиреневый" aria-pressed="false"></button>
+                  <button class="appearance-swatch" type="button" data-accent="#2c9a7b" aria-label="Мятный" title="Мятный" aria-pressed="false"></button>
+                  <button class="appearance-swatch" type="button" data-accent="#cc833c" aria-label="Янтарный" title="Янтарный" aria-pressed="false"></button>
+                  <button class="appearance-swatch" type="button" data-accent="#ce6685" aria-label="Розовый" title="Розовый" aria-pressed="false"></button>
+                  <label class="appearance-custom-color">
+                    <span class="ui-icon pack-icon icon-palette" aria-hidden="true"></span>
+                    <input id="appearance-custom-color" type="color" value="#0088ff" aria-label="Свой цвет" title="Свой цвет" />
+                  </label>
+                </div>
+              </div>
+              <p class="appearance-save-status" role="status"></p>
+            </div>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Диалоги</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Автоматическое название чатов</span>
+                  <p class="settings-row-desc">Менять «Новый чат» через дешёвую текстовую модель</p>
+                </div>
+                <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Автоматическое название чатов" data-setting="autoTitle"></button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-panel" id="settings-panel-router" role="tabpanel" aria-labelledby="settings-tab-router" hidden>
+            <datalist id="router-text-models">
+              <option value="zipply-1-pro"></option>
+              <option value="zipply-1-lite"></option>
+              <option value="openai/gpt-5.4"></option>
+              <option value="anthropic/claude-sonnet-4"></option>
+              <option value="google/gemini-2.5-flash"></option>
+            </datalist>
+            <datalist id="router-classifier-models">
+              <option value="typesafe/jev-1.14"></option>
+              <option value="zipply-1-lite"></option>
+              <option value="openai/gpt-4.1-mini"></option>
+            </datalist>
+            <datalist id="router-embedding-models">
+              <option value="text-embedding-3-small"></option>
+              <option value="text-embedding-3-large"></option>
+              <option value="openai/text-embedding-3-small"></option>
+              <option value="qwen/qwen3-embedding-8b"></option>
+            </datalist>
+            <datalist id="router-voice-models">
+              <option value="gigaam-v3"></option>
+              <option value="faster-whisper-large-v3-turbo"></option>
+              <option value="parakeet-v3"></option>
+              <option value="faster-whisper-small"></option>
+              <option value="x-ai/grok-stt-2.0"></option>
+              <option value="google/gemini-2.5-flash"></option>
+              <option value="openai/gpt-4o-audio-preview"></option>
+              <option value="openai/gpt-4o-mini-transcribe"></option>
+              <option value="whisper-1"></option>
+              <option value="whisper-large-v3"></option>
+            </datalist>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Подключение роутера</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Провайдер</span>
+                  <p class="settings-row-desc">OpenRouter или свой OpenAI-совместимый сервер</p>
+                </div>
+                <div class="settings-segments" role="radiogroup" aria-label="Провайдер" data-setting="router">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="openrouter">OpenRouter</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="custom">Свой API</button>
+                </div>
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-router-base-url">Base URL</label>
+                  <p class="settings-row-desc">Конечная точка OpenAI-совместимого API (до /v1)</p>
+                </div>
+                <input
+                  class="settings-input"
+                  id="settings-router-base-url"
+                  type="url"
+                  value="https://openrouter.ai/api/v1"
+                  placeholder="https://api.example.com/v1"
+                  readonly
+                />
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Режим API</span>
+                  <p class="settings-row-desc">Формат запросов к текстовым моделям</p>
+                </div>
+                <div class="settings-segments" role="radiogroup" aria-label="Режим API" data-setting="apiMode">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="chat_completions">Chat Completions</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="responses">Responses</button>
+                </div>
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-key-header">
+                  <div class="settings-row-info">
+                    <label class="settings-row-label" for="settings-router-api-key">API-ключ</label>
+                    <p class="settings-row-desc">Хранится локально в защищённом хранилище</p>
+                  </div>
+                  <span class="settings-value-tag" id="settings-router-key-badge">Ключ не задан</span>
+                </div>
+                <input
+                  class="settings-input"
+                  id="settings-router-api-key"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="sk-... (оставьте пустым, чтобы сохранить текущий)"
+                />
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-key-header">
+                  <div class="settings-row-info">
+                    <label class="settings-row-label" for="settings-tavily-api-key">Tavily API-ключ</label>
+                    <p class="settings-row-desc">Для веб-поиска (или используйте файл .tavily)</p>
+                  </div>
+                  <span class="settings-value-tag" id="settings-tavily-key-badge">Ключ не задан</span>
+                </div>
+                <input
+                  class="settings-input"
+                  id="settings-tavily-api-key"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="tvly-... (оставьте пустым, чтобы сохранить текущий)"
+                />
+              </div>
+            </div>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Модели по ролям</h4>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-model-main">Основная текстовая модель</label>
+                  <p class="settings-row-desc">Главные ответы агента, планирование и сложный код</p>
+                </div>
+                <input class="settings-input" id="settings-model-main" type="text" list="router-text-models" value="zipply-1-pro" autocomplete="off" />
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-model-fast">Дешёвая текстовая модель</label>
+                  <p class="settings-row-desc">Автоназвания чатов и быстрые вспомогательные шаги</p>
+                </div>
+                <input class="settings-input" id="settings-model-fast" type="text" list="router-text-models" value="zipply-1-lite" autocomplete="off" />
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-model-classifier">Модель классификатора</label>
+                  <p class="settings-row-desc">Маршрутизация намерений и быстрые проверки контекста</p>
+                </div>
+                <input class="settings-input" id="settings-model-classifier" type="text" list="router-classifier-models" value="typesafe/jev-1.14" autocomplete="off" />
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-model-embedding">Модель векторизации</label>
+                  <p class="settings-row-desc">Построение эмбеддингов и семантический поиск по коду</p>
+                </div>
+                <input class="settings-input" id="settings-model-embedding" type="text" list="router-embedding-models" value="text-embedding-3-small" autocomplete="off" />
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Источник распознавания речи</span>
+                  <p class="settings-row-desc">Локальные модели (GigaAM v3 / Whisper / Parakeet) или через роутер</p>
+                </div>
+                <div class="settings-segments" role="radiogroup" aria-label="Источник распознавания речи" data-setting="voiceProvider">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="local">Локально</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="router">Роутер</button>
+                </div>
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-model-voice">Модель распознавания речи</label>
+                  <p class="settings-row-desc">Расшифровка голосового запроса и голосового ввода в чате</p>
+                </div>
+                <input class="settings-input" id="settings-model-voice" type="text" list="router-voice-models" value="faster-whisper-large-v3-turbo" autocomplete="off" />
+              </div>
+              <div class="settings-row settings-row-stacked" id="settings-local-stt-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Локальные модели на диске</span>
+                  <p class="settings-row-desc">Скачивание, выбор и удаление локальных моделей распознавания речи</p>
+                </div>
+                <div class="settings-local-stt-picker" id="settings-local-stt-picker"></div>
+              </div>
+            </div>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Голосовой синтез (Fish Audio)</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Озвучивать ответы через Fish Audio</span>
+                  <p class="settings-row-desc">Потоковое озвучивание ответов в голосовом режиме</p>
+                </div>
+                <button
+                  class="settings-switch"
+                  id="settings-fish-audio-enabled"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="Озвучивать ответы через Fish Audio"
+                  data-setting="fishAudioEnabled"
+                ></button>
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-key-header">
+                  <div class="settings-row-info">
+                    <label class="settings-row-label" for="settings-fish-audio-api-key">Fish Audio API-ключ</label>
+                    <p class="settings-row-desc">Хранится локально в защищённом хранилище (или через FISH_AUDIO_API_KEY)</p>
+                  </div>
+                  <span class="settings-value-tag" id="settings-fish-audio-key-badge">Ключ не задан</span>
+                </div>
+                <input
+                  class="settings-input"
+                  id="settings-fish-audio-api-key"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="Оставьте пустым, чтобы сохранить текущий"
+                />
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-fish-audio-voice-id">ID голоса (reference_id)</label>
+                  <p class="settings-row-desc">Необязательно — оставьте пустым для голоса Fish Audio по умолчанию</p>
+                </div>
+                <input
+                  class="settings-input"
+                  id="settings-fish-audio-voice-id"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Голос по умолчанию"
+                />
+              </div>
+              <div class="settings-row settings-row-actions">
+                <p class="settings-row-desc">Вы можете выбрать готовый пресет из списка или ввести любой ID модели вручную</p>
+                <button class="settings-action-btn settings-action-primary" id="settings-router-save" type="button">Сохранить роутер</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-panel" id="settings-panel-agent" role="tabpanel" aria-labelledby="settings-tab-agent" hidden>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Поведение агента</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Режим доступа</span>
+                  <p class="settings-row-desc">Политика подтверждения команд и правок</p>
+                </div>
+                <div class="settings-segments" role="radiogroup" aria-label="Режим доступа" data-setting="accessMode">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="read-only">Чтение</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="confirm">Подтверждать</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="automatic">Авто</button>
+                </div>
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-system-prompt">Системная инструкция</label>
+                  <p class="settings-row-desc">Базовый промпт агента для рабочих сессий</p>
+                </div>
+                <textarea class="settings-textarea zipply-scroll" id="settings-system-prompt" rows="4"></textarea>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <h4 class="settings-card-title">Оболочка терминала</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-terminal-shell">Оболочка по умолчанию</label>
+                  <p class="settings-row-desc" id="settings-terminal-shell-desc">Определяется автоматически по системе</p>
+                </div>
+                <select class="settings-select" id="settings-terminal-shell" aria-label="Оболочка терминала"></select>
+              </div>
+              <div class="settings-row settings-row-stacked" id="settings-terminal-custom-shell-row" hidden>
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-terminal-custom-shell">Путь к исполняемому файлу</label>
+                  <p class="settings-row-desc">Например, <code>C:\Program Files\Git\bin\bash.exe</code> или <code>/opt/homebrew/bin/fish</code></p>
+                </div>
+                <input class="settings-input" id="settings-terminal-custom-shell" type="text" placeholder="Путь к оболочке" spellcheck="false" autocomplete="off">
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-terminal-shell-args">Аргументы запуска</label>
+                  <p class="settings-row-desc">Дополнительные флаги при открытии интерактивного терминала</p>
+                </div>
+                <input class="settings-input" id="settings-terminal-shell-args" type="text" placeholder="Например: -NoLogo" spellcheck="false" autocomplete="off">
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Загружать профиль оболочки</span>
+                  <p class="settings-row-desc">Использовать профиль пользователя (<code>$PROFILE</code>, <code>.bashrc</code>, <code>.zshrc</code>)</p>
+                </div>
+                <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Загружать профиль оболочки" data-setting="terminalLoadProfile"></button>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Начальная папка</span>
+                  <p class="settings-row-desc">Рабочая директория для новых пользовательских вкладок</p>
+                </div>
+                <div class="settings-segments" role="radiogroup" aria-label="Начальная папка терминала" data-setting="terminalCwdMode">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="workspace">Проект</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="home">Домашняя</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <h4 class="settings-card-title">Отображение терминала</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-terminal-font">Шрифт</label>
+                  <p class="settings-row-desc">Моноширинная гарнитура экрана терминала</p>
+                </div>
+                <select class="settings-select" id="settings-terminal-font" aria-label="Шрифт терминала">
+                  <option value="cascadia">Cascadia Mono</option>
+                  <option value="jetbrains">JetBrains Mono</option>
+                  <option value="fira">Fira Code</option>
+                  <option value="consolas">Consolas</option>
+                  <option value="system">Системный</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-terminal-font-size">Размер шрифта</label>
+                  <p class="settings-row-desc">Кегль текста в пикселях</p>
+                </div>
+                <select class="settings-select" id="settings-terminal-font-size" aria-label="Размер шрифта терминала">
+                  <option value="10">10 px</option>
+                  <option value="11">11 px</option>
+                  <option value="12">12 px</option>
+                  <option value="13">13 px</option>
+                  <option value="14">14 px</option>
+                  <option value="15">15 px</option>
+                  <option value="16">16 px</option>
+                  <option value="18">18 px</option>
+                  <option value="20">20 px</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-terminal-line-height">Межстрочный интервал</label>
+                  <p class="settings-row-desc">Плотность строк в терминале</p>
+                </div>
+                <select class="settings-select" id="settings-terminal-line-height" aria-label="Межстрочный интервал терминала">
+                  <option value="1.1">1.1 (Компактно)</option>
+                  <option value="1.25">1.25</option>
+                  <option value="1.35">1.35 (По умолчанию)</option>
+                  <option value="1.5">1.5</option>
+                  <option value="1.65">1.65 (Просторно)</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Стиль курсора</span>
+                  <p class="settings-row-desc">Форма активного курсора ввода</p>
+                </div>
+                <div class="settings-segments" role="radiogroup" aria-label="Стиль курсора" data-setting="terminalCursorStyle">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="bar">Полоса</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="block">Блок</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="underline">Линия</button>
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Мигание курсора</span>
+                  <p class="settings-row-desc">Плавное мигание курсора в фокусе</p>
+                </div>
+                <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Мигание курсора" data-setting="terminalCursorBlink"></button>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <label class="settings-row-label" for="settings-terminal-scrollback">Буфер прокрутки</label>
+                  <p class="settings-row-desc">Сколько строк истории хранить в окне</p>
+                </div>
+                <select class="settings-select" id="settings-terminal-scrollback" aria-label="Буфер прокрутки терминала">
+                  <option value="1000">1 000 строк</option>
+                  <option value="3000">3 000 строк</option>
+                  <option value="5000">5 000 строк</option>
+                  <option value="10000">10 000 строк</option>
+                  <option value="20000">20 000 строк</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Копировать при выделении</span>
+                  <p class="settings-row-desc">Автоматически копировать выделенный текст в буфер</p>
+                </div>
+                <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Копировать при выделении" data-setting="terminalCopyOnSelect"></button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-panel" id="settings-panel-data" role="tabpanel" aria-labelledby="settings-tab-data" hidden>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Локальное хранилище</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Занято настройками</span>
+                  <p class="settings-row-desc">Сохранённые параметры интерфейса и агента</p>
+                </div>
+                <output class="settings-value-tag" id="settings-storage-size">0 Б</output>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Сброс параметров</span>
+                  <p class="settings-row-desc">Вернуть оформление и параметры агента по умолчанию</p>
+                </div>
+                <button class="settings-action-btn" id="settings-reset" type="button">Сбросить</button>
+              </div>
+            </div>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Режим разработчика</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Подробные логи отладки</span>
+                  <p class="settings-row-desc">Записывать JSONL-логи запросов к ИИ, вызовов инструментов и ошибок (также через <code>--debug</code>)</p>
+                </div>
+                <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Режим разработчика" data-setting="developerMode"></button>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Файлы логов</span>
+                  <p class="settings-row-desc" id="settings-debug-info">Выключено</p>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="settings-action-btn" id="settings-debug-open-folder" type="button">Открыть папку</button>
+                  <button class="settings-action-btn" id="settings-debug-clear" type="button">Очистить</button>
+                  <button class="settings-action-btn" id="settings-debug-devtools" type="button">DevTools</button>
+                </div>
+              </div>
+            </div>
+            <div class="settings-card">
+              <h4 class="settings-card-title">О приложении</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Zipply 0.1.0</span>
+                  <p class="settings-row-desc">Проверка актуальной сборки и обновлений</p>
+                </div>
+                <button class="settings-action-btn" id="settings-update-check" type="button">Проверить</button>
+              </div>
+            </div>
+          </section>
+        </div>
+        <p class="settings-status" role="status" aria-live="polite"></p>
+      </div>
+    </dialog>
+    <div class="chat-workspace">
+      <header class="window-header">
+        <div class="chat-status">
+          <button type="button" class="chat-status-pill window-panel" id="chat-status-pill"
+            aria-expanded="false" aria-controls="chat-status-details" data-state="idle">
+            <span class="chat-status-title">Новый чат</span>
+            <span class="chat-status-state text-reel" aria-live="polite" data-state="idle">Зипли отдыхает</span>
+          </button>
+          <div class="chat-status-details" id="chat-status-details" inert>
+            <section class="chat-status-card" aria-labelledby="chat-status-card-title">
+              <div class="chat-status-card-heading">
+                <strong id="chat-status-card-title" class="chat-status-card-title"></strong>
+                <span class="chat-status-card-state"></span>
+              </div>
+              <div class="chat-status-project">
+                <span class="chat-status-project-label">Папка проекта</span>
+                <span class="chat-status-path"></span>
+              </div>
+              <div class="chat-status-actions">
+                <button type="button" class="zipply-menu-item" id="chat-status-open" hidden>
+                  <span class="ui-icon pack-icon icon-folder zipply-menu-icon" aria-hidden="true"></span>
+                  Открыть папку
+                </button>
+                <button type="button" class="zipply-menu-item" id="chat-status-copy" hidden>
+                  <span class="ui-icon pack-icon icon-copy zipply-menu-icon" aria-hidden="true"></span>
+                  Копировать путь
+                </button>
+              </div>
+              <span class="chat-status-feedback" role="status"></span>
+            </section>
+          </div>
+        </div>
+        <div class="workspace-dock">
+          <div class="workspace-frame">
+            <div class="workspace-toolbar window-panel">
+              <div class="workspace-tools" id="workspace-tools" hidden inert>
+                <div class="workspace-tabs" role="tablist" aria-label="Вкладки рабочей области" aria-multiselectable="true"></div>
+                <button class="workspace-add-tab" type="button" aria-label="Новая вкладка" title="Новая вкладка">
+                  <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
+                </button>
+                <span class="workspace-tab-status" role="status"></span>
+              </div>
+              <div class="window-controls" role="group" aria-label="Управление окном">
+                <button id="window-workspace" type="button" aria-label="Правая панель" title="Правая панель" aria-controls="workspace-panel workspace-tools" aria-expanded="false">
+                  <span class="ui-icon pack-icon icon-panel" aria-hidden="true"></span>
+                </button>
+                <button type="button" id="window-minimize" aria-label="Свернуть окно" title="Свернуть">
+                  <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M6 12h12" />
+                  </svg>
+                </button>
+                <button type="button" id="window-maximize" aria-label="Развернуть или восстановить окно" title="Развернуть или восстановить">
+                  <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="2" />
+                  </svg>
+                </button>
+                <button type="button" id="window-close" aria-label="Закрыть окно" title="Закрыть">
+                  <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
+            <aside class="workspace-panel" id="workspace-panel" aria-label="Правая панель" hidden inert>
+              <p class="workspace-blank">Создайте вкладку через плюс.</p>
+              <div class="workspace-card-stack" hidden></div>
+              <template id="workspace-card-template">
+                <section class="workspace-card window-panel" role="tabpanel" tabindex="-1">
+                  <header class="workspace-card-header">
+                    <span class="ui-icon pack-icon" aria-hidden="true"></span>
+                    <h2></h2>
+                    <button class="workspace-card-close" type="button">
+                      <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+                    </button>
+                  </header>
+                  <div class="workspace-card-picker zipply-scroll" hidden>
+                    <p>Выберите, что открыть</p>
+                    <div class="workspace-tool-options" role="group" aria-label="Что открыть во вкладке">
+                      <button type="button" data-workspace-kind="files">
+                        <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
+                        Файлы
+                      </button>
+                      <button type="button" data-workspace-kind="terminal">
+                        <span class="ui-icon pack-icon icon-terminal" aria-hidden="true"></span>
+                        Терминал
+                      </button>
+                      <button type="button" data-workspace-kind="agents">
+                        <span class="ui-icon pack-icon icon-agents" aria-hidden="true"></span>
+                        Субагенты
+                      </button>
+                    </div>
+                  </div>
+                  <div class="workspace-card-body" hidden></div>
+                </section>
+              </template>
+            </aside>
+            <div
+              class="panel-resizer workspace-resizer"
+              role="separator"
+              tabindex="0"
+              aria-label="Ширина правой панели"
+              aria-orientation="vertical"
+              aria-controls="workspace-panel"
+            ></div>
+          </div>
+        </div>
+      </header>
+      <section class="chat-feed zipply-scroll" id="chat-feed" role="log" aria-label="Переписка">
+        <div class="chat-welcome">
+          <div class="chat-welcome-content">
+            <img class="chat-welcome-mark" src="./src/assets/model-icons/zipply.svg" alt="" />
+            <p id="chat-welcome-text">Сегодня работаем?</p>
+          </div>
+        </div>
+        <div class="chat-messages"></div>
+      </section>
+      <main class="composer" aria-label="Ввод сообщения">
+        <form id="message-form">
+          <div class="composer-field">
+            <button class="composer-add" type="button" aria-label="Действия" aria-haspopup="dialog" popovertarget="composer-actions">
+              <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
+            </button>
+            <textarea
+              class="composer-input zipply-scroll"
+              rows="1"
+              aria-label="Сообщение"
+              placeholder="Напишите сообщение"
+              autocomplete="off"
+            ></textarea>
+            <button class="composer-mic" type="button" aria-label="Голосовой ввод" aria-pressed="false" title="Голосовой ввод">
+              <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
+            </button>
+            <button class="composer-send" type="submit" aria-label="Отправить сообщение" disabled>
+              <span class="ui-icon pack-icon icon-send" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="composer-meta">
+            <div class="composer-meta-item">
+              <span class="composer-meta-label">
+                <span class="ui-icon pack-icon icon-context" aria-hidden="true"></span>
+                Контекст
+              </span>
+              <span class="composer-meta-value composer-meta-empty" id="composer-context" aria-label="Нет данных о контексте">—</span>
+            </div>
+            <button
+              class="composer-meta-item composer-model-trigger"
+              type="button"
+              data-model-brand="zipply"
+              aria-haspopup="dialog"
+              popovertarget="model-picker"
+            >
+              <span class="ui-icon model-brand-icon" aria-hidden="true"></span>
+              <span class="composer-meta-value text-reel" id="composer-model" data-reel-resize>
+                <span class="text-reel-value">Zipply 1 Lite</span>
+              </span>
+            </button>
+          </div>
+        </form>
+        <section class="composer-actions zipply-scroll" id="composer-actions" role="dialog" aria-label="Действия в чате" popover>
+          <div class="composer-action-list">
+            <button class="composer-action" id="composer-choose-file" type="button" autofocus>
+              <span class="ui-icon pack-icon icon-attach" aria-hidden="true"></span>
+              Файл добавить
+            </button>
+            <button class="composer-action" type="button" disabled>
+              <span class="ui-icon pack-icon icon-goal" aria-hidden="true"></span>
+              Цель
+            </button>
+            <button class="composer-action" type="button" disabled>
+              <span class="ui-icon pack-icon icon-plan" aria-hidden="true"></span>
+              План
+            </button>
+            <button class="composer-action" type="button" disabled>
+              <span class="ui-icon pack-icon icon-branch" aria-hidden="true"></span>
+              Команда агентов
+            </button>
+          </div>
+          <input id="composer-file-input" type="file" multiple hidden />
+          <ul class="composer-files" aria-label="Выбранные файлы"></ul>
+        </section>
+        <section class="model-picker" id="model-picker" role="dialog" aria-label="Настройки модели" popover>
+          <div class="model-picker-view model-reasoning">
+            <span class="text-reel model-current-level" id="model-level-label" aria-hidden="true">
+              <span class="text-reel-value">Pro</span>
+            </span>
+            <button class="model-picker-select" type="button" aria-label="Выбрать модель (Zipply 1 Lite)" aria-controls="model-catalog">
+              <span class="text-reel model-name-reel icon-chevron" id="model-name-label">
+                <span class="text-reel-value">Zipply 1 Lite</span>
+              </span>
+            </button>
+            <div class="model-slider">
+              <span class="model-slider-track" aria-hidden="true">
+                <span></span>
+                <span></span>
+                <span></span>
+                <span></span>
+                <span></span>
+              </span>
+              <span class="model-slider-thumb" aria-hidden="true"></span>
+              <input
+                id="model-effort"
+                type="range"
+                min="0"
+                max="2"
+                step="1"
+                value="1"
+                aria-label="Уровень мышления"
+                aria-valuetext="Pro"
+                autofocus
+              />
+            </div>
+          </div>
+          <div class="model-picker-view model-catalog" id="model-catalog" inert>
+            <div class="model-catalog-header">
+              <button class="model-picker-back" type="button" aria-label="Назад к мышлению">
+                <span class="ui-icon pack-icon icon-chevron model-picker-back-icon" aria-hidden="true"></span>
+              </button>
+              <span>Модели</span>
+            </div>
+            <div class="model-options zipply-scroll" role="group" aria-label="Доступные модели">
+              <div class="model-company" role="group" aria-labelledby="model-company-zipply">
+                <h2 class="model-company-name" id="model-company-zipply">Zipply</h2>
+                <button type="button" value="zipply-1-pro" data-model-brand="zipply" aria-pressed="false">Zipply 1 Pro</button>
+                <button type="button" value="zipply-1-lite" data-model-brand="zipply" aria-pressed="true">Zipply 1 Lite</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-openai">
+                <h2 class="model-company-name" id="model-company-openai">OpenAI</h2>
+                <button type="button" value="gpt-6.2-astra" data-model-brand="openai" aria-pressed="false">GPT-6.2 Astra</button>
+                <button type="button" value="gpt-6.2-sol" data-model-brand="openai" aria-pressed="false">GPT-6.2 Sol</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-anthropic">
+                <h2 class="model-company-name" id="model-company-anthropic">Anthropic</h2>
+                <button type="button" value="claude-opus-5.5" data-model-brand="claude" aria-pressed="false">Claude Opus 5.5</button>
+                <button type="button" value="claude-sonnet-5.5" data-model-brand="claude" aria-pressed="false">Claude Sonnet 5.5</button>
+                <button type="button" value="claude-haiku-5.5" data-model-brand="claude" aria-pressed="false">Claude Haiku 5.5</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-google">
+                <h2 class="model-company-name" id="model-company-google">Google</h2>
+                <button type="button" value="gemini-4-neon" data-model-brand="gemini" aria-pressed="false">Gemini 4 Neon</button>
+                <button type="button" value="gemini-4-carbon" data-model-brand="gemini" aria-pressed="false">Gemini 4 Carbon</button>
+                <button type="button" value="gemini-4-argon" data-model-brand="gemini" aria-pressed="false">Gemini 4 Argon</button>
+                <button type="button" value="gemini-4-hydrogen" data-model-brand="gemini" aria-pressed="false">Gemini 4 Hydrogen</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-deepseek">
+                <h2 class="model-company-name" id="model-company-deepseek">DeepSeek</h2>
+                <button type="button" value="deepseek-v4.1-flash" data-model-brand="deepseek" aria-pressed="false">DeepSeek V4.1 Flash</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-zai">
+                <h2 class="model-company-name" id="model-company-zai">Z.ai</h2>
+                <button type="button" value="glm-5.3" data-model-brand="zai" aria-pressed="false">GLM-5.3</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-tencent">
+                <h2 class="model-company-name" id="model-company-tencent">Tencent</h2>
+                <button type="button" value="hy-4" data-model-brand="hunyuan" aria-pressed="false">HY 4</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-minimax">
+                <h2 class="model-company-name" id="model-company-minimax">MiniMax</h2>
+                <button type="button" value="minimax-m3.1-flash" data-model-brand="minimax" aria-pressed="false">MiniMax M3.1 Flash</button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-moonshot">
+                <h2 class="model-company-name" id="model-company-moonshot">Moonshot AI</h2>
+                <button type="button" value="kimi-k3.1-pro" data-model-brand="kimi" aria-pressed="false">Kimi K3.1 Pro</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+      <section class="voice-workspace" id="voice-workspace" aria-label="Голосовой агент" hidden inert></section>
+    </div>
+    <script type="module" src="./src/chat-welcome.ts"></script>
+    <script type="module" src="./src/window-controls.ts"></script>
+    <script type="module" src="./src/window-layout.ts"></script>
+    <script type="module" src="./src/appearance-picker.ts"></script>
+    <script type="module" src="./src/settings-dialog.ts"></script>
+    <script type="module" src="./src/notification-sounds.ts"></script>
+    <script type="module" src="./src/composer.ts"></script>
+    <script type="module" src="./src/composer-actions.ts"></script>
+    <script type="module" src="./src/model-picker.ts"></script>
   </body>
 </html>

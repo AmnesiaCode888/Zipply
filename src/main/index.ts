@@ -1,35 +1,49 @@
-import { app, BrowserWindow, ipcMain, powerMonitor, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, powerMonitor, safeStorage, session, shell } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { WindowManager } from './services/WindowManager'
 import { WindowIpcHandler } from './ipc/WindowIpcHandler'
 import { AgentIpcHandler } from './ipc/AgentIpcHandler'
-import { AuthIpcHandler } from './ipc/AuthIpcHandler'
 import { UpdateIpcHandler } from './ipc/UpdateIpcHandler'
 import { WorkspaceIpcHandler } from './ipc/WorkspaceIpcHandler'
 import { TerminalIpcHandler } from './ipc/TerminalIpcHandler'
-import { AuthService } from './services/AuthService'
+import { WakeWordIpcHandler } from './ipc/WakeWordIpcHandler'
+import { VoiceAssistantIpcHandler } from './ipc/VoiceAssistantIpcHandler'
+import { LocalSttService } from './services/LocalSttService'
+import { SpeakerModelService } from './services/SpeakerModelService'
+import { SpeechRecognitionService } from './services/SpeechRecognitionService'
+import { VoiceQaPipeline } from './services/voice/VoiceQaPipeline'
+import { VoiceAgent } from './services/voice/VoiceAgent'
+import { VoiceFastClassifier } from './services/voice/VoiceFastClassifier'
+import { VoiceScreenService } from './services/voice/VoiceScreenService'
+import { VoiceTerminalService } from './services/voice/VoiceTerminalService'
+import { VoiceTurnOrchestrator } from './services/voice/VoiceTurnOrchestrator'
+import { VoiceOverlayWindow } from './services/VoiceOverlayWindow'
+import { RouterSettings } from './services/OpenRouterSettings'
+import { requireMainFrame } from './ipc/agentIpcTypes'
 import { UpdateService } from './services/UpdateService'
 import { SecretStore } from './services/SecretStore'
 import { processManager } from './agent/services/ProcessManager'
 import { terminalSessionManager } from './agent/services/TerminalSessionManager'
 import { setupLinuxUserDataPath, migrateLegacyLinuxFolders } from './services/PlatformPaths'
-import { PluginManager } from './agent/plugins/PluginManager'
 import { RunJournalStore } from './agent/core/RunJournal'
 import { AppStorage } from './services/AppStorage'
+import { debugLogger } from './services/DebugLogger'
+import { DebugIpcHandler } from './ipc/DebugIpcHandler'
 import { SessionStore } from './services/SessionStore'
+import { ScheduledTaskStore } from './services/ScheduledTaskStore'
 import { WorkspaceChangesService } from './services/changes/WorkspaceChangesService'
-import { McpConfigStore } from './agent/mcp/McpConfigStore'
-import { McpRuntimeManager } from './agent/mcp/McpRuntimeManager'
-import { McpTrustStore } from './agent/mcp/McpTrustStore'
-import { createSkillRepository } from './agent/skills/createSkillRepository'
-import { SkillImportService } from './agent/skills/SkillImportService'
-import { McpConnectionService } from './agent/mcp/McpConnectionService'
-import { McpRegistryClient } from './agent/mcp/McpRegistryClient'
 import { registerRendererSecretIpc } from './ipc/RendererSecretIpc'
+import { APPEARANCE_STORAGE_KEY, parseAppearanceSettings } from '../shared/appearanceSettings'
 
 setupLinuxUserDataPath()
+
+if (app?.commandLine?.appendSwitch) {
+  app.commandLine.appendSwitch('enable-features', 'ChromeWideEchoCancellation')
+  app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  app.commandLine.appendSwitch('disable-background-timer-throttling')
+}
 
 const windowManager = new WindowManager()
 const windowIpcHandler = new WindowIpcHandler()
@@ -38,31 +52,32 @@ app.whenReady().then(async () => {
   await migrateLegacyLinuxFolders()
 
   const storage = new AppStorage(app.getPath('userData'))
+  debugLogger.init(app.getPath('userData'), storage)
+  debugLogger.log('system', 'app_ready', {
+    version: app.getVersion(),
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+    arch: process.arch
+  })
+  try {
+    windowManager.setInterfaceScale(parseAppearanceSettings(storage.get(APPEARANCE_STORAGE_KEY).value).scale)
+  } catch (error) {
+    console.warn('Не удалось прочитать настройки оформления.', error)
+  }
   const sessions = new SessionStore(app.getPath('userData'))
   ipcMain.on('storage:get', (event, key: string) => {
     try { event.returnValue = storage.get(key) } catch { event.returnValue = { error: true } }
   })
   ipcMain.on('storage:set', (event, key: string, value: string | null) => {
-    try { storage.set(key, value); event.returnValue = { ok: true } } catch { event.returnValue = { error: true } }
+    try {
+      storage.set(key, value)
+      if (key === 'zipply_app_settings_v1') debugLogger.refreshFromStorage()
+      event.returnValue = { ok: true }
+    } catch { event.returnValue = { error: true } }
   })
   ipcMain.on('storage:keys', event => {
     try { event.returnValue = { keys: storage.keys() } } catch { event.returnValue = { error: true } }
   })
-  ipcMain.handle('storage:prepareCheckpoint', async (_, { sessionId, messages }: { sessionId: string; messages: unknown[] }) => {
-    try { return await storage.prepareCheckpoint(sessionId, messages) }
-    catch (error) { return { status: 'error', error: error instanceof Error ? error.message : String(error) } }
-  })
-  ipcMain.on('storage:commitCheckpoint', (event, token: string) => {
-    try {
-      event.returnValue = storage.commitCheckpoint(token, session => {
-        void sessions.saveCheckpoint(session).catch(() => {
-          if (!event.sender.isDestroyed()) event.sender.send('storage:checkpointBackupError')
-        })
-      })
-    } catch { event.returnValue = { status: 'error' } }
-  })
-  ipcMain.on('storage:discardCheckpoint', (_, token: string) => storage.discardCheckpoint(token))
-
   const secrets = new SecretStore(app.getPath('userData'), safeStorage)
   registerRendererSecretIpc(secrets, (channel, listener) => {
     ipcMain.on(channel, (event, payload) => listener(event, payload))
@@ -73,59 +88,84 @@ app.whenReady().then(async () => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  windowIpcHandler.register()
-  const authService = new AuthService({
-    secrets,
-    openExternal: (url) => shell.openExternal(url)
+  windowIpcHandler.register(scale => windowManager.setInterfaceScale(scale))
+  const provider = new RouterSettings(secrets)
+  ipcMain.handle('provider:getStatus', event => {
+    requireMainFrame(event)
+    return provider.getStatus()
   })
-  new AuthIpcHandler(authService).register()
-  void authService.initialize()
+  ipcMain.handle('provider:save', (event, settings: unknown) => {
+    requireMainFrame(event)
+    return provider.save(settings)
+  })
   const updateService = new UpdateService({
     currentVersion: app.getVersion(),
     isPackaged: app.isPackaged,
     openExternal: (url) => shell.openExternal(url)
   })
   new UpdateIpcHandler(updateService).register()
+  new DebugIpcHandler().register()
   updateService.start()
-  powerMonitor.on('resume', () => {
-    void authService.ensureFreshSession()
-  })
-  app.on('before-quit', () => {
-    authService.dispose()
-    updateService.dispose()
-  })
-  const pluginManager = new PluginManager(app.getPath('userData'))
-  const mcpConfig = new McpConfigStore(app.getPath('userData'), secrets)
-  const mcpTrust = new McpTrustStore(app.getPath('userData'))
-  const mcpRuntime = new McpRuntimeManager({ getHeaders: serverId => mcpConfig.getHeaders(serverId) })
-  try {
-    for (const stored of mcpConfig.list()) {
-      try { mcpRuntime.registerServer(mcpConfig.getDefinition(stored.id)) }
-      catch (error) { console.warn(`[MCP] Не удалось загрузить сервер ${stored.id}:`, error) }
-    }
-  } catch (error) {
-    console.warn('[MCP] Не удалось прочитать сохранённые серверы:', error)
-  }
+  app.on('before-quit', () => updateService.dispose())
+
   const runJournal = new RunJournalStore(path.join(app.getPath('userData'), 'run-journals'))
   const workspaceChanges = new WorkspaceChangesService(app.getPath('userData'), (absPath) =>
     shell.trashItem(absPath).catch(() => fs.rm(absPath, { force: true }))
   )
-  new AgentIpcHandler(pluginManager, authService, runJournal, workspaceChanges, {
-    mcpRuntime, mcpConfig, mcpTrust,
-    mcpConnections: new McpConnectionService(mcpConfig, mcpRuntime, new McpRegistryClient()),
-    createSkillRepository: workspacePath => createSkillRepository(workspacePath, app.getPath('userData')),
-    skillImport: new SkillImportService(app.getPath('userData'), path.join(app.getPath('home'), '.agents', 'skills'))
-  }).register()
-  const workspaceIpcHandler = new WorkspaceIpcHandler(pluginManager, sessions, workspaceChanges)
+  const scheduledTasks = new ScheduledTaskStore(path.join(app.getPath('userData'), 'scheduled-tasks'), () => {
+    const contents = windowManager.getMainWindow()?.webContents
+    if (contents && !contents.isDestroyed()) contents.send('agent:scheduledTasksChanged')
+  })
+  new AgentIpcHandler(provider, runJournal, workspaceChanges, scheduledTasks).register()
+  const workspaceIpcHandler = new WorkspaceIpcHandler(sessions, workspaceChanges, scheduledTasks)
   workspaceIpcHandler.register()
   terminalSessionManager.setLogDirectory(path.join(app.getPath('userData'), 'terminal-logs'))
   new TerminalIpcHandler().register()
-  windowManager.createMainWindow()
+  const localStt = new LocalSttService({ userDataDir: app.getPath('userData') })
+  const speakerModel = new SpeakerModelService({ userDataDir: app.getPath('userData') })
+  app.on('before-quit', () => localStt.dispose())
+  const speechRecognition = new SpeechRecognitionService(() => provider.getSpeechConfig(), localStt)
+  new WakeWordIpcHandler(speechRecognition, localStt, speakerModel).register(payload => {
+    console.info(`[wake-word] "${payload.phrase}" score=${payload.score.toFixed(3)}`)
+  })
+  const voiceOrchestrator = new VoiceTurnOrchestrator({
+    getChatConfig: () => provider.getChatConfig(),
+    getFishAudioConfig: () => provider.getFishAudioConfig(),
+    fastToolkits: true,
+    fastClassifier: new VoiceFastClassifier(),
+    screenService: new VoiceScreenService(),
+    terminalService: new VoiceTerminalService(),
+    voiceAgent: new VoiceAgent(),
+    qaPipeline: new VoiceQaPipeline()
+  })
+  const voiceOverlay = new VoiceOverlayWindow(() => windowManager.getMainWindow())
+  app.on('before-quit', () => voiceOverlay.dispose())
+  new VoiceAssistantIpcHandler(voiceOrchestrator, (payload) => voiceOverlay.update(payload)).register()
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === 'media')
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission === 'media')
+  })
+  const mainWindow = windowManager.createMainWindow()
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (!debugLogger.isEnabled() || input.type !== 'keyDown') return
+    const isF12 = input.key === 'F12'
+    const isCtrlShiftI = (input.control || input.meta) && input.shift && input.key.toLowerCase() === 'i'
+    if (isF12 || isCtrlShiftI) {
+      event.preventDefault()
+      mainWindow.webContents.toggleDevTools()
+    }
+  })
+  voiceOverlay.attachMainWindow(mainWindow)
+  const onSystemResume = () => scheduledTasks.refresh()
+  powerMonitor.on('resume', onSystemResume)
+  scheduledTasks.refresh()
 
-  shutdownExtensions = async () => {
+  shutdownServices = () => {
+    scheduledTasks.stop()
+    powerMonitor.removeListener('resume', onSystemResume)
     workspaceIpcHandler.closeAllWatchers()
     workspaceChanges.closeAllWatchers()
-    await mcpRuntime.dispose()
+    return sessions.flush()
   }
 
   app.on('activate', () => {
@@ -142,14 +182,14 @@ app.on('window-all-closed', () => {
 })
 
 let stoppingProcesses = false
-let shutdownExtensions: (() => Promise<void>) | undefined
+let shutdownServices: (() => Promise<void>) | undefined
 app.on('before-quit', (event) => {
   if (stoppingProcesses) return
   event.preventDefault()
   stoppingProcesses = true
   void Promise.allSettled([
+    shutdownServices?.(),
     processManager.shutdown(),
-    terminalSessionManager.shutdown(),
-    shutdownExtensions?.()
+    terminalSessionManager.shutdown()
   ]).finally(() => app.quit())
 })

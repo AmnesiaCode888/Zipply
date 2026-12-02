@@ -139,10 +139,12 @@ export function buildResponsesBody(
     body.tool_choice = 'auto'
   }
   if (config.reasoningEffort && config.reasoningEffort !== 'default') {
-    body.reasoning = {
-      effort: config.reasoningEffort,
-      summary: 'auto'
-    }
+    body.reasoning = config.reasoningEffort === 'none'
+      ? { effort: 'none' }
+      : {
+          effort: config.reasoningEffort,
+          summary: 'auto'
+        }
   }
 
   return body
@@ -273,7 +275,10 @@ export async function parseResponsesStream(
       }
     } else if (event.type === 'response.output_item.added') {
       if (event.item?.type === 'function_call') {
-        registerCall(typeof event.output_index === 'number' ? event.output_index : undefined, event.item)
+        const entry = registerCall(typeof event.output_index === 'number' ? event.output_index : undefined, event.item)
+        if (entry.name) {
+          onToolCallChunk?.(entry.streamId, entry.name, '', entry.argumentsJson)
+        }
       }
     } else if (event.type === 'response.function_call_arguments.delta') {
       const delta = typeof event.delta === 'string' ? event.delta : ''

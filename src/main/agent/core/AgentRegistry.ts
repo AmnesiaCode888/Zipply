@@ -2,7 +2,7 @@ import { AgentBase } from './AgentBase'
 import { ZipplyAgent } from '../agents/ZipplyAgent'
 
 /**
- * AgentRegistry — Central registry for all agents.
+ * AgentRegistry — Central registry for registered agents.
  */
 export class AgentRegistry {
   private _agents: Map<string, AgentBase> = new Map()
@@ -24,5 +24,4 @@ export class AgentRegistry {
   }
 }
 
-export const agentRegistry = new AgentRegistry()
-agentRegistry.register(new ZipplyAgent())
+export const agentRegistry = new AgentRegistry().register(new ZipplyAgent())

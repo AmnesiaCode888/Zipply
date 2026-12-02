@@ -3,8 +3,6 @@ const assert = require('node:assert/strict')
 const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
-const React = require('react')
-const { renderToStaticMarkup } = require('react-dom/server')
 
 function load(file) {
   const built = buildSync({
@@ -86,41 +84,4 @@ test('UpdateService checks GitHub releases with ETag, handles 404, and opens zip
 
   await service.openDownloadPage()
   assert.deepEqual(opened, ['https://zipply.my/'])
-})
-
-test('Sidebar and ProfileTab render update banner and version check controls', () => {
-  const { Sidebar } = load('src/renderer/src/components/sidebar/Sidebar.tsx')
-  const { ProfileTab } = load('src/renderer/src/components/settings/tabs/ProfileTab.tsx')
-
-  const sidebarHtml = renderToStaticMarkup(React.createElement(Sidebar, {
-    mainView: 'chat',
-    updateAvailable: { version: '0.2.0', releaseUrl: 'https://zipply.my' }
-  }))
-  assert.match(sidebarHtml, /Доступна v0\.2\.0/)
-  assert.match(sidebarHtml, /Скачать на zipply\.my/)
-
-  const profileHtml = renderToStaticMarkup(React.createElement(ProfileTab, {
-    auth: { status: 'anonymous', profile: null, avatarDataUrl: null, usage: null, error: null, scope: null },
-    busy: false,
-    onLogin: () => {},
-    onCancelLogin: () => {},
-    onRefresh: () => {},
-    onLogout: () => {},
-    updateState: {
-      currentVersion: '0.1.0',
-      status: 'available',
-      latestVersion: '0.2.0',
-      releaseName: 'Zipply 0.2.0',
-      releaseUrl: 'https://zipply.my',
-      publishedAt: null,
-      checkedAt: 1,
-      error: null
-    },
-    onCheckUpdates: () => {},
-    onOpenUpdateDownload: () => {}
-  }))
-  assert.match(profileHtml, /Zipply v0\.1\.0/)
-  assert.match(profileHtml, /Доступна новая версия v0\.2\.0/)
-  assert.match(profileHtml, /Скачать на zipply\.my/)
-  assert.match(profileHtml, /Проверить/)
 })

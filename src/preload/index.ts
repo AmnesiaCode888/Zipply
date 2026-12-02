@@ -1,26 +1,59 @@
+import type { PersistedChatSession } from '../shared/chatSession'
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { AgentHistoryMessage, QuestionAnswer } from '../shared/agentEvents'
-import type { AuthState } from '../shared/auth'
+import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
 import type { UpdateState } from '../shared/updates'
-import type { TerminalEvent, TerminalSessionSnapshot, TerminalSessionSummary, TerminalShellPreference } from '../shared/terminal'
+import type {
+  DetectedShellInfo,
+  TerminalEvent,
+  TerminalLaunchOptions,
+  TerminalSessionSnapshot,
+  TerminalSessionSummary,
+  TerminalShellPreference
+} from '../shared/terminal'
 import type { ChangeScope, ChangeStatus, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
-import type { ExtensionRef } from '../shared/extensions'
-import type { ExtensionCatalog, McpServerDefinition, SkillCatalogItem } from '../shared/extensionCatalog'
-import type { SubagentEvent, SubagentSnapshot } from '../shared/subagents'
+import type { InterfaceScale } from '../shared/appearanceSettings'
+import type { ScheduledTask, ScheduledTaskCheck } from '../shared/scheduledTasks'
+import type { NotificationSound } from '../shared/notificationSounds'
+import type { LocalSttDownloadProgress, LocalSttModelStatus } from '../shared/localSttModels'
+import {
+  VOICE_SPEAKER_DOWNLOAD_CHANNEL,
+  VOICE_SPEAKER_MODEL_BYTES_CHANNEL,
+  VOICE_SPEAKER_PROGRESS_CHANNEL,
+  VOICE_SPEAKER_STATUS_CHANNEL,
+  VOICE_STT_DELETE_CHANNEL,
+  VOICE_STT_DOWNLOAD_CHANNEL,
+  VOICE_STT_MODELS_CHANNEL,
+  VOICE_STT_PROGRESS_CHANNEL,
+  VOICE_TRANSCRIBE_CHANNEL,
+  VOICE_WARMUP_CHANNEL,
+  WAKE_WORD_CHANNEL,
+  type SpeakerModelDownloadProgress,
+  type SpeakerModelStatus,
+  type VoiceTranscribeRequest,
+  type VoiceTranscribeResult,
+  type WakeWordDetectionEvent
+} from '../shared/wakeWord'
+import {
+  VOICE_CONTEXT_GATE_CHANNEL,
+  VOICE_OVERLAY_STATE_CHANNEL,
+  VOICE_TTS_CHUNK_CHANNEL,
+  VOICE_TURN_CANCEL_CHANNEL,
+  VOICE_TURN_EVENT_CHANNEL,
+  VOICE_TURN_START_CHANNEL,
+  type VoiceContextGateRequest,
+  type VoiceContextGateResult,
+  type VoiceOverlayStatePayload,
+  type VoiceTtsChunkEvent,
+  type VoiceTurnEvent,
+  type VoiceTurnStartRequest
+} from '../shared/voiceAssistant'
 
 const api = {
   platform: process.platform,
-  auth: {
-    getState: (): Promise<AuthState> => ipcRenderer.invoke('auth:getState'),
-    login: (): Promise<AuthState> => ipcRenderer.invoke('auth:login'),
-    cancelLogin: (): Promise<AuthState> => ipcRenderer.invoke('auth:cancelLogin'),
-    refresh: (): Promise<AuthState> => ipcRenderer.invoke('auth:refresh'),
-    logout: (): Promise<AuthState> => ipcRenderer.invoke('auth:logout'),
-    onStateChanged: (callback: (state: AuthState) => void): (() => void) => {
-      const listener = (_: any, state: AuthState) => callback(state)
-      ipcRenderer.on('auth:stateChanged', listener)
-      return () => ipcRenderer.removeListener('auth:stateChanged', listener)
-    }
+  provider: {
+    getStatus: (): Promise<ProviderStatus> => ipcRenderer.invoke('provider:getStatus'),
+    save: (settings: ProviderSettingsInput): Promise<ProviderStatus> => ipcRenderer.invoke('provider:save', settings)
   },
   updates: {
     getState: (): Promise<UpdateState> => ipcRenderer.invoke('updates:getState'),
@@ -32,35 +65,19 @@ const api = {
       return () => ipcRenderer.removeListener('updates:stateChanged', listener)
     }
   },
+  debug: {
+    getStatus: () => ipcRenderer.invoke('debug:getStatus'),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('debug:setEnabled', enabled),
+    openFolder: (): Promise<boolean> => ipcRenderer.invoke('debug:openFolder'),
+    clearLogs: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('debug:clearLogs'),
+    openDevTools: (): Promise<void> => ipcRenderer.invoke('debug:openDevTools'),
+    log: (event: string, data?: unknown, level: 'debug' | 'info' | 'warn' | 'error' = 'info'): void =>
+      ipcRenderer.send('debug:log', { event, data, level })
+  },
   storage: {
     get: (key: string): { value?: string | null; exists?: boolean; error?: boolean } => ipcRenderer.sendSync('storage:get', key),
     set: (key: string, value: string | null): { ok?: boolean; error?: boolean } => ipcRenderer.sendSync('storage:set', key, value),
-    keys: (): { keys?: string[]; error?: boolean } => ipcRenderer.sendSync('storage:keys'),
-    prepareCheckpoint: (sessionId: string, messages: unknown[]): Promise<{ status: 'ready' | 'missing' | 'superseded' | 'error'; token?: string; error?: string }> =>
-      ipcRenderer.invoke('storage:prepareCheckpoint', { sessionId, messages }),
-    commitCheckpoint: (token: string): { status: 'saved' | 'missing' | 'superseded' | 'error' } => ipcRenderer.sendSync('storage:commitCheckpoint', token),
-    discardCheckpoint: (token: string): void => ipcRenderer.send('storage:discardCheckpoint', token),
-    onCheckpointBackupError: (callback: () => void): (() => void) => {
-      const listener = (): void => callback()
-      ipcRenderer.on('storage:checkpointBackupError', listener)
-      return () => ipcRenderer.removeListener('storage:checkpointBackupError', listener)
-    }
-  },
-  plugins: {
-    list: (legacy: string[]): Promise<string[]> => ipcRenderer.invoke('plugins:list', legacy),
-    setInstalled: (id: string, installed: boolean): Promise<string[]> => ipcRenderer.invoke('plugins:setInstalled', id, installed)
-  },
-  extensions: {
-    list: (workspacePath?: string): Promise<ExtensionCatalog> => ipcRenderer.invoke('extensions:list', workspacePath),
-    importSkill: (): Promise<SkillCatalogItem | null> => ipcRenderer.invoke('extensions:importSkill')
-  },
-  mcp: {
-    addServer: (definition: McpServerDefinition, auth?: { headerName: string; headerValue: string }): Promise<unknown> => ipcRenderer.invoke('mcp:addServer', definition, auth),
-    setAuth: (serverId: string, headerName: string, headerValue: string): Promise<boolean> => ipcRenderer.invoke('mcp:setAuth', { serverId, headerName, headerValue }),
-    connect: (serverId: string): Promise<unknown> => ipcRenderer.invoke('mcp:connect', serverId),
-    disconnect: (serverId: string): Promise<unknown> => ipcRenderer.invoke('mcp:disconnect', serverId),
-    removeServer: (serverId: string): Promise<boolean> => ipcRenderer.invoke('mcp:removeServer', serverId),
-    revokeToolTrust: (serverId: string, toolId: string): Promise<boolean> => ipcRenderer.invoke('mcp:revokeToolTrust', serverId, toolId),
+    keys: (): { keys?: string[]; error?: boolean } => ipcRenderer.sendSync('storage:keys')
   },
   secrets: {
     get: (key: string): { value?: string; error?: string } => ipcRenderer.sendSync('secrets:get', key),
@@ -69,37 +86,43 @@ const api = {
   minimize: (): void => ipcRenderer.send('window:minimize'),
   maximize: (): void => ipcRenderer.send('window:maximize'),
   close: (): void => ipcRenderer.send('window:close'),
+  setInterfaceScale: (scale: InterfaceScale): void => ipcRenderer.send('window:setInterfaceScale', scale),
   zoomIn: (): void => webFrame.setZoomFactor(Number((webFrame.getZoomFactor() + 0.1).toFixed(2))),
   zoomOut: (): void => webFrame.setZoomFactor(Math.max(0.6, Number((webFrame.getZoomFactor() - 0.1).toFixed(2)))),
   resetZoom: (): void => webFrame.setZoomFactor(1),
   getZoom: (): number => webFrame.getZoomFactor(),
   agent: {
-    chat: (history: any[], settings: any, requestId: string, agentId?: string, sessionId?: string, extensionRefs?: ExtensionRef[]): void =>
-      ipcRenderer.send('agent:chat', { history, settings, requestId, agentId, sessionId, extensionRefs }),
+    chat: (history: any[], settings: any, requestId: string, agentId?: string, sessionId?: string, scheduledTaskId?: string): void =>
+      ipcRenderer.send('agent:chat', { history, settings, requestId, agentId, sessionId, scheduledTaskId }),
+    nextDueTask: (check: ScheduledTaskCheck): Promise<ScheduledTask | null> => ipcRenderer.invoke('agent:nextDueTask', check),
+    setVisibleSession: (sessionId: string): void => ipcRenderer.send('agent:visibleSession', sessionId),
+    onNotificationSound: (callback: (sound: NotificationSound) => void): (() => void) => {
+      const listener = (_: unknown, sound: unknown) => {
+        if (sound === 'reminder' || sound === 'reply-ready') callback(sound)
+      }
+      ipcRenderer.on('agent:notificationSound', listener)
+      return () => ipcRenderer.removeListener('agent:notificationSound', listener)
+    },
+    onScheduledTasksChanged: (callback: () => void): (() => void) => {
+      const listener = () => callback()
+      ipcRenderer.on('agent:scheduledTasksChanged', listener)
+      return () => ipcRenderer.removeListener('agent:scheduledTasksChanged', listener)
+    },
     steer: (requestId: string, sessionId: string, text: string): void =>
       ipcRenderer.send('agent:steer', { requestId, sessionId, text }),
-    resume: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[], extensionRefs?: ExtensionRef[]): void =>
-      ipcRenderer.send('agent:resume', { sessionId, settings, requestId, agentId, fallbackHistory, extensionRefs }),
+    cancelSubagent: (requestId: string, agentId: string): void => ipcRenderer.send('agent:cancelSubagent', { requestId, agentId }),
+    resume: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[]): void =>
+      ipcRenderer.send('agent:resume', { sessionId, settings, requestId, agentId, fallbackHistory }),
     getJournal: (sessionId: string): Promise<any> =>
       ipcRenderer.invoke('agent:getJournal', { sessionId }),
-    listSubagents: (sessionId: string): Promise<SubagentSnapshot[]> =>
-      ipcRenderer.invoke('agent:subagents:list', sessionId),
-    controlSubagent: (sessionId: string, agentId: string, action: 'stop' | 'interrupt' | 'resume'): Promise<SubagentSnapshot> =>
-      ipcRenderer.invoke('agent:subagents:control', { sessionId, agentId, action }),
-    onSubagentEvent: (callback: (event: SubagentEvent) => void): (() => void) => {
-      const listener = (_: unknown, event: SubagentEvent) => callback(event)
-      ipcRenderer.on('agent:subagent', listener)
-      return () => ipcRenderer.removeListener('agent:subagent', listener)
-    },
     discardSession: (sessionId: string): void => ipcRenderer.send('agent:discardSession', { sessionId }),
     cancel: (requestId: string): void => ipcRenderer.send('agent:cancel', { requestId }),
-    approve: (requestId: string, approvalId: string, approved: boolean, trustTool = false): void => ipcRenderer.send('agent:approval', { requestId, approvalId, approved, trustTool }),
+    approve: (requestId: string, approvalId: string, approved: boolean): void => ipcRenderer.send('agent:approval', { requestId, approvalId, approved }),
     answer: (requestId: string, questionId: string, answer: QuestionAnswer): void => ipcRenderer.send('agent:answer', { requestId, questionId, answer }),
-    answerUncensoredMode: (requestId: string, sessionId: string, promptId: string, enabled: boolean): void => ipcRenderer.send('agent:uncensoredModeAnswer', { requestId, sessionId, promptId, enabled }),
-    explainCommand: (requestId: string, approvalId: string): Promise<{ explanation?: string; error?: string }> =>
-      ipcRenderer.invoke('agent:explainCommand', { requestId, approvalId }),
-    generateTitle: (userMessage: string, settings: any): Promise<string | null> =>
+    generateTitle: (userMessage: string, settings?: any): Promise<string | null> =>
       ipcRenderer.invoke('agent:generateTitle', { userMessage, settings }),
+    polishVoiceText: (rawText: string): Promise<string | null> =>
+      ipcRenderer.invoke('agent:polishVoiceText', { rawText }),
     onEvent: (callback: (event: any) => void): (() => void) => {
       const listener = (_: any, event: any) => callback(event)
       ipcRenderer.on('agent:event', listener)
@@ -115,8 +138,14 @@ const api = {
     listFiles: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:listFiles', { folderPath, relativePath }),
     readText: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:readText', { folderPath, relativePath }),
     readPreview: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:readPreview', { folderPath, relativePath }),
+    querySqlite: (folderPath: string, relativePath: string, query: { table?: string; sql?: string; limit?: number; offset?: number }) =>
+      ipcRenderer.invoke('workspace:querySqlite', { folderPath, relativePath, query }),
     revealFile: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:revealFile', { folderPath, relativePath }),
     writeText: (folderPath: string, relativePath: string, expected: string, content: string, sessionId?: string) => ipcRenderer.invoke('workspace:writeText', { folderPath, relativePath, expected, content, sessionId }),
+    createFile: (folderPath: string, relativePath: string, content = '') => ipcRenderer.invoke('workspace:createFile', { folderPath, relativePath, content }),
+    createDir: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:createDir', { folderPath, relativePath }),
+    renameEntry: (folderPath: string, oldRelativePath: string, newRelativePath: string) => ipcRenderer.invoke('workspace:renameEntry', { folderPath, oldRelativePath, newRelativePath }),
+    deleteEntry: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:deleteEntry', { folderPath, relativePath }),
     diagnostics: (folderPath: string, relativePath: string, runServer = false, sourceText?: string) => ipcRenderer.invoke('workspace:diagnostics', { folderPath, relativePath, runServer, sourceText }),
     cancelDiagnostics: () => ipcRenderer.send('workspace:cancelDiagnostics'),
     exportArchive: (sessions: any[]): Promise<{ bytes?: Uint8Array; error?: string }> => ipcRenderer.invoke('workspace:exportArchive', sessions),
@@ -127,11 +156,12 @@ const api = {
       ipcRenderer.invoke('workspace:saveImage', { folderPath, name, bytes }),
     readImage: (folderPath: string, imagePath: string): Promise<{ dataUrl?: string; error?: string }> =>
       ipcRenderer.invoke('workspace:readImage', { folderPath, imagePath }),
-    loadSessions: (): { sessions: any[]; errors: string[] } => ipcRenderer.sendSync('workspace:loadSessions'),
+    initializeSessions: (legacy?: string | null): Promise<{ sessions: PersistedChatSession[]; errors: string[] }> =>
+      ipcRenderer.invoke('workspace:initializeSessions', legacy),
     defaultDir: ipcRenderer.sendSync('workspace:defaultDir') as string,
     create: (sessionId: string, title?: string, customPath?: string): Promise<{ success: boolean; folderPath?: string; error?: string }> =>
       ipcRenderer.invoke('workspace:create', { sessionId, title, customPath }),
-    saveSession: (session: any): Promise<{ success: boolean; error?: string }> =>
+    saveSession: (session: PersistedChatSession): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('workspace:saveSession', { session }),
     deleteSession: (sessionId: string): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('workspace:deleteSession', { sessionId }),
@@ -150,12 +180,21 @@ const api = {
     }
   },
   terminal: {
+    detectShells: (refresh?: boolean): Promise<DetectedShellInfo[]> =>
+      ipcRenderer.invoke('terminal:detectShells', { refresh }),
     list: (sessionId: string, workspace?: string): Promise<TerminalSessionSummary[]> =>
       ipcRenderer.invoke('terminal:list', { sessionId, workspace }),
-    getAiLog: (sessionId: string): Promise<string> =>
-      ipcRenderer.invoke('terminal:getAiLog', { sessionId }),
-    create: (sessionId: string, workspace?: string, cols?: number, rows?: number, shell?: TerminalShellPreference): Promise<TerminalSessionSnapshot> =>
-      ipcRenderer.invoke('terminal:create', { sessionId, workspace, cols, rows, shell }),
+    getAiLog: (sessionId: string, workspace?: string): Promise<string> =>
+      ipcRenderer.invoke('terminal:getAiLog', { sessionId, workspace }),
+    create: (
+      sessionId: string,
+      workspace?: string,
+      cols?: number,
+      rows?: number,
+      shell?: TerminalShellPreference,
+      launchOptions?: TerminalLaunchOptions
+    ): Promise<TerminalSessionSnapshot> =>
+      ipcRenderer.invoke('terminal:create', { sessionId, workspace, cols, rows, shell, launchOptions }),
     attach: (sessionId: string, terminalId: string, workspace?: string): Promise<TerminalSessionSnapshot> =>
       ipcRenderer.invoke('terminal:attach', { sessionId, workspace, terminalId }),
     write: (sessionId: string, terminalId: string, chars: string, workspace?: string): void =>
@@ -220,6 +259,51 @@ const api = {
       ipcRenderer.on('changes:updated', listener)
       return () => ipcRenderer.removeListener('changes:updated', listener)
     }
+  },
+  voice: {
+    sendWakeWord: (payload: WakeWordDetectionEvent): void => ipcRenderer.send(WAKE_WORD_CHANNEL, payload),
+    warmup: (): Promise<{ ready: boolean; installed?: boolean }> => ipcRenderer.invoke(VOICE_WARMUP_CHANNEL),
+    listSttModels: (): Promise<LocalSttModelStatus[]> => ipcRenderer.invoke(VOICE_STT_MODELS_CHANNEL),
+    downloadSttModel: (modelId: string): Promise<LocalSttModelStatus[]> =>
+      ipcRenderer.invoke(VOICE_STT_DOWNLOAD_CHANNEL, modelId),
+    deleteSttModel: (modelId: string): Promise<LocalSttModelStatus[]> =>
+      ipcRenderer.invoke(VOICE_STT_DELETE_CHANNEL, modelId),
+    onSttDownloadProgress: (callback: (progress: LocalSttDownloadProgress) => void): (() => void) => {
+      const listener = (_: unknown, payload: LocalSttDownloadProgress) => callback(payload)
+      ipcRenderer.on(VOICE_STT_PROGRESS_CHANNEL, listener)
+      return () => ipcRenderer.removeListener(VOICE_STT_PROGRESS_CHANNEL, listener)
+    },
+    transcribe: (payload: VoiceTranscribeRequest): Promise<VoiceTranscribeResult> =>
+      ipcRenderer.invoke(VOICE_TRANSCRIBE_CHANNEL, payload),
+    startTurn: (payload: VoiceTurnStartRequest): Promise<void> =>
+      ipcRenderer.invoke(VOICE_TURN_START_CHANNEL, payload),
+    cancelTurn: (turnId: string): void => ipcRenderer.send(VOICE_TURN_CANCEL_CHANNEL, turnId),
+    onTurnEvent: (callback: (event: VoiceTurnEvent) => void): (() => void) => {
+      const listener = (_: unknown, payload: VoiceTurnEvent) => callback(payload)
+      ipcRenderer.on(VOICE_TURN_EVENT_CHANNEL, listener)
+      return () => ipcRenderer.removeListener(VOICE_TURN_EVENT_CHANNEL, listener)
+    },
+    onTtsChunk: (callback: (chunk: VoiceTtsChunkEvent) => void): (() => void) => {
+      const listener = (_: unknown, payload: VoiceTtsChunkEvent) => callback(payload)
+      ipcRenderer.on(VOICE_TTS_CHUNK_CHANNEL, listener)
+      return () => ipcRenderer.removeListener(VOICE_TTS_CHUNK_CHANNEL, listener)
+    },
+    sendOverlayState: (payload: VoiceOverlayStatePayload): void => {
+      ipcRenderer.send(VOICE_OVERLAY_STATE_CHANNEL, payload)
+    },
+    getSpeakerModelStatus: (): Promise<SpeakerModelStatus> =>
+      ipcRenderer.invoke(VOICE_SPEAKER_STATUS_CHANNEL),
+    downloadSpeakerModel: (): Promise<SpeakerModelStatus> =>
+      ipcRenderer.invoke(VOICE_SPEAKER_DOWNLOAD_CHANNEL),
+    onSpeakerDownloadProgress: (callback: (progress: SpeakerModelDownloadProgress) => void): (() => void) => {
+      const listener = (_: unknown, payload: SpeakerModelDownloadProgress) => callback(payload)
+      ipcRenderer.on(VOICE_SPEAKER_PROGRESS_CHANNEL, listener)
+      return () => ipcRenderer.removeListener(VOICE_SPEAKER_PROGRESS_CHANNEL, listener)
+    },
+    readSpeakerModelBytes: (): Promise<Uint8Array | null> =>
+      ipcRenderer.invoke(VOICE_SPEAKER_MODEL_BYTES_CHANNEL),
+    checkContextGate: (payload: VoiceContextGateRequest): Promise<VoiceContextGateResult> =>
+      ipcRenderer.invoke(VOICE_CONTEXT_GATE_CHANNEL, payload)
   }
 }
 
@@ -233,4 +317,3 @@ if (process.contextIsolated) {
   // @ts-ignore
   window.api = api
 }
-

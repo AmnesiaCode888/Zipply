@@ -1,3 +1,6 @@
+import { isValidChatSessions } from '../../shared/chatValidation'
+import type { PersistedChatSession } from '../../shared/chatSession'
+import { requireMainFrame } from './agentIpcTypes'
 import { ipcMain, dialog, shell, app, BrowserWindow, webContents } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
@@ -5,10 +8,22 @@ import { SessionStore } from '../services/SessionStore'
 import { saveImage, readImage } from '../services/ImageUploads'
 import { saveDocument } from '../services/DocumentUploads'
 import { createChatArchive, restoreChatArchive } from '../services/ChatArchive'
-import { getDefaultWorkspacesDir } from '../services/PlatformPaths'
-import { diagnoseWorkspaceFile, listWorkspaceFiles, readWorkspacePreview, readWorkspaceText, resolveWorkspaceRevealPath, writeWorkspaceText } from '../services/WorkspaceFiles'
-import { PluginManager } from '../agent/plugins/PluginManager'
+import { getDefaultWorkspacesDir, resolveSessionWorkspaceDir } from '../services/PlatformPaths'
+import {
+  createWorkspaceDir,
+  createWorkspaceFile,
+  deleteWorkspaceEntry,
+  diagnoseWorkspaceFile,
+  listWorkspaceFiles,
+  readWorkspacePreview,
+  readWorkspaceText,
+  queryWorkspaceSqlite,
+  renameWorkspaceEntry,
+  resolveWorkspaceRevealPath,
+  writeWorkspaceText
+} from '../services/WorkspaceFiles'
 import type { WorkspaceChangesService } from '../services/changes/WorkspaceChangesService'
+import type { ScheduledTaskStore } from '../services/ScheduledTaskStore'
 import { FolderWatcher } from '../services/FolderWatcher'
 import { resolveInsideRoot } from '../services/changes/diffUtils'
 
@@ -36,8 +51,19 @@ export class WorkspaceIpcHandler {
   private diagnostics = new Map<number, AbortController>()
   private fileWatchers = new Map<number, Map<string, SenderWatchEntry>>()
   private changeWatchers = new Map<number, Map<string, SenderWatchEntry>>()
-  private readonly filesWatcher = new FolderWatcher({ shouldIgnore: shouldIgnoreWorkspaceFileWatchPath })
-  constructor(private readonly plugins?: PluginManager, sessionStore?: SessionStore, private readonly changes?: WorkspaceChangesService) { this.sessionStore = sessionStore || null }
+  private readonly filesWatcher = new FolderWatcher()
+  constructor(
+    sessionStore?: SessionStore,
+    private readonly changes?: WorkspaceChangesService,
+    private readonly scheduledTasks?: ScheduledTaskStore
+  ) {
+    this.sessionStore = sessionStore || null
+  }
+
+  private notifyWorkspaceChanged(folderPath: string): void {
+    if (this.changes) this.changes.notifyChanged(folderPath)
+    else this.filesWatcher.notifyChanged(folderPath)
+  }
   private getDefaultWorkspacesDir(): string {
     return getDefaultWorkspacesDir()
   }
@@ -66,6 +92,10 @@ export class WorkspaceIpcHandler {
       try { return { data: await readWorkspacePreview(folderPath, relativePath) } }
       catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
     })
+    ipcMain.handle('workspace:querySqlite', async (_, { folderPath, relativePath, query }) => {
+      try { return { data: await queryWorkspaceSqlite(folderPath, relativePath, query ?? {}) } }
+      catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
+    })
     ipcMain.handle('workspace:revealFile', async (_, { folderPath, relativePath }) => {
       try {
         const target = await resolveWorkspaceRevealPath(folderPath, relativePath)
@@ -82,15 +112,53 @@ export class WorkspaceIpcHandler {
           await this.changes.capturePreEdit(sessionId, folderPath, abs, 'editor')
         }
         await writeWorkspaceText(folderPath, relativePath, expected, content)
-        this.changes?.notifyChanged(folderPath)
-        this.filesWatcher.notifyChanged(folderPath)
+        this.notifyWorkspaceChanged(folderPath)
         return { data: true }
       }
       catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
     })
+    ipcMain.handle('workspace:createFile', async (_, { folderPath, relativePath, content }) => {
+      try {
+        const created = await createWorkspaceFile(folderPath, relativePath, typeof content === 'string' ? content : '')
+        this.notifyWorkspaceChanged(folderPath)
+        return { data: created }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:createDir', async (_, { folderPath, relativePath }) => {
+      try {
+        const created = await createWorkspaceDir(folderPath, relativePath)
+        this.notifyWorkspaceChanged(folderPath)
+        return { data: created }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:renameEntry', async (_, { folderPath, oldRelativePath, newRelativePath }) => {
+      try {
+        const renamed = await renameWorkspaceEntry(folderPath, oldRelativePath, newRelativePath)
+        this.notifyWorkspaceChanged(folderPath)
+        return { data: renamed }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:deleteEntry', async (_, { folderPath, relativePath }) => {
+      try {
+        await deleteWorkspaceEntry(folderPath, relativePath)
+        this.notifyWorkspaceChanged(folderPath)
+        return { data: true }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
     ipcMain.on('workspace:defaultDir', (event) => { event.returnValue = this.getDefaultWorkspacesDir() })
-    ipcMain.on('workspace:loadSessions', (event) => {
-      event.returnValue = this.sessionStore!.loadAllSync()
+    ipcMain.handle('workspace:initializeSessions', async (event, legacy: unknown) => {
+      requireMainFrame(event)
+      if (legacy !== undefined && legacy !== null && typeof legacy !== 'string') throw new Error('Некорректная история чатов.')
+      const origin = event.senderFrame?.url.startsWith('file:') ? 'desktop' : 'development'
+      return this.sessionStore!.initialize(origin, legacy)
     })
     ipcMain.handle('workspace:saveImage', async (_, { folderPath, name, bytes }) => {
       try { return { attachment: await saveImage(folderPath, name, bytes) } }
@@ -115,9 +183,11 @@ export class WorkspaceIpcHandler {
       } catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
     })
     // 1. Create or ensure workspace directory for a chat session
-    ipcMain.handle('workspace:create', async (_, { sessionId, title, customPath }) => {
+    ipcMain.handle('workspace:create', async (_, { sessionId, customPath }) => {
       try {
-        const targetDir = customPath || path.join(this.getDefaultWorkspacesDir(), sessionId)
+        const targetDir = (typeof customPath === 'string' && customPath.trim())
+          ? path.resolve(customPath.trim())
+          : resolveSessionWorkspaceDir(sessionId)
         await fs.mkdir(targetDir, { recursive: true })
 
         return { success: true, folderPath: targetDir }
@@ -128,11 +198,11 @@ export class WorkspaceIpcHandler {
       }
     })
 
-    // 2. Save session.json inside the session's workspace directory
-    ipcMain.handle('workspace:saveSession', async (_, { session }) => {
+    ipcMain.handle('workspace:saveSession', async (event, { session }: { session: PersistedChatSession }) => {
       try {
-        if (!session || typeof session.id !== 'string') {
-          return { success: false, error: 'Идентификатор сессии не указан' }
+        requireMainFrame(event)
+        if (!isValidChatSessions([session])) {
+          return { success: false, error: 'Некорректные данные чата.' }
         }
         await this.sessionStore!.save(session)
         return { success: true }
@@ -143,11 +213,17 @@ export class WorkspaceIpcHandler {
       }
     })
 
-    ipcMain.handle('workspace:deleteSession', async (_, { sessionId }) => {
+    ipcMain.handle('workspace:deleteSession', async (event, { sessionId }) => {
       try {
+        requireMainFrame(event)
+        if (typeof sessionId !== 'string') throw new Error('Некорректный идентификатор чата.')
         await this.sessionStore!.remove(sessionId)
-        this.plugins?.removeChat(sessionId)
-        await this.changes?.deleteSession(sessionId)
+        try { this.scheduledTasks?.discardSession(sessionId) }
+        catch (error) { console.warn('Не удалось очистить отложенные задачи чата.', error) }
+        await this.changes?.deleteSession(sessionId).catch(error => console.warn('Не удалось очистить данные изменений чата.', error))
+        if (typeof sessionId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(sessionId.trim())) {
+          await fs.rm(resolveSessionWorkspaceDir(sessionId), { recursive: true, force: true }).catch(() => {})
+        }
         return { success: true }
       }
       catch (err: unknown) { return { success: false, error: err instanceof Error ? err.message : String(err) } }
@@ -281,7 +357,9 @@ export class WorkspaceIpcHandler {
       'workspace:unwatch',
       'workspace:updated',
       this.fileWatchers,
-      (folderPath, listener) => this.filesWatcher.watch(folderPath, listener)
+      (folderPath, listener) => this.changes
+        ? this.changes.watchWorkspaceFiles(folderPath, listener, shouldIgnoreWorkspaceFileWatchPath)
+        : this.filesWatcher.watch(folderPath, listener, shouldIgnoreWorkspaceFileWatchPath)
     )
     this.registerFolderWatch(
       'changes:watch',

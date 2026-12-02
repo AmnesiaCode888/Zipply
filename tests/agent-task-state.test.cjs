@@ -4,6 +4,43 @@ const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
 
+test('AgentRunner sends only requested visual instructions and compacts previous visual blocks', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const originalFetch = global.fetch
+  const requests = []
+  global.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body).messages)
+    return Response.json({ choices: [{ message: { content: 'Готово.' } }] })
+  }
+  const agent = { id: 'zipply', getTools: () => [], getHandler: () => undefined }
+  const original = '```zipply-visual\n{"type":"poll","title":"Что выбрать?","options":["Схема","График"]}\n```'
+  const history = [{ role: 'user', content: 'Сделай опрос' }, { role: 'assistant', content: original }]
+  try {
+    for (const content of ['Обнови схему Prisma', 'Сделай опрос', 'Добавь третий вариант', 'Покажи задержку на графике', 'Построй столбчатую диаграмму', 'Сравни задержку 120 и 75 мс']) {
+      await AgentRunner.run(agent, [...history, { role: 'user', content }], { model: 'test', stream: false }, () => {})
+    }
+  } finally {
+    global.fetch = originalFetch
+  }
+  assert.equal(requests.length, 6)
+  assert.doesNotMatch(requests[0][0].content, /```zipply-visual/u)
+  for (const messages of requests) {
+    const request = messages.map(message => message.content).join('\n')
+    assert.match(request, /Опрос «Что выбрать\?»: \["Схема","График"\]/u)
+    assert.ok(!request.includes(original))
+  }
+  for (const messages of requests.slice(1, 3)) {
+    assert.equal(messages[0].role, 'system')
+    assert.match(messages[0].content, /```zipply-visual\n\{"type":"poll".*\n```/u)
+    assert.doesNotMatch(messages[0].content, /```zipply-visual\n\{"type":"(?:diagram|chart)"/u)
+  }
+  for (const messages of requests.slice(3)) {
+    assert.match(messages[0].content, /```zipply-visual\n\{"type":"chart".*\n```/u)
+    assert.doesNotMatch(messages[0].content, /```zipply-visual\n\{"type":"(?:diagram|poll)"/u)
+  }
+  assert.equal(history[1].content, original)
+})
+
 function load(file) {
   const result = buildSync({ entryPoints: [file], bundle: true, platform: 'node', format: 'cjs', write: false, packages: 'external' })
   const mod = new Module(path.resolve(file), module)
@@ -68,18 +105,22 @@ test('AgentRunner lets the latest user goal replace a stale supplied task state'
     const message = bodies.length === 1
       ? { content: null, tool_calls: [{ id: 'one', type: 'function', function: { name: 'inspect', arguments: '{}' } }] }
       : { content: 'Completed the check.' }
-    return Response.json({ choices: [{ message }], usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } })
+    const promptTokens = bodies.length + 1
+    return Response.json({ choices: [{ message }], usage: { prompt_tokens: promptTokens, completion_tokens: 1, total_tokens: promptTokens + 1 } })
   }
   const tool = { name: 'inspect', description: 'Inspect state', parameters: {}, validate: () => null, getExecutionPolicy: () => ({ mutates: false, cacheable: false, parallelSafe: false }), execute: async () => ({ formattedContent: 'Inspection returned a confirmed fact.' }) }
   const agent = { id: 'zipply', getTools: () => [tool], getHandler: name => name === 'inspect' ? tool : undefined }
   const state = { goal: 'Explicit goal', constraints: ['Keep file format'], acceptanceCriteria: ['File parses'], confirmedFacts: ['Project uses JSON'], nextStep: 'Edit and parse' }
   const events = []
   try {
-    await AgentRunner.run(agent, [{ role: 'user', content: 'Earlier request' }, { role: 'user', content: 'Latest user goal' }], { model: 'test', stream: false, taskState: state }, event => events.push(event))
+    await AgentRunner.run(agent, [{ role: 'user', content: 'Earlier request' }, { role: 'user', content: 'Latest user goal' }], { model: 'test', contextLength: 24000, stream: false, taskState: state }, event => events.push(event))
   } finally {
     global.fetch = originalFetch
   }
   assert.equal(bodies.length, 2)
+  const context = events.filter(event => event.type === 'context_status')
+  assert.deepEqual(context.map(event => event.promptTokens), [undefined, 2, undefined, 3])
+  assert.ok(context.every(event => event.limit === 24000 && event.estimatedTokens > 0))
   assert.equal(bodies[0].messages[0].content, bodies[1].messages[0].content)
   for (const body of bodies) {
     const taskContext = JSON.stringify(body.messages)
@@ -122,47 +163,92 @@ test('AgentRunner initializes an explicit state from the latest user turn withou
 })
 
 test('updating one acceptance criterion increments only that criterion revision and keeps unchanged criteria verified', async () => {
-  const { runAgent } = load('src/main/agent/index.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+  const { VerificationTracker } = load('src/main/agent/core/VerificationEvidence.ts')
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
   const fs = require('node:fs/promises')
   const os = require('node:os')
+
+  // Part 1: Direct Blackboard + VerificationTracker revision semantics
+  const board = new Blackboard()
+  board.setTaskState({
+    goal: 'Verify files',
+    constraints: [],
+    acceptanceCriteria: ['a.txt has ALPHA', 'b.txt has BETA'],
+    confirmedFacts: [],
+    nextStep: ''
+  })
+  const tracker = new VerificationTracker(board.getCriterionRecords())
+  for (const record of board.getCriterionRecords()) {
+    tracker.recordAttempt({
+      toolName: 'check',
+      criterionId: record.id,
+      criterionRevision: record.revision,
+      fileAssertion: {
+        path: record.id === 'c_1' ? 'a.txt' : 'b.txt',
+        predicate: 'equals',
+        expected: record.id === 'c_1' ? 'ALPHA' : 'BETA'
+      },
+      scopeHash: 'ok',
+      sourceCallId: record.id,
+      passed: true,
+      result: 'ok'
+    })
+  }
+  assert.equal(tracker.computeStatus(), 'verified')
+
+  board.setTaskState({
+    goal: 'Verify files',
+    constraints: [],
+    acceptanceCriteria: ['a.txt has GAMMA', 'b.txt has BETA'],
+    confirmedFacts: [],
+    nextStep: ''
+  })
+  const nextRecords = board.getCriterionRecords()
+  assert.equal(nextRecords[0].revision, 2)
+  assert.equal(nextRecords[1].revision, 1)
+  tracker.syncCriteria(nextRecords)
+  assert.equal(tracker.computeStatus(), 'unverified')
+  assert.deepEqual(tracker.unverifiedCriteria().map(c => c.text), ['a.txt has GAMMA'])
+
+  // Part 2: End-to-end through AgentRunner with capability-based test handler
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-crit-rev-'))
-  await fs.writeFile(path.join(dir, 'a.txt'), 'ALPHA')
-  await fs.writeFile(path.join(dir, 'b.txt'), 'BETA')
   const originalFetch = global.fetch
   let step = 0
   global.fetch = async () => {
     step++
     if (step === 1) {
       return Response.json({
-        choices: [{ message: { content: null, tool_calls: [{ id: 'p1', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ plan: [{ step: 'Verify both', status: 'in_progress' }], acceptance_criteria: ['a.txt has ALPHA', 'b.txt has BETA'] }) } }] } }]
-      })
-    }
-    if (step === 2) {
-      return Response.json({
         choices: [{
           message: {
             content: null,
-            tool_calls: [
-              { id: 'v1', type: 'function', function: { name: 'verify_file', arguments: JSON.stringify({ criterion_id: 'c_1', path: 'a.txt', predicate: 'equals', expected: 'ALPHA' }) } },
-              { id: 'v2', type: 'function', function: { name: 'verify_file', arguments: JSON.stringify({ criterion_id: 'c_2', path: 'b.txt', predicate: 'equals', expected: 'BETA' }) } }
-            ]
+            tool_calls: [{ id: 'p1', type: 'function', function: { name: 'set_criteria', arguments: JSON.stringify({ criteria: ['a.txt has GAMMA', 'b.txt has BETA'] }) } }]
           }
         }]
       })
     }
-    if (step === 3) {
-      return Response.json({
-        choices: [{ message: { content: null, tool_calls: [{ id: 'p2', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ plan: [{ step: 'Re-verify a.txt', status: 'in_progress' }], acceptance_criteria: ['a.txt has GAMMA', 'b.txt has BETA'] }) } }] } }]
-      })
-    }
     return Response.json({ choices: [{ message: { content: 'Done.' } }] })
   }
+  const setCriteriaTool = {
+    name: 'set_criteria',
+    description: 'Update criteria',
+    parameters: {},
+    validate: () => null,
+    getExecutionPolicy: () => ({ mutates: false, cacheable: false, parallelSafe: false, domain: 'meta' }),
+    execute: async (argumentsJson, scopedBoard) => {
+      const args = JSON.parse(argumentsJson)
+      const prev = scopedBoard.getTaskState() || { goal: 'Verify', constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' }
+      scopedBoard.setTaskState({ ...prev, acceptanceCriteria: args.criteria })
+      return { formattedContent: 'Updated criteria', success: true, data: { planUpdated: true } }
+    }
+  }
+  const agent = { id: 'zipply', getTools: () => [setCriteriaTool], getHandler: name => (name === 'set_criteria' ? setCriteriaTool : undefined) }
   const events = []
   try {
-    await runAgent('zipply', [{ role: 'user', content: 'Verify and update plan' }], { model: 'test', stream: false, workspacePath: dir, accessMode: 'automatic' }, e => events.push(e))
+    await AgentRunner.run(agent, [{ role: 'user', content: 'Update criteria' }], { model: 'test', stream: false, workspacePath: dir, accessMode: 'automatic' }, e => events.push(e))
     const summary = events.findLast(e => e.type === 'run_summary')?.summary
     assert.equal(summary.verificationStatus, 'unverified')
-    assert.deepEqual(summary.unverifiedCriteria, ['a.txt has GAMMA'])
+    assert.deepEqual(summary.unverifiedCriteria, ['a.txt has GAMMA', 'b.txt has BETA'])
   } finally {
     global.fetch = originalFetch
     await fs.rm(dir, { recursive: true, force: true })

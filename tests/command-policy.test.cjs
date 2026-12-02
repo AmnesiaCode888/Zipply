@@ -35,3 +35,10 @@ test('classifyCommand marks normal build/test commands as workspace_write withou
   assert.equal(res.risk, 'workspace_write')
   assert.equal(res.requiresConfirmation, false)
 })
+
+test('classifyCommand detects external paths inside inline interpreter code args', () => {
+  const { classifyCommand } = load('src/main/agent/core/CommandPolicy.ts')
+  const res = classifyCommand('python -c "open(\'/etc/passwd\').read()"', process.cwd())
+  assert.ok(res.externalPaths.some(p => p.replace(/\\/g, '/').endsWith('/etc/passwd')))
+  assert.equal(res.requiresConfirmation, true)
+})

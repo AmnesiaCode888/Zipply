@@ -1,61 +1,210 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import picomatch from 'picomatch'
-import { Blackboard } from '../core/Blackboard'
-import { ToolBase, ToolExecutionPolicy, ToolParameterDef, ToolResult } from './ToolBase'
-import { resolveWorkspacePath } from './pathUtils'
-import { walkProject } from './projectWalk'
-import { listWorkspaceFilesWithRg } from './ProjectSearchTool'
+import type { Blackboard } from '../core/Blackboard'
+import {
+  ToolBase,
+  type ToolDisplayInfo,
+  type ToolExecutionPolicy,
+  type ToolParameterDef,
+  type ToolResult,
+  type ToolTargetRef
+} from '../core/ToolBase'
+import {
+  findSimilarPaths,
+  formatMissingPathError,
+  parseToolArgs,
+  peekDirectoryCompact,
+  resolveAndInspectPath
+} from './fs/fsShared'
+import { findWorkspaceFiles } from './fs/searchEngine'
 
+/**
+ * FindFilesTool (`find_files`) — glob-based file discovery respecting .gitignore.
+ */
 export class FindFilesTool extends ToolBase {
-  get name(): string { return 'find_files' }
-  get description(): string { return 'Находит относительные пути файлов в проекте по glob-шаблону (например, "**/*.ts"), соблюдая правила .gitignore.' }
-  get parameters(): Record<string, ToolParameterDef> { return {
-    pattern: { type: 'string', description: 'Glob-шаблон для поиска файлов, например "**/*.ts" или "src/**/*.tsx"', required: true, minLength: 1 },
-    path: { type: 'string', description: 'Каталог относительно корня проекта для ограничения области поиска (по умолчанию корень проекта)' },
-    limit: { type: 'integer', description: 'Максимальное количество возвращаемых путей файлов (от 1 до 200, по умолчанию 100).', minimum: 1, maximum: 200, default: 100 }
-  } }
-  getExecutionPolicy(): ToolExecutionPolicy { return { mutates: false, parallelSafe: true, cacheable: false } }
-  validate(raw: string): string | null {
-    try { const a = JSON.parse(raw); return typeof a.pattern === 'string' && a.pattern.trim() ? null : 'Ошибка: pattern обязателен.' }
-    catch { return 'Ошибка: некорректный JSON аргументов.' }
+  get name(): string {
+    return 'find_files'
   }
-  async execute(raw: string, board: Blackboard, signal?: AbortSignal): Promise<ToolResult> {
-    const error = this.validate(raw); if (error) return { formattedContent: error, error: true }
-    const args = JSON.parse(raw); const limit = Math.max(1, Math.min(200, Math.floor(Number(args.limit) || 100)))
-    const root = resolveWorkspacePath(board, args.path || '.').absPath
-    const workspace = resolveWorkspacePath(board, '.').absPath
-    try {
-      const realWorkspace = await fs.realpath(workspace).catch(() => path.resolve(workspace))
-      const realRoot = await fs.realpath(root).catch(() => path.resolve(root))
-      const relSubdir = path.relative(realWorkspace, realRoot).replace(/\\/g, '/')
-      const inSubdir = Boolean(relSubdir && relSubdir !== '.')
 
-      const rgFiles = await listWorkspaceFilesWithRg(realWorkspace, signal)
-      if (rgFiles !== null) {
-        const match = picomatch(args.pattern, { dot: true, basename: !args.pattern.includes('/') })
-        const matched: string[] = []
-        let truncated = false
-        for (const rel of rgFiles) {
-          if (inSubdir && rel !== relSubdir && !rel.startsWith(`${relSubdir}/`)) continue
-          const relToRoot = inSubdir ? rel.slice(relSubdir.length + 1) : rel
-          if (match(relToRoot)) {
-            if (matched.length >= limit) { truncated = true; break }
-            matched.push(rel)
-          }
-        }
+  get description(): string {
+    return 'Glob files (.gitignore-aware, mtime desc, limit 100). Use list_dir for tree, grep_files for content.'
+  }
+
+  get parameters(): Record<string, ToolParameterDef> {
+    return {
+      pattern: {
+        type: 'string',
+        description: 'Glob (e.g. "**/*.ts").',
+        minLength: 1,
+        required: true
+      },
+      path: {
+        type: 'string',
+        description: 'Root dir.',
+        default: '.'
+      },
+      limit: {
+        type: 'number',
+        description: 'Max results.',
+        minimum: 1,
+        maximum: 500,
+        default: 100
+      },
+      sort_by: {
+        type: 'string',
+        description: 'mtime or name.',
+        enum: ['mtime', 'name'],
+        default: 'mtime'
+      }
+    }
+  }
+
+  getExecutionPolicy(): ToolExecutionPolicy {
+    return {
+      domain: 'read',
+      mutates: false,
+      parallelSafe: true,
+      cacheable: true
+    }
+  }
+
+  getTargetPaths(args: Record<string, unknown>): ToolTargetRef[] {
+    const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '.'
+    return [{ path: rawPath, isFile: false, isMutation: false }]
+  }
+
+  getDisplayInfo(args: Record<string, unknown>): ToolDisplayInfo {
+    const pattern = typeof args.pattern === 'string' ? args.pattern.trim() : ''
+    return {
+      label: 'Ищу файлы',
+      ...(pattern ? { targetName: pattern } : {})
+    }
+  }
+
+  validate(argumentsJson: string): string | null {
+    const args = parseToolArgs(argumentsJson)
+    if (!args) return 'Ошибка: аргументы find_files должны быть JSON-объектом.'
+    if (typeof args.pattern !== 'string' || !args.pattern.trim()) {
+      return 'Ошибка: поле pattern обязательно и не должно быть пустым.'
+    }
+    if (args.path !== undefined && typeof args.path !== 'string') {
+      return 'Ошибка: поле path должно быть строкой.'
+    }
+    if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)) {
+      return 'Ошибка: limit должен быть целым числом от 1 до 500.'
+    }
+    if (args.sort_by !== undefined && args.sort_by !== 'mtime' && args.sort_by !== 'name') {
+      return 'Ошибка: sort_by должен быть "mtime" или "name".'
+    }
+    return null
+  }
+
+  async execute(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    const valErr = this.validate(argumentsJson)
+    const args = parseToolArgs(argumentsJson)
+    if (!args || valErr) {
+      return { formattedContent: valErr || 'Ошибка параметров find_files.', error: true }
+    }
+
+    const pattern = (args.pattern as string).trim()
+    const cleanPattern = pattern.replace(/\\/g, '/').replace(/^\.\//, '')
+    const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '.'
+    const limit = (args.limit as number | undefined) ?? 100
+    const sortBy = (args.sort_by as 'mtime' | 'name' | undefined) ?? 'mtime'
+
+    const target = await resolveAndInspectPath(blackboard, rawPath)
+    let stat
+    try {
+      stat = await fs.stat(target.actualPath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return {
-          formattedContent: (matched.join('\n') || 'Совпадений не найдено.') + (truncated ? '\n[Результаты ограничены; уточните путь или шаблон.]' : ''),
-          data: { paths: matched, truncated },
-          success: true
+          formattedContent: await formatMissingPathError('директория', target, rawPath, { kind: 'directory' }),
+          error: true
         }
       }
+      return {
+        formattedContent: `Ошибка доступа к '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`,
+        error: true
+      }
+    }
+    if (!stat.isDirectory()) {
+      const parentRel = path.posix.dirname(target.displayPath.replace(/\\/g, '/'))
+      return {
+        formattedContent: `Ошибка: '${target.displayPath}' является файлом (${stat.size} байт). Используйте read_file или укажите директорию${parentRel && parentRel !== '.' ? ` '${parentRel}'` : ''}.`,
+        error: true
+      }
+    }
 
-      const results: string[] = []
-      const state = await walkProject(root, workspace, args.pattern, signal, async (_file, rel) => { results.push(rel); return results.length > limit })
-      if (state.cancelled) return { formattedContent: 'Поиск отменён.', error: true }
-      const truncated = state.truncated
-      return { formattedContent: (results.slice(0, limit).join('\n') || 'Совпадений не найдено.') + (truncated ? '\n[Результаты ограничены; уточните путь или шаблон.]' : ''), data: { paths: results.slice(0, limit), truncated }, success: true }
-    } catch (e) { return { formattedContent: `Ошибка поиска: ${e instanceof Error ? e.message : String(e)}`, error: true } }
+    let usedPattern = cleanPattern
+    let result = await findWorkspaceFiles(
+      target.actualPath,
+      target.workspaceRoot,
+      cleanPattern,
+      { sortBy, limit },
+      abortSignal
+    )
+
+    if (result.files.length === 0 && cleanPattern.includes('/') && !cleanPattern.startsWith('**/')) {
+      const nestedPattern = `**/${cleanPattern.replace(/^\/+/, '')}`
+      const fallback = await findWorkspaceFiles(
+        target.actualPath,
+        target.workspaceRoot,
+        nestedPattern,
+        { sortBy, limit },
+        abortSignal
+      )
+      if (fallback.files.length > 0) {
+        result = fallback
+        usedPattern = nestedPattern
+      }
+    }
+
+    if (result.files.length === 0) {
+      const probe = cleanPattern.replace(/[*?{}[\]]/g, '').trim()
+      const suggestions = probe && !target.external
+        ? await findSimilarPaths(target.workspaceRoot, target.actualPath, probe, 4, { kind: 'file' })
+        : []
+      const hints: string[] = []
+      if (suggestions.length > 0) {
+        hints.push(`Похожие: ${suggestions.join(', ')}.`)
+      } else {
+        const peek = await peekDirectoryCompact(target.actualPath, 8)
+        if (peek && peek.total > 0) {
+          hints.push(`В '${target.displayPath}': ${peek.summary}.`)
+        }
+      }
+      if (!cleanPattern.includes('*') && !cleanPattern.includes('?')) {
+        hints.push(`Шаблон без '*' ищет точное имя — попробуйте '*${path.posix.basename(cleanPattern)}*' или '**/*.ext'.`)
+      }
+      const hintLine = hints.length > 0 ? ` ${hints.join(' ')}` : ''
+      return {
+        formattedContent: `Файлы по шаблону '${pattern}' в '${target.displayPath}' не найдены.${hintLine}`,
+        success: true,
+        data: { toolIcon: 'search', pattern, count: 0 }
+      }
+    }
+
+    const lines = result.files.map(file => file.relativePath)
+    const fallbackNote = usedPattern !== cleanPattern
+      ? ` (авторасширение '${cleanPattern}' → '${usedPattern}')`
+      : ''
+    const countLabel = result.truncated && result.totalMatched > result.files.length
+      ? `${result.files.length} из ${result.totalMatched}`
+      : `${result.files.length}`
+    const truncationNote = result.truncated
+      ? `\n\n[Показано ${countLabel} по ${sortBy}; сузьте pattern или path]`
+      : ''
+    return {
+      formattedContent: `Найдено файлов (${countLabel}) по шаблону '${usedPattern}'${fallbackNote}:\n${lines.join('\n')}${truncationNote}`,
+      success: true,
+      data: {
+        toolIcon: 'search',
+        pattern: usedPattern,
+        count: result.files.length,
+        totalMatched: result.totalMatched,
+        ...(result.truncated ? { truncated: true } : {})
+      }
+    }
   }
 }

@@ -1,196 +1,102 @@
 import * as fs from 'fs/promises'
-import * as Diff from 'diff'
-import { ToolBase, ToolParameterDef, ToolResult, ToolExecutionPolicy } from './ToolBase'
-import { Blackboard } from '../core/Blackboard'
+import type { Blackboard } from '../core/Blackboard'
 import {
-  resolveWorkspacePath,
-  isBinaryFile,
-  assertFileNotStale,
-  writeFileAtomic,
-  recordReadFileState
-} from './pathUtils'
+  ToolBase,
+  type ToolDisplayInfo,
+  type ToolExecutionPolicy,
+  type ToolParameterDef,
+  type ToolResult,
+  type ToolTargetRef
+} from '../core/ToolBase'
+import { isBinaryFile, writeFileAtomic } from '../../services/pathUtils'
+import { buildFileDiff } from './fs/diffBuilder'
+import { applyStringEdits, type StringEditInput } from './fs/fuzzyEdit'
+import { applyAnchorEdits, type AnchorEditInput } from './fs/hashline'
+import {
+  applyLineEndingAndBom,
+  collectPostEditDiagnostics,
+  detectLineEndingAndBom,
+  ensureFreshForEdit,
+  formatDiagnosticsNote,
+  formatMissingPathError,
+  markFileRead,
+  parseToolArgs,
+  resolveAndInspectPath
+} from './fs/fsShared'
 
-export interface MatchRange {
-  start: number
-  end: number
-  replacement: string
+function isStringEditRecord(value: unknown): value is StringEditInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  return typeof rec.old_string === 'string' && typeof rec.new_string === 'string'
 }
 
-export function findUniqueEditRange(fileContent: string, target: string, replacement: string, relPath: string): { range?: MatchRange; error?: string } {
-  const exactMatches: number[] = []
-  let searchPos = 0
-  while (searchPos < fileContent.length) {
-    const idx = fileContent.indexOf(target, searchPos)
-    if (idx === -1) break
-    exactMatches.push(idx)
-    searchPos = idx + target.length
-  }
-
-  if (exactMatches.length === 1) {
-    const idx = exactMatches[0]
-    return { range: { start: idx, end: idx + target.length, replacement } }
-  }
-  if (exactMatches.length > 1) {
-    const matchLines = exactMatches.map((pos) => fileContent.slice(0, pos).split('\n').length)
-    return {
-      error: `Ошибка: целевой фрагмент найден ${exactMatches.length} раз(а) в '${relPath}' на строках: ${matchLines.join(', ')}.\nПожалуйста, добавьте 2-3 уникальные строки контекста перед или после target, чтобы указать однозначное место замены.`
-    }
-  }
-
-  const fileLines = fileContent.split('\n')
-  const lineOffsets: number[] = []
-  let cursor = 0
-  for (const line of fileLines) {
-    lineOffsets.push(cursor)
-    cursor += line.length + 1
-  }
-  const spanOffsets = (startLineIdx: number, lineCount: number): { start: number; end: number } => {
-    const start = lineOffsets[startLineIdx]
-    const lastIdx = startLineIdx + lineCount - 1
-    const end = lineOffsets[lastIdx] + fileLines[lastIdx].length
-    return { start, end }
-  }
-
-  const targetLines = target.split('\n')
-  if (targetLines.length > 0 && targetLines.length <= fileLines.length) {
-    // 2A: Match ignoring trailing whitespace
-    const endTrimmedMatches: number[] = []
-    for (let i = 0; i <= fileLines.length - targetLines.length; i++) {
-      let matches = true
-      for (let j = 0; j < targetLines.length; j++) {
-        if (fileLines[i + j].trimEnd() !== targetLines[j].trimEnd()) {
-          matches = false
-          break
-        }
-      }
-      if (matches) endTrimmedMatches.push(i)
-    }
-
-    if (endTrimmedMatches.length === 1) {
-      const { start, end } = spanOffsets(endTrimmedMatches[0], targetLines.length)
-      return { range: { start, end, replacement } }
-    }
-    if (endTrimmedMatches.length > 1) {
-      return {
-        error: `Ошибка: фрагмент найден ${endTrimmedMatches.length} раз(а) (на строках: ${endTrimmedMatches.map((l) => l + 1).join(', ')}). Добавьте больше контекстных строк вокруг target.`
-      }
-    }
-
-    // 2B: Match ignoring leading and trailing whitespace (indentation-tolerant)
-    const fullTrimmedMatches: number[] = []
-    for (let i = 0; i <= fileLines.length - targetLines.length; i++) {
-      let matches = true
-      for (let j = 0; j < targetLines.length; j++) {
-        if (fileLines[i + j].trim() !== targetLines[j].trim()) {
-          matches = false
-          break
-        }
-      }
-      if (matches) fullTrimmedMatches.push(i)
-    }
-
-    if (fullTrimmedMatches.length === 1) {
-      const matchLineIdx = fullTrimmedMatches[0]
-      const firstNonEmpty = targetLines.findIndex((l) => l.trim().length > 0)
-      const refIdx = firstNonEmpty >= 0 ? firstNonEmpty : 0
-      const originalIndent = fileLines[matchLineIdx + refIdx].match(/^(\s*)/)?.[1] || ''
-      const targetIndent = targetLines[refIdx].match(/^(\s*)/)?.[1] || ''
-
-      const repLines = replacement.split('\n').map((line) => {
-        if (line.trim().length === 0) return ''
-        if (targetIndent && line.startsWith(targetIndent)) {
-          return originalIndent + line.slice(targetIndent.length)
-        }
-        if (!targetIndent && originalIndent) {
-          return originalIndent + line
-        }
-        return line
-      })
-      const { start, end } = spanOffsets(matchLineIdx, targetLines.length)
-      return { range: { start, end, replacement: repLines.join('\n') } }
-    }
-    if (fullTrimmedMatches.length > 1) {
-      return {
-        error: `Ошибка: фрагмент найден ${fullTrimmedMatches.length} раз(а) (на строках: ${fullTrimmedMatches.map((l) => l + 1).join(', ')}). Добавьте больше контекстных строк вокруг target.`
-      }
-    }
-  }
-
-  // Diagnostic snippet if no match found
-  const firstTargetLine = target.split('\n').find((l) => l.trim().length > 3)?.trim() || ''
-  let closestLineIdx = -1
-  if (firstTargetLine) {
-    closestLineIdx = fileLines.findIndex((l) => l.includes(firstTargetLine))
-    if (closestLineIdx === -1) {
-      const tokens = firstTargetLine.split(/\s+/).filter((w) => w.length >= 1)
-      let bestScore = 1
-      for (let i = 0; i < fileLines.length; i++) {
-        const score = tokens.filter((t) => fileLines[i].includes(t)).length
-        if (score > bestScore) {
-          bestScore = score
-          closestLineIdx = i
-        }
-      }
-    }
-  }
-
-  if (closestLineIdx !== -1) {
-    const startSnippet = Math.max(0, closestLineIdx - 3)
-    const endSnippet = Math.min(fileLines.length, closestLineIdx + 7)
-    const snippet = fileLines
-      .slice(startSnippet, endSnippet)
-      .map((line, idx) => `${String(startSnippet + idx + 1).padStart(4, ' ')} | ${line}`)
-      .join('\n')
-
-    return {
-      error: `Ошибка: целевой фрагмент не найден в '${relPath}'.\nПохожее место найдено около строки ${closestLineIdx + 1}:\n----------------------------------------\n${snippet}\n----------------------------------------\nУбедитесь, что ваш target в точности повторяет строки из файла выше (включая отступы и символы).`
-    }
-  }
-
-  return {
-    error: `Ошибка: целевой фрагмент не найден в файле '${relPath}'.\nИспользуйте инструмент read_file, чтобы прочитать актуальное содержимое файла перед редактированием.`
-  }
+function isAnchorEditRecord(value: unknown): value is AnchorEditInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  return typeof rec.start_anchor === 'string' && rec.start_anchor.trim().length > 0
 }
 
+/**
+ * EditFileTool (`edit_file`) — targeted code editing with:
+ * - exact/fuzzy string replacement (`old_string`/`new_string`),
+ * - atomic sequential multi-edits (`edits`),
+ * - hashline anchor edits (`anchor_edits`).
+ */
 export class EditFileTool extends ToolBase {
   get name(): string {
     return 'edit_file'
   }
 
   get description(): string {
-    return 'Заменяет фрагменты текста в существующем файле: используйте target и replacement для одной замены либо массив edits для нескольких непересекающихся замен.'
+    return 'Edit file (read_file first; prefer over write_file). Use ONE mode: old_string+new_string, edits[], or anchor_edits[]. Never include LINE#HASH|.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       path: {
         type: 'string',
-        description: 'Относительный путь к файлу в рабочей директории проекта',
-        required: true,
-        minLength: 1
+        description: 'File path.',
+        minLength: 1,
+        required: true
       },
-      target: {
+      old_string: {
         type: 'string',
-        description: 'Точный уникальный фрагмент существующего текста для замены; используется вместе с replacement.',
-        required: false
+        description: 'Text to find (no LINE#HASH|).'
       },
-      replacement: {
+      new_string: {
         type: 'string',
-        description: 'Новый фрагмент текста для замены target; используется вместе с target.',
-        required: false
+        description: 'New text (no LINE#HASH|).'
+      },
+      replace_all: {
+        type: 'boolean',
+        description: 'Replace all.',
+        default: false
       },
       edits: {
         type: 'array',
-        description: 'От 1 до 50 уникальных непересекающихся замен; не используйте одновременно с target/replacement.',
-        minItems: 1,
-        maxItems: 50,
+        description: 'Sequential {old_string,new_string,replace_all?}.',
         items: {
           type: 'object',
           properties: {
-            target: { type: 'string', description: 'Уникальный текущий фрагмент текста.', minLength: 1 },
-            replacement: { type: 'string', description: 'Новый фрагмент текста для замены target.' }
+            old_string: { type: 'string' },
+            new_string: { type: 'string' },
+            replace_all: { type: 'boolean' }
           },
-          required: ['target', 'replacement']
+          required: ['old_string', 'new_string']
+        }
+      },
+      anchor_edits: {
+        type: 'array',
+        description: 'LINE#HASH anchor edits.',
+        items: {
+          type: 'object',
+          properties: {
+            start_anchor: { type: 'string', description: 'LINE#HASH' },
+            end_anchor: { type: 'string', description: 'End LINE#HASH' },
+            mode: { type: 'string', enum: ['replace', 'insert_before', 'insert_after', 'delete'] },
+            new_string: { type: 'string' }
+          },
+          required: ['start_anchor']
         }
       }
     }
@@ -198,138 +104,184 @@ export class EditFileTool extends ToolBase {
 
   getExecutionPolicy(): ToolExecutionPolicy {
     return {
+      domain: 'edit',
       mutates: true,
       parallelSafe: false,
-      cacheable: false
+      cacheable: false,
+      modifiesFiles: true
+    }
+  }
+
+  getTargetPaths(args: Record<string, unknown>): ToolTargetRef[] {
+    if (typeof args.path !== 'string' || !args.path.trim()) return []
+    return [{ path: args.path.trim(), isFile: true, isMutation: true }]
+  }
+
+  getDisplayInfo(args: Record<string, unknown>): ToolDisplayInfo {
+    const rawPath = typeof args.path === 'string' ? args.path.trim() : ''
+    return {
+      label: 'Редактирую',
+      ...(rawPath ? { targetName: rawPath } : {})
     }
   }
 
   validate(argumentsJson: string): string | null {
-    try {
-      const args = JSON.parse(argumentsJson || '{}')
-      const filePath = args.path || args.filePath || args.file_path || args.filepath || args.filename
-      if (!filePath || typeof filePath !== 'string') {
-        return 'Ошибка: параметр "path" обязателен и должен быть строкой.'
-      }
-      if (args.edits !== undefined) {
-        if (!Array.isArray(args.edits) || args.edits.length === 0 || args.edits.length > 50 || args.target !== undefined || args.replacement !== undefined) return 'Ошибка: edits должен содержать от 1 до 50 замен и не сочетаться с target/replacement.'
-        if (args.edits.some((edit: any) => !edit || typeof edit.target !== 'string' || !edit.target.trim() || typeof edit.replacement !== 'string')) return 'Ошибка: каждая замена должна содержать непустой target и строковый replacement.'
-        return null
-      }
-      if (typeof args.target !== 'string' || args.target.trim().length === 0) {
-        return 'Ошибка: параметр "target" обязателен и не может быть пустым.'
-      }
-      if (typeof args.replacement !== 'string') {
-        return 'Ошибка: параметр "replacement" обязателен и должен быть строкой.'
-      }
-      return null
-    } catch {
-      return 'Ошибка: невалидный JSON аргументов.'
+    const args = parseToolArgs(argumentsJson)
+    if (!args) return 'Ошибка: аргументы edit_file должны быть JSON-объектом.'
+    if (typeof args.path !== 'string' || !args.path.trim()) {
+      return 'Ошибка: поле path обязательно и не должно быть пустым.'
     }
+
+    const hasSingle = args.old_string !== undefined || args.new_string !== undefined
+    const hasBatch = args.edits !== undefined
+    const hasAnchors = args.anchor_edits !== undefined
+    const modeCount = [hasSingle, hasBatch, hasAnchors].filter(Boolean).length
+
+    if (modeCount === 0) {
+      const writeHint = args.content !== undefined
+        ? " (поле 'content' предназначено для write_file)"
+        : ''
+      return `Ошибка: укажите old_string + new_string, либо edits, либо anchor_edits${writeHint}.`
+    }
+    if (modeCount > 1) {
+      return 'Ошибка: выберите один режим правки (old_string/new_string, edits или anchor_edits) за вызов.'
+    }
+
+    if (hasSingle) {
+      if (typeof args.old_string !== 'string' || typeof args.new_string !== 'string') {
+        return 'Ошибка: поля old_string и new_string должны быть строками.'
+      }
+      if (!args.old_string) {
+        return 'Ошибка: old_string не должен быть пустым.'
+      }
+    }
+
+    if (hasBatch) {
+      if (!Array.isArray(args.edits) || args.edits.length === 0 || !args.edits.every(isStringEditRecord)) {
+        return 'Ошибка: edits должен быть непустым массивом объектов { old_string, new_string }.'
+      }
+    }
+
+    if (hasAnchors) {
+      if (!Array.isArray(args.anchor_edits) || args.anchor_edits.length === 0 || !args.anchor_edits.every(isAnchorEditRecord)) {
+        return 'Ошибка: anchor_edits должен быть непустым массивом объектов { start_anchor, ... }.'
+      }
+    }
+
+    return null
   }
 
-  async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
-    const validationError = this.validate(argumentsJson)
-    if (validationError) return { formattedContent: validationError, error: true }
-    const args = JSON.parse(argumentsJson)
-    const filePath = args.path || args.filePath || args.file_path || args.filepath || args.filename
-    const { absPath, relPath } = resolveWorkspacePath(blackboard, filePath)
+  async execute(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    const valErr = this.validate(argumentsJson)
+    const args = parseToolArgs(argumentsJson)
+    if (!args || valErr) {
+      return { formattedContent: valErr || 'Ошибка параметров edit_file.', error: true }
+    }
 
-    let rawContent: string
+    const rawPath = (args.path as string).trim()
+    const target = await resolveAndInspectPath(blackboard, rawPath)
+
+    let stat
     try {
-      if (await isBinaryFile(absPath)) {
+      stat = await fs.stat(target.actualPath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return {
-          formattedContent: `Ошибка: файл '${relPath}' является бинарным и не может быть отредактирован.`,
+          formattedContent: await formatMissingPathError('файл', target, rawPath, {
+            kind: 'file',
+            extraHint: 'Для создания нового файла используйте write_file.'
+          }),
           error: true
         }
       }
-      const staleError = await assertFileNotStale(blackboard, absPath, relPath)
-      if (staleError) return { formattedContent: staleError, error: true }
-      rawContent = await fs.readFile(absPath, 'utf-8')
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err)
-      return {
-        formattedContent: `Ошибка: невозможно открыть файл '${relPath}' для редактирования: ${msg}`,
-        error: true
-      }
+      return { formattedContent: `Ошибка доступа к '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`, error: true }
     }
 
-    const isCrlf = rawContent.includes('\r\n')
-    const fileContent = rawContent.replace(/\r\n/g, '\n')
-    const editItems: Array<{ target: string; replacement: string }> = Array.isArray(args.edits)
-      ? args.edits.map((e: { target: string; replacement: string }) => ({
-          target: e.target.replace(/\r\n/g, '\n'),
-          replacement: e.replacement.replace(/\r\n/g, '\n')
-        }))
-      : [{
-          target: String(args.target).replace(/\r\n/g, '\n'),
-          replacement: String(args.replacement).replace(/\r\n/g, '\n')
-        }]
-
-    if (editItems.length === 1 && editItems[0].target === editItems[0].replacement) {
-      return {
-        formattedContent: `Предупреждение: target и replacement идентичны в '${relPath}', изменений не требуется.`,
-        error: false,
-        data: { changed: false },
-        success: true
-      }
+    if (!stat.isFile()) {
+      return { formattedContent: `Ошибка: '${target.displayPath}' не является файлом.`, error: true }
+    }
+    if (await isBinaryFile(target.actualPath)) {
+      return { formattedContent: `Ошибка: бинарный файл '${target.displayPath}' нельзя редактировать как текст.`, error: true }
     }
 
-    const changes: MatchRange[] = []
-    for (let index = 0; index < editItems.length; index++) {
-      const item = editItems[index]
-      const found = findUniqueEditRange(fileContent, item.target, item.replacement, relPath)
-      if (found.error || !found.range) {
-        const prefix = editItems.length > 1 ? `Ошибка в правке ${index + 1} для '${relPath}'; файл не изменён.\n` : ''
-        return { formattedContent: `${prefix}${found.error || 'Фрагмент не найден.'}`, error: true }
-      }
-      const { start, end } = found.range
-      if (changes.some((change) => start < change.end && end > change.start)) {
-        return { formattedContent: `Ошибка: замена ${index + 1} пересекается с другой заменой в '${relPath}'; файл не изменён.`, error: true }
-      }
-      changes.push(found.range)
+    const freshErr = await ensureFreshForEdit(blackboard, target.actualPath, target.displayPath, true)
+    if (freshErr) {
+      return { formattedContent: freshErr, error: true }
     }
 
-    let newContent = fileContent
-    for (const change of changes.sort((a, b) => b.start - a.start)) {
-      newContent = newContent.slice(0, change.start) + change.replacement + newContent.slice(change.end)
-    }
-
-    if (newContent === fileContent) {
-      return { formattedContent: `Файл '${relPath}' не изменился.`, success: true, data: { changed: false } }
-    }
-
-    const finalContentToWrite = isCrlf ? newContent.replace(/\n/g, '\r\n') : newContent
+    const bytes = await fs.readFile(target.actualPath)
+    let decoded
     try {
-      const nextSha = await writeFileAtomic(absPath, finalContentToWrite)
-      await recordReadFileState(blackboard, absPath, nextSha)
-    } catch (error) {
+      decoded = detectLineEndingAndBom(bytes)
+    } catch (err) {
+      return { formattedContent: `Ошибка чтения '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`, error: true }
+    }
+
+    let nextLf = decoded.text
+    let appliedNote = ''
+
+    if (Array.isArray(args.anchor_edits)) {
+      const normalizedAnchors = (args.anchor_edits as Array<AnchorEditInput & { new_string?: string }>).map(item => ({
+        start_anchor: item.start_anchor,
+        ...(item.end_anchor !== undefined ? { end_anchor: item.end_anchor } : {}),
+        ...(item.mode !== undefined ? { mode: item.mode } : {}),
+        ...(item.new_string !== undefined
+          ? { new_content: item.new_string }
+          : item.new_content !== undefined
+            ? { new_content: item.new_content }
+            : {})
+      }))
+      const lines = decoded.text === '' ? [] : decoded.text.split('\n')
+      const res = applyAnchorEdits(lines, normalizedAnchors)
+      if (!res.ok) return { formattedContent: res.error, error: true }
+      nextLf = res.lines.join('\n')
+      appliedNote = `применено якорей: ${res.applied}`
+    } else {
+      const edits: StringEditInput[] = Array.isArray(args.edits)
+        ? (args.edits as StringEditInput[])
+        : [{
+            old_string: args.old_string as string,
+            new_string: args.new_string as string,
+            replace_all: args.replace_all === true
+          }]
+      const res = applyStringEdits(decoded.text, edits)
+      if (!res.ok) return { formattedContent: res.error, error: true }
+      nextLf = res.content
+      const fuzzyUsed = res.strategies.filter(s => s !== 'exact')
+      appliedNote = `замен: ${res.replacements}${fuzzyUsed.length ? ` (fuzzy: ${fuzzyUsed.join(', ')})` : ''}`
+    }
+
+    if (nextLf === decoded.text) {
       return {
-        formattedContent: `Ошибка записи '${relPath}': ${error instanceof Error ? error.message : String(error)}`,
-        error: true
+        formattedContent: `Файл '${target.displayPath}' не изменился после применения правки.`,
+        success: true,
+        data: {
+          toolIcon: 'patch',
+          filePath: target.displayPath,
+          changed: false,
+          diff: { additions: 0, deletions: 0, hunks: [] }
+        }
       }
     }
 
-    const patch = Diff.createPatch(relPath, fileContent, newContent)
-    const diffLines = Diff.diffLines(fileContent, newContent)
-    let addedCount = 0
-    let removedCount = 0
-    for (const part of diffLines) {
-      const lines = part.value.replace(/\n$/, '').split('\n').length
-      if (part.added) addedCount += lines
-      else if (part.removed) removedCount += lines
-    }
+    const outBuffer = applyLineEndingAndBom(nextLf, decoded.eol, decoded.bom)
+    const newSha = await writeFileAtomic(target.actualPath, outBuffer)
+    await markFileRead(blackboard, target.actualPath, newSha)
+
+    const diff = buildFileDiff(target.displayPath, decoded.text, nextLf)
+    const diag = await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
+    const diagNote = formatDiagnosticsNote(diag)
 
     return {
-      formattedContent: patch.trim(),
+      formattedContent: `Файл обновлён: ${target.displayPath} (${appliedNote}, +${diff.summary.additions}/-${diff.summary.deletions})\n\n${diff.unifiedDiff}${diagNote}`,
+      success: true,
       data: {
-        path: relPath,
+        toolIcon: 'patch',
+        filePath: target.displayPath,
         changed: true,
-        diff: { added: addedCount, removed: removedCount },
-        lines: newContent.split('\n').length
-      },
-      noTruncate: true,
-      success: true
+        diff: diff.summary,
+        diagnosticsCount: diag?.count ?? 0
+      }
     }
   }
 }

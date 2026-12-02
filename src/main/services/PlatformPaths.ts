@@ -29,6 +29,19 @@ export function getDefaultWorkspacesDir(platform = process.platform, homeDir?: s
   return path.join(home, 'Zipply', 'workspaces')
 }
 
+export function sanitizeWorkspaceSessionId(sessionId?: string): string {
+  const cleaned = typeof sessionId === 'string' ? sessionId.trim().replace(/[^a-zA-Z0-9_-]/g, '_') : ''
+  return cleaned.slice(0, 128) || 'default'
+}
+
+export function resolveSessionWorkspaceDir(
+  sessionId?: string,
+  platform = process.platform,
+  homeDir?: string
+): string {
+  return path.join(getDefaultWorkspacesDir(platform, homeDir), sanitizeWorkspaceSessionId(sessionId))
+}
+
 /**
  * Configures Electron's userData path on Linux to live in $XDG_DATA_HOME/zipply (~/.local/share/zipply)
  * instead of the default ~/.config/zipply or polluting the user's home directory.

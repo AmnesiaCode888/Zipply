@@ -1,7 +1,14 @@
 import { ipcMain, webContents, type IpcMainInvokeEvent, type IpcMainEvent, type WebContents } from 'electron'
 import * as path from 'path'
 import { terminalSessionManager } from '../agent/services/TerminalSessionManager'
-import { normalizeTerminalShell, type TerminalEvent, type TerminalOwner } from '../../shared/terminal'
+import { detectAvailableShells } from '../agent/services/TerminalShell'
+import {
+  normalizeTerminalCwdMode,
+  normalizeTerminalShell,
+  type TerminalEvent,
+  type TerminalLaunchOptions,
+  type TerminalOwner
+} from '../../shared/terminal'
 
 function assertMainFrame(event: IpcMainInvokeEvent | IpcMainEvent): void {
   if (event.senderFrame !== event.sender.mainFrame) {
@@ -52,27 +59,58 @@ export class TerminalIpcHandler {
       return terminalSessionManager.list(owner)
     })
 
-    ipcMain.handle('terminal:getAiLog', async (event, payload: { sessionId?: string }) => {
+    ipcMain.handle('terminal:getAiLog', async (event, payload: { sessionId?: string; workspace?: string }) => {
       assertMainFrame(event)
       this.watchSender(event.sender)
       if (typeof payload?.sessionId !== 'string' || !payload.sessionId.trim()) {
         return ''
       }
-      return await terminalSessionManager.getAiLog(payload.sessionId.trim())
+      const ws = typeof payload?.workspace === 'string' && payload.workspace.trim() ? payload.workspace.trim() : undefined
+      return await terminalSessionManager.getAiLog(payload.sessionId.trim(), ws)
+    })
+
+    ipcMain.handle('terminal:detectShells', (event, payload?: { refresh?: boolean }) => {
+      assertMainFrame(event)
+      return detectAvailableShells(Boolean(payload?.refresh))
     })
 
     ipcMain.handle(
       'terminal:create',
-      async (event, payload: { sessionId?: string; workspace?: string; cols?: number; rows?: number; shell?: unknown }) => {
+      async (
+        event,
+        payload: {
+          sessionId?: string
+          workspace?: string
+          cols?: number
+          rows?: number
+          shell?: unknown
+          launchOptions?: TerminalLaunchOptions
+        }
+      ) => {
         assertMainFrame(event)
         this.watchSender(event.sender)
         const owner = ownerFrom(event.sender.id, payload?.sessionId, payload?.workspace)
+        const opts: TerminalLaunchOptions | undefined = payload?.launchOptions
+          ? {
+              customShellPath: typeof payload.launchOptions.customShellPath === 'string'
+                ? payload.launchOptions.customShellPath.trim()
+                : undefined,
+              shellArgs: typeof payload.launchOptions.shellArgs === 'string'
+                ? payload.launchOptions.shellArgs
+                : undefined,
+              loadProfile: typeof payload.launchOptions.loadProfile === 'boolean'
+                ? payload.launchOptions.loadProfile
+                : undefined,
+              cwdMode: normalizeTerminalCwdMode(payload.launchOptions.cwdMode)
+            }
+          : undefined
         return await terminalSessionManager.startInteractiveShell(
           owner,
           owner.workspace,
           typeof payload?.cols === 'number' ? payload.cols : 100,
           typeof payload?.rows === 'number' ? payload.rows : 28,
-          normalizeTerminalShell(payload?.shell)
+          normalizeTerminalShell(payload?.shell),
+          opts
         )
       }
     )

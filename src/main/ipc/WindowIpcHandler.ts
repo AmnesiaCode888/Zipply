@@ -1,7 +1,13 @@
 import { ipcMain, BrowserWindow } from 'electron'
+import { isInterfaceScale, type InterfaceScale } from '../../shared/appearanceSettings'
 
 export class WindowIpcHandler {
-  public register(): void {
+  public register(onScaleChange: (scale: InterfaceScale) => void): void {
+    ipcMain.on('window:setInterfaceScale', (event, scale: unknown) => {
+      if (event.senderFrame !== event.sender.mainFrame || !isInterfaceScale(scale)) return
+      onScaleChange(scale)
+    })
+
     ipcMain.on('window:minimize', (event) => {
       const win = BrowserWindow.fromWebContents(event.sender)
       win?.minimize()

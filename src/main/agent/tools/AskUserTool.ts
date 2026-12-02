@@ -1,43 +1,156 @@
-import { Blackboard } from '../core/Blackboard'
-import { ToolBase, ToolExecutionPolicy, ToolParameterDef, ToolResult } from './ToolBase'
 import type { QuestionAnswer, QuestionItem, QuestionRequest } from '../../../shared/agentEvents'
+import type { Blackboard } from '../core/Blackboard'
+import {
+  ToolBase,
+  type ToolDisplayInfo,
+  type ToolExecutionPolicy,
+  type ToolParameterDef,
+  type ToolResult
+} from '../core/ToolBase'
+import { parseToolArgs } from './fs/fsShared'
 
+type AskUserFn = (question: QuestionRequest) => Promise<QuestionAnswer>
+
+function normalizeQuestionItem(raw: unknown): QuestionItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const question = typeof rec.question === 'string' ? rec.question.trim() : ''
+  if (!question) return null
+  const rawOptions = Array.isArray(rec.options)
+    ? rec.options.filter((item): item is string => typeof item === 'string').map(s => s.trim()).filter(Boolean)
+    : []
+  if (rawOptions.length < 2 || rawOptions.length > 5) return null
+  return { question, options: rawOptions }
+}
+
+/**
+ * AskUserTool (`ask_user`) — asks the user 1 concise clarifying question (with 2-4 clickable options)
+ * or a compact batch of up to 3 questions without halting execution.
+ */
 export class AskUserTool extends ToolBase {
-  get name(): string { return 'ask_user' }
-  get description(): string { return 'Спрашивает пользователя, только если недостающая информация влияет на решение; пропуск ответа не означает согласия.' }
-  get parameters(): Record<string, ToolParameterDef> { return {
-    question: { type: 'string', description: 'Один самостоятельный вопрос; не используй вместе с questions.', minLength: 1, maxLength: 1000 },
-    options: { type: 'array', description: 'До восьми вариантов для одиночного вопроса.', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 120 } },
-    questions: { type: 'array', description: 'От одного до четырёх связанных вопросов; используй вместо question и options.', minItems: 1, maxItems: 4, items: { type: 'object', properties: { question: { type: 'string', description: 'Самостоятельный вопрос.', minLength: 1, maxLength: 1000 }, options: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 120 }, maxItems: 8, description: 'До восьми вариантов.' } }, required: ['question'] } }
-  } }
-  getExecutionPolicy(): ToolExecutionPolicy { return { mutates: false, parallelSafe: false, cacheable: false } }
-  validate(raw: string): string | null {
-    try {
-      const args = JSON.parse(raw)
-      if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Некорректные аргументы вопроса.'
-      const validItem = (item: any): boolean => item && typeof item === 'object' && !Array.isArray(item) && typeof item.question === 'string' && !!item.question.trim() && item.question.length <= 1000 && (item.options === undefined || (Array.isArray(item.options) && item.options.length <= 8 && item.options.every((option: unknown) => typeof option === 'string' && !!option.trim() && option.length <= 120)))
-      if (args.questions !== undefined) {
-        if (args.question !== undefined || args.options !== undefined || !Array.isArray(args.questions) || args.questions.length < 1 || args.questions.length > 4 || !args.questions.every(validItem)) return 'Укажите от одного до четырёх корректных вопросов без отдельных question и options; каждый вопрос — до 1000 символов, до восьми вариантов по 120 символов.'
-      } else if (!validItem(args)) return 'Укажите вопрос длиной до 1000 символов и не более восьми непустых вариантов длиной до 120 символов.'
-      return null
-    } catch { return 'Некорректные аргументы вопроса.' }
+  get name(): string {
+    return 'ask_user'
   }
-  async execute(raw: string, board: Blackboard, signal?: AbortSignal): Promise<ToolResult> {
-    const error = this.validate(raw)
-    if (error) return { error: true, formattedContent: error }
-    const args = JSON.parse(raw) as { question?: string; options?: string[]; questions?: Array<{ question: string; options?: string[] }> }
-    const normalize = (item: { question: string; options?: string[] }): QuestionItem => ({ question: item.question.trim(), options: (item.options || []).map(option => option.trim()) })
-    const request: QuestionRequest = args.questions ? { questions: args.questions.map(normalize) } : normalize({ question: args.question!, options: args.options })
-    const config = board.getArtifact('config') as { askUser?: (request: QuestionRequest) => Promise<QuestionAnswer> } | undefined
-    if (!config?.askUser || signal?.aborted) return { error: true, formattedContent: 'Не удалось задать вопрос пользователю.' }
-    const answer = await config.askUser(request)
-    if (signal?.aborted) return { error: true, formattedContent: 'Запрос уточнения отменён.' }
-    if (answer === null) return { success: true, formattedContent: 'Пользователь пропустил уточнение и не дал ответа. Не считай это согласием.' }
-    if ('questions' in request) {
-      if (!Array.isArray(answer) || answer.length !== request.questions.length || answer.some(value => typeof value !== 'string' || !value.trim())) return { error: true, formattedContent: 'Не удалось получить ответы на все вопросы.' }
-      return { success: true, formattedContent: request.questions.map((item, index) => `Вопрос: ${JSON.stringify(item.question)}\nОтвет пользователя: ${JSON.stringify(answer[index].trim())}`).join('\n\n') }
+
+  get description(): string {
+    return 'Ask the user a concise clarifying question with 2-4 ready options (only when ambiguity truly changes implementation).'
+  }
+
+  get parameters(): Record<string, ToolParameterDef> {
+    return {
+      question: {
+        type: 'string',
+        description: 'Clarifying question (for single-question mode).'
+      },
+      options: {
+        type: 'array',
+        description: '2-4 short answer choices for single question.',
+        items: { type: 'string' }
+      },
+      questions: {
+        type: 'array',
+        description: 'Batch of 1-3 questions { question, options[] }.',
+        items: {
+          type: 'object',
+          properties: {
+            question: { type: 'string' },
+            options: { type: 'array', items: { type: 'string' } }
+          },
+          required: ['question', 'options']
+        }
+      }
     }
-    if (typeof answer !== 'string' || !answer.trim()) return { error: true, formattedContent: 'Не удалось получить ответ на вопрос.' }
-    return { success: true, formattedContent: `Ответ пользователя: ${answer.trim()}` }
+  }
+
+  getExecutionPolicy(): ToolExecutionPolicy {
+    return {
+      domain: 'meta',
+      mutates: false,
+      parallelSafe: false,
+      cacheable: false,
+      skipApproval: true
+    }
+  }
+
+  getDisplayInfo(args: Record<string, unknown>): ToolDisplayInfo {
+    const q = typeof args.question === 'string'
+      ? args.question.trim()
+      : Array.isArray(args.questions) && typeof (args.questions[0] as { question?: unknown } | undefined)?.question === 'string'
+        ? String((args.questions[0] as { question: string }).question).trim()
+        : ''
+    const shortQ = q.length > 48 ? `${q.slice(0, 47)}…` : q
+    return {
+      label: 'Уточняю у пользователя',
+      ...(shortQ ? { targetName: shortQ } : {})
+    }
+  }
+
+  validate(argumentsJson: string): string | null {
+    const args = parseToolArgs(argumentsJson)
+    if (!args) return 'Ошибка: аргументы ask_user должны быть JSON-объектом.'
+    if (args.questions !== undefined) {
+      if (!Array.isArray(args.questions) || args.questions.length === 0 || args.questions.length > 3) {
+        return 'Ошибка: questions должен быть массивом из 1–3 объектов { question, options }.'
+      }
+      for (const item of args.questions) {
+        if (!normalizeQuestionItem(item)) {
+          return 'Ошибка: каждый вопрос должен содержать непустое поле question и 2–5 вариантов options.'
+        }
+      }
+      return null
+    }
+    if (!normalizeQuestionItem({ question: args.question, options: args.options })) {
+      return 'Ошибка: укажите question и 2–5 вариантов options (либо массив questions).'
+    }
+    return null
+  }
+
+  async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
+    const valErr = this.validate(argumentsJson)
+    const args = parseToolArgs(argumentsJson)
+    if (!args || valErr) {
+      return { formattedContent: valErr || 'Ошибка параметров ask_user.', error: true }
+    }
+
+    const config = blackboard.getArtifact<{ askUser?: AskUserFn }>('config')
+    if (typeof config?.askUser !== 'function') {
+      return {
+        formattedContent: 'Интерактивный ввод недоступен в текущем окружении; выберите разумный вариант по умолчанию или спросите в итоговом ответе.',
+        error: true
+      }
+    }
+
+    let request: QuestionRequest
+    if (Array.isArray(args.questions)) {
+      const normalized = args.questions.map(normalizeQuestionItem).filter((q): q is QuestionItem => Boolean(q))
+      request = normalized.length === 1 ? normalized[0] : { questions: normalized }
+    } else {
+      request = normalizeQuestionItem({ question: args.question, options: args.options })!
+    }
+
+    const answer = await config.askUser(request)
+    if (answer === null) {
+      return {
+        formattedContent: 'Пользователь пропустил или отменил вопрос.',
+        error: true
+      }
+    }
+
+    if ('questions' in request) {
+      const answers = Array.isArray(answer) ? answer : [String(answer)]
+      const lines = request.questions.map((item, idx) => `- ${item.question} → ${answers[idx] ?? '(нет ответа)'}`)
+      return {
+        formattedContent: `Ответы пользователя:\n${lines.join('\n')}`,
+        success: true,
+        data: { toolIcon: 'thinking', answer: answers }
+      }
+    }
+
+    const reply = Array.isArray(answer) ? answer.join(', ') : answer
+    return {
+      formattedContent: `Ответ пользователя на вопрос «${request.question}»: ${reply}`,
+      success: true,
+      data: { toolIcon: 'thinking', answer: reply }
+    }
   }
 }

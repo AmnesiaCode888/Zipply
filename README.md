@@ -18,8 +18,7 @@
   [![React](https://img.shields.io/badge/React-18-1E293B?style=flat-square&logo=react&logoColor=61DAFB)](https://reactjs.org/)
 
   <p>
-    Desktop AI coding partner with autonomous subagent orchestration, granular execution safety,<br/>
-    Model Context Protocol (MCP), dynamic skills, built-in plugins, and an integrated workspace.
+    Desktop AI coding workspace with file tools, command approvals, an integrated terminal, and a changes panel.
   </p>
 
   <p>
@@ -36,64 +35,14 @@
 
 ---
 
-## Multi-Agent Architecture & Reasoning
+## Capabilities
 
-Zipply pairs a primary coding agent (`ZipplyAgent`) with specialized subagents coordinated via a shared `Blackboard` and optional isolated Git worktrees:
-
-| Component | Role | Capabilities |
-| :--- | :--- | :--- |
-| **ZipplyAgent** | Primary Engineer | End-to-end planning, file edits, patching, command execution, and verification |
-| **Explorer** | Read-Only Researcher | Fast codebase navigation, symbol inspection, and architecture discovery |
-| **Reviewer** | Quality & Diff Reviewer | Change auditing, check verification, and issue detection |
-| **Worker** | Parallel Implementer | Isolated task execution with optional Git worktree isolation |
-
-### Available Models & Reasoning
-
-| Model | Context Window | Reasoning Levels | Notes |
-| :--- | :--- | :--- | :--- |
-| **Zipply Pro** | `500K` tokens | `off` · `low` · `high` · `max` | Primary high-capability coding & agentic model |
-| **Zipply Lite** | `500K` tokens | `off` · `low` · `high` · `max` | Fast lightweight model for quick tasks |
-| **Zipply Ultra** | `500K` tokens | — | Upcoming tier |
-
----
-
-## Core Capabilities
-
-### Agentic Tooling & Code Intelligence
-* **Precision Editing**: `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `find_files`, `search_project`, and `verify_file`.
-* **Language Analysis**: Built-in `code_intelligence` with TypeScript compiler checks, Python analysis (`pyright`), and generic symbol/reference scanning.
-* **Web & Browser Verification**: `search_web`, `read_page`, and live `browser_verify` powered by `playwright-core`.
-* **Integrated Terminal & Processes**: Interactive `exec_command` / `write_stdin` runtime plus an embedded `xterm.js` + `node-pty` workspace terminal.
-
-### Granular Access Modes & Safety
-Control exactly how much autonomy the agent has in every chat:
-* **Read-Only** — inspection and Q&A without modifying project files.
-* **Confirm** — prompts before applying edits or running commands.
-* **Automatic** — acts autonomously while requesting confirmation for detected high-risk commands.
-* **Unrestricted** — executes project changes without prompts while still guarding paths outside the workspace.
-
-### Built-in Plugins (On-Demand via `plugin_manager`)
-* **CyberSec** — scans code and configs for secrets and risky patterns, checks Nginx/Apache directives, and inspects DNS, TLS, HTTP security headers, and TCP ports.
-* **SQLite** — read-only database explorer for listing tables, inspecting schemas, and running bounded `SELECT` queries.
-* **PDF Analyzer** — extracts text layers, page counts, word counts, and document metadata inside the workspace.
-
-### Model Context Protocol (MCP) & Dynamic Skills
-* **MCP Client**: Supports both `stdio` and `http` MCP servers with per-tool trust approvals (`McpTrustStore`) and registry discovery.
-* **Dynamic Skills**: Load, search, create, and import reusable `SKILL.md` workflows across project, user, and package scopes.
-
-### Desktop Workspace & Reliability
-* **Integrated Side Panel**: Live file tree, diff viewer (`WorkspaceChangesService`), and tabbed terminal sessions.
-* **Resilient Persistence**: Conversation checkpoints, `RunJournal` tracking, automatic context compaction (`ContextCompactor`), and `.zip` / `.json` chat archive import & export.
-* **Encrypted Credentials**: OAuth session tokens and secrets stored via OS-level `safeStorage` (`SecretStore`).
-
----
-
-## What We're Working On
-
-Current focus areas we are actively improving:
-
-* **Subagent System** — smarter parallel task delegation, tighter coordination across `Explorer`, `Reviewer`, and `Worker` subagents, and clearer live execution visibility.
-* **Clean & Convenient Interface** — smoother everyday workflows, clearer activity and diff presentation, and ongoing minimalist UI/UX polish across the workspace.
+- **Chats and models.** Zipply connects to OpenRouter or an OpenAI-compatible server. Settings expose the primary and fast models and the API protocol.
+- **Project work.** The agent reads, searches and edits files, runs commands, asks questions and follows the selected access mode. Built-in web search uses Tavily when a key is configured.
+- **Workspace panel.** Browse and preview files, view diagnostics and changes, and use terminal tabs.
+- **Local data.** Each chat is stored in its own file. The run journal supports resuming interrupted runs, and provider keys use Electron's `safeStorage`.
+- **Deferred tasks and reminders.** Ask in chat, “Remind me to check the build in 30 minutes,” to receive a reminder directly in that chat. Ask the agent to check the build in 30 minutes to schedule a future agent turn. Pending tasks are saved locally and wait until Zipply is open and the chat is idle. Ask in the original chat to list or cancel them.
+- **Background sounds.** When another chat is active or the Zipply window is out of focus, reminders and completed replies play distinct short sounds. The exact reminder time appears at the end of its confirmation.
 
 ---
 
@@ -127,19 +76,17 @@ npm install
 npm run dev
 ```
 
-### Build & CLI Scripts
+### Build Scripts
 ```bash
 npm run typecheck       # TypeScript checks (Node + Web)
 npm run build           # Typecheck and bundle Main, Preload, and Renderer
 npm run start           # Preview the built Electron app
-npm run build:cli       # Bundle the standalone agent CLI (out/cli/zipply-agent.cjs)
 ```
 
 ### Verification & Tests
 ```bash
 npm test                # Run unit and integration test suites
 npm run test:e2e        # Build app and run Playwright E2E tests
-npm run agent:eval      # Build CLI and evaluate agent harness fixtures
 ```
 
 ---

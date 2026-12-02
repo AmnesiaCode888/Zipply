@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "deep-research": {
+      "source": "google-gemini/demolab",
+      "sourceType": "github",
+      "skillPath": "skills/deep-research/SKILL.md",
+      "computedHash": "6f2c9c2593e5c91afb62f24466865e34ff1823c61742c920fb4daac9ca04e692"
+    }
+  }
+}

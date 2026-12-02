@@ -2,7 +2,7 @@ import * as fs from 'fs/promises'
 import * as path from 'path'
 import { Blackboard } from './Blackboard'
 import type { ChatConfig } from '../services/ChatService'
-import { inspectWorkspacePath } from '../tools/pathUtils'
+import { inspectWorkspacePath } from '../../services/pathUtils'
 
 export const MAX_PROJECT_RULES_BYTES = 32 * 1024 // 32 KiB (OpenAI Codex standard)
 

@@ -27,8 +27,11 @@ export interface RunBudgetReservation {
 export class RunBudget {
   private readonly root: RootBudgetState
   private readonly parent: RunBudget | null
+  private readonly maxOwnTokens?: number
   private unspentReserve: number
   private ownBudgetTokens = 0
+  private ownEstimatedPromptTokens = 0
+  private ownEstimatedCompletionTokens = 0
   private ownComplete = true
   private ownEstimated = false
   private ownUsage: {
@@ -44,7 +47,11 @@ export class RunBudget {
     startedAt?: number
     parent?: RunBudget
     reservedTokens?: number
+    maxOwnTokens?: number
   } = {}) {
+    this.maxOwnTokens = typeof options.maxOwnTokens === 'number' && Number.isFinite(options.maxOwnTokens) && options.maxOwnTokens > 0
+      ? Math.floor(options.maxOwnTokens)
+      : undefined
     if (options.parent) {
       this.parent = options.parent
       this.root = options.parent.root
@@ -70,7 +77,14 @@ export class RunBudget {
   }
 
   getMaxTokens(): number | undefined {
-    return this.root.maxTokens
+    if (this.maxOwnTokens !== undefined && this.root.maxTokens !== undefined) {
+      return Math.min(this.maxOwnTokens, this.root.maxTokens)
+    }
+    return this.maxOwnTokens ?? this.root.maxTokens
+  }
+
+  getOwnLimitTokens(): number | undefined {
+    return this.maxOwnTokens
   }
 
   getTimeLimitMs(): number | undefined {
@@ -86,7 +100,18 @@ export class RunBudget {
     return this.root.deadlineMs !== undefined && now >= this.root.deadlineMs
   }
 
+  isOwnTokenLimitExceeded(): boolean {
+    if (this.maxOwnTokens === undefined) return false
+    return Math.max(this.ownUsage.totalTokens, this.ownBudgetTokens) >= this.maxOwnTokens
+  }
+
+  remainingOwnTokens(): number {
+    if (this.maxOwnTokens === undefined) return Number.POSITIVE_INFINITY
+    return Math.max(0, this.maxOwnTokens - Math.max(this.ownUsage.totalTokens, this.ownBudgetTokens))
+  }
+
   isTokenLimitExceeded(): boolean {
+    if (this.isOwnTokenLimitExceeded()) return true
     const limit = this.root.maxTokens
     if (typeof limit !== 'number' || limit <= 0) return false
     return Math.max(this.root.treeUsage.totalTokens, this.root.treeBudgetTokens) >= limit
@@ -94,9 +119,10 @@ export class RunBudget {
 
   remainingTokens(): number {
     const limit = this.root.maxTokens
-    if (typeof limit !== 'number' || limit <= 0) return Number.POSITIVE_INFINITY
+    if (typeof limit !== 'number' || limit <= 0) return this.remainingOwnTokens()
     const used = Math.max(this.root.treeUsage.totalTokens, this.root.treeBudgetTokens)
-    return Math.max(0, limit - used - this.root.reservedOutstanding)
+    const rootRemaining = Math.max(0, limit - used - this.root.reservedOutstanding)
+    return Math.min(rootRemaining, this.remainingOwnTokens())
   }
 
   isTreeEstimated(): boolean {
@@ -111,6 +137,8 @@ export class RunBudget {
     let complete = true
     let estimated = false
     let addBudget = 0
+    let addEstPrompt = 0
+    let addEstCompletion = 0
 
     if (!usage || usage.complete === false) {
       complete = false
@@ -122,12 +150,16 @@ export class RunBudget {
         if (typeof usage.cachedTokens === 'number') addCached = usage.cachedTokens
       }
       addBudget = usage?.totalTokens || estimate?.totalTokens || 0
+      addEstPrompt = usage?.promptTokens || estimate?.promptTokens || 0
+      addEstCompletion = usage?.completionTokens || estimate?.completionTokens || Math.max(0, addBudget - addEstPrompt)
     } else {
       addPrompt = usage.promptTokens
       addCompletion = usage.completionTokens
       addTotal = usage.totalTokens
       if (typeof usage.cachedTokens === 'number') addCached = usage.cachedTokens
       addBudget = usage.totalTokens
+      addEstPrompt = addPrompt
+      addEstCompletion = addCompletion
     }
 
     const addToTotals = (
@@ -145,6 +177,8 @@ export class RunBudget {
     while (cursor) {
       addToTotals(cursor.ownUsage)
       cursor.ownBudgetTokens += addBudget
+      cursor.ownEstimatedPromptTokens += addEstPrompt
+      cursor.ownEstimatedCompletionTokens += addEstCompletion
       if (!complete) cursor.ownComplete = false
       if (estimated) cursor.ownEstimated = true
       if (cursor.unspentReserve > 0 && addBudget > 0) {
@@ -169,6 +203,19 @@ export class RunBudget {
     }
   }
 
+  /** Returns exact usage when reported, or falls back to serialized character estimates for UI display. */
+  getDisplayUsage(): AgentUsage {
+    if (this.ownUsage.totalTokens > 0 || this.ownBudgetTokens === 0) return this.getUsage()
+    return {
+      promptTokens: this.ownEstimatedPromptTokens,
+      completionTokens: this.ownEstimatedCompletionTokens,
+      totalTokens: this.ownBudgetTokens,
+      complete: false,
+      estimated: true,
+      estimateMethod: 'serialized characters ÷ 3.2'
+    }
+  }
+
   getTreeUsage(): AgentUsage {
     return {
       ...this.root.treeUsage,
@@ -177,11 +224,15 @@ export class RunBudget {
     }
   }
 
-  tryReserveChild(requestedReserve?: number): RunBudgetReservation | null {
+  tryReserveChild(requestedReserve?: number, childHardLimitTokens?: number): RunBudgetReservation | null {
     if (this.isTimeLimitExceeded() || this.isTokenLimitExceeded()) return null
     const limit = this.root.maxTokens
+    const explicitCap = typeof childHardLimitTokens === 'number' && Number.isFinite(childHardLimitTokens) && childHardLimitTokens > 0
+      ? Math.floor(childHardLimitTokens)
+      : undefined
     if (typeof limit !== 'number' || limit <= 0) {
-      const child = new RunBudget({ parent: this, reservedTokens: 0 })
+      const cap = explicitCap ?? (typeof requestedReserve === 'number' && requestedReserve > 0 ? Math.floor(requestedReserve) : undefined)
+      const child = new RunBudget({ parent: this, reservedTokens: 0, maxOwnTokens: cap })
       return { budget: child, reservedTokens: 0, release: () => {} }
     }
 
@@ -195,9 +246,14 @@ export class RunBudget {
     } else {
       reserve = Math.min(available, Math.max(1, Math.floor(limit * 0.1)))
     }
+    const maxOwnTokens = explicitCap !== undefined
+      ? Math.min(explicitCap, available)
+      : typeof requestedReserve === 'number'
+        ? reserve
+        : Math.min(available, Math.max(reserve, Math.floor(limit * 0.25)))
 
     this.root.reservedOutstanding += reserve
-    const child = new RunBudget({ parent: this, reservedTokens: reserve })
+    const child = new RunBudget({ parent: this, reservedTokens: reserve, maxOwnTokens })
     let released = false
     return {
       budget: child,

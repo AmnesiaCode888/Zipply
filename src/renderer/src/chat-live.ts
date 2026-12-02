@@ -1,0 +1,863 @@
+import { isSubagentActiveStatus } from '../../shared/subagents'
+import type { AgentContextStatus, AgentEvent, AgentHistoryMessage } from '../../shared/agentEvents'
+import { isAgentContextStatus } from '../../shared/chatValidation'
+import { setChatLiveStatus } from './services/chatStatusStore'
+import {
+  clearWorkspaceLiveFileStreams,
+  finishLiveFileStream,
+  upsertLiveFileStream
+} from './services/liveFileStreams'
+import { loadSettings, toChatConfig } from './services/settingsService'
+import { normalizeToWorkspaceRelative } from './services/workspaceContext'
+import { createSubagentView } from './subagent-view'
+import {
+  appendChatEntry,
+  appendReplyFooter,
+  bubble,
+  createApprovalCard,
+  createPendingPlaceholder,
+  createQuestionCard,
+  createReplyStream,
+  createStageView,
+  createTime,
+  type ApprovalCardController,
+  type PendingPlaceholderController,
+  type QuestionCardController,
+  type ReplyStreamController,
+  type StageCommentaryStream,
+  type StageView,
+  type TimelineActionDetails,
+  type TimelineActionRow
+} from './chat-timeline'
+
+export interface ChatTurnHandle {
+  addToWork: (text: string) => void
+  cancel?: () => void
+  finished: Promise<void>
+}
+
+export interface LiveTurnOptions {
+  list: Element
+  text?: string
+  sessionId: string
+  workspacePath?: string
+  prepareWorkspace?: () => Promise<string | undefined>
+  scheduledTaskId?: string
+  history: readonly AgentHistoryMessage[]
+  onHistory?: (messages: AgentHistoryMessage[]) => void
+  onContext?: (status: AgentContextStatus) => void
+  onSubagentChange?: () => void
+}
+
+export function isLiveAgentAvailable(): boolean {
+  return typeof window !== 'undefined' && typeof window.api?.agent?.chat === 'function'
+}
+
+function nextRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+const TOOL_ICON_MAP: Record<string, string> = {
+  web_search: 'icon-search',
+  web_fetch: 'icon-preview',
+  ask_user: 'icon-thinking',
+  read_file: 'icon-document',
+  write_file: 'icon-edit',
+  edit_file: 'icon-patch',
+  list_dir: 'icon-folder',
+  find_files: 'icon-search',
+  grep_files: 'icon-search',
+  delete_file: 'icon-close',
+  move_file: 'icon-folder',
+  terminal: 'icon-terminal'
+}
+
+const WORKING_STATUS_PHRASES = [
+  'Я всё ещё работаю',
+  'Проверяю детали',
+  'Собираю ответ',
+  'Продолжаю работу',
+  'Уточняю детали'
+] as const
+
+function pickNextWorkingPhrase(previous: string, recent: Set<string>): string {
+  const pool = WORKING_STATUS_PHRASES.filter(p => p !== previous && !recent.has(p))
+  if (pool.length === 0) recent.clear()
+  const candidates = pool.length > 0 ? pool : WORKING_STATUS_PHRASES.filter(p => p !== previous)
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)] ?? WORKING_STATUS_PHRASES[0]
+  recent.add(chosen)
+  return chosen
+}
+
+function resolveToolIcon(toolName: string, data?: unknown): string {
+  const customIcon = (data as { toolIcon?: unknown } | undefined)?.toolIcon
+  if (typeof customIcon === 'string' && customIcon.trim()) return `icon-${customIcon.trim()}`
+  return TOOL_ICON_MAP[toolName] ?? 'icon-code'
+}
+
+function streamingToolLabel(toolName: string): string {
+  switch (toolName) {
+    case 'write_file': return 'Создаю'
+    case 'edit_file': return 'Редактирую'
+    case 'delete_file': return 'Удаляю'
+    case 'move_file': return 'Перемещаю'
+    case 'read_file': return 'Читаю'
+    case 'list_dir': return 'Смотрю папку'
+    case 'find_files': return 'Ищу файлы'
+    case 'grep_files': return 'Ищу в файлах'
+    case 'terminal': return 'Выполняю команду'
+    case 'web_search': return 'Ищу в сети'
+    case 'web_fetch': return 'Читаю страницу'
+    case 'ask_user': return 'Уточняю'
+    default: return toolName || 'Подготовка'
+  }
+}
+
+const TOOL_STATUS: ReadonlyMap<string, string> = new Map([
+  ['web_search', 'Ищет в интернете…'],
+  ['web_fetch', 'Читает страницу…'],
+  ['read_file', 'Читает файл…'],
+  ['write_file', 'Пишет файлы…'],
+  ['edit_file', 'Редактирует…'],
+  ['list_dir', 'Просматривает папку…'],
+  ['find_files', 'Ищет файлы…'],
+  ['grep_files', 'Ищет в файлах…'],
+  ['delete_file', 'Удаляет файл…'],
+  ['move_file', 'Перемещает файл…'],
+  ['terminal', 'Выполняет команду…'],
+  ['ask_user', 'Уточняет…']
+])
+
+export function startLiveTurn({
+  list,
+  text,
+  sessionId,
+  workspacePath,
+  prepareWorkspace,
+  scheduledTaskId,
+  history,
+  onHistory,
+  onContext,
+  onSubagentChange
+}: LiveTurnOptions): ChatTurnHandle {
+  const turn = document.createElement('article')
+  turn.className = 'chat-turn'
+  if (text) appendChatEntry(turn, bubble(text, 'user'))
+  list.append(turn)
+
+  const agent = window.api!.agent
+  const requestId = nextRequestId()
+  const baseHistory: AgentHistoryMessage[] = text ? [...history, { role: 'user', content: text }] : [...history]
+
+  type StageRecord = { view: StageView; queue: Promise<void>; state: 'working' | 'done' }
+  const stages = new Map<string, StageRecord>()
+  const subagents = new Map<string, ReturnType<typeof createSubagentView>>()
+  let subagentSaveTimer: number | undefined
+  const toolRows = new Map<string, { row: TimelineActionRow; label: string; target?: string; toolName: string; stage: StageRecord }>()
+  const runningTools = new Map<string, { name: string; startedAt: number }>()
+  const streamingTools = new Map<string, {
+    toolName: string
+    targetPath?: string
+    additions: number
+    deletions: number
+    hasBaseline?: boolean
+  }>()
+  const pendingApprovals = new Map<string, ApprovalCardController>()
+  const pendingQuestions = new Map<string, QuestionCardController>()
+  const reminders = new Map<string, number>()
+  const streams = new Map<string, ReplyStreamController>()
+  const commentaryStreams = new Map<string, { stream: StageCommentaryStream; stageRecord: StageRecord }>()
+  const pendingCommentary = new Map<string, string[]>()
+  const commentaryFoldedRounds = new Set<string>()
+  let lastStageId: string | undefined
+  let phaseStartedAt = performance.now()
+  let progressClock: { at: number; elapsed: number } | undefined
+  let lastSlowElapsed = 0
+  let lastPhraseBucket = -1
+  let activeSlowPhrase: string = WORKING_STATUS_PHRASES[0]
+  const recentSlowPhrases = new Set<string>()
+  let heartbeatTimer: number | undefined
+  let livePhaseHint = 'Думает…'
+  const animations: Promise<unknown>[] = []
+  let settled = false
+  let started = false
+  const queuedSteers: string[] = []
+  let pending: PendingPlaceholderController | undefined = createPendingPlaceholder(turn)
+  let unsubscribe = (): void => {}
+  let resolveFinished = (): void => {}
+
+  const consumePendingInto = (item: HTMLElement, stamp?: HTMLTimeElement, surface?: HTMLElement): HTMLElement => {
+    if (pending) {
+      const target = pending
+      pending = undefined
+      return target.replaceWith(item, stamp, surface)
+    }
+    return appendChatEntry(turn, item, stamp)
+  }
+
+  const clearPending = (): void => {
+    if (!pending) return
+    pending.remove()
+    pending = undefined
+  }
+
+  const finished = new Promise<void>(resolve => {
+    resolveFinished = resolve
+  })
+
+  const syncHeaderStatus = (): void => {
+    if (settled) {
+      setChatLiveStatus(sessionId, false, 'Зипли отдыхает')
+      return
+    }
+    if (pendingApprovals.size > 0 || pendingQuestions.size > 0) {
+      setChatLiveStatus(sessionId, true, 'Ждёт решения…')
+      return
+    }
+    const toolStatuses = new Set<string>()
+    for (const tool of streamingTools.values()) {
+      toolStatuses.add(TOOL_STATUS.get(tool.toolName) ?? 'Работает…')
+    }
+    for (const { name } of runningTools.values()) {
+      toolStatuses.add(TOOL_STATUS.get(name) ?? 'Работает…')
+    }
+    const status = toolStatuses.size > 1 ? 'Выполняет действия…' : toolStatuses.values().next().value
+    setChatLiveStatus(sessionId, true, status ?? livePhaseHint)
+  }
+
+  syncHeaderStatus()
+
+  const resolvePendingApprovals = (state: 'cancelled'): void => {
+    for (const card of pendingApprovals.values()) {
+      card.resolve(state)
+    }
+    pendingApprovals.clear()
+    for (const card of pendingQuestions.values()) {
+      card.cancel()
+    }
+    pendingQuestions.clear()
+  }
+
+  const hasActiveTools = (): boolean => runningTools.size > 0 || streamingTools.size > 0
+
+  const resetStageWorkingStatus = (): void => {
+    phaseStartedAt = performance.now()
+    progressClock = undefined
+    if (lastSlowElapsed === 0) return
+    lastSlowElapsed = 0
+    lastPhraseBucket = -1
+    activeSlowPhrase = WORKING_STATUS_PHRASES[0]
+    pending?.setElapsed(undefined)
+    for (const rec of stages.values()) {
+      if (rec.state === 'working') {
+        rec.view.setStatusText('В работе')
+      }
+    }
+  }
+
+  const updateSlowStatus = (): void => {
+    if (settled || pendingApprovals.size > 0 || pendingQuestions.size > 0) return
+    const now = performance.now()
+    const elapsed = Math.max(now - phaseStartedAt, progressClock ? progressClock.elapsed + now - progressClock.at : 0)
+    const secs = Math.floor(elapsed / 1000)
+    if (secs < 4 || secs <= lastSlowElapsed) return
+    lastSlowElapsed = secs
+    const bucket = Math.floor((secs - 4) / 5)
+    if (bucket !== lastPhraseBucket) {
+      lastPhraseBucket = bucket
+      activeSlowPhrase = bucket === 0
+        ? WORKING_STATUS_PHRASES[0]
+        : pickNextWorkingPhrase(activeSlowPhrase, recentSlowPhrases)
+    }
+    pending?.setElapsed(secs)
+    for (const rec of stages.values()) {
+      if (rec.state === 'working') {
+        rec.view.setStatusText(activeSlowPhrase, secs)
+      }
+    }
+  }
+
+  heartbeatTimer = window.setInterval(updateSlowStatus, 1000)
+
+  const enqueueStageRewrite = (
+    stageId: string,
+    message: string | undefined,
+    state: 'working' | 'done'
+  ): void => {
+    let record = stages.get(stageId)
+    if (!record) {
+      const view = createStageView(message || '', state)
+      view.entry = appendChatEntry(turn, view.stageItem, view.stamp)
+      record = { view, queue: Promise.resolve(), state }
+      stages.set(stageId, record)
+      return
+    }
+    record.state = state
+    const next = record.queue.then(() => record!.view.rewrite(message, state, new Date()))
+    record.queue = next
+    animations.push(next)
+  }
+
+  const closeWorkingStages = (): void => {
+    for (const [stageId, record] of stages) {
+      if (record.state === 'working') {
+        enqueueStageRewrite(stageId, undefined, 'done')
+      }
+    }
+  }
+
+  const commitCommentaryStream = (roundKey: string): void => {
+    const entry = commentaryStreams.get(roundKey)
+    if (!entry) return
+    commentaryStreams.delete(roundKey)
+    entry.stream.finish()
+    if (entry.stream.hasContent()) {
+      commentaryFoldedRounds.add(roundKey)
+    } else {
+      entry.stream.discard()
+    }
+  }
+
+  const promoteCommentaryStreamToReply = (roundKey: string, completedAt?: Date): boolean => {
+    const entry = commentaryStreams.get(roundKey)
+    if (!entry) return false
+    commentaryStreams.delete(roundKey)
+    entry.stream.finish()
+    const content = entry.stream.getText()
+    entry.stream.discard()
+    if (!content.trim()) return true
+    const reply = createReplyStream(turn, content)
+    reply.finish(completedAt)
+    return true
+  }
+
+  const finishStreams = (completedAt?: Date): void => {
+    for (const roundKey of [...commentaryStreams.keys()]) {
+      commitCommentaryStream(roundKey)
+    }
+    for (const stream of streams.values()) {
+      stream.finish(completedAt)
+    }
+  }
+
+  const resolveWorkingStageRecord = (includeFallback = true): StageRecord | undefined => {
+    return [...stages].findLast(([id, stage]) => stage.state === 'working' && (includeFallback || id !== '__fallback__'))?.[1]
+  }
+
+  const resolveStageRecord = (stageId?: string): StageRecord | undefined => {
+    if (stageId && stages.has(stageId)) return stages.get(stageId)
+    const working = resolveWorkingStageRecord()
+    if (working) return working
+    if (lastStageId && stages.has(lastStageId)) return stages.get(lastStageId)
+    return undefined
+  }
+
+  const flushPendingCommentaryTo = (record: StageRecord, preferredRoundKey?: string): void => {
+    if (preferredRoundKey && pendingCommentary.has(preferredRoundKey)) {
+      for (const note of pendingCommentary.get(preferredRoundKey)!) record.view.addCommentary(note)
+      pendingCommentary.delete(preferredRoundKey)
+    }
+    for (const [key, notes] of pendingCommentary) {
+      for (const note of notes) record.view.addCommentary(note)
+      pendingCommentary.delete(key)
+    }
+  }
+
+  const attachCommentary = (roundKey: string, text: string, targetStageId?: string): void => {
+    const clean = text.trim()
+    if (!clean) return
+    commentaryFoldedRounds.add(roundKey)
+    const record = resolveStageRecord(targetStageId)
+    if (record) {
+      record.view.addCommentary(clean)
+      return
+    }
+    const listForRound = pendingCommentary.get(roundKey) ?? []
+    listForRound.push(clean)
+    pendingCommentary.set(roundKey, listForRound)
+  }
+
+  const foldRoundStream = (roundKey: string, targetStageId?: string): void => {
+    commitCommentaryStream(roundKey)
+    const stream = streams.get(roundKey)
+    if (!stream) return
+    const text = stream.getText().trim()
+    stream.discard()
+    streams.delete(roundKey)
+    if (text) attachCommentary(roundKey, text, targetStageId)
+  }
+
+  const appendErrorNotice = (message: string): void => {
+    const clean = message.trim()
+    if (!clean) return
+    const reply = document.createElement('div')
+    reply.className = 'chat-reply'
+    const stamp = createTime()
+    const errorBubble = bubble(clean, 'assistant')
+    reply.append(errorBubble, stamp)
+    consumePendingInto(reply, stamp, errorBubble)
+  }
+
+  const settle = (): void => {
+    if (settled) return
+    settled = true
+    for (const view of subagents.values()) {
+      const snapshot = view.getSnapshot()
+      if (isSubagentActiveStatus(snapshot.status)) {
+        view.update({
+          ...snapshot,
+          status: 'cancelled',
+          currentActivity: 'Остановлен',
+          result: snapshot.result || 'Остановлен.'
+        })
+      }
+    }
+    if (subagentSaveTimer !== undefined) window.clearTimeout(subagentSaveTimer)
+    onSubagentChange?.()
+    clearPending()
+    if (reminders.size) {
+      const sortedTimes = [...new Set(reminders.values())].sort((a, b) => a - b)
+      const now = new Date()
+      const times = sortedTimes.map(timestamp => {
+        const scheduled = new Date(timestamp)
+        return scheduled.toLocaleString('ru-RU', scheduled.toDateString() === now.toDateString()
+          ? { timeStyle: 'medium' }
+          : { dateStyle: 'medium', timeStyle: 'medium' })
+      })
+      appendReplyFooter(turn, `**${reminders.size === 1 ? 'Напоминание' : 'Напоминания'} · ${times.join(' · ')}**`)
+    }
+    if (heartbeatTimer !== undefined) {
+      window.clearInterval(heartbeatTimer)
+      heartbeatTimer = undefined
+    }
+    for (const callId of [...streamingTools.keys(), ...runningTools.keys()]) {
+      const tracked = toolRows.get(callId)
+      tracked?.row.setStreaming(false)
+      tracked?.row.setProgressBadge(undefined)
+    }
+    queuedSteers.length = 0
+    streamingTools.clear()
+    runningTools.clear()
+    if (started) clearWorkspaceLiveFileStreams(workspacePath)
+    syncHeaderStatus()
+    unsubscribe()
+    void Promise.allSettled(animations).then(() => resolveFinished())
+  }
+
+  const handleEvent = (event: AgentEvent): void => {
+    if (event.requestId !== requestId || settled) return
+
+    switch (event.type) {
+      case 'subagent_update': {
+        let view = subagents.get(event.agent.id)
+        if (!view) {
+          view = createSubagentView(event.agent, () => agent.cancelSubagent?.(requestId, event.agent.id))
+          subagents.set(event.agent.id, view)
+          consumePendingInto(view.element, view.stamp, view.bubble)
+        } else view.update(event.agent)
+        if (subagentSaveTimer !== undefined) window.clearTimeout(subagentSaveTimer)
+        subagentSaveTimer = window.setTimeout(() => { subagentSaveTimer = undefined; onSubagentChange?.() }, 500)
+        break
+      }
+      case 'context_status': {
+        const { estimatedTokens, promptTokens, limit, compacted } = event
+        const status = { estimatedTokens, promptTokens, limit, compacted }
+        if (isAgentContextStatus(status)) onContext?.(status)
+        break
+      }
+      case 'stage_start': {
+        livePhaseHint = 'Работает…'
+        const roundKey = event.roundId || '__default__'
+        foldRoundStream(roundKey, event.stageId)
+        const fallback = stages.get('__fallback__')
+        if (fallback && fallback.state === 'working') {
+          stages.delete('__fallback__')
+          stages.set(event.stageId, fallback)
+          lastStageId = event.stageId
+          flushPendingCommentaryTo(fallback, roundKey)
+          enqueueStageRewrite(event.stageId, event.message, 'working')
+          syncHeaderStatus()
+          break
+        }
+        resetStageWorkingStatus()
+        const view = createStageView(event.message, 'working')
+        view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
+        const record: StageRecord = { view, queue: Promise.resolve(), state: 'working' }
+        stages.set(event.stageId, record)
+        lastStageId = event.stageId
+        flushPendingCommentaryTo(record, roundKey)
+        syncHeaderStatus()
+        break
+      }
+      case 'stage_rewrite': {
+        lastStageId = event.stageId
+        enqueueStageRewrite(event.stageId, event.message, event.state)
+        break
+      }
+      case 'tool_call_stream': {
+        const toolName = event.toolName || streamingTools.get(event.callId)?.toolName || ''
+        if (!toolName || toolName === 'stage_message' || runningTools.has(event.callId)) break
+        if (!hasActiveTools()) resetStageWorkingStatus()
+        const roundKey = event.roundId || '__default__'
+        foldRoundStream(roundKey)
+
+        const prevStream = streamingTools.get(event.callId)
+        const targetPath = event.targetPath ?? prevStream?.targetPath
+        const displayTarget = targetPath && workspacePath
+          ? normalizeToWorkspaceRelative(targetPath, workspacePath)
+          : targetPath
+        const additions = event.additions ?? prevStream?.additions ?? 0
+        const deletions = event.deletions ?? prevStream?.deletions ?? 0
+        streamingTools.set(event.callId, {
+          toolName,
+          targetPath: displayTarget,
+          additions,
+          deletions,
+          hasBaseline: prevStream?.hasBaseline
+        })
+
+        let record = toolRows.get(event.callId)?.stage ?? resolveWorkingStageRecord()
+        if (!record) {
+          const view = createStageView(
+            toolName === 'write_file' || toolName === 'edit_file' ? 'Пишу код' : streamingToolLabel(toolName),
+            'working'
+          )
+          view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
+          record = { view, queue: Promise.resolve(), state: 'working' }
+          stages.set('__fallback__', record)
+          lastStageId = '__fallback__'
+        }
+
+        const label = streamingToolLabel(toolName)
+        let tracked = toolRows.get(event.callId)
+        if (!tracked) {
+          const row = record.view.addAction({ label, target: displayTarget }, resolveToolIcon(toolName))
+          row.setStreaming(true)
+          tracked = { row, label, target: displayTarget, toolName, stage: record }
+          toolRows.set(event.callId, tracked)
+        } else {
+          if (displayTarget && tracked.target !== displayTarget) {
+            tracked.target = displayTarget
+            void tracked.row.rewrite({ label: tracked.label, target: displayTarget }, resolveToolIcon(toolName))
+          }
+        }
+
+        if (additions > 0 || deletions > 0) {
+          tracked.row.setResultDetails({ diff: { additions, deletions } })
+        }
+
+        if ((toolName === 'write_file' || toolName === 'edit_file') && displayTarget && workspacePath) {
+          upsertLiveFileStream(workspacePath, displayTarget, {
+            toolName,
+            ...(event.previewContent !== undefined ? { content: event.previewContent } : {}),
+            additions,
+            deletions,
+            status: 'streaming'
+          })
+        }
+        syncHeaderStatus()
+        break
+      }
+      case 'tool_baseline': {
+        const existing = streamingTools.get(event.callId)
+        if (existing) {
+          existing.hasBaseline = true
+        }
+        break
+      }
+      case 'tool_start': {
+        if (!hasActiveTools()) resetStageWorkingStatus()
+        const prevStream = streamingTools.get(event.callId)
+        streamingTools.delete(event.callId)
+        runningTools.set(event.callId, { name: event.toolName, startedAt: performance.now() })
+        const roundKey = event.roundId || '__default__'
+        foldRoundStream(roundKey, event.stageId)
+        const label = event.displayLabel || event.toolName
+        const target = event.displayTarget
+        const targetStageId = event.stageId || '__fallback__'
+        let record = event.stageId ? stages.get(event.stageId) : resolveWorkingStageRecord()
+        if (!record) {
+          const fallbackTitle = target ? `${label} ${target}` : label
+          const view = createStageView(fallbackTitle, 'working')
+          view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
+          record = { view, queue: Promise.resolve(), state: 'working' }
+          stages.set(targetStageId, record)
+          lastStageId = targetStageId
+        }
+        flushPendingCommentaryTo(record, roundKey)
+
+        const existingRow = toolRows.get(event.callId)
+        if (existingRow) {
+          existingRow.row.setStreaming(false)
+          if (existingRow.stage !== record) {
+            existingRow.stage.view.removeAction(existingRow.row)
+            record.view.appendAction(existingRow.row, resolveToolIcon(event.toolName))
+            existingRow.stage = record
+          }
+          if (existingRow.label !== label || existingRow.target !== target) {
+            void existingRow.row.rewrite({ label, target }, resolveToolIcon(event.toolName))
+          }
+          existingRow.label = label
+          existingRow.target = target
+          existingRow.toolName = event.toolName
+        } else {
+          const row = record.view.addAction({ label, target }, resolveToolIcon(event.toolName))
+          toolRows.set(event.callId, { row, label, target, toolName: event.toolName, stage: record })
+        }
+
+        const editTarget = target || prevStream?.targetPath
+        if ((event.toolName === 'write_file' || event.toolName === 'edit_file') && editTarget && workspacePath) {
+          upsertLiveFileStream(workspacePath, editTarget, {
+            toolName: event.toolName,
+            status: 'applying'
+          })
+        }
+        syncHeaderStatus()
+        break
+      }
+      case 'tool_progress': {
+        const tool = runningTools.get(event.callId)
+        const tracked = toolRows.get(event.callId)
+        if (tool && typeof event.elapsedSeconds === 'number' && event.elapsedSeconds >= 2) {
+          tracked?.row.setProgressBadge(event.elapsedSeconds)
+          if (tool.startedAt >= phaseStartedAt && pendingApprovals.size === 0 && pendingQuestions.size === 0) {
+            const at = performance.now()
+            const elapsed = tool.startedAt - phaseStartedAt + event.elapsedSeconds * 1000
+            if (elapsed > at - phaseStartedAt && (!progressClock || elapsed > progressClock.elapsed + at - progressClock.at)) {
+              progressClock = { at, elapsed }
+            }
+            updateSlowStatus()
+          }
+        }
+        break
+      }
+      case 'assistant_commentary': {
+        const roundKey = event.roundId || '__default__'
+        if (commentaryStreams.has(roundKey)) {
+          commitCommentaryStream(roundKey)
+        } else if (streams.has(roundKey)) {
+          foldRoundStream(roundKey)
+        } else if (!commentaryFoldedRounds.has(roundKey)) {
+          attachCommentary(roundKey, event.content)
+        }
+        break
+      }
+      case 'tool_result': {
+        streamingTools.delete(event.callId)
+        runningTools.delete(event.callId)
+        if (!hasActiveTools()) {
+          resetStageWorkingStatus()
+          livePhaseHint = 'Думает…'
+        }
+        const tracked = toolRows.get(event.callId)
+        if (!tracked) {
+          syncHeaderStatus()
+          break
+        }
+        tracked.row.setStreaming(false)
+        tracked.row.setProgressBadge(undefined)
+        if (tracked.target && (tracked.toolName === 'write_file' || tracked.toolName === 'edit_file')) {
+          finishLiveFileStream(workspacePath, tracked.target, event.error ? 'error' : 'done')
+        }
+        if (event.error) {
+          void tracked.row.rewrite({ label: `Ошибка: ${tracked.label}`, target: tracked.target }, 'icon-close')
+          syncHeaderStatus()
+          break
+        }
+        const payload = event.data as {
+          toolIcon?: unknown
+          diff?: TimelineActionDetails['diff']
+          diagnosticsCount?: unknown
+          terminalSessionId?: unknown
+        } | undefined
+        if (payload) {
+          const iconClass = typeof payload.toolIcon === 'string' && payload.toolIcon.trim()
+            ? `icon-${payload.toolIcon.trim()}`
+            : undefined
+          const diagnosticsCount = typeof payload.diagnosticsCount === 'number' ? payload.diagnosticsCount : undefined
+          const terminalSessionId = typeof payload.terminalSessionId === 'string' && payload.terminalSessionId.trim()
+            ? payload.terminalSessionId.trim()
+            : undefined
+          tracked.row.setResultDetails({
+            diff: payload.diff,
+            diagnosticsCount,
+            iconClass,
+            terminalSessionId
+          })
+          if (iconClass) {
+            if (tracked.stage.state === 'working') {
+              tracked.stage.view.message.setIcon(iconClass)
+            }
+          }
+        }
+        syncHeaderStatus()
+        break
+      }
+      case 'approval_request': {
+        resetStageWorkingStatus()
+        const card = createApprovalCard(event, approved => {
+          pendingApprovals.delete(event.approvalId)
+          resetStageWorkingStatus()
+          syncHeaderStatus()
+          agent.approve?.(requestId, event.approvalId, approved)
+        })
+        pendingApprovals.set(event.approvalId, card)
+        consumePendingInto(card.element)
+        syncHeaderStatus()
+        break
+      }
+      case 'question_request': {
+        resetStageWorkingStatus()
+        const card = createQuestionCard(event.questionId, event, answer => {
+          pendingQuestions.delete(event.questionId)
+          resetStageWorkingStatus()
+          syncHeaderStatus()
+          agent.answer?.(requestId, event.questionId, answer)
+        })
+        pendingQuestions.set(event.questionId, card)
+        consumePendingInto(card.element)
+        syncHeaderStatus()
+        break
+      }
+      case 'reasoning': {
+        if (event.content && streamingTools.size === 0 && runningTools.size === 0) {
+          livePhaseHint = 'Думает…'
+          syncHeaderStatus()
+        }
+        break
+      }
+      case 'steer_applied': {
+        resolvePendingApprovals('cancelled')
+        resetStageWorkingStatus()
+        syncHeaderStatus()
+        break
+      }
+      case 'token': {
+        if (!event.content) break
+        if (!hasActiveTools()) {
+          resetStageWorkingStatus()
+          livePhaseHint = 'Печатает…'
+          syncHeaderStatus()
+        }
+        const roundKey = event.roundId || '__default__'
+        const existingCommentary = commentaryStreams.get(roundKey)
+        if (existingCommentary) {
+          existingCommentary.stream.appendToken(event.content)
+          break
+        }
+        const workingStage = !streams.has(roundKey) ? resolveWorkingStageRecord(false) : undefined
+        if (workingStage) {
+          for (const [key, existing] of streams) {
+            if (key !== roundKey) existing.finish()
+          }
+          const cStream = workingStage.view.startCommentaryStream()
+          commentaryStreams.set(roundKey, { stream: cStream, stageRecord: workingStage })
+          cStream.appendToken(event.content)
+          break
+        }
+        for (const [key, existing] of streams) {
+          if (key !== roundKey) existing.finish()
+        }
+        let stream = streams.get(roundKey)
+        if (!stream) {
+          stream = createReplyStream(turn, event.content, pending)
+          pending = undefined
+          streams.set(roundKey, stream)
+        } else {
+          stream.appendToken(event.content)
+        }
+        break
+      }
+      case 'round_end': {
+        const roundKey = event.roundId || '__default__'
+        if (event.hasToolCalls) {
+          foldRoundStream(roundKey)
+          break
+        }
+        if (promoteCommentaryStreamToReply(roundKey, new Date())) break
+        const stream = streams.get(roundKey)
+        if (!stream) break
+        if (stream.hasContent()) stream.finish(new Date())
+        else {
+          stream.removeIfEmpty()
+          streams.delete(roundKey)
+        }
+        break
+      }
+      case 'history': {
+        onHistory?.([...baseHistory, ...event.messages])
+        break
+      }
+      case 'reminder_schedule': {
+        if (event.runAt === undefined) reminders.delete(event.taskId)
+        else reminders.set(event.taskId, event.runAt)
+        break
+      }
+      case 'error': {
+        resolvePendingApprovals('cancelled')
+        closeWorkingStages()
+        finishStreams(new Date())
+        appendErrorNotice(event.message)
+        settle()
+        break
+      }
+      case 'done': {
+        resolvePendingApprovals('cancelled')
+        for (const roundKey of [...commentaryStreams.keys()]) {
+          promoteCommentaryStreamToReply(roundKey, new Date())
+        }
+        closeWorkingStages()
+        finishStreams(new Date())
+        settle()
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  const launch = (): void => {
+    if (settled) return
+    unsubscribe = agent.onEvent(handleEvent)
+    const chatConfig = {
+      ...toChatConfig(loadSettings()),
+      ...(workspacePath ? { workspacePath } : {})
+    }
+    started = true
+    agent.chat(baseHistory, chatConfig, requestId, 'zipply', sessionId, scheduledTaskId)
+    for (const steer of queuedSteers.splice(0)) {
+      if (!settled) agent.steer?.(requestId, sessionId, steer)
+    }
+  }
+  if (prepareWorkspace) {
+    void prepareWorkspace().then(path => {
+      if (path) workspacePath = path
+      launch()
+    }, launch)
+  } else {
+    launch()
+  }
+
+  return {
+    addToWork: nextText => {
+      if (settled) return
+      appendChatEntry(turn, bubble(nextText, 'user'))
+      if (pending) turn.append(pending.entry)
+      resolvePendingApprovals('cancelled')
+      if (started) agent.steer?.(requestId, sessionId, nextText)
+      else queuedSteers.push(nextText)
+    },
+    cancel: () => {
+      if (settled) return
+      if (started) agent.cancel(requestId)
+      resolvePendingApprovals('cancelled')
+      closeWorkingStages()
+      finishStreams(new Date())
+      settle()
+    },
+    finished
+  }
+}

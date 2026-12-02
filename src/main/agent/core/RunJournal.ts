@@ -2,8 +2,7 @@ import { createHash, randomUUID } from 'crypto'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import type { AgentHistoryMessage, AgentRunSummary } from '../../../shared/agentEvents'
-import type { ExtensionRef } from '../../../shared/extensions'
-import { isExtensionRefs } from '../../../shared/extensions'
+import { isSubagentActiveStatus, type SubagentRole, type SubagentStatus } from '../../../shared/subagents'
 import type { AgentTaskState } from './Blackboard'
 import { computeFileSnapshotHash, normalizePathKey } from './VerificationEvidence'
 import { extractToolTargetPaths } from './ToolPathExtractor'
@@ -27,6 +26,17 @@ export interface JournalToolEntry {
   endedAt?: number
 }
 
+export interface RunJournalSubagentRecord {
+  id: string
+  parentId: string
+  name: string
+  role: SubagentRole
+  task: string
+  status: SubagentStatus
+  result?: string
+  updatedAt: number
+}
+
 export interface RunJournalRecord {
   runId: string
   sessionId: string
@@ -38,9 +48,9 @@ export interface RunJournalRecord {
   updatedAt: number
   taskState: AgentTaskState
   history: AgentHistoryMessage[]
-  extensionRefs?: ExtensionRef[]
   pendingSteers: Array<{ id: string; content: string; receivedAt: number }>
   tools: JournalToolEntry[]
+  subagents?: RunJournalSubagentRecord[]
   summary?: AgentRunSummary
 }
 
@@ -80,7 +90,6 @@ export interface JournalToolResult {
 
 type JournalProgress = Partial<RunJournalCheckpoint>
 const UNKNOWN_SNAPSHOT = '__UNKNOWN__'
-const FILE_MUTATIONS = new Set(['write_file', 'edit_file', 'apply_patch'])
 const RESOLVED_WRITE_RESULT = 'Сверка журнала подтвердила, что файл уже содержит ожидаемый результат записи.'
 const HISTORY_ROLES = new Set(['system', 'developer', 'user', 'assistant', 'tool'])
 
@@ -89,7 +98,7 @@ function canResumeJournal(record: RunJournalRecord | null): record is RunJournal
   return record.status === 'running' || record.status === 'interrupted' || record.status === 'incomplete' ||
     ((record.status === 'error' || record.status === 'cancelled') &&
       (record.pendingSteers.length > 0 || record.tools.some(tool =>
-        tool.status === 'started' || tool.status === 'aborted' || (tool.status === 'completed' && FILE_MUTATIONS.has(tool.toolName)))))
+        tool.status === 'started' || tool.status === 'aborted' || (tool.status === 'completed' && Boolean(tool.targetPaths?.length)))))
 }
 
 function parseHistory(value: unknown): AgentHistoryMessage[] | null {
@@ -151,10 +160,11 @@ export class RunJournalStore {
           (tool.targetPaths === undefined || (Array.isArray(tool.targetPaths) && tool.targetPaths.every(target =>
             target && typeof target.path === 'string' && typeof target.beforeHash === 'string' &&
             (target.expectedHashes === undefined || Array.isArray(target.expectedHashes)))))) ||
-        !Array.isArray(parsed.pendingSteers) || !parsed.pendingSteers.every(steer => steer && typeof steer.content === 'string')) return null
+        !Array.isArray(parsed.pendingSteers) || !parsed.pendingSteers.every(steer => steer && typeof steer.content === 'string') ||
+        (parsed.subagents !== undefined && (!Array.isArray(parsed.subagents) || !parsed.subagents.every(agent =>
+          agent && typeof agent.id === 'string' && typeof agent.name === 'string' && typeof agent.task === 'string')))) return null
       const history = parseHistory(parsed.history)
       if (!history) return null
-      if (parsed.extensionRefs !== undefined && !isExtensionRefs(parsed.extensionRefs)) return null
       const legacyIndex = history.findLastIndex(message => message.name === 'zipply_context_snapshot')
       if (legacyIndex !== -1) {
         const { content } = history[legacyIndex]
@@ -202,7 +212,6 @@ export class RunJournalStore {
     workspacePath: string
     taskState: AgentTaskState
     history: AgentHistoryMessage[]
-    extensionRefs?: ExtensionRef[]
     resumeRunId?: string
     recoveredWrites?: JournalReconciliation['recoveredWrites']
   }): Promise<RunJournalRecord> {
@@ -234,7 +243,6 @@ export class RunJournalStore {
         updatedAt: now,
         taskState: input.taskState,
         history: [...input.history],
-        ...(input.extensionRefs !== undefined ? { extensionRefs: input.extensionRefs } : previous?.extensionRefs ? { extensionRefs: previous.extensionRefs } : {}),
         pendingSteers: previous?.pendingSteers ?? [],
         tools: previous?.tools ?? []
       }
@@ -259,21 +267,19 @@ export class RunJournalStore {
         .filter(target => target.isFile)
         .map(target => path.resolve(input.workspacePath ?? record.workspacePath, target.path))
       let expectedHashes: string[] | undefined
-      if (input.toolName === 'write_file') {
-        try {
-          const content = JSON.parse(input.argsJson).content
-          if (typeof content === 'string') {
-            expectedHashes = [...new Set([fileHash(content), fileHash(content.replace(/\r?\n/g, '\r\n'))])]
-          }
-        } catch {}
-      }
+      try {
+        const content = JSON.parse(input.argsJson).content
+        if (typeof content === 'string') {
+          expectedHashes = [...new Set([fileHash(content), fileHash(content.replace(/\r?\n/g, '\r\n'))])]
+        }
+      } catch {}
       const targetSnapshots: JournalTargetHash[] = []
       for (const absPath of new Set(rawTargets.map(target => path.resolve(target)))) {
         const beforeHash = await computeFileSnapshotHash(absPath).catch(() => UNKNOWN_SNAPSHOT)
         targetSnapshots.push({ path: absPath, beforeHash, ...(expectedHashes ? { expectedHashes } : {}) })
       }
       const target = targetSnapshots[0]
-      if (input.toolName === 'write_file' && targetSnapshots.length === 1 && expectedHashes?.includes(target.beforeHash) &&
+      if (targetSnapshots.length === 1 && expectedHashes?.includes(target.beforeHash) &&
         record.tools.some(tool => tool.reconciled && tool.targetPaths?.some(previous =>
           normalizePathKey(previous.path) === normalizePathKey(target.path) && previous.afterHash === target.beforeHash))) {
         return RESOLVED_WRITE_RESULT
@@ -350,6 +356,23 @@ export class RunJournalStore {
     })
   }
 
+  async updateSubagents(
+    sessionId: string,
+    subagents: readonly RunJournalSubagentRecord[],
+    runId?: string
+  ): Promise<void> {
+    await this.enqueue(sessionId, async () => {
+      const record = await this.readUnsafe(sessionId)
+      if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) return
+      record.subagents = subagents.map(item => ({
+        ...item,
+        ...(typeof item.result === 'string' ? { result: item.result.slice(0, 4000) } : {})
+      }))
+      record.updatedAt = Date.now()
+      await this.writeUnsafe(record)
+    })
+  }
+
   async finishRun(
     sessionId: string,
     status: RunJournalRecord['status'],
@@ -364,6 +387,14 @@ export class RunJournalStore {
         if (t.status === 'started') {
           t.status = 'aborted'
           t.endedAt = Date.now()
+        }
+      }
+      if (record.subagents?.length) {
+        for (const agent of record.subagents) {
+          if (isSubagentActiveStatus(agent.status)) {
+            agent.status = status === 'cancelled' ? 'cancelled' : 'interrupted'
+            agent.updatedAt = Date.now()
+          }
         }
       }
       record.status = status
@@ -404,7 +435,7 @@ export class RunJournalStore {
         })
         const rel = record.workspacePath ? path.relative(record.workspacePath, target.path) : target.path
         const matchesExpected = target.expectedHashes?.includes(liveHash)
-        if (matchesExpected && tool.toolName === 'write_file' && tool.targetPaths?.length === 1) {
+        if (matchesExpected && tool.targetPaths?.length === 1) {
           recoveredWrites.push({ callId: tool.callId, liveHash })
           if (modifiedOnDisk && target.beforeHash !== UNKNOWN_SNAPSHOT && isInsideWorkspace(rel)) hasAppliedMutation = true
         }
@@ -418,16 +449,14 @@ export class RunJournalStore {
         lines.push(`- Прерванный вызов ${tool.toolName} (${rel || target.path}): файл на диске ${state}.`)
       }
       if (!tool.targetPaths?.length) {
-        lines.push(tool.toolName.startsWith('mcp_')
-          ? `- Прерванный вызов ${tool.toolName} (${tool.callId}): неизвестно, выполнил ли внешний MCP-сервер действие. Сначала проверь его состояние; не повторяй вызов, пока не установишь результат.`
-          : `- Прерванный вызов ${tool.toolName} (${tool.callId}): результат не был зафиксирован до прерывания.`)
+        lines.push(`- Прерванный вызов ${tool.toolName} (${tool.callId}): результат не был зафиксирован до прерывания.`)
       }
       inFlightTools.push({ toolName: tool.toolName, callId: tool.callId, changes })
     }
 
     const completedTargets = new Set<string>()
     for (const tool of [...record.tools].reverse()) {
-      if (tool.status !== 'completed' || !FILE_MUTATIONS.has(tool.toolName)) continue
+      if (tool.status !== 'completed' || !tool.targetPaths?.length) continue
       for (const target of tool.targetPaths ?? []) {
         const key = normalizePathKey(target.path)
         if (completedTargets.has(key) || !target.afterHash || target.afterHash === UNKNOWN_SNAPSHOT) continue
@@ -442,6 +471,16 @@ export class RunJournalStore {
           const rel = relativePath || target.path
           lines.push(`- После сохранённой операции ${tool.toolName} (${rel}) файл отличается от зафиксированного результата. Сначала прочитай его и сохрани существующие изменения.`)
         }
+      }
+    }
+
+    for (const agent of record.subagents ?? []) {
+      if (agent.status === 'completed') {
+        lines.push(`- Сабагент «${agent.name}» (${agent.role}, id=${agent.id}) уже завершил задачу «${agent.task}»${agent.result ? ` с результатом: ${agent.result.slice(0, 600)}` : ''}. Не запускай заново без новой причины.`)
+      } else if (isSubagentActiveStatus(agent.status) || agent.status === 'interrupted') {
+        lines.push(`- Сабагент «${agent.name}» (${agent.role}, id=${agent.id}) был прерван на задаче «${agent.task}»; автоматический повтор инструментов не выполнялся.`)
+      } else {
+        lines.push(`- Сабагент «${agent.name}» (${agent.role}, id=${agent.id}) завершился со статусом ${agent.status}${agent.result ? `: ${agent.result.slice(0, 300)}` : ''}.`)
       }
     }
 

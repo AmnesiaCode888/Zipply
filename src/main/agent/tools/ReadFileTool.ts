@@ -1,248 +1,405 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import { createHash } from 'crypto'
-import { readWorkspaceImage } from '../../services/ImageUploads'
-import { ToolBase, ToolParameterDef, ToolResult, ToolExecutionPolicy } from './ToolBase'
-import { Blackboard } from '../core/Blackboard'
-import { resolveWorkspacePath, isBinaryFile, recordReadFileState } from './pathUtils'
+import type { Blackboard } from '../core/Blackboard'
+import { AttachmentResolver, type AttachmentResolutionMap } from '../core/AttachmentResolver'
+import {
+  ToolBase,
+  type ToolDisplayInfo,
+  type ToolExecutionPolicy,
+  type ToolParameterDef,
+  type ToolResult,
+  type ToolTargetRef
+} from '../core/ToolBase'
+import { extractDocumentBytes } from '../../services/DocumentUploads'
+import { isBinaryFile, sha256Buffer } from '../../services/pathUtils'
+import { formatHashlinedLines } from './fs/hashline'
+import {
+  detectLineEndingAndBom,
+  extractIpynbText,
+  formatMissingPathError,
+  markFileRead,
+  parseToolArgs,
+  peekDirectoryCompact,
+  resolveAndInspectPath
+} from './fs/fsShared'
 
-interface ReadFileArgs { path: string; start_line?: number; line_count?: number }
-interface ReadFileData {
-  path: string
-  sha256?: string
-  startLine?: number
-  endLine?: number
-  totalLines?: number
-  nextStartLine?: number
-  truncated?: boolean
-  omitted?: boolean
-  content?: string
+const DEFAULT_LIMIT = 180
+const MAX_LIMIT = 1000
+const MAX_LINE_CHARS = 2000
+const MAX_PAGE_CHARS = 30_000
+const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
 }
 
+const DOC_EXTENSIONS = new Set(['.pdf', '.docx', '.xlsx'])
+
+function truncateLongLine(line: string): string {
+  if (line.length <= MAX_LINE_CHARS) return line
+  return `${line.slice(0, MAX_LINE_CHARS)}… [строка усечена: ${line.length} симв.]`
+}
+
+function paginateLines(
+  lines: readonly string[],
+  offset: number,
+  limit: number,
+  useHashlines: boolean
+): { rendered: string[]; endLine: number; hasMore: boolean; nextOffset?: number } {
+  const startIdx = Math.max(0, offset - 1)
+  const slice = lines.slice(startIdx, startIdx + limit)
+  const formatted = useHashlines
+    ? formatHashlinedLines(slice.map(truncateLongLine), offset)
+    : slice.map((line, i) => `${offset + i}|${truncateLongLine(line)}`)
+
+  const kept: string[] = []
+  let chars = 0
+  for (const line of formatted) {
+    if (kept.length > 0 && chars + line.length + 1 > MAX_PAGE_CHARS) break
+    kept.push(line)
+    chars += line.length + 1
+  }
+
+  const endLine = startIdx + kept.length
+  const hasMore = endLine < lines.length
+  return {
+    rendered: kept,
+    endLine,
+    hasMore,
+    ...(hasMore ? { nextOffset: endLine + 1 } : {})
+  }
+}
+
+/**
+ * ReadFileTool (`read_file`) — reads text files with hashline anchors,
+ * paginates large files/documents, and attaches supported images.
+ */
 export class ReadFileTool extends ToolBase {
   get name(): string {
     return 'read_file'
   }
 
   get description(): string {
-    return 'Читает текстовый файл с нумерацией строк или показывает модели изображение PNG, JPEG, GIF или WebP из рабочей папки.'
+    return 'Read files (LINE#HASH|content), <=6 paths[], images, PDF/DOCX/XLSX/IPYNB. Always pass path/paths[]. Never copy LINE#HASH| into edit_file.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       path: {
         type: 'string',
-        description: 'Относительный путь к файлу в рабочей директории',
-        required: true
+        description: 'File path (required unless paths[] given).'
       },
-      start_line: {
-        type: 'integer',
-        description: 'Номер начальной строки (начиная с 1). По умолчанию 1.',
+      paths: {
+        type: 'array',
+        description: 'Batch 1-6 paths (required unless path given).',
+        items: { type: 'string' }
+      },
+      offset: {
+        type: 'number',
+        description: '1-based start line.',
         minimum: 1,
         default: 1
       },
-      line_count: {
-        type: 'integer',
-        description: 'Количество строк для чтения, от 1 до 600 (по умолчанию 600).',
+      limit: {
+        type: 'number',
+        description: 'Max lines (max 1000).',
         minimum: 1,
-        maximum: 600,
-        default: 600
+        maximum: MAX_LIMIT,
+        default: DEFAULT_LIMIT
       }
     }
   }
 
   getExecutionPolicy(): ToolExecutionPolicy {
     return {
+      domain: 'read',
       mutates: false,
       parallelSafe: true,
       cacheable: true
     }
   }
 
-  validate(argumentsJson: string): string | null {
-    try {
-      const args = JSON.parse(argumentsJson || '{}')
-      if (!args.path || typeof args.path !== 'string') {
-        return 'Ошибка: параметр "path" обязателен и должен быть строкой.'
-      }
-      return null
-    } catch {
-      return 'Ошибка: невалидный JSON аргументов.'
+  getTargetPaths(args: Record<string, unknown>): ToolTargetRef[] {
+    if (Array.isArray(args.paths)) {
+      return args.paths
+        .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        .map(p => ({ path: p.trim(), isFile: true, isMutation: false }))
     }
+    if (typeof args.path !== 'string' || !args.path.trim()) return []
+    return [{ path: args.path.trim(), isFile: true, isMutation: false }]
+  }
+
+  getDisplayInfo(args: Record<string, unknown>): ToolDisplayInfo {
+    if (Array.isArray(args.paths) && args.paths.length > 1) {
+      const cleanPaths = args.paths.map(p => String(p).trim()).filter(Boolean)
+      return {
+        label: `Читаю ${args.paths.length} файл(ов)`,
+        ...(cleanPaths.length > 0 ? { targetName: cleanPaths.join(', ') } : {})
+      }
+    }
+    const rawPath = typeof args.path === 'string' && args.path.trim()
+      ? args.path.trim()
+      : Array.isArray(args.paths) && typeof args.paths[0] === 'string'
+        ? args.paths[0].trim()
+        : ''
+    const ext = rawPath ? path.extname(rawPath).toLowerCase() : ''
+    const isImage = Boolean(IMAGE_MIME_BY_EXT[ext])
+    return {
+      label: isImage ? 'Читаю изображение' : 'Читаю',
+      ...(rawPath ? { targetName: rawPath } : {})
+    }
+  }
+
+  validate(argumentsJson: string): string | null {
+    const args = parseToolArgs(argumentsJson)
+    if (!args) return 'Ошибка: аргументы read_file должны быть JSON-объектом.'
+    const hasPath = typeof args.path === 'string' && args.path.trim().length > 0
+    const hasPaths = Array.isArray(args.paths)
+    if (!hasPath && !hasPaths) {
+      const received = argumentsJson.trim() || '{}'
+      return `Ошибка: укажите обязательный параметр path (строка) или paths (массив из 1-6 путей). Получено: ${received.slice(0, 120)}. В каждом вызове read_file (включая пагинацию offset/limit) передавайте path, например: {"path": "src/file.ts", "offset": 1, "limit": 180}.`
+    }
+    if (hasPaths) {
+      const list = args.paths as unknown[]
+      if (list.length === 0 || list.length > 6 || !list.every(item => typeof item === 'string' && item.trim().length > 0)) {
+        return 'Ошибка: paths должен быть массивом от 1 до 6 непустых путей.'
+      }
+    }
+    if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isInteger(args.offset) || args.offset < 1)) {
+      return 'Ошибка: offset должен быть целым числом >= 1.'
+    }
+    if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > MAX_LIMIT)) {
+      return `Ошибка: limit должен быть целым числом от 1 до ${MAX_LIMIT}.`
+    }
+    return null
   }
 
   async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
-    return this.read(JSON.parse(argumentsJson), blackboard)
-  }
+    const valErr = this.validate(argumentsJson)
+    const args = parseToolArgs(argumentsJson)
+    if (!args || valErr) {
+      return { formattedContent: valErr || 'Ошибка параметров read_file.', error: true }
+    }
 
-  async read(args: ReadFileArgs, blackboard: Blackboard, maxOutputChars = 30_000): Promise<ToolResult & { data?: ReadFileData }> {
-    const { absPath, relPath, workspaceRoot } = resolveWorkspacePath(blackboard, args.path)
+    const offset = (args.offset as number | undefined) ?? 1
+    const limit = (args.limit as number | undefined) ?? DEFAULT_LIMIT
 
-    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(path.extname(absPath).toLowerCase())) {
-      try {
-        await readWorkspaceImage(workspaceRoot, relPath)
-        return {
-          formattedContent: `Изображение «${relPath}» передано модели для просмотра.`,
-          data: { path: relPath }, images: [relPath], success: true
+    if (Array.isArray(args.paths)) {
+      const cleanPaths = (args.paths as string[]).map(p => p.trim())
+      if (cleanPaths.length === 1) {
+        return await this.readSingleFile(cleanPaths[0], offset, limit, blackboard)
+      }
+      const perFileLimit = Math.min(limit, 90)
+      const sections: string[] = []
+      const images: string[] = []
+      let usedChars = 0
+      let hadError = false
+      for (const p of cleanPaths) {
+        const res = await this.readSingleFile(p, offset, perFileLimit, blackboard)
+        if (res.images?.length) images.push(...res.images)
+        if (res.error) hadError = true
+        const remaining = MAX_PAGE_CHARS - usedChars
+        if (sections.length > 0 && remaining < 300) {
+          sections.push(`[Пропущено '${p}' из-за лимита размера; вызовите read_file отдельно]`)
+          continue
         }
-      } catch (error) {
-        return { formattedContent: `Ошибка чтения изображения '${relPath}': ${error instanceof Error ? error.message : String(error)}`, error: true }
+        const chunk = res.formattedContent.length > remaining
+          ? `${res.formattedContent.slice(0, Math.max(200, remaining - 40))}\n… [файл усечён в пакете]`
+          : res.formattedContent
+        sections.push(chunk)
+        usedChars += chunk.length + 12
+      }
+      return {
+        formattedContent: sections.join('\n\n---\n\n'),
+        ...(hadError && sections.length === cleanPaths.length && sections.every(s => s.startsWith('Ошибка')) ? { error: true } : { success: true }),
+        noTruncate: true,
+        ...(images.length ? { images } : {}),
+        data: { toolIcon: 'document', batch: true, count: cleanPaths.length }
       }
     }
 
-    let content: string
-    let sha256: string
+    return await this.readSingleFile((args.path as string).trim(), offset, limit, blackboard)
+  }
+
+  private async readSingleFile(rawPath: string, offset: number, limit: number, blackboard: Blackboard): Promise<ToolResult> {
+
+    const target = await resolveAndInspectPath(blackboard, rawPath)
+    let stat
     try {
-      const stat = await fs.stat(absPath)
-      if (stat.size > 2_000_000) return { formattedContent: `Ошибка: файл '${relPath}' больше 2 МБ; используйте поиск по проекту.`, error: true }
-      if (await isBinaryFile(absPath)) {
+      stat = await fs.stat(target.actualPath)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return {
-          formattedContent: `Ошибка: файл '${relPath}' является бинарным, текстовое чтение невозможно.`,
+          formattedContent: await formatMissingPathError('файл', target, rawPath, { kind: 'file' }),
           error: true
         }
       }
-      const bytes = await fs.readFile(absPath)
-      sha256 = createHash('sha256').update(bytes).digest('hex')
-      content = bytes.toString('utf-8')
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err)
-      const isNotFound = (err as NodeJS.ErrnoException)?.code === 'ENOENT'
-      let hint = ''
-      if (isNotFound) {
-        const targetName = path.basename(relPath)
-        if (targetName) {
-          const suggestions = await findSimilarFiles(workspaceRoot, targetName)
-          if (suggestions.length > 0) {
-            hint = `\nВозможно, вы имели в виду:\n${suggestions.map((s) => `- ${s}`).join('\n')}`
+      return { formattedContent: `Ошибка доступа к '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`, error: true }
+    }
+
+    if (stat.isDirectory()) {
+      const peek = await peekDirectoryCompact(target.actualPath, 8)
+      const peekNote = peek && peek.total > 0 ? ` Внутри (${peek.total}): ${peek.summary}.` : ''
+      return {
+        formattedContent: `Ошибка: '${target.displayPath}' является директорией.${peekNote} Используйте list_dir или read_file для конкретного файла.`,
+        error: true
+      }
+    }
+    if (!stat.isFile()) {
+      return { formattedContent: `Ошибка: '${target.displayPath}' не является обычным файлом.`, error: true }
+    }
+
+    const ext = path.extname(target.actualPath).toLowerCase()
+    const imageMime = IMAGE_MIME_BY_EXT[ext]
+    if (imageMime) {
+      if (stat.size === 0 || stat.size > MAX_IMAGE_BYTES) {
+        return { formattedContent: `Ошибка: размер изображения '${target.displayPath}' должен быть от 1 байта до 20 МБ.`, error: true }
+      }
+      if (!target.external) {
+        return {
+          formattedContent: `Изображение: ${target.displayPath} (${stat.size} байт). Передано во вложении к контексту.`,
+          success: true,
+          images: [target.relPath],
+          data: { toolIcon: 'image', filePath: target.displayPath, isImage: true, size: stat.size }
+        }
+      }
+      const bytes = await fs.readFile(target.actualPath)
+      const map = blackboard.getArtifact<AttachmentResolutionMap>('attachmentMeta')
+      const ref = map ? AttachmentResolver.registerGeneratedImage(map, bytes, imageMime) : undefined
+      if (!ref) {
+        return {
+          formattedContent: `Ошибка: внешнее изображение '${target.displayPath}' превышает лимит 4 МБ для передачи в модель.`,
+          error: true
+        }
+      }
+      return {
+        formattedContent: `Внешнее изображение: ${target.displayPath} (${stat.size} байт). Передано во вложении к контексту.`,
+        success: true,
+        images: [ref],
+        data: { toolIcon: 'image', filePath: target.displayPath, isImage: true, size: stat.size }
+      }
+    }
+
+    if (DOC_EXTENSIONS.has(ext) || ext === '.ipynb') {
+      if (stat.size > MAX_IMAGE_BYTES) {
+        return { formattedContent: `Ошибка: документ '${target.displayPath}' превышает лимит 20 МБ.`, error: true }
+      }
+      try {
+        const bytes = await fs.readFile(target.actualPath)
+        let extracted: string
+        if (ext === '.ipynb') {
+          extracted = extractIpynbText(bytes)
+        } else {
+          extracted = await extractDocumentBytes(ext, bytes)
+        }
+        const lines = extracted.split('\n')
+        if (offset > lines.length && lines.length > 0) {
+          return {
+            formattedContent: `Ошибка: offset=${offset} превышает число строк документа (${lines.length}).`,
+            error: true
           }
         }
+        const page = paginateLines(lines, offset, limit, false)
+        const header = `Документ: ${target.displayPath} (строки ${offset}–${page.endLine} из ${lines.length})`
+        const footer = page.nextOffset ? `\n\n[Показана часть документа. Для продолжения: offset=${page.nextOffset}]` : ''
+        return {
+          formattedContent: `${header}\n${page.rendered.join('\n')}${footer}`,
+          success: true,
+          noTruncate: true,
+          data: {
+            toolIcon: 'document',
+            filePath: target.displayPath,
+            totalLines: lines.length,
+            startLine: offset,
+            endLine: page.endLine,
+            ...(page.nextOffset ? { nextOffset: page.nextOffset } : {})
+          }
+        }
+      } catch (err) {
+        return {
+          formattedContent: `Ошибка чтения документа '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`,
+          error: true
+        }
       }
+    }
+
+    if (stat.size > MAX_TEXT_FILE_BYTES) {
       return {
-        formattedContent: `Ошибка чтения файла '${relPath}': ${msg}${hint}`,
+        formattedContent: `Ошибка: файл '${target.displayPath}' слишком велик (${Math.round(stat.size / 1024)} КБ, лимит 10 МБ).`,
         error: true
       }
     }
 
-    // Normalize newlines
-    const lines = content.replace(/\r\n/g, '\n').split('\n')
-    const totalLines = lines.length
-
-    const startLine = Math.max(1, parseInt(String(args.start_line || 1), 10) || 1)
-    const requestedCount = Math.max(1, Math.min(600, parseInt(String(args.line_count || 600), 10) || 600))
-    const requestedEnd = Math.min(totalLines, startLine + requestedCount - 1)
-
-    if (startLine > totalLines && totalLines > 0) {
+    if (await isBinaryFile(target.actualPath)) {
       return {
-        formattedContent: `Файл '${relPath}' содержит всего ${totalLines} строк (запрошена строка ${startLine}).`,
+        formattedContent: `Ошибка: '${target.displayPath}' является бинарным файлом (${stat.size} байт) и не может быть прочитан как текст.`,
         error: true
       }
     }
 
-    const heading = (endLine: number): string => {
-      const header = `Файл: ${relPath} (строки ${startLine}–${endLine} из ${totalLines})`
-      return `${header}\nSHA-256: ${sha256}\n${'='.repeat(Math.min(header.length, 60))}\n`
-    }
-    const footer = (endLine: number, lineTruncated: boolean): string => {
-      const limitNotice = endLine < requestedEnd ? '\n[Вывод ограничен.]' : ''
-      const lineNotice = lineTruncated ? '\n[Содержимое длинной строки усечено по лимиту вывода.]' : ''
-      const rest = endLine < totalLines ? `\n[Осталось ещё ${totalLines - endLine} строк. Используйте start_line=${endLine + 1} для продолжения.]` : ''
-      return limitNotice + lineNotice + rest
-    }
-
-    // Reserve enough room to describe the actual range even if the next line cannot fit.
-    const maxDigits = String(requestedEnd).length
-    const footerReserve = footer(startLine - 1, true).length + maxDigits
-    let remaining = maxOutputChars - heading(requestedEnd).length - footerReserve
-    const selectedLines: string[] = []
-    const formattedLines: string[] = []
-    let lineTruncated = false
-    for (let lineNumber = startLine; lineNumber <= requestedEnd; lineNumber++) {
-      const line = lines[lineNumber - 1]
-      const selected = line.length > 4000 ? `${line.slice(0, 4000)} [строка усечена по лимиту]` : line
-      const formatted = `${String(lineNumber).padStart(maxDigits, ' ')} | ${selected}`
-      const length = formatted.length + (formattedLines.length ? 1 : 0)
-      if (length > remaining) break
-      remaining -= length
-      lineTruncated ||= selected !== line
-      selectedLines.push(selected)
-      formattedLines.push(formatted)
-    }
-
-    if (!selectedLines.length) {
+    const bytes = await fs.readFile(target.actualPath)
+    let decoded
+    try {
+      decoded = detectLineEndingAndBom(bytes)
+    } catch (err) {
       return {
-        formattedContent: `Файл '${relPath}' не помещается в оставшийся лимит вывода. Используйте read_file с start_line=${startLine}.`,
-        data: { path: relPath, totalLines, nextStartLine: startLine, omitted: true, truncated: true }
+        formattedContent: `Ошибка чтения '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`,
+        error: true
       }
     }
 
-    await recordReadFileState(blackboard, absPath, sha256)
-    const endLine = startLine + selectedLines.length - 1
+    const sha = sha256Buffer(bytes)
+    await markFileRead(blackboard, target.actualPath, sha)
+
+    if (decoded.text === '') {
+      return {
+        formattedContent: `Файл: ${target.displayPath} (пустой, 0 строк)`,
+        success: true,
+        noTruncate: true,
+        data: { toolIcon: 'document', filePath: target.displayPath, totalLines: 0, startLine: 1, endLine: 0 }
+      }
+    }
+
+    const lines = decoded.text.split('\n')
+    if (offset > lines.length) {
+      const lastPageOffset = Math.max(1, lines.length - Math.min(limit, 50) + 1)
+      return {
+        formattedContent: `Ошибка: offset=${offset} выходит за пределы файла '${target.displayPath}' (всего строк: ${lines.length}; последняя часть: offset=${lastPageOffset}).`,
+        error: true
+      }
+    }
+
+    const page = paginateLines(lines, offset, limit, true)
+    const metaTags = [
+      `строки ${offset}–${page.endLine} из ${lines.length}`,
+      ...(decoded.eol === '\r\n' ? ['CRLF'] : []),
+      ...(decoded.bom ? ['BOM'] : [])
+    ].join(', ')
+    const header = `Файл: ${target.displayPath} (${metaTags})`
+    const minifiedHint = lines.length <= 3 && lines.some(l => l.length > MAX_LINE_CHARS)
+      ? '\n\n[Похоже на минифицированный/длиннострочный файл; используйте grep_files для точного поиска.]'
+      : ''
+    const footer = page.nextOffset
+      ? `\n\n[Показана часть файла. Следующая страница: offset=${page.nextOffset}]`
+      : ''
 
     return {
-      formattedContent: `${heading(endLine)}${formattedLines.join('\n')}${footer(endLine, lineTruncated)}`,
-      data: {
-        path: relPath,
-        sha256,
-        startLine,
-        endLine,
-        totalLines,
-        ...(endLine < totalLines ? { nextStartLine: endLine + 1 } : {}),
-        truncated: endLine < requestedEnd || lineTruncated,
-        content: selectedLines.join('\n')
-      },
+      formattedContent: `${header}\n${page.rendered.join('\n')}${minifiedHint}${footer}`,
+      success: true,
       noTruncate: true,
-      success: true
-    }
-  }
-}
-
-const IGNORED_HINT_DIRS = new Set([
-  'node_modules',
-  '.git',
-  'dist',
-  'build',
-  'out',
-  '.next',
-  'coverage',
-  '.cache'
-])
-
-/**
- * Searches workspaceRoot in BFS order for files matching targetName (case-insensitive),
- * bounded by entry count and timeout so large repositories never stall.
- */
-async function findSimilarFiles(workspaceRoot: string, targetName: string): Promise<string[]> {
-  const MAX_ENTRIES = 5000
-  const MAX_SUGGESTIONS = 5
-  const TIMEOUT_MS = 150
-
-  const targetLower = targetName.toLowerCase()
-  const deadline = Date.now() + TIMEOUT_MS
-  const queue: string[] = [workspaceRoot]
-  const matches: string[] = []
-  let visited = 0
-
-  while (queue.length > 0 && matches.length < MAX_SUGGESTIONS && visited < MAX_ENTRIES && Date.now() < deadline) {
-    const dir = queue.shift()!
-    let entries
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-
-    for (const entry of entries) {
-      if (++visited > MAX_ENTRIES || Date.now() >= deadline) break
-      if (entry.isDirectory()) {
-        if (!IGNORED_HINT_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-          queue.push(path.join(dir, entry.name))
-        }
-      } else if (entry.isFile() && entry.name.toLowerCase() === targetLower) {
-        matches.push(path.relative(workspaceRoot, path.join(dir, entry.name)).replace(/\\/g, '/'))
-        if (matches.length >= MAX_SUGGESTIONS) break
+      data: {
+        toolIcon: 'document',
+        filePath: target.displayPath,
+        totalLines: lines.length,
+        startLine: offset,
+        endLine: page.endLine,
+        ...(page.nextOffset ? { nextOffset: page.nextOffset } : {})
       }
     }
   }
-
-  return matches
 }

@@ -1,11 +1,13 @@
 import { ChildProcess, spawn } from 'child_process'
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { EventEmitter } from 'events'
 import * as fs from 'fs/promises'
+import * as os from 'os'
 import * as path from 'path'
 import { StringDecoder } from 'string_decoder'
 import type {
   TerminalEvent,
+  TerminalLaunchOptions,
   TerminalOwner,
   TerminalSessionOrigin,
   TerminalSessionSnapshot,
@@ -13,9 +15,9 @@ import type {
   TerminalSessionSummary,
   TerminalShellPreference
 } from '../../../shared/terminal'
-import { isTerminalLive } from '../../../shared/terminal'
-import type { SandboxPolicy, SandboxProfile } from '../../../shared/sandbox'
-import { formatForLlm, normalizeTerminalText } from './TerminalOutputNormalizer'
+import { isTerminalLive, parseShellArgs } from '../../../shared/terminal'
+import type { SandboxNetworkPolicy, SandboxPolicy, SandboxProfile } from '../../../shared/sandbox'
+import { formatForLlm, normalizeTerminalText, redactTerminalSecrets } from './TerminalOutputNormalizer'
 import { ProcessSandbox, processSandbox } from './ProcessSandbox'
 import { applyDependencyEnvironment } from './DependencyEnvironment'
 import { CMD_SOURCE_ENV, commandShellArgs, interactiveShellArgs, resolveTerminalShell } from './TerminalShell'
@@ -37,6 +39,11 @@ interface NodePtyModule {
   ): PtyLike
 }
 
+interface SentinelWaiter {
+  token: string
+  resolve: (info: { exitCode: number; cwd?: string }) => void
+}
+
 interface SessionEntry {
   id: string
   owner: TerminalOwner
@@ -44,7 +51,12 @@ interface SessionEntry {
   toolCallId?: string
   origin: TerminalSessionOrigin
   background?: boolean
+  reusable?: boolean
+  busy?: boolean
+  shellKind?: 'powershell' | 'cmd' | 'posix' | 'fish'
   sandboxProfile?: SandboxProfile
+  sandboxNetwork?: SandboxNetworkPolicy
+  sandboxRootsKey?: string
   title: string
   command: string
   cwd: string
@@ -67,6 +79,9 @@ interface SessionEntry {
   exitSeen: boolean
   stopPromise?: Promise<void>
   closeFallbackTimer?: NodeJS.Timeout
+  activeSentinel?: SentinelWaiter
+  sentinelPartial?: string
+  inSentinelEcho?: boolean
 }
 
 export interface StartCommandOptions {
@@ -98,6 +113,8 @@ export interface CommandStepResult {
   rawCursor: number
   truncated: boolean
   logPath?: string
+  commandExitCode?: number | null
+  reusedSession?: boolean
 }
 
 const MAX_RAW_BUFFER = 512 * 1024
@@ -106,8 +123,24 @@ const MAX_RETAINED_ENDED = 30
 const MAX_LIVE_GLOBAL = 24
 const MAX_LIVE_PER_OWNER = 8
 const QUIET_WINDOW_MS = 180
+const PROMPT_IDLE_MS = 3000
 
 const SENSITIVE_ENV_RE = /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|COOKIE|CREDENTIAL|AUTH)$/i
+const INTERACTIVE_PROMPT_RE = /(?:^>>\s*$|\[\s*[yY]\/[nN]\s*\]\s*:?\s*$|\(\s*[yY]\/[nN]\s*\)\s*:?\s*$|(?:password|passphrase|pin|passcode)\s*:?\s*$|continue\?\s*$|подтвердите.*:\s*$|\(yes\/no(?:\/\[fingerprint\])?\)\??\s*:?\s*$)/i
+const OSC_633_RE = /\x1b\]633;[^\x07\x1b]*(?:\x07|\x1b\\)/g
+
+function sandboxRootsKey(roots?: string[]): string {
+  if (!roots?.length) return ''
+  return [...new Set(roots.map((r) => path.resolve(r)))].sort().join('\0')
+}
+
+function sandboxMatches(entry: SessionEntry, sandbox?: SandboxPolicy): boolean {
+  if (!sandbox) return true
+  const entryNetwork = entry.sandboxNetwork ?? (entry.sandboxProfile === 'unrestricted' ? 'on' : 'off')
+  if (entry.sandboxProfile !== sandbox.profile) return false
+  if (entryNetwork !== sandbox.network) return false
+  return (entry.sandboxRootsKey ?? '') === sandboxRootsKey(sandbox.writableRoots)
+}
 
 let cachedPtyModule: NodePtyModule | null | undefined
 
@@ -147,6 +180,9 @@ export function sanitizeEnv(
   if (nonInteractiveAi) {
     result.CI = 'true'
     result.DEBIAN_FRONTEND = 'noninteractive'
+    result.GIT_PAGER = 'cat'
+    result.PAGER = 'cat'
+    result.GIT_TERMINAL_PROMPT = '0'
     if (!tty) {
       result.NO_COLOR = '1'
       result.FORCE_COLOR = '0'
@@ -180,16 +216,25 @@ export class TerminalSessionManager extends EventEmitter {
     this.logDir = dir
   }
 
-  private aiLogPath(sessionId: string): string | null {
+  private aiLogPath(sessionId: string, workspace?: string): string | null {
     if (!this.logDir || !sessionId) return null
     const safe = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')
+    if (workspace?.trim()) {
+      const wsHash = createHash('sha1').update(path.resolve(workspace)).digest('hex').slice(0, 10)
+      return path.join(this.logDir, `${safe}--${wsHash}.log`)
+    }
     return path.join(this.logDir, `${safe}.log`)
   }
 
-  private appendAiLog(sessionId: string, chunk: string): void {
-    const filePath = this.aiLogPath(sessionId)
+  private aiLogQueueKey(owner: TerminalOwner): string {
+    return `${owner.sessionId}::${path.resolve(owner.workspace || '')}`
+  }
+
+  private appendAiLog(owner: TerminalOwner, chunk: string): void {
+    const filePath = this.aiLogPath(owner.sessionId, owner.workspace)
     if (!filePath || !chunk) return
-    const prev = this.logQueues.get(sessionId) || Promise.resolve()
+    const queueKey = this.aiLogQueueKey(owner)
+    const prev = this.logQueues.get(queueKey) || Promise.resolve()
     const next = prev
       .catch(() => {})
       .then(async () => {
@@ -202,25 +247,49 @@ export class TerminalSessionManager extends EventEmitter {
         }
       })
       .catch(() => {})
-    this.logQueues.set(sessionId, next)
+    this.logQueues.set(queueKey, next)
     void next.finally(() => {
-      if (this.logQueues.get(sessionId) === next) this.logQueues.delete(sessionId)
+      if (this.logQueues.get(queueKey) === next) this.logQueues.delete(queueKey)
     })
   }
 
-  async getAiLog(sessionId: string): Promise<string> {
-    const pending = this.logQueues.get(sessionId)
-    if (pending) await pending
-    const filePath = this.aiLogPath(sessionId)
-    if (filePath) {
+  async getAiLog(sessionId: string, workspace?: string): Promise<string> {
+    if (workspace?.trim()) {
+      const pending = this.logQueues.get(`${sessionId}::${path.resolve(workspace)}`)
+      if (pending) await pending
+      const scopedPath = this.aiLogPath(sessionId, workspace)
+      if (scopedPath) {
+        try {
+          return await fs.readFile(scopedPath, 'utf8')
+        } catch { /* fall through to legacy or memory */ }
+      }
+    } else {
+      const matchingPending = [...this.logQueues.entries()]
+        .filter(([key]) => key === sessionId || key.startsWith(`${sessionId}::`))
+        .map(([, p]) => p)
+      if (matchingPending.length) await Promise.allSettled(matchingPending)
+      if (this.logDir) {
+        try {
+          const safe = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')
+          const entries = await fs.readdir(this.logDir)
+          const match = entries.find((f) => f === `${safe}.log` || f.startsWith(`${safe}--`))
+          if (match) {
+            return await fs.readFile(path.join(this.logDir, match), 'utf8')
+          }
+        } catch { /* fall through */ }
+      }
+    }
+    const legacyPath = this.aiLogPath(sessionId)
+    if (legacyPath) {
       try {
-        return await fs.readFile(filePath, 'utf8')
+        return await fs.readFile(legacyPath, 'utf8')
       } catch {
         // Fall back to in-memory buffers if file doesn't exist yet
       }
     }
+    const resolvedWs = workspace?.trim() ? path.resolve(workspace) : null
     return [...this.entries.values()]
-      .filter((e) => e.origin === 'ai' && e.owner.sessionId === sessionId)
+      .filter((e) => e.origin === 'ai' && e.owner.sessionId === sessionId && (!resolvedWs || path.resolve(e.owner.workspace) === resolvedWs))
       .sort((a, b) => a.startedAt - b.startedAt)
       .map((e) => e.rawBuffer)
       .join('')
@@ -235,11 +304,30 @@ export class TerminalSessionManager extends EventEmitter {
   }
 
   private getEntry(owner: TerminalOwner, id: string): SessionEntry {
-    const entry = this.entries.get(id)
-    if (!entry || !this.sameOwner(owner, entry.owner)) {
-      throw new Error('Терминальная сессия не найдена в текущем чате и рабочей папке.')
+    const clean = id.trim()
+    const exact = this.entries.get(clean)
+    if (exact && this.sameOwner(owner, exact.owner)) return exact
+
+    if (clean.length >= 4) {
+      const lower = clean.toLowerCase()
+      const matches = [...this.entries.values()].filter(
+        (e) => this.sameOwner(owner, e.owner) && e.id.toLowerCase().startsWith(lower)
+      )
+      if (matches.length === 1) return matches[0]
+      if (matches.length > 1) {
+        throw new Error(`Префикс ID терминала '${clean}' неоднозначен (${matches.map(m => m.id.slice(0, 8)).join(', ')}).`)
+      }
     }
-    return entry
+
+    const active = [...this.entries.values()]
+      .filter((e) => this.sameOwner(owner, e.owner) && isTerminalLive(e.status))
+      .map((e) => e.id.slice(0, 8))
+    const hint = active.length > 0 ? ` Активные: ${active.join(', ')}.` : ''
+    throw new Error(`Терминальная сессия '${clean}' не найдена в текущем чате и рабочей папке.${hint}`)
+  }
+
+  getSummary(owner: TerminalOwner, id: string): TerminalSessionSummary {
+    return this.toSummary(this.getEntry(owner, id))
   }
 
   private toSummary(entry: SessionEntry): TerminalSessionSummary {
@@ -248,6 +336,7 @@ export class TerminalSessionManager extends EventEmitter {
       origin: entry.origin,
       ...(entry.background ? { background: true } : {}),
       ...(entry.sandboxProfile ? { sandboxProfile: entry.sandboxProfile } : {}),
+      ...(entry.sandboxNetwork ? { sandboxNetwork: entry.sandboxNetwork } : {}),
       title: entry.title,
       command: entry.command,
       cwd: entry.cwd,
@@ -303,8 +392,75 @@ export class TerminalSessionManager extends EventEmitter {
     }
   }
 
-  private appendRaw(entry: SessionEntry, chunk: string): void {
-    if (!chunk) return
+  private filterSentinelChunk(entry: SessionEntry, incoming: string): string {
+    const cleanedOsc = incoming.replace(OSC_633_RE, '')
+    if (!entry.activeSentinel && !entry.sentinelPartial && !entry.inSentinelEcho) return cleanedOsc
+    const combined = (entry.sentinelPartial ?? '') + cleanedOsc
+    entry.sentinelPartial = undefined
+
+    const lines = combined.split(/(\r?\n)/)
+    let out = ''
+    for (let i = 0; i < lines.length; i += 2) {
+      const text = lines[i]
+      const eol = lines[i + 1] ?? ''
+      if (!eol && text && i === lines.length - 1) {
+        if (
+          text.length < 8192 &&
+          (entry.inSentinelEcho ||
+            /(?:__zr\s+'|__ZDONE_|\$global:LASTEXITCODE=0;|\$__ok=\$true|\$__zc\s*=|Write-Host\s*\("__ZDONE_)/i.test(text))
+        ) {
+          entry.sentinelPartial = text
+          break
+        }
+      }
+      const cleanLine = text
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+        .trim()
+      const waiter = entry.activeSentinel
+      if (entry.inSentinelEcho) {
+        if (waiter && (cleanLine.endsWith(`'${waiter.token}'`) || cleanLine.includes('__ZDONE_'))) {
+          entry.inSentinelEcho = false
+        } else if (!cleanLine.includes('__ZDONE_')) {
+          continue
+        }
+      }
+      if (/^__zr\s+'/i.test(cleanLine) || /^PS [^>]*>\s*__zr\s+'/i.test(cleanLine)) {
+        if (!waiter || !cleanLine.endsWith(`'${waiter.token}'`)) {
+          entry.inSentinelEcho = true
+        }
+        continue
+      }
+      if (waiter) {
+        const doneRe = new RegExp(`__ZDONE_${waiter.token}:(-?\\d+):([^\\r\\n]+?)__`)
+        const m = doneRe.exec(cleanLine)
+        if (m && !cleanLine.includes('Write-Host ("__ZDONE_')) {
+          entry.inSentinelEcho = false
+          const parsedCode = Number(m[1])
+          const nextCwd = m[2]?.trim() || undefined
+          entry.activeSentinel = undefined
+          entry.busy = false
+          if (nextCwd) entry.cwd = nextCwd
+          waiter.resolve({
+            exitCode: Number.isFinite(parsedCode) ? parsedCode : 0,
+            ...(nextCwd ? { cwd: nextCwd } : {})
+          })
+          continue
+        }
+      }
+      if (/(?:__ZDONE_|\$global:LASTEXITCODE=0;\s*\$__ok=\$true|\$global:LASTEXITCODE\s*=\s*0|\$__zc\s*=\s*if)/.test(cleanLine)) {
+        continue
+      }
+      out += text + eol
+    }
+    return out
+  }
+
+  private appendRaw(entry: SessionEntry, rawChunk: string): void {
+    if (!rawChunk) return
+    const filtered = this.filterSentinelChunk(entry, rawChunk)
+    if (!filtered) return
+    // Scrub tokens/passwords at ingestion so secrets never hit rawBuffer, disk logs, or IPC history.
+    const chunk = redactTerminalSecrets(filtered)
     entry.rawBuffer += chunk
     if (entry.rawBuffer.length > MAX_RAW_BUFFER) {
       const drop = entry.rawBuffer.length - MAX_RAW_BUFFER
@@ -312,7 +468,7 @@ export class TerminalSessionManager extends EventEmitter {
       entry.rawOffset += drop
     }
     if (entry.origin === 'ai') {
-      this.appendAiLog(entry.owner.sessionId, chunk)
+      this.appendAiLog(entry.owner, chunk)
     }
     const cursor = entry.rawOffset + entry.rawBuffer.length
     entry.events.emit('data', chunk)
@@ -346,7 +502,7 @@ export class TerminalSessionManager extends EventEmitter {
     if (entry.origin === 'ai') {
       const footer = `\x1b[2m[код ${exitCode ?? -1}]\x1b[0m\r\n\r\n`
       entry.rawBuffer += footer
-      this.appendAiLog(entry.owner.sessionId, footer)
+      this.appendAiLog(entry.owner, footer)
       this.emitTerminalEvent(entry.owner, {
         type: 'session_output',
         terminalId: entry.id,
@@ -498,6 +654,8 @@ export class TerminalSessionManager extends EventEmitter {
       origin: 'ai',
       background: options.background === true,
       sandboxProfile: sandboxPolicy.profile,
+      sandboxNetwork: sandboxPolicy.network,
+      sandboxRootsKey: sandboxRootsKey(sandboxPolicy.writableRoots),
       title: options.title?.trim().replace(/\s+/g, ' ').slice(0, 72) || summarizeCommandTitle(options.command, name),
       command: options.command,
       cwd: options.cwd,
@@ -548,7 +706,8 @@ export class TerminalSessionManager extends EventEmitter {
       entry.background = true
       this.emitState(entry)
     }
-    return await this.collectLlmOutput(entry, undefined, options.maxLines, options.maxChars)
+    const isErr = entry.exitCode !== null && entry.exitCode !== 0
+    return await this.collectLlmOutput(entry, undefined, options.maxLines, options.maxChars, isErr)
   }
 
   async startInteractiveShell(
@@ -556,10 +715,12 @@ export class TerminalSessionManager extends EventEmitter {
     cwd: string,
     cols = 100,
     rows = 28,
-    shellPreference?: TerminalShellPreference
+    shellPreference?: TerminalShellPreference,
+    launchOptions?: TerminalLaunchOptions
   ): Promise<TerminalSessionSnapshot> {
     this.checkLimits(owner)
-    const selectedShell = resolveTerminalShell(shellPreference)
+    const effectiveCwd = launchOptions?.cwdMode === 'home' ? os.homedir() : cwd
+    const selectedShell = resolveTerminalShell(shellPreference, launchOptions?.customShellPath)
     const { shell, name } = selectedShell
     const entry: SessionEntry = {
       id: randomUUID(),
@@ -567,7 +728,7 @@ export class TerminalSessionManager extends EventEmitter {
       origin: 'user',
       title: name,
       command: '',
-      cwd,
+      cwd: effectiveCwd,
       shell: name,
       tty: true,
       status: 'starting',
@@ -586,10 +747,331 @@ export class TerminalSessionManager extends EventEmitter {
     this.emitTerminalEvent(entry.owner, { type: 'session_created', session: this.toSummary(entry) })
 
     const env = sanitizeEnv(process.env, true, false)
-    const args = interactiveShellArgs(selectedShell)
+    const args = interactiveShellArgs(selectedShell, false, {
+      loadProfile: launchOptions?.loadProfile,
+      extraArgs: parseShellArgs(launchOptions?.shellArgs)
+    })
     this.spawnBackend(entry, shell, args, env, cols, rows, true)
 
     return this.attach(owner, entry.id)
+  }
+
+  async openAiShell(options: {
+    owner: TerminalOwner
+    cwd: string
+    requestId?: string
+    toolCallId?: string
+    shellPreference?: TerminalShellPreference
+    title?: string
+    initialCommand?: string
+    cols?: number
+    rows?: number
+    yieldTimeMs?: number
+    maxLines?: number
+    maxChars?: number
+    dependencyPaths?: string[]
+    sandbox?: SandboxPolicy
+    abortSignal?: AbortSignal
+    onSession?: (session: TerminalSessionSummary) => void
+  }): Promise<CommandStepResult> {
+    this.checkLimits(options.owner)
+    const selectedShell = resolveTerminalShell(options.shellPreference)
+    const { shell, name } = selectedShell
+    const cols = options.cols ?? 120
+    const rows = options.rows ?? 32
+    const sandboxPolicy: SandboxPolicy = options.sandbox ?? {
+      profile: 'workspace-write',
+      network: 'off',
+      writableRoots: [path.resolve(options.owner.workspace || options.cwd)]
+    }
+    const baseEnv = sanitizeEnv(process.env, true, true)
+    applyDependencyEnvironment(baseEnv, options.dependencyPaths)
+    const args = interactiveShellArgs(selectedShell, true)
+    const prepared = await this.sandbox.prepareSpawn({
+      shell,
+      args,
+      cwd: options.cwd,
+      workspaceRoot: options.owner.workspace || options.cwd,
+      env: baseEnv,
+      policy: sandboxPolicy
+    })
+    try {
+      if (options.abortSignal?.aborted) throw new Error('Операция отменена пользователем.')
+      this.checkLimits(options.owner)
+    } catch (error) {
+      await prepared.cleanup?.().catch(() => {})
+      throw error
+    }
+
+    const entry: SessionEntry = {
+      id: randomUUID(),
+      owner: options.owner,
+      requestId: options.requestId,
+      toolCallId: options.toolCallId,
+      origin: 'ai',
+      background: false,
+      reusable: true,
+      busy: false,
+      shellKind: selectedShell.kind,
+      sandboxProfile: sandboxPolicy.profile,
+      sandboxNetwork: sandboxPolicy.network,
+      sandboxRootsKey: sandboxRootsKey(sandboxPolicy.writableRoots),
+      title: options.title?.trim().replace(/\s+/g, ' ').slice(0, 72) || name,
+      command: options.initialCommand || name,
+      cwd: options.cwd,
+      shell: name,
+      tty: !prepared.sandboxed,
+      status: 'starting',
+      exitCode: null,
+      signal: null,
+      startedAt: Date.now(),
+      rawBuffer: '',
+      rawOffset: 0,
+      llmCursor: 0,
+      sandboxCleanup: prepared.cleanup,
+      events: new EventEmitter(),
+      stopping: false,
+      exitSeen: false
+    }
+    entry.events.setMaxListeners(0)
+    this.entries.set(entry.id, entry)
+    const summary = this.toSummary(entry)
+    this.emitTerminalEvent(entry.owner, { type: 'session_created', session: summary })
+    options.onSession?.(summary)
+
+    this.spawnBackend(entry, prepared.command, prepared.args, prepared.env, cols, rows, !prepared.sandboxed)
+
+    if (options.initialCommand) {
+      await this.waitForShellReady(entry, 2200, options.abortSignal)
+      if (options.abortSignal?.aborted) {
+        await this.sendSignal(options.owner, entry.id, 'SIGKILL').catch(() => {})
+        throw new Error('Операция отменена пользователем.')
+      }
+      return await this.runInSession(
+        options.owner,
+        entry.id,
+        options.initialCommand,
+        {
+          yieldTimeMs: options.yieldTimeMs ?? 5000,
+          maxLines: options.maxLines,
+          maxChars: options.maxChars
+        },
+        options.abortSignal
+      )
+    }
+    await this.waitForShellReady(entry, Math.min(options.yieldTimeMs ?? 600, 2200), options.abortSignal)
+    return await this.collectLlmOutput(entry, undefined, options.maxLines, options.maxChars)
+  }
+
+  private waitForShellReady(entry: SessionEntry, timeoutMs: number, abortSignal?: AbortSignal): Promise<void> {
+    if (entry.endedAt || entry.exitSeen) return Promise.resolve()
+    const checkPromptReady = (): boolean => {
+      const stripped = entry.rawBuffer.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      return /(?:PS\s+[^>]*>|>\s*|\$\s*|#\s*)$/m.test(stripped)
+    }
+    if (checkPromptReady()) return Promise.resolve()
+
+    return new Promise<void>((resolve) => {
+      let settleTimer: NodeJS.Timeout | undefined
+      const done = (): void => {
+        clearTimeout(maxTimer)
+        if (settleTimer) clearTimeout(settleTimer)
+        entry.events.removeListener('data', onData)
+        entry.events.removeListener('end', done)
+        abortSignal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const onData = (): void => {
+        if (checkPromptReady()) {
+          if (settleTimer) clearTimeout(settleTimer)
+          settleTimer = setTimeout(done, 40)
+        }
+      }
+      const maxTimer = setTimeout(done, timeoutMs)
+      entry.events.on('data', onData)
+      entry.events.once('end', done)
+      abortSignal?.addEventListener('abort', done, { once: true })
+    })
+  }
+
+  findReusableAiSession(owner: TerminalOwner, sandbox?: SandboxPolicy): TerminalSessionSummary | undefined {
+    this.prune()
+    const candidate = [...this.entries.values()].find(
+      (e) =>
+        this.sameOwner(owner, e.owner) &&
+        e.origin === 'ai' &&
+        e.reusable &&
+        !e.busy &&
+        isTerminalLive(e.status) &&
+        sandboxMatches(e, sandbox)
+    )
+    return candidate ? this.toSummary(candidate) : undefined
+  }
+
+  private buildSentinelCommand(
+    kind: 'powershell' | 'cmd' | 'posix' | 'fish',
+    command: string,
+    token: string,
+    usePty: boolean
+  ): string {
+    const clean = command.replace(/[\r\n]+$/g, '')
+    const eol = usePty ? '\r' : (process.platform === 'win32' ? '\r\n' : '\n')
+    if (kind === 'powershell') {
+      const b64 = Buffer.from(clean, 'utf8').toString('base64')
+      return `__zr '${b64}' '${token}'${eol}`
+    }
+    if (kind === 'cmd') {
+      const single = clean.replace(/\r?\n/g, ' & ')
+      return `${single} & echo __ZDONE_${token}:%ERRORLEVEL%:%CD%__${eol}`
+    }
+    const lf = usePty ? '\r' : '\n'
+    return `${clean}${lf}printf '\\n__ZDONE_%s:%s:%s__\\n' "${token}" "$?" "$PWD"${lf}`
+  }
+
+  async runInSession(
+    owner: TerminalOwner,
+    id: string,
+    command: string,
+    options?: {
+      cwd?: string
+      yieldTimeMs?: number
+      maxLines?: number
+      maxChars?: number
+      reusedSession?: boolean
+    },
+    abortSignal?: AbortSignal
+  ): Promise<CommandStepResult> {
+    const entry = this.getEntry(owner, id)
+    if (entry.origin === 'user') {
+      throw new Error('Нельзя выполнять команды в терминале пользователя.')
+    }
+    if (entry.endedAt || !isTerminalLive(entry.status)) {
+      throw new Error(`Терминал ${entry.id.slice(0, 8)} уже завершён.`)
+    }
+    if (entry.busy) {
+      throw new Error(`Терминал ${entry.id.slice(0, 8)} сейчас занят выполнением предыдущей команды.`)
+    }
+
+    const yieldTimeMs = Math.max(0, Math.min(30000, options?.yieldTimeMs ?? 5000))
+    const kind = entry.shellKind ?? resolveTerminalShell('auto').kind
+    const token = randomUUID().slice(0, 6)
+    const effectiveCmd = options?.cwd && path.resolve(options.cwd) !== path.resolve(entry.cwd)
+      ? (kind === 'powershell'
+          ? `Set-Location -LiteralPath '${options.cwd.replace(/'/g, "''")}'; ${command}`
+          : kind === 'cmd'
+            ? `cd /d "${options.cwd}" && ${command}`
+            : `cd '${options.cwd.replace(/'/g, "'\\''")}' && ${command}`)
+      : command
+
+    entry.busy = true
+    entry.background = false
+    entry.command = command
+    this.emitState(entry)
+
+    // Record clean command banner into UI log while keeping LLM cursor after banner.
+    const needsLeadingNl = entry.rawBuffer.length > 0 && !entry.rawBuffer.endsWith('\n')
+    this.appendRaw(entry, `${needsLeadingNl ? '\r\n' : ''}\x1b[2m$ ${command}\x1b[0m\r\n`)
+    entry.llmCursor = entry.rawOffset + entry.rawBuffer.length
+
+    let finishedInfo: { exitCode: number; cwd?: string } | null = null
+    const sentinelPromise = new Promise<{ exitCode: number; cwd?: string } | null>((resolve) => {
+      let promptIdleTimer: NodeJS.Timeout | undefined
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        if (promptIdleTimer) clearTimeout(promptIdleTimer)
+        entry.events.removeListener('data', onData)
+        entry.events.removeListener('end', onEnd)
+        abortSignal?.removeEventListener('abort', onAbort)
+      }
+      entry.activeSentinel = {
+        token,
+        resolve: (info) => {
+          cleanup()
+          resolve(info)
+        }
+      }
+      const onData = (): void => {
+        if (promptIdleTimer) {
+          clearTimeout(promptIdleTimer)
+          promptIdleTimer = undefined
+        }
+        if (yieldTimeMs <= PROMPT_IDLE_MS) return
+        const startIdx = Math.max(0, Math.min(entry.llmCursor - entry.rawOffset, entry.rawBuffer.length))
+        const tail = normalizeTerminalText(entry.rawBuffer.slice(Math.max(startIdx, entry.rawBuffer.length - 512))).trimEnd()
+        const lastLine = tail.split('\n').pop() ?? ''
+        if (lastLine && INTERACTIVE_PROMPT_RE.test(lastLine)) {
+          promptIdleTimer = setTimeout(() => {
+            cleanup()
+            resolve(null)
+          }, PROMPT_IDLE_MS)
+        }
+      }
+      const onEnd = (): void => {
+        cleanup()
+        if (entry.activeSentinel?.token === token) entry.activeSentinel = undefined
+        entry.busy = false
+        resolve({ exitCode: entry.exitCode ?? 1 })
+      }
+      const onAbort = (): void => {
+        cleanup()
+        if (entry.activeSentinel?.token === token) entry.activeSentinel = undefined
+        resolve(null)
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        resolve(null)
+      }, yieldTimeMs)
+
+      entry.events.on('data', onData)
+      entry.events.once('end', onEnd)
+      abortSignal?.addEventListener('abort', onAbort, { once: true })
+    })
+
+    const payload = this.buildSentinelCommand(kind, effectiveCmd, token, Boolean(entry.pty))
+    if (entry.pty) {
+      entry.pty.write(payload)
+    } else if (entry.child?.stdin && !entry.child.stdin.destroyed) {
+      entry.child.stdin.write(payload.replace(/\r\n|\r|\n/g, process.platform === 'win32' ? '\r\n' : '\n'))
+    }
+
+    if (abortSignal?.aborted) {
+      throw new Error('Операция отменена пользователем.')
+    }
+
+    finishedInfo = await sentinelPromise
+    if (abortSignal?.aborted) {
+      throw new Error('Операция отменена пользователем.')
+    }
+
+    if (!finishedInfo && isTerminalLive(entry.status)) {
+      entry.background = true
+    }
+    this.emitState(entry)
+
+    const isErr = finishedInfo ? finishedInfo.exitCode !== 0 : (entry.exitCode !== null && entry.exitCode !== 0)
+    const result = await this.collectLlmOutput(entry, undefined, options?.maxLines, options?.maxChars, isErr)
+    return {
+      ...result,
+      commandExitCode: finishedInfo ? finishedInfo.exitCode : null,
+      reusedSession: options?.reusedSession
+    }
+  }
+
+  async readOutput(
+    owner: TerminalOwner,
+    id: string,
+    options?: { waitMs?: number; tailLines?: number; maxLines?: number; maxChars?: number },
+    abortSignal?: AbortSignal
+  ): Promise<CommandStepResult> {
+    const entry = this.getEntry(owner, id)
+    const waitMs = Math.max(0, Math.min(15000, options?.waitMs ?? 0))
+    if (!entry.endedAt && waitMs > 0) {
+      const hasUnread = entry.rawOffset + entry.rawBuffer.length > entry.llmCursor
+      if (!hasUnread) {
+        await this.waitForYield(entry, waitMs, true, abortSignal)
+      }
+    }
+    return await this.collectLlmOutput(entry, options?.tailLines, options?.maxLines, options?.maxChars)
   }
 
   private waitForYield(
@@ -641,7 +1123,8 @@ export class TerminalSessionManager extends EventEmitter {
     entry: SessionEntry,
     tailLines?: number,
     maxLines?: number,
-    maxChars?: number
+    maxChars?: number,
+    isError?: boolean
   ): Promise<CommandStepResult> {
     const startIdx = Math.max(0, Math.min(entry.llmCursor - entry.rawOffset, entry.rawBuffer.length))
     let rawSlice = entry.rawBuffer.slice(startIdx)
@@ -658,7 +1141,12 @@ export class TerminalSessionManager extends EventEmitter {
     if (entry.cleanupPromise) {
       await entry.cleanupPromise
     }
-    const formatted = await formatForLlm(rawSlice, { sessionId: entry.id, maxLines: effectiveMaxLines, maxChars: effectiveMaxChars })
+    const formatted = await formatForLlm(rawSlice, {
+      sessionId: entry.id,
+      maxLines: effectiveMaxLines,
+      maxChars: effectiveMaxChars,
+      isError: isError ?? (entry.exitCode !== null && entry.exitCode !== 0)
+    })
     return {
       session: this.toSummary(entry),
       output: formatted.text,
@@ -682,10 +1170,14 @@ export class TerminalSessionManager extends EventEmitter {
     }
 
     if (chars && !entry.endedAt) {
+      if (chars === '\u0003') {
+        await this.sendSignal(owner, entry.id, 'SIGINT')
+        return await this.collectLlmOutput(entry, options?.tailLines, options?.maxLines, options?.maxChars)
+      }
       if (entry.pty) {
         entry.pty.write(chars)
       } else if (entry.child?.stdin && !entry.child.stdin.destroyed) {
-        entry.child.stdin.write(chars)
+        entry.child.stdin.write(chars.replace(/\r\n|\r/g, process.platform === 'win32' ? '\r\n' : '\n'))
       }
     }
 
@@ -712,7 +1204,7 @@ export class TerminalSessionManager extends EventEmitter {
 
   resize(owner: TerminalOwner, id: string, cols: number, rows: number): void {
     const entry = this.getEntry(owner, id)
-    if (entry.endedAt || !entry.pty) return
+    if (entry.endedAt !== undefined || entry.exitSeen || !entry.pty) return
     const safeCols = Math.max(20, Math.min(500, Math.floor(cols)))
     const safeRows = Math.max(5, Math.min(200, Math.floor(rows)))
     try {

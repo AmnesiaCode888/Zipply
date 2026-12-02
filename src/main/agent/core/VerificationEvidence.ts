@@ -2,7 +2,7 @@ import { createHash } from 'crypto'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import type { AgentRunCheck, AgentVerificationStatus } from '../../../shared/agentEvents'
-import { walkProject } from '../tools/projectWalk'
+import { walkProject } from '../../services/pathUtils'
 
 export const MISSING_FILE_HASH = '__MISSING__'
 export const UNAVAILABLE_WORKSPACE_SNAPSHOT = 'ws:unavailable'

@@ -1,0 +1,569 @@
+import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
+import { chooseChatTitle, cleanGeneratedTitle } from '../../shared/chatTitle'
+import { appendSeedTurn } from './chat-demo'
+import { createDemoSeedChats } from './chat-demo-seeds'
+import type { ChatTurnHandle } from './chat-live'
+import { showContextMenu } from './context-menu'
+import { animateListReorder } from './list-reorder'
+import {
+  deletePersistedSession,
+  isSessionPersistenceAvailable,
+  loadPersistedSessions,
+  restoreMessagesToContainer,
+  savePersistedSession,
+  serializeContainerToMessages,
+  type PersistedChatSession
+} from './services/chatPersistence'
+import { loadSettings } from './services/settingsService'
+import { rollText } from './text-reel'
+
+export interface DemoChatSession {
+  id: string
+  title: string
+  customTitle: boolean
+  isDraft: boolean
+  scrollTop: number
+  createdAt?: number
+  updatedAt?: number
+  folderPath?: string
+  history: AgentHistoryMessage[]
+  contextStatus?: AgentContextStatus
+  titleTimer?: number
+  titleSeq?: number
+  activeTurn?: ChatTurnHandle
+  storage: HTMLElement
+  unopenedMessages?: PersistedChatSession['messages']
+  row?: HTMLLIElement
+}
+
+interface ChatSessionsOptions {
+  feed: HTMLElement
+  feedList: HTMLElement
+  chatList: HTMLElement
+  newChatButton: HTMLButtonElement
+  extraNewChatButtons?: HTMLButtonElement[]
+  hasProjectFolder?: (folderPath: string) => boolean
+  onSessionsChange?: () => void
+  onActiveChange: () => void
+  onFocusInput: () => void
+}
+
+const temporaryTitle = 'Новый чат'
+const titleDelayMs = 2_000
+const maxTitleLength = 38
+const greetingPattern = /^(привет|здравствуй(?:те)?|ку|хай|добр(?:ое|ый)\s+(?:утро|день|вечер)|hi|hello|hey)[!.,?…\s]*$/iu
+
+const TITLE_FETCH_TIMEOUT_MS = 14_000
+
+async function requestLightModelTitle(message: string): Promise<string | null> {
+  const generateTitle = typeof window !== 'undefined' ? window.api?.agent?.generateTitle : undefined
+  if (!generateTitle) return null
+  let timeoutId: number | undefined
+  try {
+    const raw = await Promise.race([
+      generateTitle(message),
+      new Promise<null>(resolve => {
+        timeoutId = window.setTimeout(() => resolve(null), TITLE_FETCH_TIMEOUT_MS)
+      })
+    ])
+    return cleanGeneratedTitle(raw) || null
+  } catch {
+    return null
+  } finally {
+    if (timeoutId !== undefined) window.clearTimeout(timeoutId)
+  }
+}
+
+function generatePermanentTitle(message: string): string {
+  const normalized = message.trim().replace(/\s+/gu, ' ')
+  if (!normalized) return 'Изображение'
+  if (greetingPattern.test(normalized)) return 'Приветствие'
+
+  const cleaned = cleanGeneratedTitle(normalized) ?? normalized
+  const capitalized = cleaned[0].toUpperCase() + cleaned.slice(1)
+  const shortened = capitalized.length <= maxTitleLength
+    ? capitalized
+    : `${capitalized.slice(0, maxTitleLength - 1).replace(/\s+\S*$/u, '').trimEnd() || capitalized.slice(0, maxTitleLength - 1).trimEnd()}…`
+
+  return shortened === temporaryTitle ? 'Обсуждение темы' : shortened
+}
+
+function markSettled(container: Element): void {
+  for (const node of container.querySelectorAll<HTMLElement>('.chat-entry, .activity-action')) {
+    node.dataset.settled = ''
+  }
+}
+
+export function bindDemoChatSessions({
+  feed,
+  feedList,
+  chatList,
+  newChatButton,
+  extraNewChatButtons,
+  hasProjectFolder,
+  onSessionsChange,
+  onActiveChange,
+  onFocusInput
+}: ChatSessionsOptions) {
+  const chats: DemoChatSession[] = []
+  const deleting = new Set<string>()
+  let persistenceNotice: HTMLElement | undefined
+  const showPersistenceError = (message: string, detail: unknown): void => {
+    console.warn(message, detail)
+    if (!persistenceNotice) {
+      persistenceNotice = document.createElement('p')
+      persistenceNotice.className = 'chat-persistence-notice'
+      persistenceNotice.setAttribute('role', 'alert')
+      feedList.before(persistenceNotice)
+    }
+    persistenceNotice.textContent = message
+  }
+  let activeChat: DemoChatSession = {
+    id: crypto.randomUUID(),
+    title: 'Новый чат',
+    customTitle: false,
+    isDraft: true,
+    scrollTop: 0,
+    history: [],
+    storage: document.createElement('div')
+  }
+
+  const clearTitleTimer = (chat: DemoChatSession): void => {
+    chat.titleSeq = (chat.titleSeq ?? 0) + 1
+    if (chat.titleTimer === undefined) return
+    window.clearTimeout(chat.titleTimer)
+    chat.titleTimer = undefined
+  }
+
+  const syncRowState = (chat: DemoChatSession, animateTitle = false): void => {
+    const { row } = chat
+    if (!row) return
+    const button = row.querySelector<HTMLButtonElement>('.sidebar-chat-button')
+    const title = row.querySelector<HTMLElement>('.sidebar-chat-title')
+    const del = row.querySelector<HTMLButtonElement>('.sidebar-chat-delete')
+    const isActive = chat === activeChat
+    row.toggleAttribute('data-working', Boolean(chat.activeTurn))
+    if (button) {
+      button.ariaCurrent = isActive ? 'true' : 'false'
+      button.title = chat.title
+    }
+    if (title) {
+      const visible = title.isConnected && title.getClientRects().length > 0
+      if (title.dataset.reelValue !== chat.title) {
+        if (!animateTitle || !visible) delete title.dataset.reelValue
+        rollText(title, chat.title, animateTitle && visible ? undefined : '')
+      } else if (!visible && title.querySelector('.text-reel-track')) {
+        delete title.dataset.reelValue
+        rollText(title, chat.title, '')
+      }
+    }
+    if (del) {
+      del.ariaLabel = `Удалить чат «${chat.title}»`
+      del.title = `Удалить «${chat.title}»`
+    }
+  }
+
+  const beginRename = (chat: DemoChatSession): void => {
+    const row = chat.row
+    const button = row?.querySelector<HTMLButtonElement>('.sidebar-chat-button')
+    if (!row || !button || row.querySelector('.sidebar-chat-rename')) return
+
+    const input = document.createElement('input')
+    input.type = 'text'
+    input.className = 'sidebar-chat-rename'
+    input.value = chat.title
+    input.ariaLabel = 'Название чата'
+    button.hidden = true
+    row.prepend(input)
+    input.focus()
+    input.select()
+
+    let finished = false
+    const finish = (commit: boolean): void => {
+      if (finished) return
+      finished = true
+      const next = input.value.trim().replace(/\s+/gu, ' ')
+      if (commit && next) {
+        clearTitleTimer(chat)
+        chat.title = next
+        chat.customTitle = true
+        chat.updatedAt = Date.now()
+        syncRowState(chat)
+        persistChat(chat)
+        if (chat === activeChat) onActiveChange()
+      }
+      input.remove()
+      button.hidden = false
+    }
+
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        finish(true)
+        button.focus({ preventScroll: true })
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        finish(false)
+        button.focus({ preventScroll: true })
+      }
+    })
+    input.addEventListener('blur', () => finish(true))
+  }
+
+  const createRow = (chat: DemoChatSession): HTMLLIElement => {
+    const row = document.createElement('li')
+    row.className = 'sidebar-chat-item'
+    row.dataset.chatId = chat.id
+
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'sidebar-chat-button'
+
+    const indicator = document.createElement('span')
+    indicator.className = 'sidebar-chat-indicator'
+    indicator.ariaHidden = 'true'
+
+    const title = document.createElement('span')
+    title.className = 'sidebar-chat-title text-reel'
+    button.append(indicator, title)
+
+    const openMenuAt = (anchor: MouseEvent | { x: number; y: number }): void => {
+      showContextMenu(anchor, [
+        {
+          label: 'Переименовать',
+          icon: 'icon-edit',
+          action: () => beginRename(chat)
+        },
+        { kind: 'separator' },
+        {
+          label: 'Удалить',
+          icon: 'icon-close',
+          danger: true,
+          action: () => { void removeChat(chat) }
+        }
+      ])
+    }
+
+    button.addEventListener('click', () => selectChat(chat))
+    button.addEventListener('contextmenu', event => {
+      event.preventDefault()
+      openMenuAt(event)
+    })
+    button.addEventListener('keydown', event => {
+      if (event.key === 'F2') {
+        event.preventDefault()
+        beginRename(chat)
+      } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault()
+        const rect = button.getBoundingClientRect()
+        openMenuAt({ x: rect.left + rect.width / 2, y: rect.bottom })
+      }
+    })
+
+    row.append(button)
+    chat.row = row
+    requestAnimationFrame(() => { row.dataset.mounted = '' })
+    syncRowState(chat)
+    return row
+  }
+
+  const renderList = (): void => {
+    const standaloneChats = chats.filter(chat => !chat.folderPath || !hasProjectFolder?.(chat.folderPath))
+    const empty = standaloneChats.length === 0
+    chatList.toggleAttribute('data-empty', empty)
+    if (empty) {
+      if (!chatList.querySelector('.sidebar-chat-empty')) {
+        const item = document.createElement('li')
+        item.className = 'sidebar-chat-empty'
+        item.textContent = 'Пока нет чатов'
+        chatList.replaceChildren(item)
+      }
+    } else {
+      const rows = standaloneChats.map(chat => chat.row ?? createRow(chat))
+      const unchanged =
+        chatList.childElementCount === rows.length &&
+        rows.every((row, index) => chatList.children[index] === row)
+      if (!unchanged) {
+        animateListReorder(chatList, rows, () => chatList.replaceChildren(...rows))
+      }
+    }
+    chats.forEach(chat => syncRowState(chat))
+    onSessionsChange?.()
+  }
+
+  const getMessageContainer = (chat: DemoChatSession): HTMLElement => {
+    if (chat === activeChat) return feedList
+    if (chat.unopenedMessages) {
+      chat.history = restoreMessagesToContainer(chat.storage, chat.unopenedMessages)
+      chat.unopenedMessages = undefined
+    }
+    return chat.storage
+  }
+
+  const switchFeedTo = (next: DemoChatSession): void => {
+    if (next === activeChat) return
+    const previous = activeChat
+    previous.scrollTop = feed.scrollTop
+    markSettled(feedList)
+    previous.storage.replaceChildren(...feedList.childNodes)
+
+    const nextContainer = getMessageContainer(next)
+    activeChat = next
+    feedList.replaceChildren(...nextContainer.childNodes)
+    feed.scrollTop = next.scrollTop
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      feedList.getAnimations().forEach(a => a.cancel())
+      if (feedList.childElementCount > 0) {
+        feedList.animate(
+          [{ opacity: 0.4 }, { opacity: 1 }],
+          { duration: 140, easing: 'cubic-bezier(0.36, 0.04, 0.25, 1)' }
+        )
+      } else {
+        const welcome = feed.querySelector<HTMLElement>('.chat-welcome')
+        if (welcome) {
+          welcome.getAnimations().forEach(a => a.cancel())
+          welcome.animate(
+            [{ opacity: 0.4 }, { opacity: 1 }],
+            { duration: 150, easing: 'cubic-bezier(0.36, 0.04, 0.25, 1)' }
+          )
+        }
+      }
+    }
+    renderList()
+    onActiveChange()
+  }
+
+  const selectChat = (chat: DemoChatSession): void => {
+    if (chat === activeChat) return
+    switchFeedTo(chat)
+    onFocusInput()
+  }
+
+  const toPersistedSession = (chat: DemoChatSession): PersistedChatSession => {
+    const now = Date.now()
+    const createdAt = chat.createdAt ?? now
+    const updatedAt = chat.updatedAt ?? now
+    chat.createdAt = createdAt
+    chat.updatedAt = updatedAt
+    const container = chat === activeChat ? feedList : chat.storage
+    return {
+      id: chat.id,
+      title: chat.title || temporaryTitle,
+      createdAt,
+      updatedAt,
+      ...(chat.folderPath ? { folderPath: chat.folderPath } : {}),
+      contextStatus: chat.contextStatus,
+      messages: chat.unopenedMessages ?? serializeContainerToMessages(container, chat.history)
+    }
+  }
+
+  const persistChat = (chat: DemoChatSession, touchUpdated = false): void => {
+    if (!isSessionPersistenceAvailable() || chat.isDraft || !chats.includes(chat) || deleting.has(chat.id)) return
+    if (touchUpdated) chat.updatedAt = Date.now()
+    void savePersistedSession(toPersistedSession(chat)).catch(error => {
+      if (!deleting.has(chat.id) && chats.includes(chat)) showPersistenceError('Не удалось сохранить чат.', error)
+    })
+  }
+
+  const removeChat = async (chat: DemoChatSession): Promise<void> => {
+    if (!chats.includes(chat) || deleting.has(chat.id)) return
+    deleting.add(chat.id)
+    const activeTurn = chat.activeTurn
+    activeTurn?.cancel?.()
+    try {
+      if (!chat.isDraft) await deletePersistedSession(chat.id)
+    } catch (error) {
+      deleting.delete(chat.id)
+      if (activeTurn && !chat.activeTurn) persistChat(chat, true)
+      showPersistenceError('Не удалось удалить чат.', error)
+      return
+    }
+    deleting.delete(chat.id)
+    const index = chats.indexOf(chat)
+    chats.splice(index, 1)
+    clearTitleTimer(chat)
+    window.api?.agent?.discardSession?.(chat.id)
+
+    if (chat === activeChat) {
+      const sameFolder = chat.folderPath
+        ? chats.find(c => c.folderPath?.toLowerCase() === chat.folderPath!.toLowerCase())
+        : undefined
+      const fallback = sameFolder ?? chats[index] ?? chats[index - 1]
+      if (fallback) {
+        switchFeedTo(fallback)
+      } else {
+        const projectFolder = chat.folderPath && hasProjectFolder?.(chat.folderPath) ? chat.folderPath : undefined
+        const fresh: DemoChatSession = {
+          id: crypto.randomUUID(),
+          title: 'Новый чат',
+          customTitle: false,
+          isDraft: true,
+          scrollTop: 0,
+          ...(projectFolder ? { folderPath: projectFolder } : {}),
+          history: [],
+          storage: document.createElement('div')
+        }
+        switchFeedTo(fresh)
+      }
+    } else {
+      renderList()
+    }
+  }
+
+  const createChatInFolder = (folderPath?: string): void => {
+    const matchesFolder = (chat: DemoChatSession): boolean =>
+      (chat.folderPath || undefined) === (folderPath || undefined)
+
+    if (activeChat.isDraft && feedList.childElementCount === 0 && matchesFolder(activeChat)) {
+      if (!chats.includes(activeChat)) {
+        chats.unshift(activeChat)
+        renderList()
+      }
+      onFocusInput()
+      return
+    }
+
+    const existingDraft = chats.find(
+      chat => chat.isDraft && chat.storage.childElementCount === 0 && matchesFolder(chat)
+    )
+    const draft: DemoChatSession = existingDraft ?? {
+      id: crypto.randomUUID(),
+      title: 'Новый чат',
+      customTitle: false,
+      isDraft: true,
+      scrollTop: 0,
+      ...(folderPath ? { folderPath } : {}),
+      history: [],
+      storage: document.createElement('div')
+    }
+    if (!chats.includes(draft)) chats.unshift(draft)
+    switchFeedTo(draft)
+    onFocusInput()
+  }
+
+  const createNewChat = (): void => {
+    createChatInFolder(undefined)
+  }
+
+  const schedulePermanentTitle = (chat: DemoChatSession, message: string): void => {
+    clearTitleTimer(chat)
+    const seq = chat.titleSeq ?? 0
+    const initial = chat.title
+    const fallbackTitle = generatePermanentTitle(message)
+    const generatedPromise = requestLightModelTitle(message)
+    const delayPromise = new Promise<void>(resolve => {
+      chat.titleTimer = window.setTimeout(() => {
+        chat.titleTimer = undefined
+        resolve()
+      }, titleDelayMs)
+    })
+
+    void Promise.all([delayPromise, generatedPromise]).then(([, generated]) => {
+      if (chat.titleSeq !== seq || !chats.includes(chat) || chat.customTitle || !loadSettings().autoTitle) return
+      const candidate = generated || fallbackTitle
+      const resolved = chooseChatTitle(chat.title, candidate, initial)
+      if (resolved === chat.title) return
+      chat.title = resolved
+      syncRowState(chat, true)
+      persistChat(chat)
+      if (chat === activeChat) onActiveChange()
+    })
+  }
+
+  const prepareActiveChatForMessage = (text: string): DemoChatSession => {
+    const chat = activeChat
+    const wasDraft = chat.isDraft
+    if (wasDraft) {
+      chat.isDraft = false
+      chat.createdAt = chat.createdAt ?? Date.now()
+      if (!chat.customTitle) chat.title = temporaryTitle
+    }
+    chat.updatedAt = Date.now()
+    const index = chats.indexOf(chat)
+    if (index !== 0) {
+      if (index > 0) chats.splice(index, 1)
+      chats.unshift(chat)
+    }
+    renderList()
+    if (wasDraft && !chat.customTitle && loadSettings().autoTitle) {
+      schedulePermanentTitle(chat, text)
+    }
+    return chat
+  }
+
+  const setActiveTurn = (chat: DemoChatSession, turn: ChatTurnHandle | undefined): void => {
+    chat.activeTurn = turn
+    syncRowState(chat)
+    if (!turn) persistChat(chat, true)
+    if (chat === activeChat) onActiveChange()
+  }
+
+  if (isSessionPersistenceAvailable()) {
+    void loadPersistedSessions().then(({ sessions: saved, errors }) => {
+      const canSelectRestoredChat = activeChat.isDraft && !chats.includes(activeChat)
+      for (const item of saved) {
+        chats.push({
+          id: item.id,
+          title: item.title,
+          customTitle: item.title !== temporaryTitle,
+          isDraft: false,
+          scrollTop: 0,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+          ...(item.folderPath ? { folderPath: item.folderPath } : {}),
+          history: [],
+          contextStatus: item.contextStatus,
+          storage: document.createElement('div'),
+          unopenedMessages: item.messages
+        })
+      }
+      if (canSelectRestoredChat && saved.length) switchFeedTo(chats[0])
+      else renderList()
+      if (errors.length) showPersistenceError('Часть истории чатов не удалось загрузить.', errors)
+    }).catch(error => showPersistenceError('Не удалось загрузить историю чатов.', error))
+  } else {
+    for (const seed of createDemoSeedChats()) {
+      const storage = document.createElement('div')
+      for (const turn of seed.turns) appendSeedTurn(storage, turn)
+      chats.push({
+        id: seed.id,
+        title: seed.title,
+        customTitle: true,
+        isDraft: false,
+        scrollTop: 0,
+        history: [],
+        storage
+      })
+    }
+  }
+
+  for (const button of [newChatButton, ...(extraNewChatButtons ?? [])]) {
+    button.disabled = false
+    button.addEventListener('click', createNewChat)
+  }
+  feedList.addEventListener('chat-poll-vote', () => persistChat(activeChat))
+  renderList()
+
+  return {
+    getActiveChat: () => activeChat,
+    getChats: () => chats,
+    getPersistedChats: () => chats.filter(chat => !chat.isDraft && !deleting.has(chat.id)),
+    getMessageContainer,
+    getOrCreateRow: (chat: DemoChatSession) => chat.row ?? createRow(chat),
+    selectChat,
+    createChatInFolder,
+    renderList,
+    clearFolderFromChats: (folderPath: string) => {
+      for (const chat of chats) {
+        if (chat.folderPath?.toLowerCase() === folderPath.toLowerCase()) {
+          delete chat.folderPath
+          if (!chat.isDraft) persistChat(chat)
+        }
+      }
+      renderList()
+    },
+    prepareActiveChatForMessage,
+    saveChat: (chat: DemoChatSession) => persistChat(chat, true),
+    setActiveTurn
+  }
+}

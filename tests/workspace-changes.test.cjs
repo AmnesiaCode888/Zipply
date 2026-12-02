@@ -6,8 +6,6 @@ const os = require('node:os')
 const path = require('node:path')
 const Module = require('node:module')
 const { buildSync } = require('esbuild')
-const React = require('react')
-const { renderToStaticMarkup } = require('react-dom/server')
 
 function load(file) {
   const built = buildSync({
@@ -159,87 +157,6 @@ test('GitChangesDriver supports status, stage, unstage, hunk revert, discard and
     service.closeAllWatchers()
     await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => {})
   }
-})
-
-test('WorkspacePanel enables Изменения tab and loadTabs restores changes tabs', () => {
-  const { loadTabs } = load('src/renderer/src/hooks/useWorkspaceTabs.ts')
-  const state = {
-    tabs: [{ id: '1', title: 'Изменения', type: 'changes' }],
-    activeTabId: '1',
-    nextId: 2
-  }
-  global.localStorage = { getItem: () => JSON.stringify(state) }
-  try {
-    assert.deepEqual(loadTabs(), state)
-  } finally {
-    delete global.localStorage
-  }
-
-  const { WorkspacePanel } = load('src/renderer/src/components/layout/WorkspacePanel.tsx')
-  const emptyHtml = renderToStaticMarkup(
-    React.createElement(WorkspacePanel, {
-      width: 440,
-      maxWidth: 600,
-      tabs: [{ id: '1', title: 'Новая вкладка', type: 'empty' }],
-      activeTabId: '1'
-    })
-  )
-  assert.match(emptyHtml, /Изменения/)
-  assert.doesNotMatch(emptyHtml, /Скоро/)
-
-  const changesHtml = renderToStaticMarkup(
-    React.createElement(WorkspacePanel, {
-      width: 680,
-      maxWidth: 900,
-      tabs: [{ id: '1', title: 'Изменения', type: 'changes' }],
-      activeTabId: '1',
-      folderPath: 'd:/tmp/project',
-      sessionId: 'chat-1'
-    })
-  )
-  assert.match(changesHtml, /Список изменённых файлов/)
-})
-
-test('ChangesDiffViewer renders unified and split diff modes with hunk revert', () => {
-  const { ChangesDiffViewer } = load('src/renderer/src/components/layout/ChangesDiffViewer.tsx')
-  const sampleDiff = {
-    path: 'src/app.ts',
-    scope: 'unstaged',
-    status: 'modified',
-    kind: 'text',
-    hunks: [
-      {
-        id: 'hunk-0',
-        index: 0,
-        header: '@@ -1,3 +1,3 @@',
-        oldStart: 1,
-        oldLines: 3,
-        newStart: 1,
-        newLines: 3,
-        lines: [
-          { type: 'context', oldLine: 1, newLine: 1, text: 'const a = 1' },
-          { type: 'del', oldLine: 2, text: 'const b = 2' },
-          { type: 'add', newLine: 2, text: 'const b = 42' },
-          { type: 'context', oldLine: 3, newLine: 3, text: 'const c = 3' }
-        ]
-      }
-    ]
-  }
-
-  const unifiedHtml = renderToStaticMarkup(
-    React.createElement(ChangesDiffViewer, { diff: sampleDiff, viewMode: 'unified', onRevertHunk: () => {} })
-  )
-  assert.match(unifiedHtml, /Откатить блок/)
-  assert.match(unifiedHtml, /diff-line-added/)
-  assert.match(unifiedHtml, /diff-line-removed/)
-
-  const splitHtml = renderToStaticMarkup(
-    React.createElement(ChangesDiffViewer, { diff: sampleDiff, viewMode: 'split', onRevertHunk: () => {} })
-  )
-  assert.match(splitHtml, /grid-cols-2/)
-  assert.match(splitHtml, /Откатить блок/)
-  assert.match(splitHtml, /diff-word-added/)
-  assert.match(splitHtml, /diff-word-removed/)
 })
 
 test('Noise filter hides .venv, custom pyvenv.cfg envs and __pycache__ while prioritizing AI-touched files', async () => {

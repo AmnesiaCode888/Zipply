@@ -1,0 +1,338 @@
+import type { AgentHistoryMessage } from '../../../shared/agentEvents'
+import { isValidChatSessions } from '../../../shared/chatValidation'
+import { CHAT_STORAGE_KEY } from '../../../shared/chatSession'
+import type { PersistedBlock, PersistedChatMessage, PersistedChatSession, PersistedToolBlock, PersistedToolType } from '../../../shared/chatSession'
+export type { PersistedChatMessage, PersistedChatSession } from '../../../shared/chatSession'
+import { appendChatEntry, bubble, createStageView } from '../chat-timeline'
+import { createSubagentView, getSubagentSnapshot } from '../subagent-view'
+import { normalizeSubagentSnapshot, type SubagentSnapshot } from '../../../shared/subagents'
+
+const VALID_TOOL_TYPES = new Set(['file_edit', 'terminal', 'file_read', 'search', 'thinking', 'folder'])
+
+export function isSessionPersistenceAvailable(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.api?.workspace)
+}
+
+function normalizeToolType(rawIcon: string | undefined, label?: string): PersistedToolType {
+  const cleaned = (rawIcon || '').replace(/^icon-/, '')
+  if (VALID_TOOL_TYPES.has(cleaned)) return cleaned as PersistedToolType
+  if (cleaned === 'close' && label) {
+    if (label.includes('Читаю')) return 'file_read'
+    if (label.includes('Ищу')) return 'search'
+    if (label.includes('Просматриваю')) return 'folder'
+    if (label.includes('Терминал') || label.includes('Команда')) return 'terminal'
+  }
+  if (cleaned.includes('search') || cleaned.includes('web')) return 'search'
+  if (cleaned.includes('terminal') || cleaned.includes('command')) return 'terminal'
+  if (cleaned === 'close' || cleaned.includes('edit') || cleaned.includes('write') || cleaned.includes('patch') || cleaned.includes('diff')) return 'file_edit'
+  if (cleaned.includes('document') || cleaned.includes('image') || cleaned.includes('read') || cleaned.includes('file')) return 'file_read'
+  if (cleaned.includes('folder') || cleaned.includes('dir')) return 'folder'
+  return 'thinking'
+}
+
+function restoreToolIconClass(type: PersistedToolType, label?: string, status?: PersistedToolBlock['tool']['status']): string {
+  if (status === 'error' || label?.startsWith('Ошибка:') || label?.startsWith('Удаляю')) {
+    return 'icon-close'
+  }
+  switch (type) {
+    case 'file_read': return 'icon-document'
+    case 'file_edit': return label?.startsWith('Записываю') ? 'icon-edit' : 'icon-patch'
+    case 'search': return 'icon-search'
+    case 'folder': return 'icon-folder'
+    case 'terminal': return 'icon-terminal'
+    default: return 'icon-thinking'
+  }
+}
+
+export function serializeContainerToMessages(
+  container: HTMLElement,
+  history?: AgentHistoryMessage[]
+): PersistedChatMessage[] {
+  const messages: PersistedChatMessage[] = []
+  let seq = 0
+  const nextId = (prefix: string) => `${prefix}_${++seq}`
+
+  const turns = Array.from(container.querySelectorAll<HTMLElement>('.chat-turn'))
+  for (const turn of turns) {
+    let assistantBlocks: PersistedBlock[] = []
+    let assistantContent = ''
+    let assistantVotes: (number | null)[] = []
+    let stageSeq = 0
+
+    const flushAssistant = (): void => {
+      if (!assistantBlocks.length && !assistantContent) return
+      messages.push({
+        id: nextId('msg'),
+        role: 'assistant',
+        content: assistantContent,
+        ...(assistantBlocks.length ? { blocks: assistantBlocks } : {}),
+        ...(assistantVotes.some(vote => vote !== null) ? { pollVotes: assistantVotes } : {})
+      })
+      assistantBlocks = []
+      assistantContent = ''
+      assistantVotes = []
+    }
+
+    const entries = Array.from(turn.children).filter((el): el is HTMLElement => el.classList.contains('chat-entry'))
+    for (const entry of entries) {
+      const subagent = entry.querySelector<HTMLElement>('.subagent-card')
+      if (subagent) {
+        const snapshot = getSubagentSnapshot(subagent)
+        if (snapshot) {
+          assistantBlocks.push({ type: 'subagent', id: nextId('blk'), agent: snapshot })
+        } else if (subagent.dataset.subagent) {
+          try { assistantBlocks.push({ type: 'subagent', id: nextId('blk'), agent: JSON.parse(subagent.dataset.subagent) as SubagentSnapshot }) } catch { /* ignore malformed local UI state */ }
+        }
+        continue
+      }
+      const userBubble = entry.querySelector<HTMLElement>('.chat-message-user')
+      if (userBubble) {
+        flushAssistant()
+        const text = (userBubble.textContent || '').trim()
+        if (text) {
+          messages.push({ id: nextId('msg'), role: 'user', content: text })
+        }
+        continue
+      }
+
+      const stage = entry.querySelector<HTMLElement>('.activity-stage')
+      if (stage) {
+        const roundId = `stage_${++stageSeq}`
+        const stageTitle = (
+          stage.dataset.stageTitle
+          || stage.querySelector('.stage-message .activity-message-copy')?.textContent
+          || ''
+        ).trim()
+        if (stageTitle) {
+          assistantBlocks.push({
+            type: 'text',
+            id: nextId('blk'),
+            content: stageTitle,
+            isActivity: true,
+            roundId
+          })
+        }
+        const items = Array.from(stage.querySelectorAll<HTMLElement>('.activity-actions > li'))
+        for (const itemEl of items) {
+          if (itemEl.classList.contains('activity-commentary')) {
+            const note = (itemEl.dataset.commentary || itemEl.textContent || '').trim()
+            if (note) {
+              assistantBlocks.push({
+                type: 'thinking',
+                id: nextId('blk'),
+                content: note,
+                isActivity: true,
+                roundId
+              })
+            }
+            continue
+          }
+          if (!itemEl.classList.contains('activity-action')) continue
+          const actionEl = itemEl
+          const toolId = nextId('tool')
+          const label = (actionEl.dataset.toolLabel || actionEl.querySelector('.activity-action-message .activity-message-copy')?.textContent || actionEl.textContent || 'Действие').trim()
+          const targetName = actionEl.dataset.toolTarget?.trim()
+          const toolType = normalizeToolType(actionEl.dataset.toolIcon, label)
+          const added = actionEl.dataset.diffAdded !== undefined ? Number(actionEl.dataset.diffAdded) : undefined
+          const removed = actionEl.dataset.diffRemoved !== undefined ? Number(actionEl.dataset.diffRemoved) : undefined
+          const hasDiff = (Number.isFinite(added) && (added ?? 0) > 0) || (Number.isFinite(removed) && (removed ?? 0) > 0)
+          const status = actionEl.dataset.toolStatus === 'error' ? 'error' : 'completed'
+          assistantBlocks.push({
+            type: 'tool',
+            id: nextId('blk'),
+            roundId,
+            tool: {
+              id: toolId,
+              type: toolType,
+              label,
+              ...(targetName ? { targetName } : {}),
+              status,
+              ...(hasDiff ? {
+                diff: {
+                  ...(Number.isFinite(added) ? { added } : {}),
+                  ...(Number.isFinite(removed) ? { removed } : {})
+                }
+              } : {})
+            }
+          })
+        }
+        continue
+      }
+
+      const replyBubble = entry.querySelector<HTMLElement>('.chat-reply .chat-message-assistant')
+      if (replyBubble) {
+        const markdown = (replyBubble.dataset.markdown ?? replyBubble.textContent ?? '').trim()
+        if (markdown) {
+          assistantContent = assistantContent ? `${assistantContent}\n\n${markdown}` : markdown
+          for (const poll of replyBubble.querySelectorAll<HTMLElement>('zipply-visual[data-visual-type="poll"]')) {
+            const vote = Number(poll.dataset.vote)
+            assistantVotes.push(Number.isInteger(vote) && vote >= 0 && vote <= 7 ? vote : null)
+          }
+          assistantBlocks.push({
+            type: 'text',
+            id: nextId('blk'),
+            content: markdown,
+            isActivity: false
+          })
+        }
+      }
+    }
+
+    flushAssistant()
+  }
+
+  if (history?.length && messages.length > 0) {
+    const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant') ?? messages[messages.length - 1]
+    lastAssistant.agentHistory = history.slice()
+  }
+
+  return messages
+}
+
+export function restoreMessagesToContainer(
+  container: HTMLElement,
+  messages: PersistedChatMessage[]
+): AgentHistoryMessage[] {
+  container.replaceChildren()
+  let currentTurn: HTMLElement | undefined
+  let latestHistory: AgentHistoryMessage[] | undefined
+
+  const ensureTurn = (): HTMLElement => {
+    if (!currentTurn) {
+      currentTurn = document.createElement('article')
+      currentTurn.className = 'chat-turn'
+      currentTurn.dataset.settled = ''
+      container.append(currentTurn)
+    }
+    return currentTurn
+  }
+
+  for (const msg of messages) {
+    if (Array.isArray(msg.agentHistory) && msg.agentHistory.length > 0) {
+      latestHistory = msg.agentHistory.slice()
+    }
+
+    if (msg.role === 'user') {
+      currentTurn = document.createElement('article')
+      currentTurn.className = 'chat-turn'
+      currentTurn.dataset.settled = ''
+      if (msg.content) {
+        appendChatEntry(currentTurn, bubble(msg.content, 'user'))
+      }
+      container.append(currentTurn)
+      continue
+    }
+
+    const turn = ensureTurn()
+    const blocks = Array.isArray(msg.blocks) ? msg.blocks : []
+    const stageViews = new Map<string, ReturnType<typeof createStageView>>()
+    let orphanStage: ReturnType<typeof createStageView> | undefined
+    let renderedSeparateText = 0
+    let pollOffset = 0
+
+    const appendReplyBubble = (text: string): void => {
+      const reply = document.createElement('div')
+      reply.className = 'chat-reply'
+      const message = bubble(text, 'assistant')
+      if (msg.pollVotes) {
+        message.querySelectorAll<HTMLElement>('zipply-visual[data-visual-type="poll"]').forEach(poll => {
+          const vote = msg.pollVotes?.[pollOffset++]
+          if (typeof vote === 'number') poll.dataset.vote = String(vote)
+        })
+      }
+      reply.append(message)
+      appendChatEntry(turn, reply)
+    }
+
+    for (const block of blocks) {
+      if (block.type === 'subagent') {
+        const normalized = normalizeSubagentSnapshot(block.agent, { interrupted: true })
+        const subView = createSubagentView(normalized, undefined, true)
+        appendChatEntry(turn, subView.element, subView.stamp)
+      } else if (block.type === 'text' && block.isActivity) {
+        const view = createStageView(block.content, 'done')
+        view.entry = appendChatEntry(turn, view.stageItem, view.stamp)
+        if (block.roundId) stageViews.set(block.roundId, view)
+        orphanStage = view
+      } else if (block.type === 'thinking') {
+        let view = (block.roundId ? stageViews.get(block.roundId) : undefined) ?? orphanStage
+        if (!view) {
+          view = createStageView('Действия', 'done')
+          view.entry = appendChatEntry(turn, view.stageItem, view.stamp)
+          if (block.roundId) stageViews.set(block.roundId, view)
+          orphanStage = view
+        }
+        view.addCommentary(block.content)
+      } else if (block.type === 'tool') {
+        const view = (block.roundId ? stageViews.get(block.roundId) : undefined) ?? orphanStage
+        const actionInput = {
+          label: block.tool.label,
+          ...(block.tool.targetName ? { target: block.tool.targetName } : {})
+        }
+        const iconClass = restoreToolIconClass(block.tool.type, block.tool.label, block.tool.status)
+        let row
+        if (view) {
+          row = view.addAction(actionInput, iconClass)
+        } else {
+          const fallbackView = createStageView('Действия', 'done')
+          row = fallbackView.addAction(actionInput, iconClass)
+          fallbackView.entry = appendChatEntry(turn, fallbackView.stageItem, fallbackView.stamp)
+          orphanStage = fallbackView
+        }
+        if (block.tool.diff) {
+          row.setResultDetails({
+            diff: {
+              additions: block.tool.diff.added ?? 0,
+              deletions: block.tool.diff.removed ?? 0
+            }
+          })
+        }
+      } else if (block.type === 'text' && !block.isActivity) {
+        const part = block.content.trim()
+        if (part) {
+          renderedSeparateText++
+          appendReplyBubble(part)
+        }
+      }
+    }
+
+    if (renderedSeparateText === 0) {
+      const replyText = (msg.content ?? '').trim()
+      if (replyText) {
+        appendReplyBubble(replyText)
+      }
+    }
+
+    currentTurn = undefined
+  }
+
+  if (latestHistory) return latestHistory
+
+  return messages
+    .filter(m => typeof m.content === 'string' && m.content.trim().length > 0)
+    .map(m => ({ role: m.role, content: m.content!.trim() }))
+}
+
+export function loadPersistedSessions(): Promise<{ sessions: PersistedChatSession[]; errors: string[] }> {
+  const workspace = window.api?.workspace
+  if (workspace?.initializeSessions) {
+    let legacy: string | null | undefined
+    try { legacy = localStorage.getItem(CHAT_STORAGE_KEY) }
+    catch (error) { console.warn('[chatPersistence] Failed to read legacy browser history:', error) }
+    return workspace.initializeSessions(legacy)
+  }
+  // Browser fixtures may supply the old bridge without Electron's session service.
+  const result = workspace?.loadSessions?.()
+  return Promise.resolve({ sessions: result?.sessions ?? [], errors: result?.errors ?? [] })
+}
+
+export async function savePersistedSession(session: PersistedChatSession): Promise<void> {
+  if (!isValidChatSessions([session])) throw new Error('Не удалось проверить данные чата.')
+  const result = await window.api?.workspace?.saveSession?.(session)
+  if (result?.success === false) throw new Error(result.error || 'Не удалось сохранить чат.')
+}
+
+export async function deletePersistedSession(sessionId: string): Promise<void> {
+  const result = await window.api?.workspace?.deleteSession?.(sessionId)
+  if (result?.success === false) throw new Error(result.error || 'Не удалось удалить чат.')
+}

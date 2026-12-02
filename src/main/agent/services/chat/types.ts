@@ -4,7 +4,6 @@ import type { ResponsesOutputItem } from '../../core/ContextCompactor'
 import type { JournalToolStart, JournalToolResult, RunJournalCheckpoint } from '../../core/RunJournal'
 import type { QuestionAnswer, QuestionRequest } from '../../../../shared/agentEvents'
 import type { TerminalShellPreference } from '../../../../shared/terminal'
-import type { ExtensionRef } from '../../../../shared/extensions'
 
 export interface ChatConfig {
   baseUrl?: string
@@ -12,6 +11,8 @@ export interface ChatConfig {
   model?: string
   fastModel?: string
   classifierModel?: string
+  embeddingModel?: string
+  voiceModel?: string
   uncensoredMode?: boolean
   classifyUncensoredMode?: boolean
   /** User-authored text before attachment metadata is added to history. */
@@ -31,6 +32,9 @@ export interface ChatConfig {
   taskState?: AgentTaskState
   attachmentMeta?: AttachmentResolutionMap
   consumeSteers?: () => string[]
+  consumeAgentMessages?: () => string[]
+  beforeTeamFinal?: () => Promise<string | undefined>
+  onFinalizing?: (finalizing: boolean) => void
   resumeContext?: string
   resumeHasAppliedMutation?: boolean
   onRunCheckpoint?: (checkpoint: RunJournalCheckpoint) => Promise<void>
@@ -39,16 +43,6 @@ export interface ChatConfig {
   runLimits?: { rounds?: number; tokens?: number; timeMs?: number }
   apiMode?: 'chat_completions' | 'responses'
   promptCacheKey?: string
-  /** Validated by main IPC and scoped to this one turn. */
-  extensionRefs?: ExtensionRef[]
-  /** Main-process-only, one-turn context resolved from selected extensions. */
-  extensionRuntimeContext?: string
-  /** Canonical external directories (e.g., activated skill folders) readable without confirmation. */
-  allowedExternalReadRoots?: string[]
-  /** Main-process-only owner identity for subagent IPC scoping. */
-  subagentOwner?: { senderId: number; sessionId?: string }
-  /** Read-only dependency roots inherited by an isolated child worktree. */
-  subagentDependencyPaths?: string[]
   [key: string]: unknown
 }
 

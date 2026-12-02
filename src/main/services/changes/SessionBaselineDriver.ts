@@ -11,7 +11,7 @@ import type {
   WorkspaceChangesSummary,
   WorkspaceFileDiff
 } from '../../../shared/workspaceChanges'
-import { writeFileAtomic } from '../../agent/tools/pathUtils'
+import { writeFileAtomic } from '../pathUtils'
 import {
   MAX_DIFF_BYTES,
   MAX_DIFF_LINES,

@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import type { OpenAiMessage } from '../core/ContextCompactor'
+import { debugLogger } from '../../services/DebugLogger'
 import { resolveMessageAttachments, sanitizeMessages as sanitizeChatMessages } from './chat/messageSanitizer'
 import { buildResponsesBody, parseResponsesJson, parseResponsesStream } from './chat/responsesProtocol'
 import { buildCompletionsBody, parseCompletionsResponse } from './chat/completionsProtocol'
@@ -59,7 +60,8 @@ export class ChatService {
         }
         lastError = error
         if (emitted || error.message.startsWith('Не удалось открыть прикреплённ')) throw error
-        // Context overflow requires compaction in the runner, not repeated identical requests.
+        // Non-transient client/config errors and context overflows must not waste retries.
+        if (/^API error HTTP (?:400|401|402|403|404|422):/.test(error.message)) throw error
         if (/(context.{0,30}(length|window|limit|exceed|large)|too many tokens|maximum context)/i.test(error.message)) throw error
         console.warn(`[ChatService] Attempt ${attempt} failed:`, error.message)
 
@@ -123,6 +125,49 @@ export class ChatService {
     )
   }
 
+  /**
+   * Generate embedding vectors using the configured embeddingModel via OpenAI-compatible /embeddings.
+   */
+  static async embed(
+    config: ChatConfig,
+    input: string | string[],
+    abortSignal?: AbortSignal
+  ): Promise<number[][]> {
+    const model = config.embeddingModel?.trim() || config.model?.trim()
+    if (!model) {
+      throw new Error('Укажите модель векторизации в настройках роутера.')
+    }
+    const baseUrl = (config.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/+$/, '')
+    const url = baseUrl.endsWith('/embeddings') ? baseUrl : `${baseUrl}/embeddings`
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'HTTP-Referer': 'https://zipply.my',
+      'X-Title': 'Zipply',
+      'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
+    }
+    if (config.apiKey && config.apiKey.trim()) {
+      headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
+    }
+    const response = await (config.requestTransport ?? fetch)(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: model.replace(/^models\//, '').trim(), input }),
+      signal: abortSignal
+    })
+    if (!response.ok) {
+      const text = await response.text()
+      let message = text.slice(0, 300)
+      try {
+        const parsed = JSON.parse(text)
+        if (typeof parsed?.error?.message === 'string') message = parsed.error.message
+      } catch {}
+      throw new Error(`Embeddings API error HTTP ${response.status}: ${message}`)
+    }
+    const data = await response.json() as { data?: Array<{ embedding?: number[] }> }
+    if (!Array.isArray(data?.data)) throw new Error('Некорректный ответ сервиса векторизации.')
+    return data.data.map(item => Array.isArray(item?.embedding) ? item.embedding : [])
+  }
+
   static sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig): OpenAiMessage[] {
     return sanitizeChatMessages(messages, config)
   }
@@ -136,21 +181,16 @@ export class ChatService {
     onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
     abortSignal?: AbortSignal
   ): Promise<ChatResponse> {
-    const authFetch = typeof config.authFetch === 'function'
-      ? config.authFetch as (pathOrUrl: string, init?: RequestInit) => Promise<Response>
-      : null
-
     const baseUrl = (config.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/+$/, '')
     const useResponsesApi = usesResponsesApi(config)
-    const url = authFetch
-      ? (useResponsesApi ? '/api/code/responses' : '/api/code/chat/completions')
-      : useResponsesApi
-        ? (baseUrl.endsWith('/responses') ? baseUrl : `${baseUrl}/responses`)
-        : (baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`)
+    const url = useResponsesApi
+      ? (baseUrl.endsWith('/responses') ? baseUrl : `${baseUrl}/responses`)
+      : (baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`)
 
     const isStreaming = config.stream !== false
-    const isOpenAI = !authFetch && url.includes('api.openai.com')
-    const isOpenRouter = !authFetch && url.includes('openrouter.ai')
+    const hostname = new URL(url).hostname
+    const isOpenAI = hostname === 'api.openai.com'
+    const isOpenRouter = hostname === 'openrouter.ai'
 
     const sanitizedMessages = await resolveMessageAttachments(messages, config)
     const cleanModel = (config.model || 'deepseek/deepseek-chat').replace(/^models\//, '').trim()
@@ -167,7 +207,6 @@ export class ChatService {
           isStreaming,
           isOpenAI,
           isOpenRouter,
-          hasAuthFetch: Boolean(authFetch),
           cacheSeed
         })
 
@@ -182,43 +221,65 @@ export class ChatService {
       headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
     }
 
-    const response = authFetch
-      ? await authFetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: abortSignal
-        })
-      : await (config.requestTransport ?? fetch)(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal: abortSignal
-        })
+    const sessionId = typeof config.sessionId === 'string' ? config.sessionId : undefined
+    debugLogger.log('llm', 'request', {
+      url,
+      useResponsesApi,
+      model: cleanModel,
+      router: config.router,
+      isStreaming,
+      messageCount: sanitizedMessages.length,
+      toolCount: tools?.length ?? 0,
+      reasoningEffort: config.reasoningEffort
+    }, { sessionId, level: 'debug' })
+
+    const response = await (config.requestTransport ?? fetch)(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: abortSignal
+    })
 
     if (!response.ok) {
       const text = await response.text()
+      debugLogger.log('llm', 'response_error', {
+        url,
+        model: cleanModel,
+        status: response.status,
+        body: text.slice(0, 2000)
+      }, { sessionId, level: 'error' })
       let message = text.slice(0, 300)
       try {
         const parsed = JSON.parse(text)
-        if (typeof parsed?.message === 'string') message = parsed.message
+        if (typeof parsed?.error?.message === 'string') message = parsed.error.message
+        else if (typeof parsed?.message === 'string') message = parsed.message
       } catch { /* keep raw text */ }
       if (response.status === 429) throw new Error(message || 'Лимит запросов исчерпан.')
       throw new Error(`API error HTTP ${response.status}: ${message}`)
     }
 
-    if (useResponsesApi) {
-      return isStreaming
-        ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
-        : await parseResponsesJson(response, onContentChunk, onReasoningChunk)
-    }
+    const result = useResponsesApi
+      ? (isStreaming
+          ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
+          : await parseResponsesJson(response, onContentChunk, onReasoningChunk))
+      : await parseCompletionsResponse(
+          response,
+          isStreaming,
+          onContentChunk,
+          onReasoningChunk,
+          onToolCallChunk
+        )
 
-    return await parseCompletionsResponse(
-      response,
-      isStreaming,
-      onContentChunk,
-      onReasoningChunk,
-      onToolCallChunk
-    )
+    debugLogger.log('llm', 'response_done', {
+      model: cleanModel,
+      status: result.status,
+      incompleteReason: result.incompleteReason,
+      usage: result.usage,
+      contentLength: result.content?.length ?? 0,
+      reasoningLength: result.reasoningContent?.length ?? 0,
+      toolCalls: result.toolCalls?.map(c => ({ id: c.id, name: c.name, argumentsJson: c.argumentsJson }))
+    }, { sessionId, level: 'debug' })
+
+    return result
   }
 }
