@@ -128,3 +128,80 @@ test('AgentRunner preserves streamed text during missingChange recovery and pars
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('AgentRunner preserves readFileHashes across turns for the same sessionId while still detecting external edits', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-session-hashes-'))
+  const sseText = text => new Response(
+    `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n` +
+    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n` +
+    'data: [DONE]\n\n'
+  )
+  const sseTool = (id, name, args) => new Response(
+    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }] } }] })}\n\n` +
+    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n` +
+    'data: [DONE]\n\n'
+  )
+
+  const originalFetch = global.fetch
+  let phase = 'turn1-write'
+  let seenStaleError = false
+  global.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (phase === 'turn1-write') {
+      phase = 'turn1-done'
+      return sseTool('w1', 'write_file', { path: 'note.txt', content: 'hello\n' })
+    }
+    if (phase === 'turn1-done') return sseText('Создал note.txt')
+    if (phase === 'turn2-edit') {
+      phase = 'turn2-done'
+      return sseTool('e1', 'edit_file', { path: 'note.txt', old_string: 'hello', new_string: 'world' })
+    }
+    if (phase === 'turn2-done') return sseText('Обновил note.txt')
+    if (phase === 'turn3-edit-stale') {
+      phase = 'turn3-check'
+      return sseTool('e2', 'edit_file', { path: 'note.txt', old_string: 'external', new_string: 'nope' })
+    }
+    if (phase === 'turn3-check') {
+      const lastTool = body.messages.findLast(m => m.role === 'tool')
+      seenStaleError = typeof lastTool?.content === 'string' && lastTool.content.includes('изменился с момента последнего чтения')
+      return sseText('Нужно перечитать')
+    }
+    return sseText('ok')
+  }
+
+  try {
+    const sessionId = 'session-read-cache-test'
+    await AgentRunner.run(
+      new ZipplyAgent(),
+      [{ role: 'user', content: 'Создай note.txt' }],
+      { model: 'test', stream: true, workspacePath: dir, accessMode: 'automatic', sessionId },
+      () => {}
+    )
+
+    phase = 'turn2-edit'
+    await AgentRunner.run(
+      new ZipplyAgent(),
+      [{ role: 'user', content: 'Замени hello на world в note.txt' }],
+      { model: 'test', stream: true, workspacePath: dir, accessMode: 'automatic', sessionId },
+      () => {}
+    )
+    const afterTurn2 = await fs.readFile(path.join(dir, 'note.txt'), 'utf8')
+    assert.equal(afterTurn2, 'world\n')
+
+    await fs.writeFile(path.join(dir, 'note.txt'), 'external\n', 'utf8')
+    phase = 'turn3-edit-stale'
+    await AgentRunner.run(
+      new ZipplyAgent(),
+      [{ role: 'user', content: 'Замени external на nope' }],
+      { model: 'test', stream: true, workspacePath: dir, accessMode: 'automatic', sessionId },
+      () => {}
+    )
+    assert.equal(seenStaleError, true)
+  } finally {
+    global.fetch = originalFetch
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

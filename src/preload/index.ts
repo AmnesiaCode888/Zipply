@@ -11,7 +11,7 @@ import type {
   TerminalSessionSummary,
   TerminalShellPreference
 } from '../shared/terminal'
-import type { ChangeScope, ChangeStatus, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
+import type { ChangeScope, ChangeStatus, CheckpointPreview, CheckpointRestoreResult, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
 import type { InterfaceScale } from '../shared/appearanceSettings'
 import type { ScheduledTask, ScheduledTaskCheck } from '../shared/scheduledTasks'
 import type { NotificationSound } from '../shared/notificationSounds'
@@ -34,6 +34,14 @@ import {
   type VoiceTranscribeResult,
   type WakeWordDetectionEvent
 } from '../shared/wakeWord'
+import type {
+  CodeContextClearResult,
+  CodeContextIndexStatus,
+  CodeContextMemorySnapshot,
+  CodeContextSearchResponse,
+  CodeContextSettings,
+  TokenSavingsSummary
+} from '../shared/codeContext'
 import {
   VOICE_CONTEXT_GATE_CHANNEL,
   VOICE_OVERLAY_STATE_CHANNEL,
@@ -252,6 +260,18 @@ const api = {
       ipcRenderer.invoke('changes:commit', { folderPath, message }),
     initRepo: (folderPath: string): Promise<WorkspaceChangesResult<boolean>> =>
       ipcRenderer.invoke('changes:initRepo', { folderPath }),
+    previewCheckpoint: (
+      sessionId: string,
+      folderPath: string,
+      checkpointId: string
+    ): Promise<WorkspaceChangesResult<CheckpointPreview>> =>
+      ipcRenderer.invoke('changes:previewCheckpoint', { sessionId, folderPath, checkpointId }),
+    restoreCheckpoint: (
+      sessionId: string,
+      folderPath: string,
+      checkpointId: string
+    ): Promise<WorkspaceChangesResult<CheckpointRestoreResult>> =>
+      ipcRenderer.invoke('changes:restoreCheckpoint', { sessionId, folderPath, checkpointId }),
     watch: (folderPath: string): void => ipcRenderer.send('changes:watch', { folderPath }),
     unwatch: (folderPath: string): void => ipcRenderer.send('changes:unwatch', { folderPath }),
     onUpdated: (callback: (payload: { folderPath: string }) => void): (() => void) => {
@@ -304,6 +324,35 @@ const api = {
       ipcRenderer.invoke(VOICE_SPEAKER_MODEL_BYTES_CHANNEL),
     checkContextGate: (payload: VoiceContextGateRequest): Promise<VoiceContextGateResult> =>
       ipcRenderer.invoke(VOICE_CONTEXT_GATE_CHANNEL, payload)
+  },
+  codeContext: {
+    getStatus: (workspacePath: string): Promise<CodeContextIndexStatus> =>
+      ipcRenderer.invoke('codeContext:getStatus', workspacePath),
+    reindex: (workspacePath: string, force?: boolean): Promise<CodeContextIndexStatus> =>
+      ipcRenderer.invoke('codeContext:reindex', workspacePath, force),
+    getSavings: (workspacePath: string, sessionId?: string): Promise<TokenSavingsSummary> =>
+      ipcRenderer.invoke('codeContext:getSavings', workspacePath, sessionId),
+    getSettings: (): Promise<CodeContextSettings> =>
+      ipcRenderer.invoke('codeContext:getSettings'),
+    updateSettings: (patch: Partial<CodeContextSettings>): Promise<CodeContextSettings> =>
+      ipcRenderer.invoke('codeContext:updateSettings', patch),
+    clearCache: (workspacePath?: string): Promise<CodeContextClearResult> =>
+      ipcRenderer.invoke('codeContext:clearCache', workspacePath),
+    search: (workspacePath: string, query: string, options?: { limit?: number; includeGraph?: boolean }): Promise<CodeContextSearchResponse> =>
+      ipcRenderer.invoke('codeContext:search', workspacePath, query, options),
+    expandChunk: (workspacePath: string, chunkId: string): Promise<string> =>
+      ipcRenderer.invoke('codeContext:expandChunk', workspacePath, chunkId),
+    getMemory: (workspacePath: string, query?: string): Promise<CodeContextMemorySnapshot> =>
+      ipcRenderer.invoke('codeContext:getMemory', workspacePath, query),
+    recordDecision: (workspacePath: string, title: string, rationale: string, tags?: string[]) =>
+      ipcRenderer.invoke('codeContext:recordDecision', workspacePath, title, rationale, tags),
+    deleteMemoryItem: (workspacePath: string, kind: 'decision' | 'code_area', id: string): Promise<boolean> =>
+      ipcRenderer.invoke('codeContext:deleteMemoryItem', workspacePath, kind, id),
+    onStatusChanged: (callback: (status: CodeContextIndexStatus) => void): (() => void) => {
+      const listener = (_: unknown, payload: CodeContextIndexStatus) => callback(payload)
+      ipcRenderer.on('codeContext:statusChanged', listener)
+      return () => ipcRenderer.removeListener('codeContext:statusChanged', listener)
+    }
   }
 }
 

@@ -47,13 +47,13 @@ export const ToolStrategyProvider: PromptSectionProvider = {
   render(context: AgentContext): string {
     if (context.isSubagent) {
       return `<tool_discipline>
-Действуй только доступными инструментами чтения и командного обмена (list_dir, find_files, grep_files, read_file с batch paths[] до 6 файлов, team_message, team_list, team_wait).
+Действуй только доступными инструментами чтения и командного обмена (context_search для поиска по смыслу, grep_files для точных строк, read_file batch paths[] до 6 файлов с offset/limit, list_dir, find_files, team_message, team_list, team_wait).
 Проверяй участников команды через team_list и сообщай важные находки или запросы через team_message.
 </tool_discipline>`
     }
     return `<tool_discipline>
 Действуй доступными инструментами. Группируй независимые чтения и поиски (read_file batch paths[], grep_files с output_mode="files"/offset). При усечении вывода дочитывай через read_file с новыми offset/limit либо сужай поиск в grep_files.
-Маршрутизация: обзор папки — list_dir (depth 1–2, без дублей); поиск по имени — find_files; поиск по коду — grep_files; правки — read_file → edit_file (write_file только для новых файлов или полной замены); команды/тесты/сборка — terminal (не заменяй им read_file/grep_files); веб — web_search → web_fetch (вместо curl); спорный выбор — ask_user.
+Маршрутизация: обзор папки — list_dir (depth 1–2, без дублей); поиск логики и архитектуры по смыслу — context_search (при необходимости expand_chunk / related_context); поиск по имени — find_files; точные строки/ошибки/регексы — grep_files; правки — read_file (если строки уже известны из context_search, читай нужный диапазон offset/limit) → edit_file (write_file только для новых файлов или полной замены); память — session_recall (только для сложных задач или вопросов про прошлые решения) и record_memory (только для важных архитектурных решений, не для мелких правок); команды/тесты/сборка — terminal (не заменяй им read_file/grep_files); веб — web_search → web_fetch (вместо curl); спорный выбор — ask_user.
 Если доступен manage_agents, делегируй независимые исследования и ревью сабагентам (не для 1–2 простых чтений). Передавай в task конкретные пути и цель, общайся через team_message, дожидайся итогов через wait и проверяй их выводы.
 Если инструменты не подключены — отвечай напрямую.
 </tool_discipline>`
@@ -123,8 +123,8 @@ export const OutputStyleProvider: PromptSectionProvider = {
 
 <final_answer>
 - Финальный ответ пиши только в чистом Markdown. НЕ используй сырые HTML-теги (<details>, <summary>, <br>, <div> и т.п.) — они не рендерятся и отображаются как текст.
-- Если пользователь просит график, схему или опрос, пиши блок zipply-visual напрямую (не оборачивая в HTML). Для сравнения чисел или динамики такой график уместен и по инициативе.
-- Формат графика — {"type":"chart","title":"…","labels":["…"],"series":[{"label":"…","values":[1]}]} в блоке zipply-visual.
+- Если пользователь просит график, схему или опрос, пиши fenced-блок \`\`\`zipply-visual напрямую (не оборачивая в HTML). Для сравнения чисел или динамики такой график уместен и по инициативе.
+- Формат графика — блок \`\`\`zipply-visual с JSON внутри: {"type":"chart","title":"…","labels":["…"],"series":[{"label":"…","values":[1]}]}.
 - Сразу суть и результат; для веб-источников давай короткие ссылки [источник](url) рядом с фактом.
 </final_answer>
 </output_style>`
@@ -257,6 +257,9 @@ export const RuntimeContextProvider: PromptSectionProvider = {
       `- Режим доступа: ${accessMode}`,
       `- Песочница терминала: ${fsBoundary}; сеть: ${netBoundary}`,
       `- Режим планирования: ${planMode ? 'включён' : 'выключен'}`,
+      ...(typeof config?.codeContextSummary === 'string' && config.codeContextSummary.trim()
+        ? [`- Индекс контекста кода: ${config.codeContextSummary.trim()}`]
+        : []),
       `</runtime_context>`
     ]
 

@@ -16,6 +16,7 @@ import type { AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
 import type { ScheduledTaskStore } from './ScheduledTaskStore'
 import { SubagentManager, TeamControlTool, TeamMessageTool } from '../agent/services/SubagentManager'
 import type { ToolBase } from '../agent/core/ToolBase'
+import type { CodeContextService } from './context/CodeContextService'
 
 export class AgentRunService {
   constructor(
@@ -24,7 +25,8 @@ export class AgentRunService {
     private readonly journal?: RunJournalStore,
     private readonly changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,
-    private readonly onReplyCompleted?: (sender: Electron.WebContents, sessionId?: string) => void
+    private readonly onReplyCompleted?: (sender: Electron.WebContents, sessionId?: string) => void,
+    private readonly codeContext?: CodeContextService
   ) {}
 
   private activeControllers: Map<string, AbortController> = new Map()
@@ -124,6 +126,9 @@ export class AgentRunService {
     const journal = typeof sessionId === 'string' && sessionId ? this.journal : undefined
     if (typeof sessionId === 'string' && sessionId && this.changes) {
       void this.changes.ensureSessionBaseline(sessionId, workspacePath).catch(() => {})
+      if (!resume) {
+        await this.changes.createCheckpoint(sessionId, workspacePath, requestId).catch(() => {})
+      }
     }
     let lastSummary: AgentRunSummary | undefined
     let hadError = false
@@ -175,6 +180,39 @@ export class AgentRunService {
 
     try {
       const tools: ToolBase[] = [new TeamControlTool(team), new TeamMessageTool(team)]
+      let codeContextSummary: string | undefined
+      if (this.codeContext?.getSettings().enabled) {
+        void this.codeContext.ensureIndexed(workspacePath).catch(() => {})
+        let hasChunks = false
+        try {
+          const status = await this.codeContext.getStatus(workspacePath)
+          hasChunks = status.chunkCount > 0
+          if (hasChunks) {
+            codeContextSummary = `${status.state} (файлов: ${status.fileCount}, чанков: ${status.chunkCount}, сжатие: ${status.compression})`
+          }
+        } catch {}
+        if (hasChunks) {
+          const [
+            { ContextSearchTool },
+            { ExpandChunkTool },
+            { RelatedContextTool },
+            { RecordMemoryTool, SessionRecallTool }
+          ] = await Promise.all([
+            import('../agent/tools/context/ContextSearchTool'),
+            import('../agent/tools/context/ExpandChunkTool'),
+            import('../agent/tools/context/RelatedContextTool'),
+            import('../agent/tools/context/SessionMemoryTools')
+          ])
+          const sid = sessionId || 'default'
+          tools.push(
+            new ContextSearchTool(this.codeContext, workspacePath, sid),
+            new ExpandChunkTool(this.codeContext, workspacePath),
+            new RelatedContextTool(this.codeContext, workspacePath, sid),
+            new RecordMemoryTool(this.codeContext, workspacePath, sid),
+            new SessionRecallTool(this.codeContext, workspacePath)
+          )
+        }
+      }
       if (this.tasks && sessionId && !scheduled) {
         const { ScheduleTaskTool } = await import('../agent/tools/ScheduleTaskTool')
         tools.push(new ScheduleTaskTool(this.tasks, sessionId, workspacePath, (taskId, runAt) => {
@@ -207,6 +245,7 @@ export class AgentRunService {
             : undefined,
           resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
           workspacePath,
+          codeContextSummary,
           consumeAgentMessages: () => team.consumeParentMessages(),
           beforeTeamFinal: async () => {
             let messages = team.consumeParentMessages()
@@ -227,7 +266,10 @@ export class AgentRunService {
           onMutationResult: journal && sessionId
             ? async (result, checkpoint) => {
                 await journal.recordToolResult(sessionId, result, runId, checkpoint)
-                if (!result.notStarted && (!result.error || result.interrupted)) this.changes?.notifyChanged(workspacePath)
+                if (!result.notStarted && (!result.error || result.interrupted)) {
+                  this.changes?.notifyChanged(workspacePath)
+                  this.codeContext?.notifyChanged(workspacePath)
+                }
               }
             : undefined,
           processOwner: typeof sessionId === 'string' && sessionId ? { senderId: sender.id, sessionId, workspace: workspacePath } : undefined,
@@ -235,7 +277,7 @@ export class AgentRunService {
           onBeforeMutate: typeof sessionId === 'string' && sessionId && this.changes
             ? async (targets: string[]) => {
                 for (const absTarget of targets) {
-                  await this.changes!.capturePreEdit(sessionId, workspacePath, absTarget, 'agent')
+                  await this.changes!.capturePreEdit(sessionId, workspacePath, absTarget, 'agent', requestId)
                 }
               }
             : undefined,
@@ -282,6 +324,12 @@ export class AgentRunService {
       }
       if (replyCompleted && !hadError && !controller.signal.aborted && !sender.isDestroyed()) {
         this.onReplyCompleted?.(sender, sessionId)
+      }
+      if (this.codeContext?.getSettings().enabled && sessionId && lastSummary) {
+        const latestUser = (history || []).findLast(message => message?.role === 'user')
+        const goalSnippet = typeof latestUser?.content === 'string' ? latestUser.content.trim().slice(0, 180) : ''
+        const summaryText = lastSummary.message?.trim() || goalSnippet || `Завершён запуск (${lastSummary.reason})`
+        void this.codeContext.recordSessionEvent(workspacePath, sessionId, lastSummary.rounds || 1, summaryText, []).catch(() => {})
       }
       this.tasks?.refresh()
     }

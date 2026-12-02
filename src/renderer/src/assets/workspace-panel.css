@@ -2131,25 +2131,38 @@ body:has(.workspace-card-stack[data-splitting]) {
 
 .ws-term-xterm .xterm-viewport {
   background-color: transparent !important;
-  scrollbar-width: thin;
-  scrollbar-color: rgb(255 255 255 / 18%) transparent;
+  overflow-y: auto !important;
 }
 
 .ws-term-xterm .xterm-viewport::-webkit-scrollbar {
-  inline-size: 6px;
+  width: 8px;
+  height: 8px;
 }
 
-.ws-term-xterm .xterm-viewport::-webkit-scrollbar-track {
-  background: transparent;
+.ws-term-xterm .xterm-viewport::-webkit-scrollbar-track,
+.ws-term-xterm .xterm-viewport::-webkit-scrollbar-corner {
+  background-color: transparent;
 }
 
 .ws-term-xterm .xterm-viewport::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgb(255 255 255 / 18%);
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background-color: rgb(255 255 255 / 0%);
+  background-clip: padding-box;
+}
+
+.ws-term-screen:hover .ws-term-xterm .xterm-viewport::-webkit-scrollbar-thumb,
+.ws-term-xterm .xterm-viewport::-webkit-scrollbar-thumb:active {
+  background-color: rgb(255 255 255 / 20%);
 }
 
 .ws-term-xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
-  background: rgb(255 255 255 / 28%);
+  background-color: rgb(255 255 255 / 34%);
+}
+
+:is(.ws-term-chip-btn, .ws-term-chip-close, .ws-term-key-btn, .ws-term-scroll-btn, .ws-term-scroll-tab-btn):focus-visible {
+  outline: 1px solid rgb(255 255 255 / 22%);
+  outline-offset: -1px;
 }
 
 .ws-term-screen[hidden],
@@ -2206,7 +2219,121 @@ body:has(.workspace-card-stack[data-splitting]) {
   color: #fff;
 }
 
+/* Smart Code Search inside Files tab */
+.ws-search-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.ws-search-mode-btn .ui-icon {
+  inline-size: 13px;
+  block-size: 13px;
+}
+
+.ws-search-mode-btn:hover {
+  background: rgb(255 255 255 / 7%);
+  color: #e4e4e4;
+}
+
+.ws-search-mode-btn[aria-pressed='true'] {
+  background: rgb(255 255 255 / 12%);
+  color: #efefef;
+}
+
+.ws-smart-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px 10px;
+}
+
+.ws-smart-hint {
+  padding: 2px 6px 4px;
+  font-size: 11px;
+  color: #7d7d7d;
+}
+
+.ws-smart-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #efefef;
+  font-family: Inter, system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 130ms ease;
+}
+
+.ws-smart-hit:hover {
+  background: rgb(255 255 255 / 5%);
+}
+
+.ws-smart-hit-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ws-smart-hit-symbol {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #efefef;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-smart-hit-tag {
+  margin-inline-start: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 7%);
+  color: #888890;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.ws-smart-hit-path {
+  font-size: 11px;
+  color: #7d7d7d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-smart-hit-preview {
+  margin: 2px 0 0;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 3%);
+  color: rgb(255 255 255 / 72%);
+  font-family: 'SFMono-Regular', 'Cascadia Mono', Consolas, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  overflow: hidden;
+  white-space: pre;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .ws-search-mode-btn,
+  .ws-smart-hit,
   .ws-tree-chevron,
   .ws-change-row-actions,
   .ws-segmented-btn,

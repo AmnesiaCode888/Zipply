@@ -380,8 +380,13 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       }
 
       selectBtn.addEventListener('click', () => {
-        if (activeId !== s.id) void attachSession(s.id)
-        focusTerminal()
+        if (activeId !== s.id) {
+          void attachSession(s.id).then(() => {
+            if (!destroyed) focusTerminal()
+          })
+        } else {
+          focusTerminal()
+        }
       })
       chip.addEventListener('auxclick', event => {
         if (event.button === 1) {
@@ -615,6 +620,10 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     if (!loadSettings().terminalCopyOnSelect || !xterm.hasSelection()) return
     const text = xterm.getSelection()
     if (text) void navigator.clipboard?.writeText?.(text).catch(() => {})
+  })
+
+  screen.addEventListener('mouseup', () => {
+    if (!xterm.hasSelection()) focusTerminal()
   })
 
   screen.addEventListener('contextmenu', event => {

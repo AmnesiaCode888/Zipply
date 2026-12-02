@@ -352,6 +352,22 @@ export class WorkspaceIpcHandler {
         return { error: error instanceof Error ? error.message : String(error) }
       }
     })
+    ipcMain.handle('changes:previewCheckpoint', async (_, { sessionId, folderPath, checkpointId }) => {
+      try {
+        if (!this.changes) throw new Error('Сервис изменений не инициализирован.')
+        return { data: await this.changes.previewCheckpoint(sessionId || '', folderPath, checkpointId || '') }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('changes:restoreCheckpoint', async (_, { sessionId, folderPath, checkpointId }) => {
+      try {
+        if (!this.changes) throw new Error('Сервис изменений не инициализирован.')
+        return { data: await this.changes.restoreCheckpoint(sessionId || '', folderPath, checkpointId || '') }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
     this.registerFolderWatch(
       'workspace:watch',
       'workspace:unwatch',

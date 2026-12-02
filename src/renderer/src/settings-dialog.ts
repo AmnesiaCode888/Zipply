@@ -29,6 +29,8 @@ import {
   type AppSettings
 } from './services/settingsService'
 import { mountLocalSttPicker } from './voice/local-stt-picker'
+import { getActiveWorkspaceContext } from './services/workspaceContext'
+import type { CodeContextIndexStatus, CompressionLevel, EmbeddingMode } from '../../shared/codeContext'
 
 type SettingsStatusState = 'neutral' | 'success' | 'error'
 
@@ -117,6 +119,12 @@ if (dialog && trigger) {
   const routerSaveButton = dialog.querySelector<HTMLButtonElement>('#settings-router-save')
   const resetButton = dialog.querySelector<HTMLButtonElement>('#settings-reset')
   const updateButton = dialog.querySelector<HTMLButtonElement>('#settings-update-check')
+  const codeContextEnabledSwitch = dialog.querySelector<HTMLButtonElement>('#settings-code-context-enabled')
+  const codeContextCompressionGroup = dialog.querySelector<HTMLElement>('#settings-code-context-compression')
+  const codeContextEmbeddingGroup = dialog.querySelector<HTMLElement>('#settings-code-context-embedding')
+  const codeContextStatusEl = dialog.querySelector<HTMLElement>('#settings-code-context-status')
+  const codeContextReindexBtn = dialog.querySelector<HTMLButtonElement>('#settings-code-context-reindex')
+  const codeContextClearBtn = dialog.querySelector<HTMLButtonElement>('#settings-code-context-clear')
 
   populateDatalist(dialog.querySelector<HTMLDataListElement>('#router-text-models'), ROUTER_TEXT_MODEL_PRESETS)
   populateDatalist(
@@ -702,7 +710,125 @@ if (dialog && trigger) {
     }
   })
 
+  const renderCodeContextStatus = (status: CodeContextIndexStatus | null, savedTokens = 0, savingsPercent = 0): void => {
+    if (!codeContextStatusEl) return
+    if (!status) {
+      codeContextStatusEl.textContent = 'Откройте папку проекта для индексации'
+      return
+    }
+    const stateLabel = status.state === 'indexing'
+      ? 'Индексация…'
+      : status.state === 'ready'
+        ? 'Готов'
+        : status.state === 'error'
+          ? `Ошибка: ${status.lastError || 'неизвестно'}`
+          : 'Не проиндексирован'
+    const savingsText = savedTokens > 0 ? ` · экономия ${savedTokens} tok (${savingsPercent}%)` : ''
+    codeContextStatusEl.textContent = `${stateLabel} · ${status.fileCount} файлов, ${status.chunkCount} чанков, ${status.edgeCount} связей${savingsText}`
+  }
+
+  const syncCodeContextControls = async (): Promise<void> => {
+    const api = window.api?.codeContext
+    if (!api) {
+      if (codeContextStatusEl) codeContextStatusEl.textContent = 'Доступно только в приложении Zipply'
+      if (codeContextReindexBtn) codeContextReindexBtn.disabled = true
+      return
+    }
+    try {
+      const cfg = await api.getSettings()
+      codeContextEnabledSwitch?.setAttribute('aria-checked', String(cfg.enabled))
+      selectSegment(codeContextCompressionGroup, cfg.compression)
+      selectSegment(codeContextEmbeddingGroup, cfg.embeddingMode)
+
+      const folder = getActiveWorkspaceContext().folderPath
+      if (!folder) {
+        renderCodeContextStatus(null)
+        if (codeContextReindexBtn) codeContextReindexBtn.disabled = true
+        return
+      }
+      if (codeContextReindexBtn) codeContextReindexBtn.disabled = false
+      const [status, savings] = await Promise.all([
+        api.getStatus(folder),
+        api.getSavings(folder)
+      ])
+      renderCodeContextStatus(status, savings.savedTokens, savings.savingsPercent)
+    } catch {
+      renderCodeContextStatus(null)
+    }
+  }
+
+  codeContextEnabledSwitch?.addEventListener('click', async () => {
+    const api = window.api?.codeContext
+    if (!api) return
+    const next = codeContextEnabledSwitch.getAttribute('aria-checked') !== 'true'
+    codeContextEnabledSwitch.setAttribute('aria-checked', String(next))
+    await api.updateSettings({ enabled: next })
+    showStatus(next ? 'Движок контекста кода включён' : 'Движок контекста кода выключен', 'success')
+  })
+
+  codeContextCompressionGroup?.addEventListener('click', async (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-value]')
+    const api = window.api?.codeContext
+    if (!btn || !api) return
+    const level = btn.dataset.value as CompressionLevel
+    selectSegment(codeContextCompressionGroup, level)
+    await api.updateSettings({ compression: level })
+    showStatus(`Сжатие контекста: ${level}`, 'success')
+  })
+
+  codeContextEmbeddingGroup?.addEventListener('click', async (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-value]')
+    const api = window.api?.codeContext
+    if (!btn || !api) return
+    const mode = btn.dataset.value as EmbeddingMode
+    selectSegment(codeContextEmbeddingGroup, mode)
+    await api.updateSettings({ embeddingMode: mode })
+    showStatus(`Режим эмбеддингов: ${mode}`, 'success')
+  })
+
+  codeContextReindexBtn?.addEventListener('click', async () => {
+    const api = window.api?.codeContext
+    const folder = getActiveWorkspaceContext().folderPath
+    if (!api || !folder) return
+    codeContextReindexBtn.disabled = true
+    if (codeContextStatusEl) codeContextStatusEl.textContent = 'Индексация…'
+    try {
+      const status = await api.reindex(folder, true)
+      const savings = await api.getSavings(folder)
+      renderCodeContextStatus(status, savings.savedTokens, savings.savingsPercent)
+      showStatus(`Индекс обновлён: ${status.chunkCount} чанков`, 'success')
+    } catch (error) {
+      showStatus(error instanceof Error ? error.message : 'Ошибка переиндексации', 'error')
+    } finally {
+      codeContextReindexBtn.disabled = false
+    }
+  })
+
+  codeContextClearBtn?.addEventListener('click', async () => {
+    const api = window.api?.codeContext
+    const folder = getActiveWorkspaceContext().folderPath
+    if (!api) return
+    codeContextClearBtn.disabled = true
+    try {
+      await api.clearCache(folder)
+      await syncCodeContextControls()
+      showStatus('Кэш индекса контекста очищен', 'success')
+    } catch (error) {
+      showStatus(error instanceof Error ? error.message : 'Не удалось очистить кэш', 'error')
+    } finally {
+      codeContextClearBtn.disabled = false
+    }
+  })
+
+  window.api?.codeContext?.onStatusChanged((status) => {
+    const folder = getActiveWorkspaceContext().folderPath
+    if (folder && status.workspacePath.toLowerCase() === folder.toLowerCase()) {
+      renderCodeContextStatus(status)
+    }
+  })
+
   syncAppControls()
+  void syncCodeContextControls()
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

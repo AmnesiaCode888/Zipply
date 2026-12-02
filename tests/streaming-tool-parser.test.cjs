@@ -121,3 +121,36 @@ test('parseCompletionsStream and AgentRunner stream parallel write_file calls wi
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('parseCompletionsStream deduplicates cumulative tool_call argument chunks', async () => {
+  const { parseCompletionsStream } = load('src/main/agent/services/chat/completionsProtocol.ts')
+  const { buildStreamingToolPreview } = load('src/main/agent/core/StreamingToolParser.ts')
+
+  const chunksSeen = []
+  const sseChunks = [
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cum1","function":{"name":"write_file","arguments":"{\\"path\\":\\"bot.py\\""}}]}}]}\n\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"{\\"path\\":\\"bot.py\\",\\"content\\":\\"line1\\\\nline2"}}]}}]}\n\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"{\\"path\\":\\"bot.py\\",\\"content\\":\\"line1\\\\nline2\\\\nline3\\"}"}}]}}]}\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+    'data: [DONE]\n\n'
+  ]
+  const mockStream = new ReadableStream({
+    start(ctrl) {
+      for (const s of sseChunks) ctrl.enqueue(new TextEncoder().encode(s))
+      ctrl.close()
+    }
+  })
+  const parsedResp = await parseCompletionsStream(
+    new Response(mockStream),
+    undefined,
+    undefined,
+    (id, name, delta, full) => chunksSeen.push({ id, name, delta, full })
+  )
+  assert.equal(parsedResp.toolCalls.length, 1)
+  assert.equal(parsedResp.toolCalls[0].argumentsJson, '{"path":"bot.py","content":"line1\\nline2\\nline3"}')
+  assert.equal(chunksSeen.length, 3)
+  assert.equal(chunksSeen[1].delta, ',"content":"line1\\nline2')
+  assert.equal(chunksSeen[2].delta, '\\nline3"}')
+  const preview = buildStreamingToolPreview('write_file', parsedResp.toolCalls[0].argumentsJson)
+  assert.equal(preview.additions, 3)
+})

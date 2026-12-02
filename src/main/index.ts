@@ -35,6 +35,8 @@ import { SessionStore } from './services/SessionStore'
 import { ScheduledTaskStore } from './services/ScheduledTaskStore'
 import { WorkspaceChangesService } from './services/changes/WorkspaceChangesService'
 import { registerRendererSecretIpc } from './ipc/RendererSecretIpc'
+import { CodeContextService } from './services/context/CodeContextService'
+import { CodeContextIpcHandler } from './ipc/CodeContextIpcHandler'
 import { APPEARANCE_STORAGE_KEY, parseAppearanceSettings } from '../shared/appearanceSettings'
 
 setupLinuxUserDataPath()
@@ -116,7 +118,14 @@ app.whenReady().then(async () => {
     const contents = windowManager.getMainWindow()?.webContents
     if (contents && !contents.isDestroyed()) contents.send('agent:scheduledTasksChanged')
   })
-  new AgentIpcHandler(provider, runJournal, workspaceChanges, scheduledTasks).register()
+  const codeContext = new CodeContextService({
+    userDataDir: app.getPath('userData'),
+    storage,
+    getChatConfig: () => provider.getChatConfig()
+  })
+  const codeContextIpc = new CodeContextIpcHandler(codeContext, () => windowManager.getMainWindow()?.webContents)
+  codeContextIpc.register()
+  new AgentIpcHandler(provider, runJournal, workspaceChanges, scheduledTasks, codeContext).register()
   const workspaceIpcHandler = new WorkspaceIpcHandler(sessions, workspaceChanges, scheduledTasks)
   workspaceIpcHandler.register()
   terminalSessionManager.setLogDirectory(path.join(app.getPath('userData'), 'terminal-logs'))
@@ -165,6 +174,8 @@ app.whenReady().then(async () => {
     powerMonitor.removeListener('resume', onSystemResume)
     workspaceIpcHandler.closeAllWatchers()
     workspaceChanges.closeAllWatchers()
+    codeContextIpc.dispose()
+    void codeContext.dispose()
     return sessions.flush()
   }
 

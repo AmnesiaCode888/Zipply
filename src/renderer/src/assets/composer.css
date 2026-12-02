@@ -244,6 +244,146 @@
   color: #b8b8b8;
 }
 
+@property --context-details-offset {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 16px;
+}
+
+.composer-context-wrap {
+  position: relative;
+  justify-self: start;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.composer-context-trigger {
+  max-inline-size: calc(100% + 10px);
+  margin: -2px -5px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.composer-context-trigger:is(:hover, :focus-visible),
+.composer-context-trigger[aria-expanded='true'] {
+  color: #b8b8b8;
+}
+
+.composer-context-details {
+  --context-details-offset: 16px;
+  position: absolute;
+  z-index: 20;
+  inset-block-end: 100%;
+  inset-inline-start: -5px;
+  inline-size: min(290px, calc(100vw - 32px));
+  padding-block-end: 8px;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(var(--context-details-offset));
+  clip-path: inset(0 0 var(--context-details-offset) 0);
+  transition:
+    opacity 150ms ease,
+    --context-details-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
+    visibility 0s linear 190ms;
+}
+
+.composer-context-trigger[aria-expanded='true'] + .composer-context-details {
+  --context-details-offset: 0px;
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    opacity 150ms ease,
+    --context-details-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
+    visibility 0s linear 0s;
+}
+
+.composer-context-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: #1c1c1c;
+  border: 1px solid #2c2c2c;
+  color: var(--text-secondary);
+  font: 400 12px/1.45 Inter, system-ui, sans-serif;
+  text-align: start;
+}
+
+.composer-context-row {
+  display: grid;
+  gap: 2px;
+}
+
+.composer-context-label {
+  font-size: 11px;
+  color: #7d7d7d;
+}
+
+.composer-context-val {
+  font-size: 12px;
+  color: #efefef;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-context-segments {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  margin-top: 2px;
+  border-radius: 9px;
+  background: rgb(255 255 255 / 4%);
+}
+
+.composer-context-seg {
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgb(255 255 255 / 58%);
+  font: 500 11px/14px Inter, system-ui, sans-serif;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.composer-context-seg:hover {
+  color: #efefef;
+}
+
+.composer-context-seg[aria-pressed='true'] {
+  background: rgb(255 255 255 / 11%);
+  color: #efefef;
+}
+
+.composer-context-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.composer-context-action {
+  border-radius: 10px;
+  justify-content: center;
+  padding-inline: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-context-details {
+    transition: none;
+    clip-path: none;
+    transform: none;
+  }
+}
+
 .composer-model-trigger:hover {
   background-color: var(--hover-fill);
 }

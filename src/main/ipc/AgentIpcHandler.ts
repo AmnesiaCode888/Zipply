@@ -11,6 +11,7 @@ import { requireMainFrame } from './agentIpcTypes'
 import type { ScheduledTaskStore } from '../services/ScheduledTaskStore'
 import type { ScheduledTaskCheck } from '../../shared/scheduledTasks'
 import type { NotificationSound } from '../../shared/notificationSounds'
+import type { CodeContextService } from '../services/context/CodeContextService'
 
 /**
  * AgentIpcHandler — routes renderer agent chat, steer, resume, cancel, and fast-model title IPC.
@@ -24,11 +25,12 @@ export class AgentIpcHandler {
     private readonly provider?: RouterSettings,
     private readonly journal?: RunJournalStore,
     changes?: WorkspaceChangesService,
-    private readonly tasks?: ScheduledTaskStore
+    private readonly tasks?: ScheduledTaskStore,
+    codeContext?: CodeContextService
   ) {
     this.runs = new AgentRunService(this.interactions, provider, journal, changes, tasks, (sender, sessionId) => {
       this.playSoundIfBackground(sender, [sessionId], 'reply-ready')
-    })
+    }, codeContext)
   }
 
   private playSoundIfBackground(sender: Electron.WebContents, sessionIds: (string | undefined)[], sound: NotificationSound): void {

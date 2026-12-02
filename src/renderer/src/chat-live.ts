@@ -72,7 +72,12 @@ const TOOL_ICON_MAP: Record<string, string> = {
   grep_files: 'icon-search',
   delete_file: 'icon-close',
   move_file: 'icon-folder',
-  terminal: 'icon-terminal'
+  terminal: 'icon-terminal',
+  context_search: 'icon-search',
+  expand_chunk: 'icon-document',
+  related_context: 'icon-branch',
+  record_memory: 'icon-edit',
+  session_recall: 'icon-context'
 }
 
 const WORKING_STATUS_PHRASES = [
@@ -112,6 +117,11 @@ function streamingToolLabel(toolName: string): string {
     case 'web_search': return 'Ищу в сети'
     case 'web_fetch': return 'Читаю страницу'
     case 'ask_user': return 'Уточняю'
+    case 'context_search': return 'Ищу по контексту'
+    case 'expand_chunk': return 'Раскрываю фрагмент'
+    case 'related_context': return 'Смотрю связи'
+    case 'record_memory': return 'Сохраняю в память'
+    case 'session_recall': return 'Читаю память'
     default: return toolName || 'Подготовка'
   }
 }
@@ -128,7 +138,12 @@ const TOOL_STATUS: ReadonlyMap<string, string> = new Map([
   ['delete_file', 'Удаляет файл…'],
   ['move_file', 'Перемещает файл…'],
   ['terminal', 'Выполняет команду…'],
-  ['ask_user', 'Уточняет…']
+  ['ask_user', 'Уточняет…'],
+  ['context_search', 'Ищет по контексту…'],
+  ['expand_chunk', 'Раскрывает фрагмент…'],
+  ['related_context', 'Изучает зависимости…'],
+  ['record_memory', 'Сохраняет в память…'],
+  ['session_recall', 'Читает память проекта…']
 ])
 
 export function startLiveTurn({
@@ -150,6 +165,8 @@ export function startLiveTurn({
 
   const agent = window.api!.agent
   const requestId = nextRequestId()
+  turn.dataset.checkpointId = requestId
+  turn.dataset.historyLength = String(history.length)
   const baseHistory: AgentHistoryMessage[] = text ? [...history, { role: 'user', content: text }] : [...history]
 
   type StageRecord = { view: StageView; queue: Promise<void>; state: 'working' | 'done' }
@@ -546,7 +563,7 @@ export function startLiveTurn({
         }
 
         if (additions > 0 || deletions > 0) {
-          tracked.row.setResultDetails({ diff: { additions, deletions } })
+          tracked.row.setResultDetails({ diff: { additions, deletions }, animateDiff: false })
         }
 
         if ((toolName === 'write_file' || toolName === 'edit_file') && displayTarget && workspacePath) {

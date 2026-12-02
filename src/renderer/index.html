@@ -551,6 +551,49 @@
                 <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Копировать при выделении" data-setting="terminalCopyOnSelect"></button>
               </div>
             </div>
+            <div class="settings-card">
+              <h4 class="settings-card-title">Индекс контекста кода</h4>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Локальный движок контекста</span>
+                  <p class="settings-row-desc">AST-чанкинг, гибридный поиск (BM25 + векторы), граф зависимостей и память сессий</p>
+                </div>
+                <button class="settings-switch" id="settings-code-context-enabled" type="button" role="switch" aria-checked="true" aria-label="Локальный движок контекста"></button>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Сжатие выдачи</span>
+                  <p class="settings-row-desc">Баланс между подробностью фрагментов и экономией токенов</p>
+                </div>
+                <div class="settings-segments" id="settings-code-context-compression" role="radiogroup" aria-label="Сжатие выдачи контекста">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="off">Выкл</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="lite">Лёгкое</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="standard">Стандарт</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="max">Макс</button>
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Режим эмбеддингов</span>
+                  <p class="settings-row-desc">Авто использует модель векторизации роутера при наличии ключа, иначе BM25</p>
+                </div>
+                <div class="settings-segments" id="settings-code-context-embedding" role="radiogroup" aria-label="Режим эмбеддингов контекста">
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="auto">Авто</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="api">API</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="bm25-only">Только BM25</button>
+                </div>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Состояние индекса</span>
+                  <p class="settings-row-desc" id="settings-code-context-status">Ожидание рабочей папки…</p>
+                </div>
+                <div class="settings-actions">
+                  <button class="settings-action" id="settings-code-context-reindex" type="button">Переиндексировать</button>
+                  <button class="settings-action" id="settings-code-context-clear" type="button">Очистить кэш</button>
+                </div>
+              </div>
+            </div>
           </section>
 
           <section class="settings-panel" id="settings-panel-data" role="tabpanel" aria-labelledby="settings-tab-data" hidden>
@@ -742,12 +785,55 @@
             </button>
           </div>
           <div class="composer-meta">
-            <div class="composer-meta-item">
-              <span class="composer-meta-label">
-                <span class="ui-icon pack-icon icon-context" aria-hidden="true"></span>
-                Контекст
-              </span>
-              <span class="composer-meta-value composer-meta-empty" id="composer-context" aria-label="Нет данных о контексте">—</span>
+            <div class="composer-context-wrap" id="composer-context-wrap">
+              <button
+                type="button"
+                class="composer-meta-item composer-context-trigger"
+                id="composer-context-trigger"
+                aria-expanded="false"
+                aria-controls="composer-context-details"
+              >
+                <span class="composer-meta-label">
+                  <span class="ui-icon pack-icon icon-context" aria-hidden="true"></span>
+                  Контекст
+                </span>
+                <span class="composer-meta-value composer-meta-empty" id="composer-context" aria-label="Нет данных о контексте">—</span>
+              </button>
+              <div class="composer-context-details" id="composer-context-details" inert>
+                <section class="composer-context-card" aria-label="Сведения о контексте и индексе">
+                  <div class="composer-context-row">
+                    <span class="composer-context-label">Окно модели</span>
+                    <span class="composer-context-val" id="composer-context-window">Нет данных</span>
+                  </div>
+                  <div class="composer-context-row" id="composer-context-index-row" hidden>
+                    <span class="composer-context-label">Индекс проекта</span>
+                    <span class="composer-context-val" id="composer-context-index">—</span>
+                  </div>
+                  <div class="composer-context-row" id="composer-context-savings-row" hidden>
+                    <span class="composer-context-label">Экономия индекса</span>
+                    <span class="composer-context-val" id="composer-context-savings">—</span>
+                  </div>
+                  <div class="composer-context-row" id="composer-context-compression-row" hidden>
+                    <span class="composer-context-label">Сжатие контекста</span>
+                    <div class="composer-context-segments" id="composer-context-compression" role="group" aria-label="Сжатие контекста">
+                      <button type="button" class="composer-context-seg" data-level="off">Выкл</button>
+                      <button type="button" class="composer-context-seg" data-level="lite">Лёгк</button>
+                      <button type="button" class="composer-context-seg" data-level="standard">Станд</button>
+                      <button type="button" class="composer-context-seg" data-level="max">Макс</button>
+                    </div>
+                  </div>
+                  <div class="composer-context-actions" id="composer-context-actions" hidden>
+                    <button type="button" class="zipply-menu-item composer-context-action" id="composer-context-smart-search">
+                      <span class="ui-icon pack-icon icon-search zipply-menu-icon" aria-hidden="true"></span>
+                      Умный поиск
+                    </button>
+                    <button type="button" class="zipply-menu-item composer-context-action" id="composer-context-reindex">
+                      <span class="ui-icon pack-icon icon-data zipply-menu-icon" aria-hidden="true"></span>
+                      Обновить
+                    </button>
+                  </div>
+                </section>
+              </div>
             </div>
             <button
               class="composer-meta-item composer-model-trigger"

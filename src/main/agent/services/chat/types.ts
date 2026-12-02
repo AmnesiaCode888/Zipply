@@ -43,6 +43,7 @@ export interface ChatConfig {
   runLimits?: { rounds?: number; tokens?: number; timeMs?: number }
   apiMode?: 'chat_completions' | 'responses'
   promptCacheKey?: string
+  codeContextSummary?: string
   [key: string]: unknown
 }
 

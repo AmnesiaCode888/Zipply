@@ -3,6 +3,8 @@ import * as path from 'path'
 import type {
   ChangeScope,
   ChangeStatus,
+  CheckpointPreview,
+  CheckpointRestoreResult,
   WorkspaceChangesSummary,
   WorkspaceFileDiff
 } from '../../../shared/workspaceChanges'
@@ -64,10 +66,30 @@ export class WorkspaceChangesService {
     sessionId: string | undefined,
     folderPath: string | undefined,
     absTarget: string,
-    source: 'agent' | 'editor'
+    source: 'agent' | 'editor',
+    checkpointId?: string
   ): Promise<void> {
     if (!sessionId || !folderPath) return
-    await this.baseline.capturePreEditBaseline(sessionId, folderPath, absTarget, source)
+    await this.baseline.capturePreEditBaseline(sessionId, folderPath, absTarget, source, checkpointId)
+  }
+
+  async createCheckpoint(sessionId: string, folderPath: string, checkpointId: string): Promise<void> {
+    if (!sessionId || !folderPath || !checkpointId) return
+    await this.baseline.createCheckpoint(sessionId, path.resolve(folderPath), checkpointId)
+  }
+
+  async previewCheckpoint(sessionId: string, folderPath: string, checkpointId: string): Promise<CheckpointPreview> {
+    if (!sessionId || !folderPath || !checkpointId) {
+      return { available: false, changedFiles: [] }
+    }
+    return this.baseline.previewCheckpoint(sessionId, path.resolve(folderPath), checkpointId)
+  }
+
+  async restoreCheckpoint(sessionId: string, folderPath: string, checkpointId: string): Promise<CheckpointRestoreResult> {
+    const resolved = path.resolve(folderPath)
+    const result = await this.baseline.restoreCheckpoint(sessionId, resolved, checkpointId, this.trashOrRemove)
+    this.notifyChanged(resolved)
+    return result
   }
 
   getSummary(sessionId: string, folderPath: string, includeNoise = false): Promise<WorkspaceChangesSummary> {

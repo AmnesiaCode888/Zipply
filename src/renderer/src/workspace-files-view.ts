@@ -1,11 +1,14 @@
+import type { CodeContextSearchHitDto } from '../../shared/codeContext'
 import type { ChangeStatus } from '../../shared/workspaceChanges'
 import type { WorkspaceFileEntry } from '../../shared/workspaceFiles'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import {
   consumePendingOpenWorkspaceFile,
+  consumePendingOpenWorkspaceSmartSearch,
   getActiveWorkspaceContext,
   normalizeToWorkspaceRelative,
   subscribeOpenWorkspaceFile,
+  subscribeOpenWorkspaceSmartSearch,
   subscribeWorkspaceContext
 } from './services/workspaceContext'
 import { getLiveFileStream, listLiveFileStreams, subscribeLiveFileStreams } from './services/liveFileStreams'
@@ -48,6 +51,12 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   let context = getActiveWorkspaceContext()
   let activeSubTab: FilesSubTab = 'tree'
   let filterText = ''
+  let smartSearchMode = false
+  let smartSearchLoading = false
+  let smartSearchHits: CodeContextSearchHitDto[] = []
+  let smartSearchUsedVectors = false
+  let smartSearchSeq = 0
+  let smartSearchTimer: number | undefined
   let openFilePath: string | null = null
   let openFileEditMode = false
   let renderedViewerKey: string | null = null
@@ -321,15 +330,95 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   clearFilterBtn.append(clearFilterIcon)
   clearFilterBtn.hidden = true
 
+  const smartModeBtn = document.createElement('button')
+  smartModeBtn.type = 'button'
+  smartModeBtn.className = 'ws-search-mode-btn'
+  smartModeBtn.title = 'Умный поиск по коду (смысл, символы, связи)'
+  smartModeBtn.ariaLabel = 'Умный поиск по коду'
+  smartModeBtn.setAttribute('aria-pressed', 'false')
+  smartModeBtn.hidden = typeof window.api?.codeContext?.search !== 'function'
+  const smartModeIcon = document.createElement('span')
+  smartModeIcon.className = 'ui-icon pack-icon icon-context'
+  smartModeIcon.ariaHidden = 'true'
+  smartModeBtn.append(smartModeIcon)
+
+  const runSmartSearch = async (query: string): Promise<void> => {
+    const clean = query.trim()
+    const folder = context.folderPath
+    const api = window.api?.codeContext
+    if (!clean || !folder || !api) {
+      smartSearchHits = []
+      smartSearchLoading = false
+      renderTreePane(true)
+      return
+    }
+    const seq = ++smartSearchSeq
+    smartSearchLoading = true
+    renderTreePane(true)
+    try {
+      const res = await api.search(folder, clean, { limit: 12, includeGraph: true })
+      if (destroyed || seq !== smartSearchSeq) return
+      smartSearchHits = res.hits
+      smartSearchUsedVectors = res.usedVectors
+    } catch {
+      if (destroyed || seq !== smartSearchSeq) return
+      smartSearchHits = []
+    } finally {
+      if (!destroyed && seq === smartSearchSeq) {
+        smartSearchLoading = false
+        renderTreePane(true)
+      }
+    }
+  }
+
   const applyFilterValue = (next: string): void => {
     filterText = next
     clearFilterBtn.hidden = !filterText
+    if (smartSearchMode) {
+      if (smartSearchTimer !== undefined) window.clearTimeout(smartSearchTimer)
+      if (!filterText.trim()) {
+        smartSearchSeq++
+        smartSearchHits = []
+        smartSearchLoading = false
+        renderTreePane(true)
+        return
+      }
+      smartSearchTimer = window.setTimeout(() => {
+        smartSearchTimer = undefined
+        void runSmartSearch(filterText)
+      }, 220)
+      return
+    }
     renderTreePane()
     if (filterText.trim()) void ensureSearchScan()
   }
 
+  smartModeBtn.addEventListener('click', () => {
+    smartSearchMode = !smartSearchMode
+    smartModeBtn.setAttribute('aria-pressed', String(smartSearchMode))
+    filterInput.placeholder = smartSearchMode ? 'Умный поиск по коду…' : 'Поиск файлов…'
+    if (smartSearchTimer !== undefined) window.clearTimeout(smartSearchTimer)
+    if (smartSearchMode) {
+      if (filterText.trim()) void runSmartSearch(filterText)
+      else renderTreePane(true)
+    } else {
+      smartSearchSeq++
+      smartSearchHits = []
+      smartSearchLoading = false
+      renderTreePane(true)
+      if (filterText.trim()) void ensureSearchScan()
+    }
+    filterInput.focus()
+  })
+
   filterInput.addEventListener('input', () => applyFilterValue(filterInput.value))
   filterInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && smartSearchMode && filterText.trim()) {
+      event.preventDefault()
+      if (smartSearchTimer !== undefined) window.clearTimeout(smartSearchTimer)
+      void runSmartSearch(filterText)
+      return
+    }
     if (event.key === 'Escape' && filterInput.value) {
       event.preventDefault()
       filterInput.value = ''
@@ -342,7 +431,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     filterInput.focus()
   })
 
-  searchField.append(searchIcon, filterInput, clearFilterBtn)
+  searchField.append(searchIcon, filterInput, clearFilterBtn, smartModeBtn)
 
   const treeCreateActions = document.createElement('div')
   treeCreateActions.className = 'ws-tree-create-actions'
@@ -859,6 +948,63 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       treeScrollHost.replaceChildren(err)
       return
     }
+    if (smartSearchMode && filterText.trim()) {
+      if (smartSearchLoading) {
+        const loading = document.createElement('div')
+        loading.className = 'ws-empty-state'
+        loading.textContent = 'Ищу по индексу кода…'
+        treeScrollHost.replaceChildren(loading)
+        return
+      }
+      if (smartSearchHits.length === 0) {
+        const none = document.createElement('div')
+        none.className = 'ws-empty-state'
+        none.textContent = 'Ничего не найдено по этому запросу.'
+        treeScrollHost.replaceChildren(none)
+        return
+      }
+      const list = document.createElement('div')
+      list.className = 'ws-tree ws-smart-list zipply-scroll'
+      const hint = document.createElement('div')
+      hint.className = 'ws-smart-hint'
+      hint.textContent = `${smartSearchHits.length} рез. · ${smartSearchUsedVectors ? 'гибрид BM25 + векторы' : 'BM25 + граф'}`
+      list.append(hint)
+      for (const hit of smartSearchHits) {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.className = 'ws-smart-hit'
+        item.title = `${hit.filePath}:${hit.startLine}-${hit.endLine}`
+
+        const head = document.createElement('div')
+        head.className = 'ws-smart-hit-head'
+        const icon = renderPathBadgeIcon(hit.filePath)
+        const sym = document.createElement('span')
+        sym.className = 'ws-smart-hit-symbol'
+        sym.textContent = hit.parentSymbol ? `${hit.parentSymbol}.${hit.symbolName}` : hit.symbolName
+        const tag = document.createElement('span')
+        tag.className = 'ws-smart-hit-tag'
+        tag.textContent = hit.viaEdge ? 'граф' : hit.source.toUpperCase()
+        head.append(icon, sym, tag)
+
+        const pathLine = document.createElement('div')
+        pathLine.className = 'ws-smart-hit-path'
+        pathLine.textContent = `${hit.filePath}:${hit.startLine}-${hit.endLine}`
+
+        const preview = document.createElement('pre')
+        preview.className = 'ws-smart-hit-preview'
+        preview.textContent = hit.preview.split(/\r?\n/).slice(0, 3).join('\n')
+
+        item.append(head, pathLine, preview)
+        item.addEventListener('click', () => {
+          openFilePath = hit.filePath
+          openFileEditMode = false
+          renderBody()
+        })
+        list.append(item)
+      }
+      treeScrollHost.replaceChildren(list)
+      return
+    }
     const hasLiveStreams = listLiveFileStreams(context.folderPath).length > 0
     if (!dirCache.has('.') && !hasLiveStreams) {
       const loading = document.createElement('div')
@@ -1033,6 +1179,24 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     openFile(filePath)
   })
 
+  const activateSmartSearch = (): void => {
+    if (destroyed) return
+    activeSubTab = 'tree'
+    openFilePath = null
+    if (!smartSearchMode) {
+      smartSearchMode = true
+      smartModeBtn.setAttribute('aria-pressed', 'true')
+      filterInput.placeholder = 'Умный поиск по коду…'
+    }
+    renderBody()
+    filterInput.focus()
+  }
+
+  const unsubSmartSearch = subscribeOpenWorkspaceSmartSearch(activateSmartSearch)
+  if (consumePendingOpenWorkspaceSmartSearch()) {
+    activateSmartSearch()
+  }
+
   const unsubWorkspaceUpdate = window.api?.workspace?.onUpdated?.(payload => {
     if (context.folderPath && payload.folderPath.toLowerCase() === context.folderPath.toLowerCase()) {
       scheduleRefresh()
@@ -1081,6 +1245,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       syncWatches(undefined)
       unsubContext()
       unsubOpenRequest()
+      unsubSmartSearch()
       unsubWorkspaceUpdate()
       unsubChangesUpdate()
       unsubLiveStreams()

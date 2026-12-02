@@ -72,3 +72,23 @@ export interface WorkspaceFileDiff {
 }
 
 export type WorkspaceChangesResult<T> = { data: T; error?: never } | { data?: never; error: string }
+
+export type CheckpointFileAction = 'restore' | 'delete' | 'recreate'
+
+export interface CheckpointChangedFile {
+  path: string
+  action: CheckpointFileAction
+}
+
+export interface CheckpointPreview {
+  available: boolean
+  changedFiles: CheckpointChangedFile[]
+  truncated?: boolean
+}
+
+export interface CheckpointRestoreResult {
+  restored: number
+  deleted: number
+  recreated: number
+  skipped?: string[]
+}

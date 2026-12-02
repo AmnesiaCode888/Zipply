@@ -46,6 +46,26 @@ function messageText(content: OpenAiMessage['content']): string {
   return content.map(part => typeof part.text === 'string' ? part.text : '').filter(Boolean).join('\n')
 }
 
+const MAX_SESSION_FILE_HASH_CACHE = 64
+const sessionReadFileHashes = new Map<string, Map<string, string>>()
+
+/** Returns a bounded per-session readFileHashes map so prior reads/writes carry across turns. */
+function getSessionReadFileHashes(sessionId: string): Map<string, string> {
+  const existing = sessionReadFileHashes.get(sessionId)
+  if (existing) {
+    sessionReadFileHashes.delete(sessionId)
+    sessionReadFileHashes.set(sessionId, existing)
+    return existing
+  }
+  const created = new Map<string, string>()
+  sessionReadFileHashes.set(sessionId, created)
+  if (sessionReadFileHashes.size > MAX_SESSION_FILE_HASH_CACHE) {
+    const oldestKey = sessionReadFileHashes.keys().next().value
+    if (oldestKey !== undefined) sessionReadFileHashes.delete(oldestKey)
+  }
+  return created
+}
+
 // Initialize default prompt providers (Zone 1A -> Zone 1B -> Zone 3)
 if (SystemPromptPipeline.getProviders().length === 0) {
   SystemPromptPipeline.registerProvider(IdentityProvider)
@@ -84,6 +104,9 @@ export class AgentRunner {
     const safeEmit = (evt: AgentEvent): void => ToolExecutor.safeEmit(onEvent, evt)
     const agentRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
     const sessionId = typeof config.sessionId === 'string' ? config.sessionId : undefined
+    if (!parentBlackboard && sessionId && !blackboard.getArtifact('readFileHashes')) {
+      blackboard.setArtifact('readFileHashes', getSessionReadFileHashes(sessionId), false)
+    }
     debugLogger.log('agent', 'run_start', {
       agentId: agent.id,
       model: config.model,

@@ -18,6 +18,7 @@ export interface TimelineActionDetails {
     additions: number
     deletions: number
   }
+  animateDiff?: boolean
   diagnosticsCount?: number
   iconClass?: string
   terminalSessionId?: string
@@ -109,6 +110,8 @@ export function bubble(text: string, role: 'user' | 'assistant'): HTMLDivElement
   }
   if (role === 'assistant' && text) {
     element.dataset.markdown = text
+  } else if (role === 'user') {
+    element.dataset.rawText = text
   }
   return element
 }
@@ -153,10 +156,69 @@ export function syncAdjacentTimes(entry: HTMLElement, stamp: HTMLTimeElement): v
   syncTimeVisibility(stamp, next)
 }
 
+function createMessageActions({
+  role,
+  allowRevert
+}: {
+  role: 'user' | 'assistant'
+  allowRevert: boolean
+}): HTMLDivElement {
+  const bar = document.createElement('div')
+  bar.className = `chat-message-actions chat-message-actions-${role}`
+
+  const copyBtn = document.createElement('button')
+  copyBtn.type = 'button'
+  copyBtn.className = 'chat-message-action-btn'
+  copyBtn.dataset.messageAction = 'copy'
+  copyBtn.title = 'Скопировать'
+  copyBtn.ariaLabel = 'Скопировать сообщение'
+  const copyIcon = document.createElement('span')
+  copyIcon.className = 'ui-icon pack-icon icon-copy'
+  copyIcon.ariaHidden = 'true'
+  copyBtn.append(copyIcon)
+  bar.append(copyBtn)
+
+  if (allowRevert) {
+    const revertBtn = document.createElement('button')
+    revertBtn.type = 'button'
+    revertBtn.className = 'chat-message-action-btn'
+    revertBtn.dataset.messageAction = 'revert'
+    revertBtn.title = 'Вернуться к этому сообщению'
+    revertBtn.ariaLabel = 'Вернуться к этому сообщению'
+    const revertIcon = document.createElement('span')
+    revertIcon.className = 'ui-icon pack-icon icon-revert'
+    revertIcon.ariaHidden = 'true'
+    revertBtn.append(revertIcon)
+    bar.append(revertBtn)
+  }
+
+  return bar
+}
+
+function ensureReplyFooter(reply: HTMLElement, stamp?: HTMLTimeElement): void {
+  let footer = reply.querySelector<HTMLDivElement>(':scope > .chat-reply-footer')
+  if (!footer) {
+    footer = document.createElement('div')
+    footer.className = 'chat-reply-footer'
+    footer.append(createMessageActions({ role: 'assistant', allowRevert: false }))
+    reply.append(footer)
+  }
+  const resolvedStamp = stamp ?? reply.querySelector<HTMLTimeElement>('time.activity-meta')
+  if (resolvedStamp && resolvedStamp.parentElement !== footer) {
+    footer.append(resolvedStamp)
+  }
+}
+
 export function appendChatEntry(turn: HTMLElement, item: HTMLElement, stamp?: HTMLTimeElement): HTMLElement {
+  const hasUserBubble = Boolean(turn.querySelector('.chat-message-user'))
   const entry = document.createElement('div')
   entry.className = 'chat-entry'
   entry.append(item)
+  if (item.classList.contains('chat-message-user')) {
+    entry.append(createMessageActions({ role: 'user', allowRevert: !hasUserBubble }))
+  } else if (item.classList.contains('chat-reply')) {
+    ensureReplyFooter(item, stamp)
+  }
   turn.append(entry)
   if (stamp) syncAdjacentTimes(entry, stamp)
   return entry
@@ -291,7 +353,7 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
     let displayed = ''
     return {
       element: stat,
-      update: (value: number): boolean => {
+      update: (value: number, animate = true): boolean => {
         if (value <= 0) {
           displayed = ''
           reels.replaceChildren()
@@ -300,17 +362,19 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
         }
         const nextStr = String(value)
         if (nextStr !== displayed) {
-          const prevStr = displayed && displayed.slice(-nextStr.length).padStart(nextStr.length, ' ')
+          const prevStr = animate && displayed
+            ? displayed.slice(-nextStr.length).padStart(nextStr.length, ' ')
+            : ''
           const existingReels = Array.from(reels.children) as HTMLElement[]
           if (existingReels.length === nextStr.length) {
             existingReels.forEach((reel, idx) => {
-              rollText(reel, nextStr[idx], prevStr[idx] ?? '')
+              rollText(reel, nextStr[idx], animate ? (prevStr[idx] ?? '') : '')
             })
           } else {
             reels.replaceChildren(...Array.from(nextStr, (digit, idx) => {
               const reel = document.createElement('span')
               reel.className = 'text-reel activity-counter-reel'
-              rollText(reel, digit, prevStr[idx] ?? '')
+              rollText(reel, digit, animate ? (prevStr[idx] ?? '') : '')
               return reel
             }))
           }
@@ -346,7 +410,7 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       if (streaming) item.dataset.streaming = 'true'
       else delete item.dataset.streaming
     },
-    setResultDetails: ({ diff, diagnosticsCount, iconClass: nextIcon, terminalSessionId }) => {
+    setResultDetails: ({ diff, animateDiff = true, diagnosticsCount, iconClass: nextIcon, terminalSessionId }) => {
       if (nextIcon) {
         currentIcon = nextIcon
         item.dataset.toolIcon = nextIcon
@@ -369,10 +433,10 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       if (diff !== undefined) {
         item.dataset.diffAdded = String(diff.additions)
         item.dataset.diffRemoved = String(diff.deletions)
-        if (addCounter.update(diff.additions)) {
+        if (addCounter.update(diff.additions, animateDiff)) {
           if (!addCounter.element.parentElement) badges.prepend(addCounter.element)
         }
-        if (delCounter.update(diff.deletions)) {
+        if (delCounter.update(diff.deletions, animateDiff)) {
           if (!delCounter.element.parentElement) {
             if (addCounter.element.parentElement) addCounter.element.after(delCounter.element)
             else badges.prepend(delCounter.element)
@@ -1138,7 +1202,8 @@ export function createReplyStream(
   const reply = document.createElement('div')
   reply.className = 'chat-reply'
   const stamp = createTime()
-  reply.append(message, stamp)
+  reply.append(message)
+  ensureReplyFooter(reply, stamp)
   const entry = pending ? pending.replaceWith(reply, stamp, message) : appendChatEntry(turn, reply, stamp)
 
   let resizeFrame = 0

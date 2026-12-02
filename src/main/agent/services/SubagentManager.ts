@@ -24,7 +24,16 @@ const MAX_QUEUE_PER_AGENT = 12
 const MAX_PAIR_EXCHANGES = 12
 const MAX_MESSAGE_LENGTH = 4000
 const MAX_ACTIVITIES = 250
-const SAFE_TOOLS = new Set(['read_file', 'list_dir', 'find_files', 'grep_files'])
+const SAFE_TOOLS = new Set([
+  'read_file',
+  'list_dir',
+  'find_files',
+  'grep_files',
+  'context_search',
+  'expand_chunk',
+  'related_context',
+  'session_recall'
+])
 
 export interface SubagentManagerOptions {
   rootRunId?: string

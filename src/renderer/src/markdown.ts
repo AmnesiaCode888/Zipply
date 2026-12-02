@@ -36,10 +36,14 @@ md.use(tex, {
   delimiters: 'all',
   mathFence: true,
   render: (source, displayMode) => {
-    const formula = renderToString(source, {
-      displayMode, output: 'mathml', trust: false, throwOnError: false, strict: 'ignore', maxExpand: 256, maxSize: 20
-    })
-    return displayMode ? `<div class="md-math-block zipply-scroll">${formula}</div>` : formula
+    try {
+      const formula = renderToString(source, {
+        displayMode, output: 'mathml', trust: false, throwOnError: true, strict: 'ignore', maxExpand: 256, maxSize: 20
+      })
+      return displayMode ? `<div class="md-math-block zipply-scroll">${formula}</div>` : formula
+    } catch {
+      return escapeHtml(displayMode ? `$$${source}$$` : `$${source}$`)
+    }
   }
 })
 
@@ -116,6 +120,36 @@ md.renderer.rules.image = (tokens, index, options, env, renderer) => {
   return `<span class="md-image-preview">${link} <button class="md-image-toggle" type="button" aria-expanded="false">Показать</button></span>`
 }
 
+function renderVisualTag(type: string, specJson: string): string {
+  return `<zipply-visual data-visual-type="${type}" data-spec="${escapeHtml(specJson)}"></zipply-visual>\n`
+}
+
+md.block.ruler.before('paragraph', 'raw_visual', (state, startLine, endLine, silent) => {
+  const firstLine = state.getLines(startLine, startLine + 1, state.blkIndent, false).trim()
+  if (!firstLine.startsWith('{') || !firstLine.includes('"type"')) return false
+  const limit = Math.min(endLine, startLine + 40)
+  for (let nextLine = startLine + 1; nextLine <= limit; nextLine++) {
+    const candidate = state.getLines(startLine, nextLine, state.blkIndent, false).trim()
+    const visual = parseChatVisual(candidate)
+    if (visual) {
+      if (silent) return true
+      const token = state.push('raw_visual', '', 0)
+      token.map = [startLine, nextLine]
+      token.content = JSON.stringify(visual)
+      token.meta = visual.type
+      state.line = nextLine
+      return true
+    }
+    if (nextLine < limit && state.isEmpty(nextLine)) break
+  }
+  return false
+})
+
+md.renderer.rules.raw_visual = (tokens, index) => {
+  const token = tokens[index]
+  return renderVisualTag(String(token.meta), token.content)
+}
+
 md.renderer.rules.fence = md.renderer.rules.code_block = (tokens, index, _options, env) => {
   const token = tokens[index]
   // The opening line can still be receiving the language name.
@@ -128,7 +162,7 @@ md.renderer.rules.fence = md.renderer.rules.code_block = (tokens, index, _option
     const close = /^(?:>\s*)*(`{3,}|~{3,})\s*$/u.exec(lastLine.trim())?.[1]
     if (close?.startsWith(token.markup) && env.openLine !== end) {
       const visual = parseChatVisual(code)
-      if (visual) return `<zipply-visual data-visual-type="${visual.type}" data-spec="${escapeHtml(JSON.stringify(visual))}"></zipply-visual>\n`
+      if (visual) return renderVisualTag(visual.type, JSON.stringify(visual))
     } else if (env.streaming) {
       return ''
     }

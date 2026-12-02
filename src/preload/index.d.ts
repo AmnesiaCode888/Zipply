@@ -10,7 +10,7 @@ import type {
   TerminalSessionSummary,
   TerminalShellPreference
 } from '../shared/terminal'
-import type { ChangeScope, ChangeStatus, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
+import type { ChangeScope, ChangeStatus, CheckpointPreview, CheckpointRestoreResult, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
 import type { InterfaceScale } from '../shared/appearanceSettings'
 import type { ScheduledTask, ScheduledTaskCheck } from '../shared/scheduledTasks'
 import type { NotificationSound } from '../shared/notificationSounds'
@@ -22,6 +22,14 @@ import type {
   VoiceTranscribeResult,
   WakeWordDetectionEvent
 } from '../shared/wakeWord'
+import type {
+  CodeContextClearResult,
+  CodeContextIndexStatus,
+  CodeContextMemorySnapshot,
+  CodeContextSearchResponse,
+  CodeContextSettings,
+  TokenSavingsSummary
+} from '../shared/codeContext'
 import type {
   VoiceContextGateRequest,
   VoiceContextGateResult,
@@ -191,6 +199,16 @@ export interface WindowApi {
     ) => Promise<WorkspaceChangesResult<boolean>>
     commit: (folderPath: string, message: string) => Promise<WorkspaceChangesResult<{ sha: string }>>
     initRepo: (folderPath: string) => Promise<WorkspaceChangesResult<boolean>>
+    previewCheckpoint?: (
+      sessionId: string,
+      folderPath: string,
+      checkpointId: string
+    ) => Promise<WorkspaceChangesResult<CheckpointPreview>>
+    restoreCheckpoint?: (
+      sessionId: string,
+      folderPath: string,
+      checkpointId: string
+    ) => Promise<WorkspaceChangesResult<CheckpointRestoreResult>>
     watch: (folderPath: string) => void
     unwatch: (folderPath: string) => void
     onUpdated: (callback: (payload: { folderPath: string }) => void) => () => void
@@ -213,6 +231,20 @@ export interface WindowApi {
     onSpeakerDownloadProgress?: (callback: (progress: SpeakerModelDownloadProgress) => void) => () => void
     readSpeakerModelBytes?: () => Promise<Uint8Array | null>
     checkContextGate?: (payload: VoiceContextGateRequest) => Promise<VoiceContextGateResult>
+  }
+  codeContext?: {
+    getStatus: (workspacePath: string) => Promise<CodeContextIndexStatus>
+    reindex: (workspacePath: string, force?: boolean) => Promise<CodeContextIndexStatus>
+    getSavings: (workspacePath: string, sessionId?: string) => Promise<TokenSavingsSummary>
+    getSettings: () => Promise<CodeContextSettings>
+    updateSettings: (patch: Partial<CodeContextSettings>) => Promise<CodeContextSettings>
+    clearCache: (workspacePath?: string) => Promise<CodeContextClearResult>
+    search: (workspacePath: string, query: string, options?: { limit?: number; includeGraph?: boolean }) => Promise<CodeContextSearchResponse>
+    expandChunk: (workspacePath: string, chunkId: string) => Promise<string>
+    getMemory: (workspacePath: string, query?: string) => Promise<CodeContextMemorySnapshot>
+    recordDecision: (workspacePath: string, title: string, rationale: string, tags?: string[]) => Promise<unknown>
+    deleteMemoryItem: (workspacePath: string, kind: 'decision' | 'code_area', id: string) => Promise<boolean>
+    onStatusChanged: (callback: (status: CodeContextIndexStatus) => void) => () => void
   }
 }
 

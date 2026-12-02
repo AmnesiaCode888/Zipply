@@ -38,6 +38,8 @@ export interface PersistedChatMessage {
   blocks?: PersistedBlock[]
   agentHistory?: AgentHistoryMessage[]
   pollVotes?: (number | null)[]
+  checkpointId?: string
+  historyLength?: number
 }
 
 export interface PersistedChatSession {

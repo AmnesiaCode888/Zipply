@@ -230,13 +230,15 @@ export async function parseCompletionsStream(
     if (Array.isArray(delta.tool_calls)) {
       for (const tc of delta.tool_calls) {
         const idx = typeof tc.index === 'number' ? tc.index : 0
+        let argsDelta = ''
         if (!toolCallsBuf[idx]) {
           const id = tc.id || `call_${Math.random().toString(36).slice(2)}`
+          argsDelta = tc.function?.arguments || ''
           toolCallsBuf[idx] = {
             id,
             streamId: id,
             name: tc.function?.name || '',
-            argumentsJson: tc.function?.arguments || ''
+            argumentsJson: argsDelta
           }
         } else {
           if (tc.id) toolCallsBuf[idx].id = tc.id
@@ -247,14 +249,28 @@ export async function parseCompletionsStream(
             else if (namePart.startsWith(currentName)) toolCallsBuf[idx].name = namePart
             else if (namePart !== currentName && !currentName.endsWith(namePart)) toolCallsBuf[idx].name += namePart
           }
-          if (tc.function?.arguments) toolCallsBuf[idx].argumentsJson += tc.function.arguments
+          if (tc.function?.arguments) {
+            const argPart = tc.function.arguments as string
+            const currentArgs = toolCallsBuf[idx].argumentsJson
+            if (!currentArgs) {
+              argsDelta = argPart
+              toolCallsBuf[idx].argumentsJson = argPart
+            } else if (currentArgs.length >= 2 && argPart.startsWith(currentArgs)) {
+              // Some OpenAI-compatible providers send cumulative tool arguments instead of deltas.
+              argsDelta = argPart.slice(currentArgs.length)
+              toolCallsBuf[idx].argumentsJson = argPart
+            } else {
+              argsDelta = argPart
+              toolCallsBuf[idx].argumentsJson += argPart
+            }
+          }
         }
 
-        if ((tc.function?.arguments || tc.function?.name) && onToolCallChunk) {
+        if ((argsDelta || tc.function?.name) && onToolCallChunk) {
           onToolCallChunk(
             toolCallsBuf[idx].streamId,
             toolCallsBuf[idx].name,
-            tc.function?.arguments || '',
+            argsDelta,
             toolCallsBuf[idx].argumentsJson
           )
         }

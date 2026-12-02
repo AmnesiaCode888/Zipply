@@ -113,7 +113,9 @@ function isHistoryMessage(value: unknown): boolean {
 function isMessage(value: unknown): boolean {
   if (!isRecord(value) || (value.role !== 'user' && value.role !== 'assistant') ||
     !optionalType(value.content, 'string') || !optionalType(value.isStreaming, 'boolean') ||
-    !optionalType(value.activeFileToolId, 'string') || !optionalType(value.planMode, 'boolean')) return false
+    !optionalType(value.activeFileToolId, 'string') || !optionalType(value.planMode, 'boolean') ||
+    !optionalType(value.checkpointId, 'string') ||
+    (value.historyLength !== undefined && (typeof value.historyLength !== 'number' || !Number.isInteger(value.historyLength) || value.historyLength < 0))) return false
   return (value.contextStatus === undefined || isAgentContextStatus(value.contextStatus)) &&
     (value.pollVotes === undefined || (Array.isArray(value.pollVotes) && value.pollVotes.every(vote =>
       vote === null || (typeof vote === 'number' && Number.isInteger(vote) && vote >= 0 && vote <= 7)))) &&

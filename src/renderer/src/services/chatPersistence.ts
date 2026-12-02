@@ -88,9 +88,23 @@ export function serializeContainerToMessages(
       const userBubble = entry.querySelector<HTMLElement>('.chat-message-user')
       if (userBubble) {
         flushAssistant()
-        const text = (userBubble.textContent || '').trim()
+        const text = (userBubble.dataset.rawText ?? userBubble.textContent ?? '').trim()
         if (text) {
-          messages.push({ id: nextId('msg'), role: 'user', content: text })
+          const isFirstUserInTurn = !turn.querySelector('.chat-message-user') || turn.querySelector('.chat-message-user') === userBubble
+          const checkpointId = isFirstUserInTurn ? turn.dataset.checkpointId?.trim() : undefined
+          const rawHistoryLen = isFirstUserInTurn && turn.dataset.historyLength !== undefined
+            ? Number(turn.dataset.historyLength)
+            : undefined
+          const historyLength = typeof rawHistoryLen === 'number' && Number.isInteger(rawHistoryLen) && rawHistoryLen >= 0
+            ? rawHistoryLen
+            : undefined
+          messages.push({
+            id: nextId('msg'),
+            role: 'user',
+            content: text,
+            ...(checkpointId ? { checkpointId } : {}),
+            ...(historyLength !== undefined ? { historyLength } : {})
+          })
         }
         continue
       }
@@ -216,6 +230,8 @@ export function restoreMessagesToContainer(
       currentTurn = document.createElement('article')
       currentTurn.className = 'chat-turn'
       currentTurn.dataset.settled = ''
+      if (msg.checkpointId) currentTurn.dataset.checkpointId = msg.checkpointId
+      if (typeof msg.historyLength === 'number') currentTurn.dataset.historyLength = String(msg.historyLength)
       if (msg.content) {
         appendChatEntry(currentTurn, bubble(msg.content, 'user'))
       }

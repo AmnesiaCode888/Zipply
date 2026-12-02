@@ -4,8 +4,9 @@ import { isLiveAgentAvailable, startLiveTurn, type ChatTurnHandle, type LiveTurn
 import { bindDemoChatSessions, type DemoChatSession } from './chat-sessions'
 import { initChatStatusPill } from './chatStatusPill'
 import { initComposerVoice } from './composer-voice'
+import { initMessageActions } from './message-actions'
 import { createProjectsController } from './projects'
-import { setActiveWorkspaceContext } from './services/workspaceContext'
+import { getActiveWorkspaceContext, requestOpenWorkspaceSmartSearch, setActiveWorkspaceContext } from './services/workspaceContext'
 
 const form = document.querySelector<HTMLFormElement>('#message-form')
 const composer = form?.closest<HTMLElement>('.composer') ?? null
@@ -15,6 +16,19 @@ const send = form?.querySelector<HTMLButtonElement>('.composer-send')
 const sendIcon = send?.querySelector<HTMLElement>('.ui-icon')
 const field = form?.querySelector<HTMLElement>('.composer-field')
 const contextValue = form?.querySelector<HTMLElement>('#composer-context')
+const contextWrap = form?.querySelector<HTMLElement>('#composer-context-wrap')
+const contextTrigger = form?.querySelector<HTMLButtonElement>('#composer-context-trigger')
+const contextDetails = form?.querySelector<HTMLElement>('#composer-context-details')
+const contextWindowEl = form?.querySelector<HTMLElement>('#composer-context-window')
+const contextIndexRow = form?.querySelector<HTMLElement>('#composer-context-index-row')
+const contextIndexEl = form?.querySelector<HTMLElement>('#composer-context-index')
+const contextSavingsRow = form?.querySelector<HTMLElement>('#composer-context-savings-row')
+const contextSavingsEl = form?.querySelector<HTMLElement>('#composer-context-savings')
+const contextCompressionRow = form?.querySelector<HTMLElement>('#composer-context-compression-row')
+const contextCompressionGroup = form?.querySelector<HTMLElement>('#composer-context-compression')
+const contextActionsRow = form?.querySelector<HTMLElement>('#composer-context-actions')
+const contextSmartSearchBtn = form?.querySelector<HTMLButtonElement>('#composer-context-smart-search')
+const contextReindexBtn = form?.querySelector<HTMLButtonElement>('#composer-context-reindex')
 const header = document.querySelector<HTMLElement>('.window-header')
 const feed = document.querySelector<HTMLElement>('#chat-feed')
 const list = feed?.querySelector<HTMLElement>('.chat-messages')
@@ -67,6 +81,7 @@ if (form && input && send && field && header && feed && list) {
       contextValue.textContent = '—'
       contextValue.ariaLabel = 'Нет данных о контексте'
       contextValue.removeAttribute('title')
+      if (contextWindowEl) contextWindowEl.textContent = 'Нет данных'
       return
     }
 
@@ -78,7 +93,138 @@ if (form && input && send && field && header && feed && list) {
     const counts = `${contextTokens.format(used)} из ${contextTokens.format(status.limit)} токенов`
     const description = estimated ? `Оценка контекста последнего запроса: ${counts}` : `Контекст последнего запроса: ${counts}`
     contextValue.ariaLabel = description
-    contextValue.title = description
+    contextValue.removeAttribute('title')
+    if (contextWindowEl) contextWindowEl.textContent = counts
+  }
+
+  const syncCompressionButtons = (level: string): void => {
+    if (!contextCompressionGroup) return
+    for (const btn of contextCompressionGroup.querySelectorAll<HTMLButtonElement>('[data-level]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.level === level))
+    }
+  }
+
+  const refreshContextIndexCard = async (): Promise<void> => {
+    const api = window.api?.codeContext
+    const ctx = getActiveWorkspaceContext()
+    if (!api || !ctx.folderPath) {
+      if (contextIndexRow) contextIndexRow.hidden = true
+      if (contextSavingsRow) contextSavingsRow.hidden = true
+      if (contextCompressionRow) contextCompressionRow.hidden = true
+      if (contextActionsRow) contextActionsRow.hidden = true
+      return
+    }
+    try {
+      const [idxStatus, savings] = await Promise.all([
+        api.getStatus(ctx.folderPath),
+        api.getSavings(ctx.folderPath, ctx.sessionId || 'default')
+      ])
+      if (getActiveWorkspaceContext().folderPath !== ctx.folderPath) return
+      const stateWord = idxStatus.state === 'ready'
+        ? 'готов'
+        : idxStatus.state === 'indexing'
+          ? 'индексация…'
+          : idxStatus.state === 'error'
+            ? 'ошибка'
+            : 'не проиндексирован'
+      if (contextIndexRow && contextIndexEl) {
+        contextIndexEl.textContent = `${stateWord} · ${idxStatus.fileCount} файлов, ${idxStatus.chunkCount} чанков`
+        contextIndexRow.hidden = false
+      }
+      if (contextSavingsRow && contextSavingsEl) {
+        if (savings.totalCalls > 0) {
+          contextSavingsEl.textContent = `−${contextTokens.format(savings.savedTokens)} tok (${savings.savingsPercent}%)`
+          contextSavingsRow.hidden = false
+        } else {
+          contextSavingsRow.hidden = true
+        }
+      }
+      if (contextCompressionRow) {
+        syncCompressionButtons(idxStatus.compression)
+        contextCompressionRow.hidden = false
+      }
+      if (contextActionsRow) contextActionsRow.hidden = false
+      if (contextReindexBtn) contextReindexBtn.disabled = idxStatus.state === 'indexing'
+    } catch {
+      if (contextIndexRow) contextIndexRow.hidden = true
+      if (contextSavingsRow) contextSavingsRow.hidden = true
+      if (contextCompressionRow) contextCompressionRow.hidden = true
+      if (contextActionsRow) contextActionsRow.hidden = true
+    }
+  }
+
+  if (contextWrap && contextTrigger && contextDetails) {
+    let pinned = false
+    let closeTimer: number | undefined
+    const showContextDetails = (shown: boolean): void => {
+      window.clearTimeout(closeTimer)
+      contextTrigger.ariaExpanded = String(shown)
+      contextDetails.inert = !shown
+      if (shown) {
+        void refreshContextIndexCard()
+      } else {
+        pinned = false
+      }
+    }
+    contextWrap.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'touch') showContextDetails(true)
+    })
+    contextWrap.addEventListener('pointerleave', () => {
+      if (pinned || contextTrigger.ariaExpanded !== 'true' || contextDetails.contains(document.activeElement)) return
+      closeTimer = window.setTimeout(() => showContextDetails(false), 320)
+    })
+    contextTrigger.addEventListener('click', () => {
+      pinned = !pinned
+      showContextDetails(pinned)
+    })
+    contextWrap.addEventListener('focusout', event => {
+      const stays = event.relatedTarget instanceof Node && contextWrap.contains(event.relatedTarget)
+      if (!stays && !contextWrap.matches(':hover')) showContextDetails(false)
+    })
+    document.addEventListener('pointerdown', event => {
+      if (contextTrigger.ariaExpanded === 'true' && event.target instanceof Node && !contextWrap.contains(event.target)) {
+        showContextDetails(false)
+      }
+    })
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || contextTrigger.ariaExpanded !== 'true') return
+      if (contextDetails.contains(document.activeElement)) contextTrigger.focus({ preventScroll: true })
+      showContextDetails(false)
+      event.preventDefault()
+      event.stopPropagation()
+    }, { capture: true })
+
+    contextCompressionGroup?.addEventListener('click', async event => {
+      const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-level]')
+      const level = btn?.dataset.level as 'off' | 'lite' | 'standard' | 'max' | undefined
+      if (!level || !window.api?.codeContext) return
+      syncCompressionButtons(level)
+      await window.api.codeContext.updateSettings({ compression: level })
+    })
+
+    contextSmartSearchBtn?.addEventListener('click', () => {
+      showContextDetails(false)
+      requestOpenWorkspaceSmartSearch()
+    })
+
+    contextReindexBtn?.addEventListener('click', async () => {
+      const folder = getActiveWorkspaceContext().folderPath
+      if (!folder || !window.api?.codeContext) return
+      contextReindexBtn.disabled = true
+      if (contextIndexEl) contextIndexEl.textContent = 'индексация…'
+      try {
+        await window.api.codeContext.reindex(folder, true)
+      } finally {
+        await refreshContextIndexCard()
+      }
+    })
+
+    window.api?.codeContext?.onStatusChanged(status => {
+      const folder = getActiveWorkspaceContext().folderPath
+      if (contextTrigger.ariaExpanded === 'true' && folder && status.workspacePath.toLowerCase() === folder.toLowerCase()) {
+        void refreshContextIndexCard()
+      }
+    })
   }
 
   const syncSendButton = (): void => {
@@ -230,6 +376,84 @@ if (form && input && send && field && header && feed && list) {
   syncActiveWorkspace()
   initChatStatusPill()
   syncContext()
+
+  const sliceHistoryForRevert = (
+    history: AgentHistoryMessage[],
+    turn: HTMLElement,
+    remainingUserCount: number,
+    turnIndex: number
+  ): AgentHistoryMessage[] => {
+    if (turnIndex === 0) return []
+    const rawLen = turn.dataset.historyLength
+    if (rawLen !== undefined) {
+      const parsed = Number(rawLen)
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= history.length) {
+        return history.slice(0, parsed)
+      }
+    }
+    let seenUsers = 0
+    for (let i = 0; i < history.length; i++) {
+      if (history[i].role === 'user') {
+        if (seenUsers === remainingUserCount) {
+          return history.slice(0, i)
+        }
+        seenUsers++
+      }
+    }
+    return history
+  }
+
+  initMessageActions({
+    feedList: list,
+    getContext: () => {
+      if (sessions) {
+        const chat = sessions.getActiveChat()
+        return {
+          sessionId: chat.id,
+          folderPath: chat.folderPath,
+          hasActiveTurn: Boolean(chat.activeTurn)
+        }
+      }
+      return {
+        sessionId: fallbackSessionId,
+        folderPath: fallbackWorkspacePath,
+        hasActiveTurn: Boolean(fallbackTurn)
+      }
+    },
+    onRevertChat: (turn, rawText) => {
+      if (sessions) {
+        const chat = sessions.getActiveChat()
+        chat.activeTurn?.cancel?.()
+        const turns = Array.from(list.querySelectorAll<HTMLElement>(':scope > .chat-turn'))
+        const turnIndex = turns.indexOf(turn)
+        if (turnIndex >= 0) {
+          for (let i = turnIndex; i < turns.length; i++) turns[i].remove()
+        } else {
+          turn.remove()
+        }
+        const remainingUserCount = list.querySelectorAll('.chat-message-user').length
+        chat.history = sliceHistoryForRevert(chat.history, turn, remainingUserCount, Math.max(0, turnIndex))
+        if (turnIndex === 0) chat.contextStatus = undefined
+        sessions.saveChat(chat)
+      } else {
+        fallbackTurn?.cancel?.()
+        const turns = Array.from(list.querySelectorAll<HTMLElement>(':scope > .chat-turn'))
+        const turnIndex = turns.indexOf(turn)
+        if (turnIndex >= 0) {
+          for (let i = turnIndex; i < turns.length; i++) turns[i].remove()
+        } else {
+          turn.remove()
+        }
+        const remainingUserCount = list.querySelectorAll('.chat-message-user').length
+        fallbackHistory = sliceHistoryForRevert(fallbackHistory, turn, remainingUserCount, Math.max(0, turnIndex))
+        if (turnIndex === 0) fallbackContext = undefined
+      }
+
+      input.value = rawText
+      syncComposer()
+      input.focus({ preventScroll: true })
+    }
+  })
 
   const resizeObserver = new ResizeObserver(entries => {
     for (const { target, borderBoxSize: [size] } of entries) {
