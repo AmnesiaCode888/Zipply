@@ -1,0 +1,552 @@
+import {
+  type AttachmentKind,
+  type ChatAttachment,
+  type UserMessageSegment
+} from '../../shared/attachments'
+import { formatByteSize } from '../../shared/codeContext'
+import {
+  buildContextualModelParts,
+  segmentsToPlainText,
+  segmentsToPromptText
+} from './composer-segments'
+import { resolveTargetFileIcon } from './file-icons'
+
+export { buildContextualModelParts, segmentsToPlainText, segmentsToPromptText }
+
+export interface ComposerAttachmentItem {
+  id: string
+  name: string
+  kind: AttachmentKind
+  mime?: string
+  size?: number
+  previewUrl?: string
+  attachment?: ChatAttachment
+  status: 'uploading' | 'ready' | 'error'
+  error?: string
+  file?: File
+}
+
+export interface ComposerDraftSnapshot {
+  segments: UserMessageSegment[]
+  items: ComposerAttachmentItem[]
+}
+
+export interface ComposerEditorOptions {
+  inputEl: HTMLElement
+  trayEl: HTMLElement
+  onChange: () => void
+  onOpenImage?: (itemId: string) => void
+  onDeleteAttachment?: (item: ComposerAttachmentItem) => void
+}
+
+function createBadgeIcon(name: string, kind: AttachmentKind, className: string): HTMLElement {
+  const resolved = resolveTargetFileIcon(name)
+  if (resolved?.url) {
+    const img = document.createElement('img')
+    img.className = className
+    img.src = resolved.url
+    img.alt = ''
+    img.draggable = false
+    return img
+  }
+  const span = document.createElement('span')
+  const fallback = kind === 'image'
+    ? 'icon-image'
+    : kind === 'sqlite'
+      ? 'icon-data'
+      : kind === 'archive'
+        ? 'icon-folder'
+        : resolved?.fallbackClass ?? 'icon-document'
+  span.className = `${className} ui-icon pack-icon ${fallback}`
+  span.ariaHidden = 'true'
+  return span
+}
+
+function formatShortMeta(item: ComposerAttachmentItem): string {
+  if (item.status === 'uploading') return 'Загрузка…'
+  if (item.status === 'error') return item.error || 'Ошибка'
+  const parts: string[] = []
+  const dot = item.name.lastIndexOf('.')
+  if (dot > 0 && dot < item.name.length - 1) {
+    parts.push(item.name.slice(dot + 1).toUpperCase())
+  }
+  if (typeof item.size === 'number') parts.push(formatByteSize(item.size))
+  return parts.join(' · ') || 'Файл'
+}
+
+export function createComposerEditor(options: ComposerEditorOptions) {
+  const { inputEl, trayEl, onChange, onOpenImage, onDeleteAttachment } = options
+  const items = new Map<string, ComposerAttachmentItem>()
+  const cardById = new Map<string, HTMLElement>()
+  let savedRange: Range | null = null
+
+  const getRawEditorTextOnly = (): string => {
+    let text = ''
+    const walk = (node: Node): void => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        text += node.textContent ?? ''
+        return
+      }
+      if (node instanceof HTMLElement) {
+        if (node.classList.contains('composer-inline-chip')) return
+        if (node.tagName === 'BR') {
+          text += '\n'
+          return
+        }
+        node.childNodes.forEach(walk)
+      }
+    }
+    inputEl.childNodes.forEach(walk)
+    return text
+  }
+
+  const readSegments = (): UserMessageSegment[] => {
+    const segments: UserMessageSegment[] = []
+    const pushText = (chunk: string): void => {
+      if (!chunk) return
+      const prev = segments[segments.length - 1]
+      if (prev && prev.type === 'text') prev.text += chunk
+      else segments.push({ type: 'text', text: chunk })
+    }
+    const walk = (node: Node): void => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        pushText(node.textContent ?? '')
+        return
+      }
+      if (node instanceof HTMLElement) {
+        if (node.classList.contains('composer-inline-chip')) {
+          const id = node.dataset.attachmentId
+          if (id && items.has(id)) segments.push({ type: 'attachment', attachmentId: id })
+          return
+        }
+        if (node.tagName === 'BR') {
+          pushText('\n')
+          return
+        }
+        if (node.tagName === 'DIV' || node.tagName === 'P') {
+          if (segments.length > 0) pushText('\n')
+        }
+        node.childNodes.forEach(walk)
+      }
+    }
+    inputEl.childNodes.forEach(walk)
+    return segments
+  }
+
+  const isEditorEmpty = (): boolean => {
+    if (inputEl.querySelector('.composer-inline-chip')) return false
+    return getRawEditorTextOnly().replace(/\r/g, '') === ''
+  }
+
+  const syncEmptyState = (): void => {
+    const empty = isEditorEmpty()
+    if (empty && inputEl.childNodes.length > 0) {
+      // Remove browser-inserted trailing <br> in an empty contenteditable.
+      const onlyBreaks = Array.from(inputEl.childNodes).every(
+        n => (n instanceof HTMLElement && n.tagName === 'BR') || (n.nodeType === Node.TEXT_NODE && !n.textContent)
+      )
+      if (onlyBreaks) inputEl.replaceChildren()
+    }
+    inputEl.dataset.empty = String(empty)
+  }
+
+  if (!Object.getOwnPropertyDescriptor(inputEl, 'placeholder')) {
+    Object.defineProperty(inputEl, 'placeholder', {
+      configurable: true,
+      get: () => inputEl.getAttribute('placeholder') ?? '',
+      set: (val: string) => {
+        inputEl.setAttribute('placeholder', String(val ?? ''))
+      }
+    })
+  }
+  if (!Object.getOwnPropertyDescriptor(inputEl, 'value')) {
+    Object.defineProperty(inputEl, 'value', {
+      configurable: true,
+      get: () => {
+        const list = [...items.values()].map(toAttachment)
+        return segmentsToPlainText(readSegments(), list)
+      },
+      set: (val: string) => {
+        setPlainText(String(val ?? ''))
+      }
+    })
+  }
+
+  const toAttachment = (item: ComposerAttachmentItem): ChatAttachment => (
+    item.attachment ?? {
+      id: item.id,
+      name: item.name,
+      path: `demo://${item.id}`,
+      kind: item.kind,
+      ...(item.mime ? { mime: item.mime } : {}),
+      ...(item.size !== undefined ? { size: item.size } : {})
+    }
+  )
+
+  const saveCurrentSelection = (): void => {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return
+    const range = sel.getRangeAt(0)
+    if (inputEl.contains(range.startContainer)) {
+      savedRange = range.cloneRange()
+    }
+  }
+
+  const buildInlineChip = (item: ComposerAttachmentItem): HTMLSpanElement => {
+    const chip = document.createElement('span')
+    chip.className = 'composer-inline-chip'
+    chip.contentEditable = 'false'
+    chip.dataset.attachmentId = item.id
+    chip.dataset.kind = item.kind
+    chip.title = item.name
+
+    if (item.kind === 'image' && item.previewUrl) {
+      const thumb = document.createElement('img')
+      thumb.className = 'composer-inline-chip-thumb'
+      thumb.src = item.previewUrl
+      thumb.alt = ''
+      thumb.draggable = false
+      chip.append(thumb)
+    } else {
+      chip.append(createBadgeIcon(item.name, item.kind, 'composer-inline-chip-icon'))
+    }
+
+    const label = document.createElement('span')
+    label.className = 'composer-inline-chip-label'
+    label.textContent = item.name
+
+    const removeBtn = document.createElement('button')
+    removeBtn.type = 'button'
+    removeBtn.className = 'composer-inline-chip-remove'
+    removeBtn.tabIndex = -1
+    removeBtn.ariaLabel = `Убрать ${item.name} из текста`
+    removeBtn.title = 'Убрать из текста'
+    const closeIcon = document.createElement('span')
+    closeIcon.className = 'ui-icon pack-icon icon-close'
+    closeIcon.ariaHidden = 'true'
+    removeBtn.append(closeIcon)
+
+    removeBtn.addEventListener('mousedown', event => {
+      event.preventDefault()
+      event.stopPropagation()
+    })
+    removeBtn.addEventListener('click', event => {
+      event.preventDefault()
+      event.stopPropagation()
+      chip.remove()
+      syncEmptyState()
+      onChange()
+      inputEl.focus({ preventScroll: true })
+    })
+
+    chip.append(label, removeBtn)
+    return chip
+  }
+
+  const renderCardContent = (card: HTMLElement, item: ComposerAttachmentItem): void => {
+    card.dataset.attachmentId = item.id
+    card.dataset.kind = item.kind
+    card.dataset.status = item.status
+
+    const body = card.querySelector<HTMLElement>('.composer-file-body') ?? document.createElement('div')
+    body.className = 'composer-file-body'
+    body.replaceChildren()
+
+    if (item.kind === 'image' && item.previewUrl) {
+      card.title = `${item.name}${typeof item.size === 'number' ? ` (${formatByteSize(item.size)})` : ''} — нажмите, чтобы вставить в текст`
+      const thumb = document.createElement('img')
+      thumb.className = 'composer-file-thumb'
+      thumb.src = item.previewUrl
+      thumb.alt = item.name
+      thumb.draggable = false
+
+      const zoomBadge = document.createElement('span')
+      zoomBadge.className = 'composer-file-zoom'
+      zoomBadge.dataset.previewTrigger = 'true'
+      zoomBadge.title = 'Увеличить фото'
+      const zoomIcon = document.createElement('span')
+      zoomIcon.className = 'ui-icon pack-icon icon-search'
+      zoomIcon.ariaHidden = 'true'
+      zoomBadge.append(zoomIcon)
+
+      body.append(thumb, zoomBadge)
+    } else {
+      card.title = `${item.name} — нажмите, чтобы вставить в текст`
+      const iconWrap = document.createElement('span')
+      iconWrap.className = 'composer-file-icon-wrap'
+      iconWrap.append(createBadgeIcon(item.name, item.kind, 'composer-file-icon'))
+
+      const meta = document.createElement('span')
+      meta.className = 'composer-file-meta'
+      const nameEl = document.createElement('span')
+      nameEl.className = 'composer-file-name'
+      nameEl.textContent = item.name
+      const subEl = document.createElement('span')
+      subEl.className = 'composer-file-sub'
+      subEl.textContent = formatShortMeta(item)
+      meta.append(nameEl, subEl)
+      body.append(iconWrap, meta)
+    }
+
+    if (!body.parentElement) {
+      const removeBtn = document.createElement('button')
+      removeBtn.type = 'button'
+      removeBtn.className = 'composer-file-remove'
+      removeBtn.ariaLabel = `Убрать файл ${item.name}`
+      removeBtn.title = 'Удалить вложение'
+      const icon = document.createElement('span')
+      icon.className = 'ui-icon pack-icon icon-close'
+      icon.ariaHidden = 'true'
+      removeBtn.append(icon)
+
+      removeBtn.addEventListener('click', event => {
+        event.stopPropagation()
+        const neighbor = card.nextElementSibling ?? card.previousElementSibling
+        const nextFocus = neighbor?.querySelector<HTMLButtonElement>('.composer-file-remove') ?? null
+        removeAttachmentCompletely(item.id)
+        if (nextFocus) nextFocus.focus({ preventScroll: true })
+        else inputEl.focus({ preventScroll: true })
+      })
+
+      card.addEventListener('click', event => {
+        if (!(event.target instanceof Element)) return
+        if (event.target.closest('.composer-file-remove')) return
+        if (event.target.closest('[data-preview-trigger="true"]')) {
+          onOpenImage?.(item.id)
+          return
+        }
+        insertChipAtCaret(item.id)
+      })
+      card.addEventListener('dblclick', event => {
+        if (!(event.target instanceof Element)) return
+        if (event.target.closest('.composer-file-remove')) return
+        if (item.kind === 'image' && item.previewUrl) onOpenImage?.(item.id)
+      })
+
+      card.append(body, removeBtn)
+    } else {
+      const removeBtn = card.querySelector<HTMLButtonElement>('.composer-file-remove')
+      if (removeBtn) removeBtn.ariaLabel = `Убрать файл ${item.name}`
+    }
+  }
+
+  const refreshInlineChipsFor = (item: ComposerAttachmentItem): void => {
+    for (const chip of inputEl.querySelectorAll<HTMLElement>(`.composer-inline-chip[data-attachment-id="${CSS.escape(item.id)}"]`)) {
+      chip.replaceWith(buildInlineChip(item))
+    }
+  }
+
+  const upsertAttachmentItem = (item: ComposerAttachmentItem): void => {
+    const existing = items.get(item.id)
+    items.set(item.id, item)
+    let card = cardById.get(item.id)
+    if (!card) {
+      card = document.createElement('div')
+      card.className = 'composer-file'
+      cardById.set(item.id, card)
+      renderCardContent(card, item)
+      trayEl.append(card)
+    } else {
+      renderCardContent(card, item)
+      if (existing?.previewUrl !== item.previewUrl || existing?.status !== item.status) {
+        refreshInlineChipsFor(item)
+      }
+    }
+    syncEmptyState()
+    onChange()
+  }
+
+  const removeAttachmentCompletely = (id: string, cleanupUpload = true): void => {
+    const existing = items.get(id)
+    if (!existing) return
+    items.delete(id)
+    cardById.get(id)?.remove()
+    cardById.delete(id)
+
+    for (const chip of inputEl.querySelectorAll(`.composer-inline-chip[data-attachment-id="${CSS.escape(id)}"]`)) {
+      chip.remove()
+    }
+    if (cleanupUpload) {
+      if (existing.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(existing.previewUrl)
+      onDeleteAttachment?.(existing)
+    }
+    syncEmptyState()
+    onChange()
+  }
+
+  const insertChipAtCaret = (id: string): void => {
+    const item = items.get(id)
+    if (!item) return
+    inputEl.focus({ preventScroll: true })
+    const sel = window.getSelection()
+    let range: Range
+    if (sel && sel.rangeCount > 0 && inputEl.contains(sel.getRangeAt(0).startContainer)) {
+      range = sel.getRangeAt(0)
+    } else if (savedRange && inputEl.contains(savedRange.startContainer)) {
+      range = savedRange.cloneRange()
+    } else {
+      range = document.createRange()
+      range.selectNodeContents(inputEl)
+      range.collapse(false)
+    }
+
+    range.deleteContents()
+    const chip = buildInlineChip(item)
+    const space = document.createTextNode(' ')
+    range.insertNode(space)
+    range.insertNode(chip)
+
+    const after = document.createRange()
+    after.setStartAfter(space)
+    after.collapse(true)
+    if (sel) {
+      sel.removeAllRanges()
+      sel.addRange(after)
+    }
+    savedRange = after.cloneRange()
+    syncEmptyState()
+    onChange()
+  }
+
+  const setPlainText = (text: string): void => {
+    inputEl.replaceChildren()
+    if (text) inputEl.append(document.createTextNode(text))
+    savedRange = null
+    syncEmptyState()
+    onChange()
+  }
+
+  const restoreDraft = (snapshot: ComposerDraftSnapshot, clearPrevBlobs = false): void => {
+    for (const id of [...items.keys()]) {
+      removeAttachmentCompletely(id, clearPrevBlobs)
+    }
+    inputEl.replaceChildren()
+    for (const item of snapshot.items) {
+      upsertAttachmentItem(item)
+    }
+    for (const seg of snapshot.segments) {
+      if (seg.type === 'text') {
+        if (seg.text) inputEl.append(document.createTextNode(seg.text))
+      } else {
+        const item = items.get(seg.attachmentId)
+        if (item) inputEl.append(buildInlineChip(item))
+      }
+    }
+    savedRange = null
+    syncEmptyState()
+    onChange()
+  }
+
+  const clear = (revokeBlobs = false): void => {
+    for (const id of [...items.keys()]) {
+      removeAttachmentCompletely(id, revokeBlobs)
+    }
+    inputEl.replaceChildren()
+    savedRange = null
+    syncEmptyState()
+    onChange()
+  }
+
+  const removeAdjacentChipOnKey = (direction: 'backward' | 'forward'): boolean => {
+    const sel = window.getSelection()
+    if (!sel || !sel.isCollapsed || sel.rangeCount === 0) return false
+    const range = sel.getRangeAt(0)
+    if (!inputEl.contains(range.startContainer)) return false
+
+    const { startContainer, startOffset } = range
+    if (startContainer.nodeType === Node.TEXT_NODE) {
+      const textLen = startContainer.textContent?.length ?? 0
+      if (direction === 'backward' && startOffset === 0) {
+        let prev: Node | null = startContainer.previousSibling
+        while (prev && prev.nodeType === Node.TEXT_NODE && !prev.textContent) prev = prev.previousSibling
+        if (prev instanceof HTMLElement && prev.classList.contains('composer-inline-chip')) {
+          prev.remove()
+          syncEmptyState()
+          onChange()
+          return true
+        }
+      }
+      if (direction === 'forward' && startOffset === textLen) {
+        let next: Node | null = startContainer.nextSibling
+        while (next && next.nodeType === Node.TEXT_NODE && !next.textContent) next = next.nextSibling
+        if (next instanceof HTMLElement && next.classList.contains('composer-inline-chip')) {
+          next.remove()
+          syncEmptyState()
+          onChange()
+          return true
+        }
+      }
+      return false
+    }
+
+    if (startContainer === inputEl) {
+      const targetIdx = direction === 'backward' ? startOffset - 1 : startOffset
+      const target = inputEl.childNodes[targetIdx]
+      if (target instanceof HTMLElement && target.classList.contains('composer-inline-chip')) {
+        target.remove()
+        syncEmptyState()
+        onChange()
+        return true
+      }
+    }
+    return false
+  }
+
+  inputEl.addEventListener('input', () => {
+    saveCurrentSelection()
+    syncEmptyState()
+    onChange()
+  })
+  inputEl.addEventListener('keyup', saveCurrentSelection)
+  inputEl.addEventListener('mouseup', saveCurrentSelection)
+  inputEl.addEventListener('blur', saveCurrentSelection)
+  inputEl.addEventListener('keydown', event => {
+    if (event.key === 'Backspace' && removeAdjacentChipOnKey('backward')) {
+      event.preventDefault()
+    } else if (event.key === 'Delete' && removeAdjacentChipOnKey('forward')) {
+      event.preventDefault()
+    }
+  })
+
+  syncEmptyState()
+
+  return {
+    upsertAttachmentItem,
+    removeAttachmentCompletely,
+    insertChipAtCaret,
+    getItems: (): ComposerAttachmentItem[] => [...items.values()],
+    getItem: (id: string): ComposerAttachmentItem | undefined => items.get(id),
+    getPlainText: getRawEditorTextOnly,
+    setPlainText,
+    getSegments: readSegments,
+    hasContent: (): boolean => {
+      if (items.size > 0) return true
+      return Boolean(getRawEditorTextOnly().trim())
+    },
+    hasUploading: (): boolean => [...items.values()].some(i => i.status === 'uploading'),
+    serialize: () => {
+      const segments = readSegments()
+      const attachmentList = [...items.values()].map(toAttachment)
+      const previewUrls = new Map<string, string>()
+      for (const item of items.values()) {
+        if (item.previewUrl) previewUrls.set(item.id, item.previewUrl)
+      }
+      return {
+        segments,
+        attachments: attachmentList,
+        previewUrls,
+        plainText: segmentsToPlainText(segments, attachmentList).trim(),
+        promptText: segmentsToPromptText(segments, attachmentList),
+        modelParts: buildContextualModelParts(segments, attachmentList)
+      }
+    },
+    snapshotDraft: (): ComposerDraftSnapshot => ({
+      segments: readSegments(),
+      items: [...items.values()]
+    }),
+    restoreDraft,
+    clear
+  }
+}
+
+export type ComposerEditorController = ReturnType<typeof createComposerEditor>

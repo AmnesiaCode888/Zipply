@@ -54,7 +54,7 @@
             <span class="ui-icon pack-icon icon-new-chat" aria-hidden="true"></span>
             Новый чат
           </button>
-          <button class="sidebar-new-project" type="button">
+          <button class="sidebar-new-project" type="button" aria-haspopup="dialog" aria-controls="sidebar-project-creator">
             <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
             Новый проект
           </button>
@@ -575,11 +575,11 @@
               <div class="settings-row">
                 <div class="settings-row-info">
                   <span class="settings-row-label">Режим эмбеддингов</span>
-                  <p class="settings-row-desc">Авто использует модель векторизации роутера при наличии ключа, иначе BM25</p>
+                  <p class="settings-row-desc">API векторизует код через модель роутера по умолчанию; при необходимости можно выбрать Авто или только BM25</p>
                 </div>
                 <div class="settings-segments" id="settings-code-context-embedding" role="radiogroup" aria-label="Режим эмбеддингов контекста">
-                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="auto">Авто</button>
-                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="api">API</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="api">API</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="auto">Авто</button>
                   <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="bm25-only">Только BM25</button>
                 </div>
               </div>
@@ -589,8 +589,8 @@
                   <p class="settings-row-desc" id="settings-code-context-status">Ожидание рабочей папки…</p>
                 </div>
                 <div class="settings-actions">
-                  <button class="settings-action" id="settings-code-context-reindex" type="button">Переиндексировать</button>
-                  <button class="settings-action" id="settings-code-context-clear" type="button">Очистить кэш</button>
+                  <button class="settings-action-btn" id="settings-code-context-reindex" type="button">Переиндексировать</button>
+                  <button class="settings-action-btn" id="settings-code-context-clear" type="button">Очистить кэш</button>
                 </div>
               </div>
             </div>
@@ -601,10 +601,27 @@
               <h4 class="settings-card-title">Локальное хранилище</h4>
               <div class="settings-row">
                 <div class="settings-row-info">
-                  <span class="settings-row-label">Занято настройками</span>
-                  <p class="settings-row-desc">Сохранённые параметры интерфейса и агента</p>
+                  <span class="settings-row-label">Занято всего</span>
+                  <p class="settings-row-desc">Настройки приложения и векторные индексы проектов на диске</p>
                 </div>
                 <output class="settings-value-tag" id="settings-storage-size">0 Б</output>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Настройки и профиль</span>
+                  <p class="settings-row-desc">Сохранённые параметры интерфейса и агента</p>
+                </div>
+                <output class="settings-value-tag" id="settings-app-storage-size">0 Б</output>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <span class="settings-row-label">Векторные индексы проектов</span>
+                  <p class="settings-row-desc" id="settings-vector-storage-desc">Проверка объёма индексов…</p>
+                </div>
+                <div class="settings-actions">
+                  <output class="settings-value-tag" id="settings-vector-storage-size">0 Б</output>
+                  <button class="settings-action-btn" id="settings-vector-clear" type="button">Очистить индексы</button>
+                </div>
               </div>
               <div class="settings-row">
                 <div class="settings-row-info">
@@ -650,6 +667,54 @@
         <p class="settings-status" role="status" aria-live="polite"></p>
       </div>
     </dialog>
+    <dialog class="project-dialog" id="sidebar-project-creator" aria-labelledby="project-dialog-title">
+      <header class="project-dialog-header">
+        <h2 class="project-dialog-title" id="project-dialog-title">Новый проект</h2>
+        <button class="project-dialog-close" id="project-create-close" type="button" aria-label="Закрыть" title="Закрыть">
+          <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+        </button>
+      </header>
+      <form class="project-dialog-form" id="project-create-form">
+        <input
+          class="project-dialog-input"
+          id="project-create-name"
+          type="text"
+          placeholder="Название проекта"
+          aria-label="Название проекта"
+          autocomplete="off"
+        />
+        <div class="project-dialog-path-row">
+          <input
+            class="project-dialog-input"
+            id="project-create-path"
+            type="text"
+            placeholder="Путь (необязательно)"
+            aria-label="Путь к папке проекта"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button
+            class="project-dialog-browse"
+            id="project-create-browse"
+            type="button"
+            title="Выбрать папку расположения"
+            aria-label="Выбрать папку расположения"
+          >
+            <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
+          </button>
+        </div>
+        <p class="project-dialog-preview" id="project-create-preview"></p>
+        <p class="project-dialog-error" id="project-create-error" role="alert" hidden></p>
+        <button class="project-dialog-pick" id="project-create-pick" type="button">
+          <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
+          Выбрать существующую папку…
+        </button>
+        <div class="project-dialog-actions">
+          <button class="project-dialog-cancel" id="project-create-cancel" type="button">Отмена</button>
+          <button class="project-dialog-submit" id="project-create-submit" type="submit">Создать</button>
+        </div>
+      </form>
+    </dialog>
     <div class="chat-workspace">
       <header class="window-header">
         <div class="chat-status">
@@ -667,6 +732,10 @@
               <div class="chat-status-project">
                 <span class="chat-status-project-label">Папка проекта</span>
                 <span class="chat-status-path"></span>
+              </div>
+              <div class="chat-status-vector" id="chat-status-vector" hidden>
+                <span class="chat-status-project-label">Векторизация</span>
+                <span class="chat-status-vector-value" id="chat-status-vector-value"></span>
               </div>
               <div class="chat-status-actions">
                 <button type="button" class="zipply-menu-item" id="chat-status-open" hidden>
@@ -755,6 +824,19 @@
           </div>
         </div>
       </header>
+      <section class="vectorization-banner window-panel" id="vectorization-banner" aria-live="polite" hidden inert>
+        <div class="vectorization-banner-head">
+          <div class="vectorization-banner-info">
+            <strong class="vectorization-banner-title" id="vectorization-banner-title"></strong>
+            <span class="vectorization-banner-meta" id="vectorization-banner-meta"></span>
+          </div>
+          <div class="vectorization-banner-actions" id="vectorization-banner-actions"></div>
+        </div>
+        <div class="vectorization-progress" id="vectorization-progress" hidden>
+          <div class="vectorization-progress-fill" id="vectorization-progress-fill"></div>
+        </div>
+        <p class="vectorization-banner-note" id="vectorization-banner-note" hidden></p>
+      </section>
       <section class="chat-feed zipply-scroll" id="chat-feed" role="log" aria-label="Переписка">
         <div class="chat-welcome">
           <div class="chat-welcome-content">
@@ -767,16 +849,19 @@
       <main class="composer" aria-label="Ввод сообщения">
         <form id="message-form">
           <div class="composer-field">
+            <div class="composer-attachments zipply-scroll" aria-label="Прикреплённые файлы"></div>
             <button class="composer-add" type="button" aria-label="Действия" aria-haspopup="dialog" popovertarget="composer-actions">
               <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
             </button>
-            <textarea
+            <div
               class="composer-input zipply-scroll"
-              rows="1"
+              contenteditable="plaintext-only"
+              role="textbox"
+              aria-multiline="true"
               aria-label="Сообщение"
               placeholder="Напишите сообщение"
-              autocomplete="off"
-            ></textarea>
+              data-empty="true"
+            ></div>
             <button class="composer-mic" type="button" aria-label="Голосовой ввод" aria-pressed="false" title="Голосовой ввод">
               <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
             </button>
@@ -797,39 +882,32 @@
                   <span class="ui-icon pack-icon icon-context" aria-hidden="true"></span>
                   Контекст
                 </span>
-                <span class="composer-meta-value composer-meta-empty" id="composer-context" aria-label="Нет данных о контексте">—</span>
+                <span class="composer-meta-value composer-meta-empty" id="composer-context" aria-label="Память диалога пока пуста">свободен</span>
               </button>
               <div class="composer-context-details" id="composer-context-details" inert>
-                <section class="composer-context-card" aria-label="Сведения о контексте и индексе">
+                <section class="composer-context-card" aria-label="Память диалога">
                   <div class="composer-context-row">
-                    <span class="composer-context-label">Окно модели</span>
-                    <span class="composer-context-val" id="composer-context-window">Нет данных</span>
+                    <div class="composer-context-head">
+                      <span class="composer-context-label">Память диалога</span>
+                      <span class="composer-context-pct" id="composer-context-pct">0%</span>
+                    </div>
+                    <div class="composer-context-bar" aria-hidden="true">
+                      <div class="composer-context-bar-fill" id="composer-context-bar-fill"></div>
+                    </div>
+                    <span class="composer-context-sub" id="composer-context-window">Пока пусто</span>
                   </div>
                   <div class="composer-context-row" id="composer-context-index-row" hidden>
-                    <span class="composer-context-label">Индекс проекта</span>
+                    <span class="composer-context-label">Проект</span>
                     <span class="composer-context-val" id="composer-context-index">—</span>
-                  </div>
-                  <div class="composer-context-row" id="composer-context-savings-row" hidden>
-                    <span class="composer-context-label">Экономия индекса</span>
-                    <span class="composer-context-val" id="composer-context-savings">—</span>
-                  </div>
-                  <div class="composer-context-row" id="composer-context-compression-row" hidden>
-                    <span class="composer-context-label">Сжатие контекста</span>
-                    <div class="composer-context-segments" id="composer-context-compression" role="group" aria-label="Сжатие контекста">
-                      <button type="button" class="composer-context-seg" data-level="off">Выкл</button>
-                      <button type="button" class="composer-context-seg" data-level="lite">Лёгк</button>
-                      <button type="button" class="composer-context-seg" data-level="standard">Станд</button>
-                      <button type="button" class="composer-context-seg" data-level="max">Макс</button>
-                    </div>
                   </div>
                   <div class="composer-context-actions" id="composer-context-actions" hidden>
                     <button type="button" class="zipply-menu-item composer-context-action" id="composer-context-smart-search">
                       <span class="ui-icon pack-icon icon-search zipply-menu-icon" aria-hidden="true"></span>
-                      Умный поиск
+                      <span>Поиск по коду</span>
                     </button>
                     <button type="button" class="zipply-menu-item composer-context-action" id="composer-context-reindex">
                       <span class="ui-icon pack-icon icon-data zipply-menu-icon" aria-hidden="true"></span>
-                      Обновить
+                      <span>Обновить</span>
                     </button>
                   </div>
                 </section>
@@ -869,7 +947,6 @@
             </button>
           </div>
           <input id="composer-file-input" type="file" multiple hidden />
-          <ul class="composer-files" aria-label="Выбранные файлы"></ul>
         </section>
         <section class="model-picker" id="model-picker" role="dialog" aria-label="Настройки модели" popover>
           <div class="model-picker-view model-reasoning">
