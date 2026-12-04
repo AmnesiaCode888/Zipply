@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { extractDocument } from '../../services/DocumentUploads'
-import { readImage, readWorkspaceImage } from '../../services/ImageUploads'
+import { normalizeImageForModel, readImage, readWorkspaceImage } from '../../services/ImageUploads'
 import type { OpenAiMessage } from './ContextCompactor'
 
 export interface AttachmentResolutionMap {
@@ -14,7 +14,7 @@ export function createAttachmentResolutionMap(): AttachmentResolutionMap {
 
 const IMAGE_CHAR_ESTIMATE = 3000
 const GENERATED_IMAGE_PREFIX = 'zipply-generated-image:'
-const MAX_GENERATED_PNG_BYTES = 4 * 1024 * 1024
+const MAX_GENERATED_PNG_BYTES = 12 * 1024 * 1024
 
 function estimateImageChars(dataUrl: string): number {
   return Math.max(IMAGE_CHAR_ESTIMATE, Math.min(24000, Math.ceil(dataUrl.length * 0.05)))
@@ -26,9 +26,21 @@ export class AttachmentResolver {
   }
 
   static registerGeneratedImage(map: AttachmentResolutionMap, imageBuffer: Buffer, mime = 'image/png'): string | undefined {
-    if (!imageBuffer.length || imageBuffer.length > MAX_GENERATED_PNG_BYTES) return undefined
+    if (!imageBuffer.length) return undefined
+    let finalBytes = imageBuffer
+    let finalMime = mime
+    if (imageBuffer.length > MAX_GENERATED_PNG_BYTES || !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mime)) {
+      try {
+        const normalized = normalizeImageForModel(imageBuffer, mime.split('/')[1] || '', MAX_GENERATED_PNG_BYTES)
+        finalBytes = normalized.bytes
+        finalMime = normalized.mime
+      } catch {
+        return undefined
+      }
+    }
+    if (!finalBytes.length || finalBytes.length > MAX_GENERATED_PNG_BYTES) return undefined
     const ref = `${GENERATED_IMAGE_PREFIX}${randomUUID()}`
-    const dataUrl = `data:${mime};base64,${imageBuffer.toString('base64')}`
+    const dataUrl = `data:${finalMime};base64,${finalBytes.toString('base64')}`
     map.images.set(ref, { dataUrl, estimatedChars: estimateImageChars(dataUrl) })
     return ref
   }

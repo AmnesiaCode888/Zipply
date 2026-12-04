@@ -10,7 +10,14 @@ import {
   type ToolResult,
   type ToolTargetRef
 } from '../core/ToolBase'
-import { extractDocumentBytes } from '../../services/DocumentUploads'
+import {
+  MAX_ATTACHMENT_BYTES,
+  extractDocumentBytes,
+  formatSqliteSummary,
+  formatZipSummary,
+  isSqliteBuffer
+} from '../../services/DocumentUploads'
+import { MAX_IMAGE_BYTES as MAX_UPLOAD_IMAGE_BYTES } from '../../services/ImageUploads'
 import { isBinaryFile, sha256Buffer } from '../../services/pathUtils'
 import { formatHashlinedLines } from './fs/hashline'
 import {
@@ -28,17 +35,20 @@ const MAX_LIMIT = 1000
 const MAX_LINE_CHARS = 2000
 const MAX_PAGE_CHARS = 30_000
 const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_IMAGE_BYTES = MAX_UPLOAD_IMAGE_BYTES
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
-  '.gif': 'image/gif'
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon'
 }
 
 const DOC_EXTENSIONS = new Set(['.pdf', '.docx', '.xlsx'])
+const SQLITE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db', '.s3db', '.db3'])
 
 function truncateLongLine(line: string): string {
   if (line.length <= MAX_LINE_CHARS) return line
@@ -257,10 +267,10 @@ export class ReadFileTool extends ToolBase {
     const ext = path.extname(target.actualPath).toLowerCase()
     const imageMime = IMAGE_MIME_BY_EXT[ext]
     if (imageMime) {
-      if (stat.size === 0 || stat.size > MAX_IMAGE_BYTES) {
-        return { formattedContent: `Ошибка: размер изображения '${target.displayPath}' должен быть от 1 байта до 20 МБ.`, error: true }
+      if (stat.size === 0 || stat.size > MAX_ATTACHMENT_BYTES) {
+        return { formattedContent: `Ошибка: размер изображения '${target.displayPath}' должен быть от 1 байта до 50 МБ.`, error: true }
       }
-      if (!target.external) {
+      if (!target.external && stat.size <= MAX_IMAGE_BYTES) {
         return {
           formattedContent: `Изображение: ${target.displayPath} (${stat.size} байт). Передано во вложении к контексту.`,
           success: true,
@@ -273,12 +283,12 @@ export class ReadFileTool extends ToolBase {
       const ref = map ? AttachmentResolver.registerGeneratedImage(map, bytes, imageMime) : undefined
       if (!ref) {
         return {
-          formattedContent: `Ошибка: внешнее изображение '${target.displayPath}' превышает лимит 4 МБ для передачи в модель.`,
+          formattedContent: `Ошибка: изображение '${target.displayPath}' превышает допустимый размер для передачи в модель.`,
           error: true
         }
       }
       return {
-        formattedContent: `Внешнее изображение: ${target.displayPath} (${stat.size} байт). Передано во вложении к контексту.`,
+        formattedContent: `${target.external ? 'Внешнее изображение' : 'Изображение'}: ${target.displayPath} (${stat.size} байт). Передано во вложении к контексту.`,
         success: true,
         images: [ref],
         data: { toolIcon: 'image', filePath: target.displayPath, isImage: true, size: stat.size }
@@ -286,8 +296,8 @@ export class ReadFileTool extends ToolBase {
     }
 
     if (DOC_EXTENSIONS.has(ext) || ext === '.ipynb') {
-      if (stat.size > MAX_IMAGE_BYTES) {
-        return { formattedContent: `Ошибка: документ '${target.displayPath}' превышает лимит 20 МБ.`, error: true }
+      if (stat.size > MAX_ATTACHMENT_BYTES) {
+        return { formattedContent: `Ошибка: документ '${target.displayPath}' превышает лимит 50 МБ.`, error: true }
       }
       try {
         const bytes = await fs.readFile(target.actualPath)
@@ -295,7 +305,7 @@ export class ReadFileTool extends ToolBase {
         if (ext === '.ipynb') {
           extracted = extractIpynbText(bytes)
         } else {
-          extracted = await extractDocumentBytes(ext, bytes)
+          extracted = await extractDocumentBytes(ext, bytes, target.displayPath, target.relPath)
         }
         const lines = extracted.split('\n')
         if (offset > lines.length && lines.length > 0) {
@@ -323,6 +333,48 @@ export class ReadFileTool extends ToolBase {
       } catch (err) {
         return {
           formattedContent: `Ошибка чтения документа '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`,
+          error: true
+        }
+      }
+    }
+
+    if (SQLITE_EXTENSIONS.has(ext) || ext === '.zip') {
+      if (stat.size > MAX_ATTACHMENT_BYTES) {
+        return { formattedContent: `Ошибка: файл '${target.displayPath}' превышает лимит 50 МБ.`, error: true }
+      }
+      try {
+        const bytes = await fs.readFile(target.actualPath)
+        const isSqlite = isSqliteBuffer(bytes, ext.slice(1))
+        if (isSqlite || (ext === '.zip' && bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b)) {
+          const summary = isSqlite
+            ? await formatSqliteSummary(bytes, target.displayPath)
+            : formatZipSummary(bytes, target.displayPath)
+          const lines = summary.split('\n')
+          if (offset > lines.length && lines.length > 0) {
+            return {
+              formattedContent: `Ошибка: offset=${offset} превышает число строк сводки (${lines.length}).`,
+              error: true
+            }
+          }
+          const page = paginateLines(lines, offset, limit, false)
+          const footer = page.nextOffset ? `\n\n[Показана часть сводки. Для продолжения: offset=${page.nextOffset}]` : ''
+          return {
+            formattedContent: `${page.rendered.join('\n')}${footer}`,
+            success: true,
+            noTruncate: true,
+            data: {
+              toolIcon: isSqlite ? 'data' : 'folder',
+              filePath: target.displayPath,
+              totalLines: lines.length,
+              startLine: offset,
+              endLine: page.endLine,
+              ...(page.nextOffset ? { nextOffset: page.nextOffset } : {})
+            }
+          }
+        }
+      } catch (err) {
+        return {
+          formattedContent: `Ошибка чтения файла '${target.displayPath}': ${err instanceof Error ? err.message : String(err)}`,
           error: true
         }
       }

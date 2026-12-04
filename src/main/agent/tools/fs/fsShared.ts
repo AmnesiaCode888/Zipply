@@ -280,62 +280,7 @@ export async function formatMissingPathError(
   return parts.join(' ')
 }
 
-function joinNotebookField(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string').join('')
-  return ''
-}
-
-export function extractIpynbText(bytes: Buffer): string {
-  const parsed = JSON.parse(bytes.toString('utf8')) as {
-    cells?: Array<{
-      cell_type?: string
-      execution_count?: number | null
-      source?: unknown
-      outputs?: Array<{
-        output_type?: string
-        text?: unknown
-        ename?: string
-        evalue?: string
-        data?: Record<string, unknown>
-      }>
-    }>
-  }
-
-  if (!parsed || !Array.isArray(parsed.cells)) {
-    throw new Error('Некорректный формат Jupyter Notebook (.ipynb).')
-  }
-
-  const parts: string[] = []
-  parsed.cells.forEach((cell, idx) => {
-    const kind = cell.cell_type || 'unknown'
-    const exec = kind === 'code' && typeof cell.execution_count === 'number' ? ` #${cell.execution_count}` : ''
-    const source = joinNotebookField(cell.source).trimEnd()
-    parts.push(`--- Ячейка ${idx + 1} [${kind}${exec}] ---`)
-    if (source) parts.push(source)
-
-    if (Array.isArray(cell.outputs) && cell.outputs.length > 0) {
-      const outLines: string[] = []
-      for (const out of cell.outputs.slice(0, 5)) {
-        if (out.output_type === 'error') {
-          outLines.push(`${out.ename || 'Error'}: ${out.evalue || ''}`.trim())
-        } else {
-          const streamText = joinNotebookField(out.text).trimEnd()
-          const plainData = out.data ? joinNotebookField(out.data['text/plain']).trimEnd() : ''
-          const snippet = streamText || plainData
-          if (snippet) {
-            outLines.push(snippet.length > 600 ? `${snippet.slice(0, 600)}…` : snippet)
-          }
-        }
-      }
-      if (outLines.length > 0) {
-        parts.push(`[Вывод]:\n${outLines.join('\n')}`)
-      }
-    }
-  })
-
-  return parts.join('\n\n')
-}
+export { extractIpynbText } from '../../../services/DocumentUploads'
 
 export async function collectPostEditDiagnostics(
   workspaceRoot: string,
