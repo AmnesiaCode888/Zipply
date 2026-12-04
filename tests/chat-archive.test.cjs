@@ -67,3 +67,44 @@ test('export fails if an attached image is missing instead of creating an incomp
     await assert.rejects(createChatArchive([session]))
   } finally { await fs.rm(dir, { recursive: true, force: true }) }
 })
+
+test('archive restores arbitrary code and archive attachments alongside segments', async () => {
+  const { saveAttachment, readUploadedFileBytes } = load('src/main/services/DocumentUploads.ts')
+  const { createChatArchive, restoreChatArchive } = load('src/main/services/ChatArchive.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-archive-any-'))
+  try {
+    const original = path.join(dir, 'original')
+    await fs.mkdir(original)
+    const tsAtt = await saveAttachment(original, 'index.ts', Buffer.from('export const ok = true\n'))
+    const zipAtt = await saveAttachment(original, 'bundle.zip', zipSync({ 'a.txt': strToU8('hello') }))
+    const sessions = [{
+      id: 'chat-any',
+      title: 'Any Files',
+      createdAt: 1,
+      updatedAt: 2,
+      folderPath: original,
+      messages: [{
+        id: 'm1',
+        role: 'user',
+        content: 'Смотри index.ts и bundle.zip',
+        attachments: [tsAtt, zipAtt],
+        segments: [
+          { type: 'text', text: 'Смотри ' },
+          { type: 'attachment', attachmentId: tsAtt.id },
+          { type: 'text', text: ' и ' },
+          { type: 'attachment', attachmentId: zipAtt.id }
+        ]
+      }]
+    }]
+    const archive = await createChatArchive(sessions)
+    await fs.rm(original, { recursive: true })
+    const restored = await restoreChatArchive(archive, path.join(dir, 'restored'))
+    const restoredTs = await readUploadedFileBytes(restored[0].folderPath, tsAtt.path)
+    const restoredZip = await readUploadedFileBytes(restored[0].folderPath, zipAtt.path)
+    assert.equal(restoredTs.bytes.toString('utf8'), 'export const ok = true\n')
+    assert.ok(restoredZip.bytes.length > 0)
+    assert.equal(restored[0].messages[0].segments.length, 4)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
