@@ -1528,6 +1528,7 @@ rendererTest('responses render nested Markdown, tasks, aligned tables, code, and
     `| ${'длинная_ячейка_'.repeat(8)} | Данные |`, '',
     '---', '',
     'Эмодзи: ✅ · Формула: $E=mc^2$ · Сноска[^why]', '',
+    'Цена: ($) или ($10) в месяц.', '',
     '$$', '\\frac{a}{b}', '$$', '',
     '[^why]: Текст сноски.', '',
     '[Справка][docs]', '', '[docs]: https://example.com/docs', '',
@@ -1554,6 +1555,8 @@ rendererTest('responses render nested Markdown, tasks, aligned tables, code, and
   assert.equal(await reply.locator('.md-table-scroll').evaluate(table => table.scrollWidth > table.clientWidth), true)
   assert.equal(await reply.locator('math').count(), 2)
   assert.equal(await reply.locator('.md-math-block math[display="block"]').count(), 1)
+  assert.equal(await reply.locator('.katex-error').count(), 0)
+  assert.match(await reply.textContent(), /Цена: \(\$\) или \(\$10\) в месяц\./u)
   assert.equal(await reply.locator('img.apple-emoji').getAttribute('alt'), '✅')
   assert.equal(await reply.locator('.footnote-ref a').evaluate(link => Boolean(document.getElementById(link.hash.slice(1)))), true)
   assert.equal(await reply.getByRole('link', { name: 'Справка' }).getAttribute('href'), 'https://example.com/docs')
@@ -1738,7 +1741,7 @@ rendererTest('visual blocks stream atomically, stay interactive and restore from
   await poll.getByRole('radio', { name: 'График' }).check()
   await vote.click()
   assert.equal(await poll.getByRole('status').textContent(), 'Голос сохранён')
-  await append('Сравнение готово.\n\n```zipply-visual\n{"type":"unknown"}\n```')
+  await append('Сравнение готово.\n\n```zipply-visual\n{"type":"unknown"}\n```\n\n{"type":"chart","title":"Стоимость ($)","labels":["100","500"],"series":[{"label":"$ в месяц","values":[0.09,0.44]}]}')
   assert.equal(await repeated.getAttribute('aria-pressed'), 'false')
   assert.match(await visual.first().locator('.chat-visual-detail').textContent(), /Отвечает клиенту/u)
   await page.evaluate(() => window.__finishVisual())
@@ -1746,7 +1749,7 @@ rendererTest('visual blocks stream atomically, stay interactive and restore from
   assert.equal(await page.locator('.md-code-block').textContent(), '{"type":"unknown"}')
 
   await page.reload()
-  assert.deepEqual(await visual.locator('.chat-visual-header').allTextContents(), ['Путь запроса', 'Задержка', 'Что показать дальше?'])
+  assert.deepEqual(await visual.locator('.chat-visual-header').allTextContents(), ['Путь запроса', 'Задержка', 'Что показать дальше?', 'Стоимость ($)'])
   assert.equal(await poll.getByRole('radio', { name: 'График' }).isChecked(), true)
   await poll.getByRole('button', { name: 'Изменить ответ' }).click()
   await poll.getByRole('radio', { name: 'Схему' }).check()
@@ -1922,11 +1925,12 @@ rendererTest('projects organize nested chats, show the active project path in th
   // Before creating projects in browser demo, project list is hidden
   assert.equal(await page.locator('.sidebar-project-list').isVisible(), false)
 
-  // Click Новый проект -> opens inline path input in non-Electron browser
+  // Click Новый проект -> opens project creator card where folder path or name+path can be entered
   await page.locator('.sidebar-new-project').click()
-  const inlineInput = page.locator('.sidebar-project-inline-input')
-  await inlineInput.fill('D:\\Projects\\MyApp')
-  await inlineInput.press('Enter')
+  const pathInput = page.locator('#project-create-path')
+  await pathInput.waitFor()
+  await pathInput.fill('D:\\Projects\\MyApp')
+  await pathInput.press('Enter')
 
   assert.equal(await page.locator('.sidebar-project-item').count(), 1)
   assert.equal(await page.locator('.sidebar-project-button .sidebar-chat-title').textContent(), 'MyApp')
@@ -4189,6 +4193,8 @@ rendererTest('subagent card displays timeline actions, mailbox, collapsed previe
 
   const card = page.locator('.subagent-card').first()
   await card.waitFor()
+  assert.equal(await card.getAttribute('data-card-expanded'), 'false')
+  assert.equal(await card.locator('.subagent-toggle').getAttribute('aria-expanded'), 'false')
   assert.equal(await card.locator('.subagent-avatar').getAttribute('data-color'), '2')
   assert.equal(await card.locator('.subagent-name').textContent(), 'Архитектура')
   assert.equal(await card.locator('.subagent-role').textContent(), 'Исследователь')
@@ -4198,7 +4204,10 @@ rendererTest('subagent card displays timeline actions, mailbox, collapsed previe
   assert.equal(await card.locator('.activity-toggle').getAttribute('aria-expanded'), 'false')
   assert.equal(await card.locator('.activity-toggle .activity-icon .icon-thinking[data-visible]').count(), 1)
 
-  // Expand card: icon switches to last tool icon, tools show, upward scroll stays preserved across updates
+  // Expand subagent card first, then expand activity list: icon switches to last tool icon, tools show, upward scroll stays preserved across updates
+  await card.locator('.subagent-toggle').click()
+  assert.equal(await card.getAttribute('data-card-expanded'), 'true')
+  assert.equal(await card.locator('.subagent-toggle').getAttribute('aria-expanded'), 'true')
   await card.locator('.activity-toggle').click()
   assert.equal(await card.locator('.activity-toggle').getAttribute('aria-expanded'), 'true')
   assert.equal(await card.locator('.activity-toggle .activity-icon .icon-search[data-visible]').count(), 1)
@@ -4306,6 +4315,7 @@ rendererTest('subagent card deduplicates repeated message IDs, clamps long resul
   }, snapshot)
 
   const card = page.locator('.subagent-card[data-agent-id="dup-1"]')
+  await card.locator('.subagent-toggle').click()
   assert.equal(await card.locator('.subagent-result-body').getAttribute('data-clamped'), 'true')
   await card.locator('.subagent-result-more').click()
   assert.equal(await card.locator('.subagent-result-body').getAttribute('data-clamped'), null)
@@ -4417,6 +4427,417 @@ rendererTest('Субагенты workspace tab shows live team summary, tasks, r
   await agentsPanel.locator('.workspace-agents-empty').waitFor()
   await page.locator('.sidebar-chat-button', { hasText: 'Проверь команду' }).click()
   await agentsPanel.locator('.workspace-agent-item').nth(1).waitFor()
+})
+
+rendererTest('project creator creates project by name and optional path, shows vectorization banner, and accounts vectors in Data settings', async page => {
+  await page.addInitScript(() => {
+    const statusListeners = []
+    window.__createdProjects = []
+    window.__vectorCleared = 0
+    window.__emitVectorStatus = status => {
+      for (const cb of statusListeners) cb(status)
+    }
+    window.api = {
+      platform: 'win32',
+      workspace: {
+        defaultDir: 'C:\\Users\\demo\\Zipply\\workspaces',
+        defaultProjectsDir: 'C:\\Users\\demo\\Zipply\\projects',
+        selectFolder: async () => 'D:\\Existing\\Repo',
+        createProject: async (name, parentPath) => {
+          const base = parentPath || 'C:\\Users\\demo\\Zipply\\projects'
+          const folderPath = `${base}\\${name}`
+          window.__createdProjects.push({ name, parentPath, folderPath })
+          return { success: true, folderPath, name }
+        },
+        openFolder: async () => ({ success: true })
+      },
+      codeContext: {
+        getSettings: async () => ({ enabled: true, compression: 'standard', embeddingMode: 'api' }),
+        updateSettings: async patch => ({ enabled: true, compression: 'standard', embeddingMode: 'api', ...patch }),
+        getStatus: async folder => ({
+          workspacePath: folder,
+          state: 'ready',
+          vectorState: 'ready',
+          fileCount: 10,
+          chunkCount: 20,
+          edgeCount: 5,
+          embeddedChunkCount: 20,
+          pendingEmbeddingCount: 0,
+          dbSizeBytes: 1024,
+          estimatedTotalBytes: 1024,
+          compression: 'standard',
+          embeddingMode: 'api',
+          lastIndexedAt: Date.now()
+        }),
+        activateWorkspace: async folder => ({
+          workspacePath: folder,
+          state: 'indexing',
+          vectorState: 'vectorizing',
+          phaseLabel: 'Векторизация',
+          fileCount: 40,
+          chunkCount: 100,
+          edgeCount: 12,
+          embeddedChunkCount: 40,
+          pendingEmbeddingCount: 60,
+          dbSizeBytes: 512 * 1024,
+          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
+          compression: 'standard',
+          embeddingMode: 'api',
+          lastIndexedAt: Date.now()
+        }),
+        startVectorization: async folder => ({
+          workspacePath: folder,
+          state: 'ready',
+          vectorState: 'ready',
+          fileCount: 40,
+          chunkCount: 100,
+          edgeCount: 12,
+          embeddedChunkCount: 100,
+          pendingEmbeddingCount: 0,
+          dbSizeBytes: 1.5 * 1024 * 1024 * 1024,
+          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
+          compression: 'standard',
+          embeddingMode: 'api',
+          lastIndexedAt: Date.now()
+        }),
+        pauseVectorization: async folder => ({
+          workspacePath: folder,
+          state: 'ready',
+          vectorState: 'paused',
+          fileCount: 40,
+          chunkCount: 100,
+          edgeCount: 12,
+          embeddedChunkCount: 40,
+          pendingEmbeddingCount: 60,
+          dbSizeBytes: 512 * 1024,
+          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
+          compression: 'standard',
+          embeddingMode: 'api',
+          lastIndexedAt: Date.now(),
+          canResume: true
+        }),
+        skipVectorization: async folder => ({
+          workspacePath: folder,
+          state: 'ready',
+          vectorState: 'bm25_only',
+          fileCount: 40,
+          chunkCount: 100,
+          edgeCount: 12,
+          embeddedChunkCount: 0,
+          pendingEmbeddingCount: 100,
+          dbSizeBytes: 512 * 1024,
+          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
+          compression: 'standard',
+          embeddingMode: 'api',
+          lastIndexedAt: Date.now()
+        }),
+        getSavings: async () => ({ totalCalls: 0, baselineTokens: 0, returnedTokens: 0, savedTokens: 0, savingsPercent: 0 }),
+        getStorageStats: async () => window.__vectorCleared > 0
+          ? { totalBytes: 0, workspaceCount: 0, workspaces: [] }
+          : {
+              totalBytes: 1.5 * 1024 * 1024 * 1024,
+              workspaceCount: 1,
+              workspaces: [{
+                dbFileName: 'abc.db',
+                workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\VectorApp',
+                projectName: 'VectorApp',
+                sizeBytes: 1.5 * 1024 * 1024 * 1024,
+                chunkCount: 100,
+                embeddedChunkCount: 40,
+                lastIndexedAt: Date.now()
+              }]
+            },
+        clearCache: async () => {
+          window.__vectorCleared++
+          return { ok: true, removedFiles: 1 }
+        },
+        onStatusChanged: cb => {
+          statusListeners.push(cb)
+          return () => {}
+        }
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await page.locator('#sidebar-workspace').click()
+
+  // 1. Create project by name (with empty optional path -> uses defaultProjectsDir)
+  await page.locator('.sidebar-new-project').click()
+  await page.locator('#project-create-name').fill('VectorApp')
+  assert.match(await page.locator('#project-create-preview').textContent(), /C:\\Users\\demo\\Zipply\\projects\\VectorApp/)
+  await page.locator('#project-create-submit').click()
+
+  const createdProjects = await page.evaluate(() => window.__createdProjects)
+  assert.equal(createdProjects.length, 1)
+  assert.equal(createdProjects[0].folderPath, 'C:\\Users\\demo\\Zipply\\projects\\VectorApp')
+  assert.equal(await page.locator('.sidebar-project-button .sidebar-chat-title').textContent(), 'VectorApp')
+
+  // 2. Vectorization banner and sidebar badge appear with % and GB estimate
+  const banner = page.locator('#vectorization-banner')
+  await banner.waitFor()
+  assert.match(await page.locator('#vectorization-banner-title').textContent(), /40%/)
+  assert.match(await page.locator('#vectorization-banner-meta').textContent(), /1\.5 ГБ/)
+  assert.equal(await page.locator('.sidebar-project-vector-badge').isVisible(), true)
+
+  // Pause shows Продолжить, clicking Продолжить finishes vectorization and hides banner
+  await banner.getByRole('button', { name: 'Пауза' }).click()
+  assert.match(await page.locator('#vectorization-banner-title').textContent(), /паузе/)
+  await banner.getByRole('button', { name: 'Продолжить' }).click()
+  await banner.waitFor({ state: 'hidden' })
+
+  // 3. Pick existing folder option works cleanly too
+  await page.locator('.sidebar-new-project').click()
+  await page.locator('#project-create-pick').click()
+  assert.equal(await page.locator('.sidebar-project-item').count(), 2)
+
+  // 4. Data settings accounts for vector index size in GB and supports clearing
+  await page.locator('#sidebar-profile').click()
+  const dialog = page.locator('#settings-dialog')
+  await dialog.getByRole('tab', { name: 'Система и данные' }).click()
+  await page.waitForFunction(() => /ГБ/.test(document.querySelector('#settings-vector-storage-size')?.textContent || ''))
+  assert.match(await page.locator('#settings-storage-size').textContent(), /1\.5\d?\s*ГБ/)
+  assert.match(await page.locator('#settings-vector-storage-desc').textContent(), /VectorApp/)
+  await page.locator('#settings-vector-clear').click()
+  await page.waitForFunction(() => document.querySelector('#settings-vector-storage-size')?.textContent === '0 Б')
+})
+
+rendererTest('project creator opens as a borderless centered modal dialog and guards text selection drags', async page => {
+  await page.goto(rendererUrl)
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await page.locator('#sidebar-workspace').click()
+
+  const chatListBefore = await page.locator('.sidebar-chat-list').boundingBox()
+  await page.locator('.sidebar-new-project').click()
+
+  const dialog = page.locator('#sidebar-project-creator')
+  await dialog.waitFor()
+  const nameInput = page.locator('#project-create-name')
+  const pathInput = page.locator('#project-create-path')
+  await nameInput.waitFor()
+
+  // Opening the modal does not shift sidebar contents and sits centered outside the narrow rail
+  const chatListAfter = await page.locator('.sidebar-chat-list').boundingBox()
+  const dialogBox = await dialog.boundingBox()
+  const sidebarBox = await page.locator('.sidebar').boundingBox()
+  assert.ok(chatListBefore && chatListAfter && dialogBox && sidebarBox)
+  assert.equal(Math.round(chatListAfter.y), Math.round(chatListBefore.y))
+  assert.ok(dialogBox.width >= 360)
+  assert.ok(dialogBox.x > sidebarBox.x + 120)
+
+  // Inputs and path row have zero borders and zero focus outline
+  await nameInput.focus()
+  const inputStyles = await page.evaluate(() => {
+    const name = getComputedStyle(document.querySelector('#project-create-name'))
+    const path = getComputedStyle(document.querySelector('#project-create-path'))
+    const row = getComputedStyle(document.querySelector('.project-dialog-path-row'))
+    return {
+      nameBorder: name.borderTopWidth,
+      nameOutlineStyle: name.outlineStyle,
+      pathBorder: path.borderTopWidth,
+      pathOutlineStyle: path.outlineStyle,
+      rowBorder: row.borderTopWidth
+    }
+  })
+  assert.deepEqual(inputStyles, {
+    nameBorder: '0px',
+    nameOutlineStyle: 'none',
+    pathBorder: '0px',
+    pathOutlineStyle: 'none',
+    rowBorder: '0px'
+  })
+
+  // Dragging text selection from input onto the backdrop must not close the dialog
+  await nameInput.fill('demo-app')
+  const nameBox = await nameInput.boundingBox()
+  assert.ok(nameBox)
+  await page.mouse.move(nameBox.x + 20, nameBox.y + nameBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(10, 10)
+  await page.mouse.up()
+  assert.equal(await dialog.evaluate(el => el.open), true)
+
+  // Clicking directly on backdrop closes the dialog and restores focus to trigger
+  await page.mouse.click(10, 10)
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('sidebar-new-project')), true)
+
+  // Escape also closes the dialog and restores focus
+  await page.locator('.sidebar-new-project').click()
+  await dialog.waitFor()
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('sidebar-new-project')), true)
+})
+
+rendererTest('attachments tray, inline chips, paste, messenger media grid, lightbox zoom, mid-run steer, and full revert', async page => {
+  const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+
+  await page.addInitScript(() => {
+    const listeners = new Set()
+    let uploadSeq = 0
+    window.__chatCalls = []
+    window.__steerCalls = []
+    window.__deletedUploads = []
+    window.__emitAgentEvent = evt => {
+      for (const listener of listeners) listener(evt)
+    }
+    window.api = {
+      agent: {
+        chat: (history, settings, requestId, agentId, sessionId) => {
+          window.__chatCalls.push({ history, settings, requestId, agentId, sessionId })
+        },
+        steer: (requestId, sessionId, payload) => {
+          window.__steerCalls.push({ requestId, sessionId, payload })
+        },
+        cancel: () => {},
+        discardSession: () => {},
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      },
+      workspace: {
+        create: async () => ({ success: true, folderPath: 'C:/tmp/attach-ws' }),
+        saveAttachment: async (_folderPath, name, bytes) => {
+          uploadSeq++
+          const uuid = `${String(uploadSeq).padStart(8, '0')}-1111-1111-1111-111111111111`
+          const ext = name.includes('.') ? `.${name.split('.').pop().toLowerCase()}` : ''
+          const kind = ext === '.png' ? 'image' : ext === '.zip' ? 'archive' : 'text'
+          return {
+            attachment: {
+              id: `srv-${uploadSeq}`,
+              name,
+              path: `.zipply/uploads/${uuid}${ext}`,
+              kind,
+              ...(ext === '.png' ? { mime: 'image/png', width: 1, height: 1 } : {}),
+              size: bytes?.byteLength ?? 10
+            }
+          }
+        },
+        deleteAttachment: async (_folderPath, relPath) => {
+          window.__deletedUploads.push(relPath)
+          return { deleted: true }
+        },
+        saveSession: async () => ({ success: true }),
+        deleteSession: async () => ({ success: true }),
+        initializeSessions: async () => ({ sessions: [], errors: [] })
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await page.locator('.composer-input').waitFor()
+
+  // 1. Add photo + .ts file via hidden file input -> populates top tray only
+  await page.locator('#composer-file-input').setInputFiles([
+    { name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from(pngBase64, 'base64') },
+    { name: 'app.ts', mimeType: 'text/plain', buffer: Buffer.from('export const ok = true;\n') }
+  ])
+  await page.waitForFunction(() => document.querySelectorAll('.composer-attachments > .composer-file[data-status="ready"]').length === 2)
+  assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 0)
+
+  // 2. Paste PNG via ClipboardEvent -> adds card to top tray AND inserts inline chip at caret
+  await page.evaluate(async b64 => {
+    const input = document.querySelector('.composer-input')
+    input.focus()
+    const bin = atob(b64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    const file = new File([bytes], 'clipboard.png', { type: 'image/png' })
+    const dt = new DataTransfer()
+    dt.items.add(file)
+    const pasteEvent = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+    input.dispatchEvent(pasteEvent)
+  }, pngBase64)
+
+  await page.waitForFunction(() => document.querySelectorAll('.composer-attachments > .composer-file[data-status="ready"]').length === 3)
+  assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 1)
+  assert.match(await page.locator('.composer-input .composer-inline-chip').first().textContent(), /clipboard\.png/)
+
+  // 3. Hovering inline chip and clicking × removes only the chip from text; top-tray card remains
+  const chip = page.locator('.composer-input .composer-inline-chip').first()
+  await chip.hover()
+  await chip.locator('.composer-inline-chip-remove').click()
+  assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 0)
+  assert.equal(await page.locator('.composer-attachments > .composer-file').count(), 3)
+
+  // 4. Clicking card inserts inline chip; hovering & clicking top-tray × removes card, all its chips, and deletes upload
+  const appCard = page.locator('.composer-attachments > .composer-file', { hasText: 'app.ts' })
+  await appCard.click()
+  assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 1)
+  await appCard.hover()
+  await appCard.locator('.composer-file-remove').click()
+  assert.equal(await page.locator('.composer-attachments > .composer-file').count(), 2)
+  assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 0)
+  await page.waitForFunction(() => window.__deletedUploads.length === 1)
+
+  // 5. Compose context text + inline chip around photo, then send -> multimodal contextual parts & messenger grid
+  const composerInput = page.locator('.composer-input')
+  await composerInput.fill('Что на ')
+  await page.locator('.composer-attachments > .composer-file').first().click()
+  assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 1)
+  await page.locator('.composer-send').click()
+
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const sentHistory = await page.evaluate(() => window.__chatCalls[0].history[0])
+  assert.equal(Array.isArray(sentHistory.content), true)
+  const textJoined = sentHistory.content.filter(p => p.type === 'text').map(p => p.text).join('\n')
+  assert.match(textJoined, /Что на/)
+  assert.match(textJoined, /Вложение-фото #1: "shot\.png"/)
+  assert.match(textJoined, /Вложение-фото #2: "clipboard\.png"/)
+  assert.equal(sentHistory.content.filter(p => p.type === 'image_url').length, 2)
+
+  // Messenger feed renders photo grid + user bubble with clickable inline chip
+  assert.equal(await page.locator('.chat-user-group .chat-user-media[data-count="2"] .chat-media-tile').count(), 2)
+  assert.equal(await page.locator('.chat-user-group .chat-message-user .chat-inline-chip').count(), 1)
+
+  // 6. Click photo tile -> opens fullscreen lightbox with zoom & Escape close
+  await page.locator('.chat-media-tile').first().click()
+  const lightbox = page.locator('.media-lightbox')
+  await lightbox.waitFor()
+  assert.equal(await lightbox.evaluate(el => el.open), true)
+  assert.equal(await lightbox.locator('.media-lightbox-title').textContent(), 'shot.png')
+  assert.equal(await lightbox.locator('.media-lightbox-zoom').textContent(), 'Вписать')
+  await lightbox.getByRole('button', { name: 'Увеличить' }).click()
+  assert.equal(await lightbox.locator('.media-lightbox-zoom').textContent(), '125%')
+  await page.keyboard.press('Escape')
+  await lightbox.waitFor({ state: 'hidden' })
+
+  // 7. Mid-run empty-text attachment send (ZIP archive) routes via multimodal steer without empty user text bubble
+  await page.locator('#composer-file-input').setInputFiles([
+    { name: 'bundle.zip', mimeType: 'application/zip', buffer: Buffer.from('PK\x05\x06' + '\0'.repeat(18)) }
+  ])
+  await page.waitForFunction(() => document.querySelectorAll('.composer-attachments > .composer-file[data-status="ready"]').length === 1)
+  assert.equal(await page.locator('.composer-send').isDisabled(), false)
+  await page.locator('.composer-send').click()
+
+  await page.waitForFunction(() => window.__steerCalls.length === 1)
+  const steerPayload = await page.evaluate(() => window.__steerCalls[0].payload)
+  assert.equal(steerPayload.text, '')
+  assert.equal(Array.isArray(steerPayload.contentParts), true)
+  assert.match(steerPayload.contentParts[0].text, /Вложение-файл #1: "bundle\.zip"/)
+  assert.equal(await page.locator('.chat-user-files .chat-file-card').count(), 1)
+
+  // 8. Finish run & click Revert -> restores text, inline chip, and both photos into composer
+  const reqId = await page.evaluate(() => window.__chatCalls[0].requestId)
+  await page.evaluate(id => window.__emitAgentEvent({ type: 'done', requestId: id }), reqId)
+
+  const revertBtn = page.locator('.chat-turn').first().locator('button[data-message-action="revert"]')
+  await revertBtn.click()
+  await page.locator('.revert-confirm-dialog').waitFor()
+  await page.locator('.revert-confirm-dialog .revert-btn-primary').click()
+  await page.locator('.revert-confirm-dialog').waitFor({ state: 'hidden' })
+
+  assert.equal(await page.locator('.chat-turn').count(), 0)
+  assert.equal(await page.locator('.composer-attachments > .composer-file').count(), 2)
+  assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 1)
+  assert.match(await page.locator('.composer-input').evaluate(el => el.textContent), /Что на/)
 })
 
 

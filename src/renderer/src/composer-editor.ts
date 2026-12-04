@@ -201,15 +201,18 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     chip.dataset.kind = item.kind
     chip.title = item.name
 
+    const leading = document.createElement('span')
+    leading.className = 'composer-inline-chip-leading'
+
     if (item.kind === 'image' && item.previewUrl) {
       const thumb = document.createElement('img')
       thumb.className = 'composer-inline-chip-thumb'
       thumb.src = item.previewUrl
       thumb.alt = ''
       thumb.draggable = false
-      chip.append(thumb)
+      leading.append(thumb)
     } else {
-      chip.append(createBadgeIcon(item.name, item.kind, 'composer-inline-chip-icon'))
+      leading.append(createBadgeIcon(item.name, item.kind, 'composer-inline-chip-icon'))
     }
 
     const label = document.createElement('span')
@@ -240,7 +243,8 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       inputEl.focus({ preventScroll: true })
     })
 
-    chip.append(label, removeBtn)
+    leading.append(removeBtn)
+    chip.append(leading, label)
     return chip
   }
 
@@ -254,23 +258,14 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     body.replaceChildren()
 
     if (item.kind === 'image' && item.previewUrl) {
-      card.title = `${item.name}${typeof item.size === 'number' ? ` (${formatByteSize(item.size)})` : ''} — нажмите, чтобы вставить в текст`
+      card.title = `${item.name}${typeof item.size === 'number' ? ` (${formatByteSize(item.size)})` : ''} — клик: вставить в текст, 2× клик: открыть`
       const thumb = document.createElement('img')
       thumb.className = 'composer-file-thumb'
       thumb.src = item.previewUrl
       thumb.alt = item.name
       thumb.draggable = false
 
-      const zoomBadge = document.createElement('span')
-      zoomBadge.className = 'composer-file-zoom'
-      zoomBadge.dataset.previewTrigger = 'true'
-      zoomBadge.title = 'Увеличить фото'
-      const zoomIcon = document.createElement('span')
-      zoomIcon.className = 'ui-icon pack-icon icon-search'
-      zoomIcon.ariaHidden = 'true'
-      zoomBadge.append(zoomIcon)
-
-      body.append(thumb, zoomBadge)
+      body.append(thumb)
     } else {
       card.title = `${item.name} — нажмите, чтобы вставить в текст`
       const iconWrap = document.createElement('span')

@@ -205,12 +205,16 @@ async function openUserImageGallery(
   const targetId = images[initialIndex]?.id
   const targetIndex = Math.max(0, valid.findIndex(entry => entry.att.id === targetId))
   const items: LightboxItem[] = valid.map(({ att, src }) => ({
+    id: att.id,
     src,
     name: att.name,
-    mime: att.mime,
-    size: att.size,
-    width: att.width,
-    height: att.height
+    metaText: [
+      att.width && att.height ? `${att.width}×${att.height}` : undefined,
+      typeof att.size === 'number' && att.size > 0 ? formatByteSize(att.size) : undefined
+    ].filter(Boolean).join(' · ') || undefined,
+    ...(folderPath && isSafeUploadRelativePath(att.path)
+      ? { onReveal: () => openUserAttachmentFile(att, folderPath) }
+      : {})
   }))
   openMediaLightbox(items, targetIndex)
 }
@@ -319,9 +323,6 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
       tile.className = 'chat-media-tile'
       tile.ariaLabel = `Открыть фото «${imgAtt.name}»`
       tile.title = imgAtt.name
-      if (images.length === 1 && imgAtt.width && imgAtt.height) {
-        tile.style.aspectRatio = `${imgAtt.width} / ${imgAtt.height}`
-      }
 
       const img = document.createElement('img')
       img.className = 'chat-media-img'
@@ -392,19 +393,26 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
     group.append(filesWrap)
   }
 
-  if (text.trim().length > 0 || hasInlineChips) {
+  const hasVisibleProse = segments.length > 0
+    ? segments.some(seg => seg.type === 'text' && seg.text.trim().length > 0)
+    : text.trim().length > 0
+
+  if (hasVisibleProse) {
     const bubbleEl = document.createElement('div')
     bubbleEl.className = 'chat-message chat-message-user'
     bubbleEl.dataset.rawText = text
 
     if (hasInlineChips) {
-      for (const seg of segments) {
+      segments.forEach((seg, segIdx) => {
         if (seg.type === 'text') {
-          if (seg.text) bubbleEl.append(renderAppleEmojiFragment(seg.text))
-          continue
+          let chunk = seg.text
+          if (segIdx === 0) chunk = chunk.replace(/^\s+/u, '')
+          if (segIdx === segments.length - 1) chunk = chunk.replace(/\s+$/u, '')
+          if (chunk) bubbleEl.append(renderAppleEmojiFragment(chunk))
+          return
         }
         const att = byId.get(seg.attachmentId)
-        if (!att) continue
+        if (!att) return
         const chip = document.createElement('button')
         chip.type = 'button'
         chip.className = 'chat-inline-chip'
@@ -446,7 +454,7 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
         label.textContent = att.name
         chip.append(label)
         bubbleEl.append(chip)
-      }
+      })
     } else if (text) {
       bubbleEl.append(renderAppleEmojiFragment(text))
     }
@@ -1508,6 +1516,8 @@ export function createReplyStream(
   const markdownId = crypto.randomUUID()
   const codeCache: MarkdownCodeCache = new Map()
   const renderedBlocks: Array<{ html: string; nodeCount: number }> = []
+  let targetText = initialText
+  let visibleLength = initialText.length
   let rawText = initialText
   const renderReply = (streaming: boolean, reveal: boolean): void => {
     // Parse the full document so definitions below a block can still change its HTML.
@@ -1564,10 +1574,37 @@ export function createReplyStream(
   })
   observer.observe(copy)
 
+  const scheduleRender = (): void => {
+    if (finished || renderFrame || renderTimer) return
+    const delay = nextRenderAt - performance.now()
+    if (delay <= 0) renderFrame = requestAnimationFrame(flushMarkdown)
+    else renderTimer = window.setTimeout(() => {
+      renderTimer = 0
+      renderFrame = requestAnimationFrame(flushMarkdown)
+    }, delay)
+  }
+
   const flushMarkdown = (): void => {
     renderFrame = 0
+    if (finished) {
+      visibleLength = targetText.length
+    } else if (visibleLength < targetText.length) {
+      if (reducedMotion.matches) {
+        visibleLength = targetText.length
+      } else {
+        const backlog = targetText.length - visibleLength
+        const step = backlog <= 24 ? 1 : Math.min(backlog, Math.ceil(backlog / 12))
+        visibleLength = Math.min(targetText.length, visibleLength + step)
+        if (visibleLength < targetText.length) {
+          const code = targetText.charCodeAt(visibleLength - 1)
+          if (code >= 0xd800 && code <= 0xdbff) visibleLength++
+        }
+      }
+      dirty = true
+    }
     if (!dirty && !finished) return
     dirty = false
+    rawText = targetText.slice(0, visibleLength)
     message.dataset.markdown = rawText
     const reveal = copy.hasChildNodes() && !reducedMotion.matches
     const started = performance.now()
@@ -1576,6 +1613,7 @@ export function createReplyStream(
     // Leave time for input and animation frames between expensive stream updates.
     const cost = ended - started
     nextRenderAt = cost > 8 ? ended + Math.min(cost * 2, 100) : ended
+    if (!finished && visibleLength < targetText.length) scheduleRender()
   }
 
   const cancelRender = (): void => {
@@ -1604,15 +1642,9 @@ export function createReplyStream(
     entry,
     appendToken: chunk => {
       if (!chunk || finished) return
-      rawText += chunk
+      targetText += chunk
       dirty = true
-      if (renderFrame || renderTimer) return
-      const delay = nextRenderAt - performance.now()
-      if (delay <= 0) renderFrame = requestAnimationFrame(flushMarkdown)
-      else renderTimer = window.setTimeout(() => {
-        renderTimer = 0
-        renderFrame = requestAnimationFrame(flushMarkdown)
-      }, delay)
+      scheduleRender()
     },
     finish: completedAt => {
       if (finished) return
@@ -1624,7 +1656,7 @@ export function createReplyStream(
       }
     },
     removeIfEmpty: () => {
-      if (rawText.trim()) return
+      if (targetText.trim()) return
       finished = true
       cleanupObserver()
       entry.remove()
@@ -1638,7 +1670,7 @@ export function createReplyStream(
       cancelAnimationFrame(resizeFrame)
       entry.remove()
     },
-    getText: () => rawText,
-    hasContent: () => rawText.length > 0
+    getText: () => targetText,
+    hasContent: () => targetText.length > 0
   }
 }
