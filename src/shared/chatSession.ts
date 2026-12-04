@@ -1,4 +1,5 @@
 import type { AgentContextStatus, AgentHistoryMessage } from './agentEvents'
+import type { ChatAttachment, UserMessageSegment } from './attachments'
 import type { SubagentSnapshot } from './subagents'
 
 export const CHAT_STORAGE_KEY = 'zipply_chat_sessions_v1'
@@ -35,6 +36,8 @@ export interface PersistedChatMessage {
   id: string
   role: 'user' | 'assistant'
   content?: string
+  attachments?: ChatAttachment[]
+  segments?: UserMessageSegment[]
   blocks?: PersistedBlock[]
   agentHistory?: AgentHistoryMessage[]
   pollVotes?: (number | null)[]

@@ -1,6 +1,7 @@
 import type { PersistedChatSession } from './chatSession'
 import { isAgentProfileId } from './agentProfiles'
 import type { AgentContextStatus } from './agentEvents'
+import { isChatAttachment, isLegacyChatAttachment, isUserMessageSegment } from './attachments'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -122,7 +123,9 @@ function isMessage(value: unknown): boolean {
     (value.blocks === undefined || (Array.isArray(value.blocks) && hasUniqueIds(value.blocks, isBlock))) &&
     (value.tools === undefined || (Array.isArray(value.tools) && hasUniqueIds(value.tools, isTool))) &&
     (value.agentHistory === undefined || (Array.isArray(value.agentHistory) && value.agentHistory.every(isHistoryMessage))) &&
-    (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every((item: unknown) => isRecord(item) && typeof item.name === 'string' && typeof item.path === 'string' && /^\.zipply\/uploads\/[a-f0-9-]{36}\.(png|jpg|webp|gif|txt|md|log|csv|tsv|json|pdf|docx|xlsx)$/.test(item.path))))
+    (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every((item: unknown) =>
+      isChatAttachment(item) || isLegacyChatAttachment(item)))) &&
+    (value.segments === undefined || (Array.isArray(value.segments) && value.segments.every(isUserMessageSegment)))
 }
 
 export function isValidChatSessions(parsed: unknown): boolean {

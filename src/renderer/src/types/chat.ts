@@ -1,5 +1,7 @@
 import type { AgentProfileId } from '../../../shared/agentProfiles'
 import type { AgentHistoryMessage, AgentRunSummary, PlanStep } from '../../../shared/agentEvents'
+import type { ChatAttachment, UserMessageSegment } from '../../../shared/attachments'
+export type { ChatAttachment, UserMessageSegment } from '../../../shared/attachments'
 export type MessageRole = 'user' | 'assistant'
 
 export type ToolType = 'file_edit' | 'terminal' | 'file_read' | 'search' | 'thinking' | 'folder'
@@ -59,7 +61,8 @@ export interface Message {
   contextStatus?: { estimatedTokens: number; limit: number; compacted: boolean }
   runSummary?: AgentRunSummary
   plan?: PlanStep[]
-  attachments?: ImageAttachment[]
+  attachments?: Array<ImageAttachment | ChatAttachment>
+  segments?: UserMessageSegment[]
   activeFileToolId?: string
   agentHistory?: AgentHistoryMessage[]
   id: string

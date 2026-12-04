@@ -1,4 +1,8 @@
+import type { AgentContentPart } from './attachments'
 import type { SubagentSnapshot } from './subagents'
+
+export type { AgentContentPart } from './attachments'
+export type AgentSteerPayload = string | { text: string; contentParts?: AgentContentPart[] }
 
 export type AgentApprovalKind = 'command' | 'file' | 'network' | 'mcp' | 'mcp_connection' | 'scheduled_task'
 
@@ -52,7 +56,7 @@ export interface AgentRunSummary {
 
 export interface AgentHistoryMessage {
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool'
-  content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> | null
+  content: string | AgentContentPart[] | null
   tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>
   reasoning_content?: string
   isProgressUpdate?: boolean
