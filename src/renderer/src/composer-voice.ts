@@ -1,3 +1,4 @@
+import type { UserMessageSegment } from '../../shared/attachments'
 import { LOCAL_STT_MODEL_CATALOG, type LocalSttModelStatus } from '../../shared/localSttModels'
 import { createComposerDune } from './composer-dune'
 import { arrayBufferToBase64, encodePcm16Wav } from './voice/wav-encoder'
@@ -8,11 +9,20 @@ const TARGET_SAMPLE_RATE = 16000
 const STREAM_INTERVAL_MS = 1200
 const MINI_BARS = 3
 
+export interface ComposerVoiceAdapter {
+  getDisplayText: () => string
+  captureSelection: () => { prefix: UserMessageSegment[]; suffix: UserMessageSegment[] }
+  applyDictation: (prefix: readonly UserMessageSegment[], suffix: readonly UserMessageSegment[], text: string) => void
+  restoreCaptured: (prefix: readonly UserMessageSegment[], suffix: readonly UserMessageSegment[]) => void
+  focus: () => void
+}
+
 export interface ComposerVoiceOptions {
   composer: HTMLElement
   field: HTMLElement
-  input: HTMLTextAreaElement
+  input: HTMLElement
   micButton: HTMLButtonElement
+  adapter?: ComposerVoiceAdapter
 }
 
 function resampleTo16k(samples: Float32Array, sourceRate: number): Float32Array {
@@ -44,11 +54,23 @@ function mergeChunks(chunks: readonly Float32Array[]): Float32Array {
 }
 
 export function initComposerVoice(options: ComposerVoiceOptions): void {
-  const { composer, field, input, micButton } = options
+  const { composer, field, input, micButton, adapter } = options
   const voiceApi = typeof window !== 'undefined' ? window.api?.voice : undefined
   const providerApi = typeof window !== 'undefined' ? window.api?.provider : undefined
   const agentApi = typeof window !== 'undefined' ? window.api?.agent : undefined
   const dune = createComposerDune({ field })
+  const readInputValue = (): string => adapter
+    ? adapter.getDisplayText()
+    : ((input as unknown as { value?: string }).value ?? input.textContent ?? '')
+  const writeInputValue = (val: string, caretPos?: number): void => {
+    const target = input as unknown as { value?: string; setSelectionRange?: (a: number, b: number) => void }
+    if ('value' in target) target.value = val
+    else input.textContent = val
+    if (caretPos !== undefined && typeof target.setSelectionRange === 'function') {
+      target.setSelectionRange(caretPos, caretPos)
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
 
   const addButton = field.querySelector<HTMLButtonElement>('.composer-add')
   const addButtonPopoverTarget = addButton?.getAttribute('popovertarget') ?? null
@@ -84,6 +106,8 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
 
   let prefixText = ''
   let suffixText = ''
+  let prefixSegments: UserMessageSegment[] = []
+  let suffixSegments: UserMessageSegment[] = []
   let lastAppliedValue = ''
 
   let bannerEl: HTMLElement | null = null
@@ -129,27 +153,37 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
   const updateDictatedSegment = (rawText: string): void => {
     const text = rawText.trim()
     if (!text) return
+    if (adapter) {
+      adapter.applyDictation(prefixSegments, suffixSegments, text)
+      const nextDisplay = adapter.getDisplayText()
+      lastAppliedValue = nextDisplay
+      if (recording || finalizing) {
+        dune.setText(nextDisplay)
+      }
+      return
+    }
     const needSpaceBefore = prefixText.length > 0 && !/[\s(\[{«"']$/.test(prefixText)
     const needSpaceAfter = suffixText.length > 0 && !/^[\s.,!?;:)\]}»"']/.test(suffixText)
     const inserted = `${needSpaceBefore ? ' ' : ''}${text}${needSpaceAfter ? ' ' : ''}`
     const nextValue = `${prefixText}${inserted}${suffixText}`
-    if (nextValue === input.value) return
-    input.value = nextValue
-    lastAppliedValue = nextValue
+    if (nextValue === readInputValue()) return
     const caret = prefixText.length + inserted.length
-    input.setSelectionRange(caret, caret)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    writeInputValue(nextValue, caret)
+    lastAppliedValue = nextValue
     if (recording || finalizing) {
       dune.setText(nextValue)
     }
   }
 
   const restoreOriginalInput = (): void => {
+    if (adapter) {
+      adapter.restoreCaptured(prefixSegments, suffixSegments)
+      lastAppliedValue = adapter.getDisplayText()
+      return
+    }
     const restored = `${prefixText}${suffixText}`
-    input.value = restored
+    writeInputValue(restored, prefixText.length)
     lastAppliedValue = restored
-    input.setSelectionRange(prefixText.length, prefixText.length)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
   const removeBanner = (): void => {
@@ -441,14 +475,15 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       if (finalRaw) {
         updateDictatedSegment(finalRaw)
         if (agentApi?.polishVoiceText && finalRaw.length >= 4) {
-          const snapshotBeforePolish = input.value
+          const snapshotBeforePolish = readInputValue()
           const polished = await agentApi.polishVoiceText(finalRaw).catch(() => null)
-          if (polished?.trim() && input.value === snapshotBeforePolish) {
+          if (polished?.trim() && readInputValue() === snapshotBeforePolish) {
             updateDictatedSegment(polished)
           }
         }
       }
-      input.focus()
+      if (adapter) adapter.focus()
+      else input.focus()
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Не удалось распознать речь'
       showTransientError(msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, ''))
@@ -496,12 +531,20 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       const silentGain = ctx.createGain()
       silentGain.gain.value = 0
 
-      const rawVal = input.value
-      const selStart = typeof input.selectionStart === 'number' ? input.selectionStart : rawVal.length
-      const selEnd = typeof input.selectionEnd === 'number' ? input.selectionEnd : rawVal.length
-      prefixText = rawVal.slice(0, selStart)
-      suffixText = rawVal.slice(selEnd)
-      lastAppliedValue = rawVal
+      if (adapter) {
+        const captured = adapter.captureSelection()
+        prefixSegments = captured.prefix
+        suffixSegments = captured.suffix
+        lastAppliedValue = readInputValue()
+      } else {
+        const rawVal = readInputValue()
+        const target = input as unknown as { selectionStart?: number; selectionEnd?: number }
+        const selStart = typeof target.selectionStart === 'number' ? target.selectionStart : rawVal.length
+        const selEnd = typeof target.selectionEnd === 'number' ? target.selectionEnd : rawVal.length
+        prefixText = rawVal.slice(0, selStart)
+        suffixText = rawVal.slice(selEnd)
+        lastAppliedValue = rawVal
+      }
 
       recordedChunks = []
       totalRecordedSamples = 0
@@ -585,7 +628,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
 
       removeBanner()
       syncMicState()
-      dune.setText(input.value)
+      dune.setText(readInputValue())
       startVisualizerLoop()
 
       streamTimer = window.setInterval(() => {
@@ -614,8 +657,9 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
   })
 
   input.addEventListener('input', () => {
-    if (recording && input.value !== lastAppliedValue) {
-      lastAppliedValue = input.value
+    const current = readInputValue()
+    if (recording && current !== lastAppliedValue) {
+      lastAppliedValue = current
     }
   })
 

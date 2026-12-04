@@ -1,16 +1,23 @@
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
+import { openMediaLightbox, type LightboxItem } from './attachment-viewer'
 import { addDemoTurn } from './chat-demo'
 import { isLiveAgentAvailable, startLiveTurn, type ChatTurnHandle, type LiveTurnOptions } from './chat-live'
 import { bindDemoChatSessions, type DemoChatSession } from './chat-sessions'
-import { initChatStatusPill } from './chatStatusPill'
+import { createComposerEditor, type ComposerAttachmentItem } from './composer-editor'
+import { createComposerDraftStore, inferClientAttachmentKind } from './composer-segments'
 import { initComposerVoice } from './composer-voice'
+import { initChatStatusPill } from './chatStatusPill'
 import { initMessageActions } from './message-actions'
 import { createProjectsController } from './projects'
+import { formatVectorStatusSummary, initCodeContextStore } from './services/codeContextStore'
 import { getActiveWorkspaceContext, requestOpenWorkspaceSmartSearch, setActiveWorkspaceContext } from './services/workspaceContext'
+import { initVectorizationBanner } from './vectorizationBanner'
 
 const form = document.querySelector<HTMLFormElement>('#message-form')
 const composer = form?.closest<HTMLElement>('.composer') ?? null
-const input = form?.querySelector<HTMLTextAreaElement>('.composer-input')
+const workspace = composer?.closest<HTMLElement>('.chat-workspace') ?? null
+const input = form?.querySelector<HTMLElement>('.composer-input')
+const tray = form?.querySelector<HTMLElement>('.composer-attachments')
 const mic = form?.querySelector<HTMLButtonElement>('.composer-mic')
 const send = form?.querySelector<HTMLButtonElement>('.composer-send')
 const sendIcon = send?.querySelector<HTMLElement>('.ui-icon')
@@ -22,6 +29,8 @@ const contextDetails = form?.querySelector<HTMLElement>('#composer-context-detai
 const contextWindowEl = form?.querySelector<HTMLElement>('#composer-context-window')
 const contextIndexRow = form?.querySelector<HTMLElement>('#composer-context-index-row')
 const contextIndexEl = form?.querySelector<HTMLElement>('#composer-context-index')
+const contextVectorsRow = form?.querySelector<HTMLElement>('#composer-context-vectors-row')
+const contextVectorsEl = form?.querySelector<HTMLElement>('#composer-context-vectors')
 const contextSavingsRow = form?.querySelector<HTMLElement>('#composer-context-savings-row')
 const contextSavingsEl = form?.querySelector<HTMLElement>('#composer-context-savings')
 const contextCompressionRow = form?.querySelector<HTMLElement>('#composer-context-compression-row')
@@ -38,12 +47,13 @@ const chatList = document.querySelector<HTMLElement>('.sidebar-chat-list')
 const contextPercent = new Intl.NumberFormat('ru', { style: 'percent', maximumFractionDigits: 1 })
 const contextTokens = new Intl.NumberFormat('ru')
 
-if (form && input && send && field && header && feed && list) {
+if (form && input && tray && send && field && header && feed && list) {
   let fallbackTurn: ChatTurnHandle | undefined
   let fallbackHistory: AgentHistoryMessage[] = []
   let fallbackContext: AgentContextStatus | undefined
   let fallbackSessionId = ''
   let fallbackWorkspacePath: string | undefined
+  const draftStore = createComposerDraftStore<ComposerAttachmentItem>()
   const pendingWorkspaceCreates = new Map<string, Promise<string | undefined>>()
   const ensureWorkspaceFolder = (sessionId: string, title?: string): Promise<string | undefined> => {
     const createFn = typeof window !== 'undefined' ? window.api?.workspace?.create : undefined
@@ -60,40 +70,81 @@ if (form && input && send && field && header && feed && list) {
     }
     return pending
   }
-  const idlePlaceholder = input.placeholder
-  const idleInputLabel = input.ariaLabel
+  const idlePlaceholder = input.getAttribute('placeholder') || 'Напишите сообщение'
+  const idleInputLabel = input.ariaLabel || 'Сообщение'
   const idleSendLabel = send.ariaLabel
   const projects = createProjectsController()
+
+  let syncSendButton = (): void => {}
+  let getActiveFolderPath = (): string | undefined => fallbackWorkspacePath
+  const composerEditor = createComposerEditor({
+    inputEl: input,
+    trayEl: tray,
+    onChange: () => { syncSendButton() },
+    onOpenImage: itemId => {
+      const images = composerEditor.getItems().filter(item => item.kind === 'image' && item.previewUrl)
+      if (!images.length) return
+      const lightboxItems: LightboxItem[] = images.map(item => ({
+        id: item.id,
+        name: item.name,
+        src: item.previewUrl!
+      }))
+      const idx = Math.max(0, images.findIndex(item => item.id === itemId))
+      openMediaLightbox(lightboxItems, idx)
+    },
+    onDeleteAttachment: item => {
+      const folderPath = getActiveFolderPath()
+      const relPath = item.attachment?.path
+      if (folderPath && relPath && window.api?.workspace?.deleteAttachment) {
+        void window.api.workspace.deleteAttachment(folderPath, relPath).catch(() => {})
+      }
+    }
+  })
+
   if (composer && mic) {
     initComposerVoice({
       composer,
       field,
       input,
-      micButton: mic
+      micButton: mic,
+      adapter: {
+        getDisplayText: () => composerEditor.getPlainText(),
+        captureSelection: () => composerEditor.captureSelectionSegments(),
+        applyDictation: (prefix, suffix, text) => composerEditor.applyVoiceDictation(prefix, suffix, text),
+        restoreCaptured: (prefix, suffix) => composerEditor.applySegments([...prefix, ...suffix]),
+        focus: () => input.focus({ preventScroll: true })
+      }
     })
   }
+
+  const contextPctEl = document.querySelector<HTMLElement>('#composer-context-pct')
+  const contextBarFillEl = document.querySelector<HTMLElement>('#composer-context-bar-fill')
 
   const syncContext = (): void => {
     if (!contextValue) return
     const status = sessions ? sessions.getActiveChat().contextStatus : fallbackContext
     contextValue.classList.toggle('composer-meta-empty', !status)
     if (!status) {
-      contextValue.textContent = '—'
-      contextValue.ariaLabel = 'Нет данных о контексте'
+      contextValue.textContent = 'свободен'
+      contextValue.ariaLabel = 'Память диалога пока пуста'
       contextValue.removeAttribute('title')
-      if (contextWindowEl) contextWindowEl.textContent = 'Нет данных'
+      if (contextPctEl) contextPctEl.textContent = '0%'
+      if (contextBarFillEl) contextBarFillEl.style.width = '0%'
+      if (contextWindowEl) contextWindowEl.textContent = 'Пока пусто'
       return
     }
 
     const estimated = status.promptTokens === undefined
     const used = status.promptTokens ?? status.estimatedTokens
-    const ratio = used / status.limit
+    const ratio = Math.max(0, Math.min(1, used / status.limit))
     const percent = ratio > 0 && ratio < 0.001 ? `<${contextPercent.format(0.001)}` : contextPercent.format(ratio)
     contextValue.textContent = estimated ? `≈${percent}` : percent
     const counts = `${contextTokens.format(used)} из ${contextTokens.format(status.limit)} токенов`
-    const description = estimated ? `Оценка контекста последнего запроса: ${counts}` : `Контекст последнего запроса: ${counts}`
+    const description = `Занято ${percent} памяти (${counts})`
     contextValue.ariaLabel = description
     contextValue.removeAttribute('title')
+    if (contextPctEl) contextPctEl.textContent = estimated ? `≈${percent}` : percent
+    if (contextBarFillEl) contextBarFillEl.style.width = `${Math.max(2, Math.round(ratio * 100))}%`
     if (contextWindowEl) contextWindowEl.textContent = counts
   }
 
@@ -109,6 +160,7 @@ if (form && input && send && field && header && feed && list) {
     const ctx = getActiveWorkspaceContext()
     if (!api || !ctx.folderPath) {
       if (contextIndexRow) contextIndexRow.hidden = true
+      if (contextVectorsRow) contextVectorsRow.hidden = true
       if (contextSavingsRow) contextSavingsRow.hidden = true
       if (contextCompressionRow) contextCompressionRow.hidden = true
       if (contextActionsRow) contextActionsRow.hidden = true
@@ -121,15 +173,21 @@ if (form && input && send && field && header && feed && list) {
       ])
       if (getActiveWorkspaceContext().folderPath !== ctx.folderPath) return
       const stateWord = idxStatus.state === 'ready'
-        ? 'готов'
+        ? 'Готов'
         : idxStatus.state === 'indexing'
-          ? 'индексация…'
+          ? 'Обновляется…'
           : idxStatus.state === 'error'
-            ? 'ошибка'
-            : 'не проиндексирован'
+            ? 'Ошибка'
+            : 'Не проиндексирован'
       if (contextIndexRow && contextIndexEl) {
-        contextIndexEl.textContent = `${stateWord} · ${idxStatus.fileCount} файлов, ${idxStatus.chunkCount} чанков`
+        contextIndexEl.textContent = idxStatus.fileCount > 0
+          ? `${stateWord} · ${idxStatus.fileCount} файлов`
+          : stateWord
         contextIndexRow.hidden = false
+      }
+      if (contextVectorsRow && contextVectorsEl) {
+        contextVectorsEl.textContent = formatVectorStatusSummary(idxStatus)
+        contextVectorsRow.hidden = false
       }
       if (contextSavingsRow && contextSavingsEl) {
         if (savings.totalCalls > 0) {
@@ -147,6 +205,7 @@ if (form && input && send && field && header && feed && list) {
       if (contextReindexBtn) contextReindexBtn.disabled = idxStatus.state === 'indexing'
     } catch {
       if (contextIndexRow) contextIndexRow.hidden = true
+      if (contextVectorsRow) contextVectorsRow.hidden = true
       if (contextSavingsRow) contextSavingsRow.hidden = true
       if (contextCompressionRow) contextCompressionRow.hidden = true
       if (contextActionsRow) contextActionsRow.hidden = true
@@ -227,12 +286,15 @@ if (form && input && send && field && header && feed && list) {
     })
   }
 
-  const syncSendButton = (): void => {
+  syncSendButton = (): void => {
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
     const busy = Boolean(activeTurn)
-    const hasText = Boolean(input.value.trim())
-    const stopMode = Boolean(busy && activeTurn?.cancel && !hasText)
-    send.disabled = !hasText && !stopMode
+    const hasSendable = (
+      Boolean(composerEditor.getPlainText().trim())
+      || composerEditor.getItems().some(item => item.status === 'ready')
+    ) && !composerEditor.hasUploading()
+    const stopMode = Boolean(busy && activeTurn?.cancel && !hasSendable)
+    send.disabled = !hasSendable && !stopMode
     send.type = stopMode ? 'button' : 'submit'
     if (stopMode) {
       send.dataset.stop = 'true'
@@ -249,14 +311,16 @@ if (form && input && send && field && header && feed && list) {
 
   const syncComposer = (): void => {
     const busy = Boolean(sessions ? sessions.getActiveChat().activeTurn : fallbackTurn)
-    input.placeholder = busy ? 'Добавьте уточнение…' : idlePlaceholder
+    input.setAttribute('placeholder', busy ? 'Добавьте уточнение…' : idlePlaceholder)
     input.ariaLabel = busy ? 'Дополнение к запросу' : idleInputLabel
     syncSendButton()
     syncContext()
   }
 
   let sessions: ReturnType<typeof bindDemoChatSessions> | undefined
+  let currentDraftSessionId = ''
   let requestScheduledTasks = (): void => {}
+  getActiveFolderPath = () => (sessions ? sessions.getActiveChat().folderPath : fallbackWorkspacePath)
   const syncActiveWorkspace = (): void => {
     if (sessions) {
       const chat = sessions.getActiveChat()
@@ -275,6 +339,17 @@ if (form && input && send && field && header && feed && list) {
     }
   }
 
+  const syncDraftForActiveSession = (): void => {
+    const nextId = sessions ? sessions.getActiveChat().id : fallbackSessionId
+    if (currentDraftSessionId && currentDraftSessionId !== nextId) {
+      draftStore.save(currentDraftSessionId, composerEditor.snapshotDraft())
+      const nextDraft = nextId ? draftStore.take(nextId) : undefined
+      if (nextDraft) composerEditor.restoreDraft(nextDraft, false)
+      else composerEditor.clear(false)
+    }
+    currentDraftSessionId = nextId
+  }
+
   sessions = newChatButton && chatList
     ? bindDemoChatSessions({
         feed,
@@ -289,6 +364,7 @@ if (form && input && send && field && header && feed && list) {
           requestScheduledTasks()
         },
         onActiveChange: () => {
+          syncDraftForActiveSession()
           syncComposer()
           projects.sync()
           syncActiveWorkspace()
@@ -296,6 +372,7 @@ if (form && input && send && field && header && feed && list) {
         onFocusInput: () => input.focus({ preventScroll: true })
       })
     : undefined
+  currentDraftSessionId = sessions ? sessions.getActiveChat().id : fallbackSessionId
   if (sessions) projects.attachSessions(sessions)
   const liveTurnOptions = (chat: DemoChatSession, list: HTMLElement, workspacePath?: string) => ({
     list,
@@ -373,8 +450,10 @@ if (form && input && send && field && header && feed && list) {
     agent.onScheduledTasksChanged(requestScheduledTasks)
     requestScheduledTasks()
   }
+  initCodeContextStore()
   syncActiveWorkspace()
   initChatStatusPill()
+  initVectorizationBanner()
   syncContext()
 
   const sliceHistoryForRevert = (
@@ -449,11 +528,217 @@ if (form && input && send && field && header && feed && list) {
         if (turnIndex === 0) fallbackContext = undefined
       }
 
-      input.value = rawText
+      composerEditor.setPlainText(rawText)
       syncComposer()
       input.focus({ preventScroll: true })
     }
   })
+
+  type RawAttachmentInput = {
+    name: string
+    mime?: string
+    size: number
+    previewBlob?: Blob
+    readBytes: () => Promise<Uint8Array>
+  }
+
+  const updateAttachmentTarget = (sessionId: string, updated: ComposerAttachmentItem): void => {
+    const activeId = sessions ? sessions.getActiveChat().id : fallbackSessionId
+    if (sessionId === activeId) {
+      if (composerEditor.getItem(updated.id)) composerEditor.upsertAttachmentItem(updated)
+      return
+    }
+    const stored = draftStore.peek(sessionId)
+    if (!stored) return
+    const idx = stored.items.findIndex(item => item.id === updated.id)
+    if (idx !== -1) {
+      stored.items[idx] = updated
+      draftStore.set(sessionId, stored)
+    }
+  }
+
+  const ensureUploadFolderForActiveChat = async (): Promise<{ sessionId: string; folderPath?: string }> => {
+    if (sessions) {
+      const chat = sessions.getActiveChat()
+      let folderPath = chat.folderPath
+      if (!folderPath) {
+        folderPath = await ensureWorkspaceFolder(chat.id, chat.title)
+        if (folderPath && !chat.folderPath) {
+          chat.folderPath = folderPath
+          sessions.saveChat(chat)
+          if (sessions.getActiveChat() === chat) syncActiveWorkspace()
+        }
+      }
+      return { sessionId: chat.id, folderPath }
+    }
+    if (!fallbackSessionId) {
+      fallbackSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `fallback_${Date.now()}`
+      currentDraftSessionId = fallbackSessionId
+    }
+    if (!fallbackWorkspacePath) {
+      const created = await ensureWorkspaceFolder(fallbackSessionId, undefined)
+      if (created && !fallbackWorkspacePath) {
+        fallbackWorkspacePath = created
+        syncActiveWorkspace()
+      }
+    }
+    return { sessionId: fallbackSessionId, folderPath: fallbackWorkspacePath }
+  }
+
+  const attachRawEntries = async (entries: readonly RawAttachmentInput[], insertInline: boolean): Promise<void> => {
+    if (!entries.length) return
+    const saveApi = window.api?.workspace?.saveAttachment
+    const targetSessionId = sessions ? sessions.getActiveChat().id : fallbackSessionId
+
+    const staged: Array<{ item: ComposerAttachmentItem; entry: RawAttachmentInput }> = []
+    for (const entry of entries) {
+      const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      const kind = inferClientAttachmentKind(entry.name, entry.mime)
+      const previewUrl = kind === 'image' && entry.previewBlob ? URL.createObjectURL(entry.previewBlob) : undefined
+      const item: ComposerAttachmentItem = {
+        id,
+        name: entry.name,
+        kind,
+        ...(entry.mime ? { mime: entry.mime } : {}),
+        size: entry.size,
+        ...(previewUrl ? { previewUrl } : {}),
+        status: saveApi ? 'uploading' : 'ready'
+      }
+      composerEditor.upsertAttachmentItem(item)
+      if (insertInline) composerEditor.insertChipAtCaret(id)
+      staged.push({ item, entry })
+    }
+
+    if (!saveApi) {
+      syncSendButton()
+      return
+    }
+
+    const { sessionId, folderPath } = await ensureUploadFolderForActiveChat()
+    const resolvedSessionId = sessionId || targetSessionId
+    for (const { item, entry } of staged) {
+      try {
+        if (!folderPath) throw new Error('Рабочая папка недоступна.')
+        const bytes = await entry.readBytes()
+        const res = await saveApi(folderPath, entry.name, bytes)
+        if (res.error || !res.attachment) {
+          throw new Error(res.error || 'Не удалось сохранить файл.')
+        }
+        const savedAttachment = { ...res.attachment, id: item.id }
+        updateAttachmentTarget(resolvedSessionId, {
+          ...item,
+          kind: savedAttachment.kind,
+          mime: savedAttachment.mime,
+          size: savedAttachment.size ?? item.size,
+          attachment: savedAttachment,
+          status: 'ready'
+        })
+      } catch (err) {
+        updateAttachmentTarget(resolvedSessionId, {
+          ...item,
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Ошибка загрузки'
+        })
+      }
+    }
+    syncSendButton()
+  }
+
+  const attachFiles = (files: readonly File[], insertInline: boolean): Promise<void> => {
+    const entries: RawAttachmentInput[] = files.map(file => ({
+      name: file.name || 'file',
+      mime: file.type,
+      size: file.size,
+      previewBlob: file,
+      readBytes: async () => new Uint8Array(await file.arrayBuffer())
+    }))
+    return attachRawEntries(entries, insertInline)
+  }
+
+  const attachRawByteFiles = (
+    files: ReadonlyArray<{ name: string; bytes: Uint8Array; mime?: string }>,
+    insertInline: boolean
+  ): Promise<void> => {
+    const entries: RawAttachmentInput[] = files.map(file => {
+      const mime = file.mime
+      const copy = new Uint8Array(file.bytes)
+      return {
+        name: file.name || 'file',
+        mime,
+        size: copy.byteLength,
+        previewBlob: new Blob([copy], mime ? { type: mime } : undefined),
+        readBytes: async () => copy
+      }
+    })
+    return attachRawEntries(entries, insertInline)
+  }
+
+  document.addEventListener('zipply:composer-add-files', event => {
+    const files = (event as CustomEvent<{ files?: File[] }>).detail?.files
+    if (files?.length) void attachFiles(files, false)
+  })
+
+  input.addEventListener('paste', event => {
+    const dt = event.clipboardData
+    const directFiles = dt?.files?.length ? Array.from(dt.files) : []
+    if (directFiles.length > 0) {
+      event.preventDefault()
+      void attachFiles(directFiles, true)
+      return
+    }
+    const itemFiles: File[] = []
+    if (dt?.items) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile()
+          if (f) itemFiles.push(f)
+        }
+      }
+    }
+    if (itemFiles.length > 0) {
+      event.preventDefault()
+      void attachFiles(itemFiles, true)
+      return
+    }
+    const plain = dt?.getData('text/plain') ?? ''
+    if (!plain && window.api?.workspace?.readClipboardFiles) {
+      event.preventDefault()
+      void window.api.workspace.readClipboardFiles().then(res => {
+        if (res?.files?.length) void attachRawByteFiles(res.files, true)
+      }).catch(() => {})
+    }
+  })
+
+  if (workspace) {
+    let dragDepth = 0
+    const hasFiles = (dt: DataTransfer | null): boolean => Boolean(dt && Array.from(dt.types).includes('Files'))
+    workspace.addEventListener('dragenter', event => {
+      if (!hasFiles(event.dataTransfer)) return
+      dragDepth++
+      workspace.dataset.dropActive = 'true'
+    })
+    workspace.addEventListener('dragover', event => {
+      if (!hasFiles(event.dataTransfer)) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    })
+    workspace.addEventListener('dragleave', () => {
+      if (dragDepth === 0) return
+      dragDepth = Math.max(0, dragDepth - 1)
+      if (dragDepth === 0) delete workspace.dataset.dropActive
+    })
+    workspace.addEventListener('drop', event => {
+      dragDepth = 0
+      delete workspace.dataset.dropActive
+      if (!event.dataTransfer?.files?.length) return
+      event.preventDefault()
+      void attachFiles(Array.from(event.dataTransfer.files), false)
+    })
+  }
 
   const resizeObserver = new ResizeObserver(entries => {
     for (const { target, borderBoxSize: [size] } of entries) {
@@ -464,7 +749,6 @@ if (form && input && send && field && header && feed && list) {
   resizeObserver.observe(header, { box: 'border-box' })
   resizeObserver.observe(field, { box: 'border-box' })
 
-  input.addEventListener('input', () => { syncSendButton() })
   send.addEventListener('click', () => {
     if (send.dataset.stop !== 'true') return
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
@@ -472,7 +756,7 @@ if (form && input && send && field && header && feed && list) {
     syncComposer()
   })
   input.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !input.value.trim()) {
+    if (event.key === 'Escape' && !composerEditor.hasContent()) {
       const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
       if (activeTurn?.cancel) {
         event.preventDefault()
@@ -486,15 +770,21 @@ if (form && input && send && field && header && feed && list) {
   })
   form.addEventListener('submit', event => {
     event.preventDefault()
-    const text = input.value.trim()
-    if (!text) return
+    if (composerEditor.hasUploading()) return
+    const serialized = composerEditor.serialize()
+    const readyAttachments = serialized.attachments.filter(att => {
+      const item = composerEditor.getItem(att.id)
+      return !item || item.status === 'ready'
+    })
+    const text = serialized.plainText || (readyAttachments.length ? serialized.promptText : '')
+    if (!text && readyAttachments.length === 0) return
 
-    input.value = ''
+    composerEditor.clear(false)
     send.disabled = true
     feed.scrollTop = 0
 
     if (sessions) {
-      const chat = sessions.prepareActiveChatForMessage(text)
+      const chat = sessions.prepareActiveChatForMessage(serialized.promptText || text)
       if (chat.activeTurn) {
         chat.activeTurn.addToWork(text)
         sessions.saveChat(chat)

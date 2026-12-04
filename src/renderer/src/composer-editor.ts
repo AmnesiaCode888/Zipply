@@ -5,6 +5,7 @@ import {
 } from '../../shared/attachments'
 import { formatByteSize } from '../../shared/codeContext'
 import {
+  applyVoiceSegmentInsertion,
   buildContextualModelParts,
   segmentsToPlainText,
   segmentsToPromptText
@@ -545,7 +546,91 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       items: [...items.values()]
     }),
     restoreDraft,
-    clear
+    clear,
+    captureSelectionSegments: (): { prefix: UserMessageSegment[]; suffix: UserMessageSegment[] } => {
+      const sel = window.getSelection()
+      const range = sel && sel.rangeCount > 0 && inputEl.contains(sel.getRangeAt(0).startContainer)
+        ? sel.getRangeAt(0)
+        : (savedRange && inputEl.contains(savedRange.startContainer) ? savedRange : null)
+
+      const full = readSegments()
+      if (!range) return { prefix: full, suffix: [] }
+
+      const beforeRange = document.createRange()
+      beforeRange.selectNodeContents(inputEl)
+      beforeRange.setEnd(range.startContainer, range.startOffset)
+      const afterRange = document.createRange()
+      afterRange.selectNodeContents(inputEl)
+      afterRange.setStart(range.endContainer, range.endOffset)
+
+      const extractFromFrag = (frag: DocumentFragment): UserMessageSegment[] => {
+        const result: UserMessageSegment[] = []
+        const pushText = (t: string): void => {
+          if (!t) return
+          const prev = result[result.length - 1]
+          if (prev && prev.type === 'text') prev.text += t
+          else result.push({ type: 'text', text: t })
+        }
+        const walk = (node: Node): void => {
+          if (node.nodeType === Node.TEXT_NODE) {
+            pushText(node.textContent ?? '')
+          } else if (node instanceof HTMLElement) {
+            if (node.classList.contains('composer-inline-chip')) {
+              const id = node.dataset.attachmentId
+              if (id && items.has(id)) result.push({ type: 'attachment', attachmentId: id })
+              return
+            }
+            if (node.tagName === 'BR') { pushText('\n'); return }
+            node.childNodes.forEach(walk)
+          }
+        }
+        frag.childNodes.forEach(walk)
+        return result
+      }
+
+      return {
+        prefix: extractFromFrag(beforeRange.cloneContents()),
+        suffix: extractFromFrag(afterRange.cloneContents())
+      }
+    },
+    applySegments: (nextSegments: readonly UserMessageSegment[], caretAfterText?: string): void => {
+      inputEl.replaceChildren()
+      for (const seg of nextSegments) {
+        if (seg.type === 'text') {
+          if (seg.text) inputEl.append(document.createTextNode(seg.text))
+        } else {
+          const item = items.get(seg.attachmentId)
+          if (item) inputEl.append(buildInlineChip(item))
+        }
+      }
+      if (caretAfterText !== undefined) {
+        const sel = window.getSelection()
+        if (sel) {
+          const range = document.createRange()
+          range.selectNodeContents(inputEl)
+          range.collapse(false)
+          sel.removeAllRanges()
+          sel.addRange(range)
+          savedRange = range.cloneRange()
+        }
+      }
+      syncEmptyState()
+      onChange()
+    },
+    applyVoiceDictation: (prefix: readonly UserMessageSegment[], suffix: readonly UserMessageSegment[], text: string): void => {
+      const next = applyVoiceSegmentInsertion(prefix, suffix, text)
+      inputEl.replaceChildren()
+      for (const seg of next) {
+        if (seg.type === 'text') {
+          if (seg.text) inputEl.append(document.createTextNode(seg.text))
+        } else {
+          const item = items.get(seg.attachmentId)
+          if (item) inputEl.append(buildInlineChip(item))
+        }
+      }
+      syncEmptyState()
+      onChange()
+    }
   }
 }
 
