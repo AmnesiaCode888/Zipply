@@ -1,14 +1,22 @@
 import { isValidChatSessions } from '../../shared/chatValidation'
 import type { PersistedChatSession } from '../../shared/chatSession'
 import { requireMainFrame } from './agentIpcTypes'
-import { ipcMain, dialog, shell, app, BrowserWindow, webContents } from 'electron'
+import { ipcMain, dialog, shell, app, BrowserWindow, webContents, clipboard } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
+import { fileURLToPath } from 'url'
 import { SessionStore } from '../services/SessionStore'
 import { saveImage, readImage } from '../services/ImageUploads'
-import { saveDocument } from '../services/DocumentUploads'
+import {
+  MAX_ATTACHMENT_BYTES,
+  deleteUploadedFile,
+  readUploadedFileBytes,
+  saveAttachment,
+  saveDocument
+} from '../services/DocumentUploads'
+import { isSafeUploadRelativePath } from '../../shared/attachments'
 import { createChatArchive, restoreChatArchive } from '../services/ChatArchive'
-import { getDefaultWorkspacesDir, resolveSessionWorkspaceDir } from '../services/PlatformPaths'
+import { getDefaultProjectsDir, getDefaultWorkspacesDir, resolveNewProjectDir, resolveSessionWorkspaceDir } from '../services/PlatformPaths'
 import {
   createWorkspaceDir,
   createWorkspaceFile,
@@ -30,6 +38,46 @@ import { resolveInsideRoot } from '../services/changes/diffUtils'
 interface SenderWatchEntry {
   refs: number
   unwatch: () => void
+}
+
+function parseDropFilesBuffer(buf: Buffer): string[] {
+  if (buf.length < 20) return []
+  const offset = buf.readUInt32LE(0)
+  if (offset >= buf.length) return []
+  const wide = buf.readUInt32LE(16) !== 0
+  const raw = buf.subarray(offset).toString(wide ? 'utf16le' : 'utf8')
+  const paths: string[] = []
+  for (const part of raw.split('\0')) {
+    const clean = part.trim()
+    if (!clean) break
+    paths.push(clean)
+  }
+  return paths
+}
+
+function readClipboardFilePaths(): string[] {
+  if (process.platform === 'win32') {
+    if (clipboard.has('CF_HDROP')) {
+      const fromDrop = parseDropFilesBuffer(clipboard.readBuffer('CF_HDROP'))
+      if (fromDrop.length) return fromDrop
+    }
+    if (clipboard.has('FileNameW')) {
+      const raw = clipboard.readBuffer('FileNameW').toString('utf16le').split('\0')[0]?.trim()
+      if (raw) return [raw]
+    }
+  }
+  for (const format of ['text/uri-list', 'public.file-url']) {
+    if (!clipboard.has(format)) continue
+    const raw = clipboard.readBuffer(format).toString('utf8')
+    const resolved: string[] = []
+    for (const line of raw.split(/\r?\n/u)) {
+      const clean = line.trim()
+      if (!clean || clean.startsWith('#') || !clean.startsWith('file://')) continue
+      try { resolved.push(fileURLToPath(clean)) } catch { /* ignore invalid URI */ }
+    }
+    if (resolved.length) return resolved
+  }
+  return []
 }
 
 function shouldIgnoreWorkspaceFileWatchPath(filename: string | null): boolean {
@@ -154,6 +202,7 @@ export class WorkspaceIpcHandler {
       }
     })
     ipcMain.on('workspace:defaultDir', (event) => { event.returnValue = this.getDefaultWorkspacesDir() })
+    ipcMain.on('workspace:defaultProjectsDir', (event) => { event.returnValue = getDefaultProjectsDir() })
     ipcMain.handle('workspace:initializeSessions', async (event, legacy: unknown) => {
       requireMainFrame(event)
       if (legacy !== undefined && legacy !== null && typeof legacy !== 'string') throw new Error('Некорректная история чатов.')
@@ -171,6 +220,74 @@ export class WorkspaceIpcHandler {
     ipcMain.handle('workspace:readImage', async (_, { folderPath, imagePath }) => {
       try { return { dataUrl: await readImage(folderPath, imagePath) } }
       catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
+    })
+    ipcMain.handle('workspace:saveAttachment', async (event, { folderPath, name, bytes }) => {
+      try {
+        requireMainFrame(event)
+        return { attachment: await saveAttachment(folderPath, name, bytes) }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:deleteAttachment', async (event, { folderPath, relativePath }) => {
+      try {
+        requireMainFrame(event)
+        return { deleted: await deleteUploadedFile(folderPath, relativePath) }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:readAttachmentBytes', async (event, { folderPath, relativePath }) => {
+      try {
+        requireMainFrame(event)
+        const res = await readUploadedFileBytes(folderPath, relativePath)
+        return { bytes: new Uint8Array(res.bytes), mime: res.mime }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:openAttachment', async (event, { folderPath, relativePath }) => {
+      try {
+        requireMainFrame(event)
+        if (!isSafeUploadRelativePath(relativePath) && (typeof relativePath !== 'string' || !relativePath.trim())) {
+          throw new Error('Недопустимый путь к файлу.')
+        }
+        const target = await resolveInsideRoot(folderPath, relativePath)
+        const err = await shell.openPath(target)
+        if (err) return { error: err }
+        return { opened: true }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:readClipboardFiles', async (event) => {
+      try {
+        requireMainFrame(event)
+        const filePaths = readClipboardFilePaths().slice(0, 20)
+        const files: Array<{ name: string; bytes: Uint8Array; mime?: string }> = []
+        for (const filePath of filePaths) {
+          try {
+            const stat = await fs.stat(filePath)
+            if (!stat.isFile() || stat.size > MAX_ATTACHMENT_BYTES) continue
+            const buf = await fs.readFile(filePath)
+            files.push({ name: path.basename(filePath), bytes: new Uint8Array(buf) })
+          } catch {
+            // Skip unreadable clipboard entries
+          }
+        }
+        if (files.length === 0) {
+          const img = clipboard.readImage()
+          if (!img.isEmpty()) {
+            const png = img.toPNG()
+            if (png.length > 0 && png.length <= MAX_ATTACHMENT_BYTES) {
+              files.push({ name: 'image.png', bytes: new Uint8Array(png), mime: 'image/png' })
+            }
+          }
+        }
+        return { files }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
     })
     ipcMain.handle('workspace:exportArchive', async (_, sessions) => {
       try { return { bytes: await createChatArchive(sessions) } }
@@ -194,6 +311,21 @@ export class WorkspaceIpcHandler {
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err)
         console.error('[WorkspaceIpcHandler] Failed to create workspace directory:', msg)
+        return { success: false, error: msg }
+      }
+    })
+
+    // 1b. Create a named project directory (with optional custom parent path)
+    ipcMain.handle('workspace:createProject', async (event, payload: { name?: unknown; parentPath?: unknown } = {}) => {
+      try {
+        requireMainFrame(event)
+        const name = typeof payload?.name === 'string' ? payload.name : ''
+        const parentPath = typeof payload?.parentPath === 'string' ? payload.parentPath : undefined
+        const resolved = await resolveNewProjectDir(name, parentPath)
+        await fs.mkdir(resolved.folderPath, { recursive: true })
+        return { success: true, folderPath: resolved.folderPath, name: resolved.name }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err)
         return { success: false, error: msg }
       }
     })

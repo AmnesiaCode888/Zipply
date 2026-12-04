@@ -2,7 +2,7 @@ import type { AttachmentResolutionMap } from '../../core/AttachmentResolver'
 import type { AgentTaskState } from '../../core/Blackboard'
 import type { ResponsesOutputItem } from '../../core/ContextCompactor'
 import type { JournalToolStart, JournalToolResult, RunJournalCheckpoint } from '../../core/RunJournal'
-import type { QuestionAnswer, QuestionRequest } from '../../../../shared/agentEvents'
+import type { AgentSteerPayload, QuestionAnswer, QuestionRequest } from '../../../../shared/agentEvents'
 import type { TerminalShellPreference } from '../../../../shared/terminal'
 
 export interface ChatConfig {
@@ -31,7 +31,7 @@ export interface ChatConfig {
   terminalShell?: TerminalShellPreference
   taskState?: AgentTaskState
   attachmentMeta?: AttachmentResolutionMap
-  consumeSteers?: () => string[]
+  consumeSteers?: () => AgentSteerPayload[]
   consumeAgentMessages?: () => string[]
   beforeTeamFinal?: () => Promise<string | undefined>
   onFinalizing?: (finalizing: boolean) => void

@@ -1,6 +1,7 @@
 import type { PersistedChatSession } from '../shared/chatSession'
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
-import type { AgentHistoryMessage, QuestionAnswer } from '../shared/agentEvents'
+import type { AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
+import type { ChatAttachment } from '../shared/attachments'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
 import type { UpdateState } from '../shared/updates'
 import type {
@@ -40,6 +41,7 @@ import type {
   CodeContextMemorySnapshot,
   CodeContextSearchResponse,
   CodeContextSettings,
+  CodeContextStorageStats,
   TokenSavingsSummary
 } from '../shared/codeContext'
 import {
@@ -116,8 +118,13 @@ const api = {
       ipcRenderer.on('agent:scheduledTasksChanged', listener)
       return () => ipcRenderer.removeListener('agent:scheduledTasksChanged', listener)
     },
-    steer: (requestId: string, sessionId: string, text: string): void =>
-      ipcRenderer.send('agent:steer', { requestId, sessionId, text }),
+    steer: (requestId: string, sessionId: string, payload: AgentSteerPayload): void =>
+      ipcRenderer.send('agent:steer', {
+        requestId,
+        sessionId,
+        payload,
+        text: typeof payload === 'string' ? payload : payload.text
+      }),
     cancelSubagent: (requestId: string, agentId: string): void => ipcRenderer.send('agent:cancelSubagent', { requestId, agentId }),
     resume: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[]): void =>
       ipcRenderer.send('agent:resume', { sessionId, settings, requestId, agentId, fallbackHistory }),
@@ -164,11 +171,24 @@ const api = {
       ipcRenderer.invoke('workspace:saveImage', { folderPath, name, bytes }),
     readImage: (folderPath: string, imagePath: string): Promise<{ dataUrl?: string; error?: string }> =>
       ipcRenderer.invoke('workspace:readImage', { folderPath, imagePath }),
+    saveAttachment: (folderPath: string, name: string, bytes: Uint8Array): Promise<{ attachment?: ChatAttachment; error?: string }> =>
+      ipcRenderer.invoke('workspace:saveAttachment', { folderPath, name, bytes }),
+    deleteAttachment: (folderPath: string, relativePath: string): Promise<{ deleted?: boolean; error?: string }> =>
+      ipcRenderer.invoke('workspace:deleteAttachment', { folderPath, relativePath }),
+    readAttachmentBytes: (folderPath: string, relativePath: string): Promise<{ bytes?: Uint8Array; mime?: string; error?: string }> =>
+      ipcRenderer.invoke('workspace:readAttachmentBytes', { folderPath, relativePath }),
+    openAttachment: (folderPath: string, relativePath: string): Promise<{ opened?: boolean; error?: string }> =>
+      ipcRenderer.invoke('workspace:openAttachment', { folderPath, relativePath }),
+    readClipboardFiles: (): Promise<{ files?: Array<{ name: string; bytes: Uint8Array; mime?: string }>; error?: string }> =>
+      ipcRenderer.invoke('workspace:readClipboardFiles'),
     initializeSessions: (legacy?: string | null): Promise<{ sessions: PersistedChatSession[]; errors: string[] }> =>
       ipcRenderer.invoke('workspace:initializeSessions', legacy),
     defaultDir: ipcRenderer.sendSync('workspace:defaultDir') as string,
+    defaultProjectsDir: ipcRenderer.sendSync('workspace:defaultProjectsDir') as string,
     create: (sessionId: string, title?: string, customPath?: string): Promise<{ success: boolean; folderPath?: string; error?: string }> =>
       ipcRenderer.invoke('workspace:create', { sessionId, title, customPath }),
+    createProject: (name: string, parentPath?: string): Promise<{ success: boolean; folderPath?: string; name?: string; error?: string }> =>
+      ipcRenderer.invoke('workspace:createProject', { name, parentPath }),
     saveSession: (session: PersistedChatSession): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('workspace:saveSession', { session }),
     deleteSession: (sessionId: string): Promise<{ success: boolean; error?: string }> =>
@@ -328,6 +348,18 @@ const api = {
   codeContext: {
     getStatus: (workspacePath: string): Promise<CodeContextIndexStatus> =>
       ipcRenderer.invoke('codeContext:getStatus', workspacePath),
+    activateWorkspace: (workspacePath: string): Promise<CodeContextIndexStatus> =>
+      ipcRenderer.invoke('codeContext:activateWorkspace', workspacePath),
+    startVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
+      ipcRenderer.invoke('codeContext:startVectorization', workspacePath),
+    pauseVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
+      ipcRenderer.invoke('codeContext:pauseVectorization', workspacePath),
+    cancelVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
+      ipcRenderer.invoke('codeContext:cancelVectorization', workspacePath),
+    skipVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
+      ipcRenderer.invoke('codeContext:skipVectorization', workspacePath),
+    getStorageStats: (): Promise<CodeContextStorageStats> =>
+      ipcRenderer.invoke('codeContext:getStorageStats'),
     reindex: (workspacePath: string, force?: boolean): Promise<CodeContextIndexStatus> =>
       ipcRenderer.invoke('codeContext:reindex', workspacePath, force),
     getSavings: (workspacePath: string, sessionId?: string): Promise<TokenSavingsSummary> =>

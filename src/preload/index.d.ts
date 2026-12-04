@@ -1,5 +1,6 @@
 import type { PersistedChatSession } from '../shared/chatSession'
-import type { AgentEvent, AgentHistoryMessage, QuestionAnswer } from '../shared/agentEvents'
+import type { AgentEvent, AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
+import type { ChatAttachment } from '../shared/attachments'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
 import type { UpdateState } from '../shared/updates'
 import type {
@@ -28,6 +29,7 @@ import type {
   CodeContextMemorySnapshot,
   CodeContextSearchResponse,
   CodeContextSettings,
+  CodeContextStorageStats,
   TokenSavingsSummary
 } from '../shared/codeContext'
 import type {
@@ -96,7 +98,7 @@ export interface WindowApi {
     setVisibleSession: (sessionId: string) => void
     onNotificationSound: (callback: (sound: NotificationSound) => void) => () => void
     onScheduledTasksChanged: (callback: () => void) => () => void
-    steer?: (requestId: string, sessionId: string, text: string) => void
+    steer?: (requestId: string, sessionId: string, payload: AgentSteerPayload) => void
     resume?: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[]) => void
     getJournal?: (sessionId: string) => Promise<any>
     discardSession: (sessionId: string) => void
@@ -131,14 +133,24 @@ export interface WindowApi {
     saveDocument: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: { name: string; path: string }; error?: string }>
     saveImage: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: { name: string; path: string }; error?: string }>
     readImage: (folderPath: string, imagePath: string) => Promise<{ dataUrl?: string; error?: string }>
+    saveAttachment?: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: ChatAttachment; error?: string }>
+    deleteAttachment?: (folderPath: string, relativePath: string) => Promise<{ deleted?: boolean; error?: string }>
+    readAttachmentBytes?: (folderPath: string, relativePath: string) => Promise<{ bytes?: Uint8Array; mime?: string; error?: string }>
+    openAttachment?: (folderPath: string, relativePath: string) => Promise<{ opened?: boolean; error?: string }>
+    readClipboardFiles?: () => Promise<{ files?: Array<{ name: string; bytes: Uint8Array; mime?: string }>; error?: string }>
     initializeSessions?: (legacy?: string | null) => Promise<{ sessions: PersistedChatSession[]; errors: string[] }>
     loadSessions?: () => { sessions: PersistedChatSession[]; errors: string[] }
     defaultDir: string
+    defaultProjectsDir?: string
     create: (
       sessionId: string,
       title?: string,
       customPath?: string
     ) => Promise<{ success: boolean; folderPath?: string; error?: string }>
+    createProject?: (
+      name: string,
+      parentPath?: string
+    ) => Promise<{ success: boolean; folderPath?: string; name?: string; error?: string }>
     saveSession: (session: PersistedChatSession) => Promise<{ success: boolean; error?: string }>
     deleteSession: (sessionId: string) => Promise<{ success: boolean; error?: string }>
     selectFolder: () => Promise<string | null>
@@ -234,6 +246,12 @@ export interface WindowApi {
   }
   codeContext?: {
     getStatus: (workspacePath: string) => Promise<CodeContextIndexStatus>
+    activateWorkspace?: (workspacePath: string) => Promise<CodeContextIndexStatus>
+    startVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
+    pauseVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
+    cancelVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
+    skipVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
+    getStorageStats?: () => Promise<CodeContextStorageStats>
     reindex: (workspacePath: string, force?: boolean) => Promise<CodeContextIndexStatus>
     getSavings: (workspacePath: string, sessionId?: string) => Promise<TokenSavingsSummary>
     getSettings: () => Promise<CodeContextSettings>

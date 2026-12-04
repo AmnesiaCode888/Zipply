@@ -9,8 +9,10 @@ import { AgentRunService } from '../services/AgentRunService'
 import { AgentInteractionBroker } from './AgentInteractionBroker'
 import { requireMainFrame } from './agentIpcTypes'
 import type { ScheduledTaskStore } from '../services/ScheduledTaskStore'
-import type { ScheduledTaskCheck } from '../../shared/scheduledTasks'
+import type { AgentSteerPayload } from '../../shared/agentEvents'
+import type { AgentContentPart } from '../../shared/attachments'
 import type { NotificationSound } from '../../shared/notificationSounds'
+import type { ScheduledTaskCheck } from '../../shared/scheduledTasks'
 import type { CodeContextService } from '../services/context/CodeContextService'
 
 /**
@@ -77,10 +79,33 @@ export class AgentIpcHandler {
       }
     })
 
-    ipcMain.on('agent:steer', (event, { requestId, sessionId, text }) => {
+    ipcMain.on('agent:steer', (event, { requestId, sessionId, text, payload }: {
+      requestId?: string
+      sessionId?: string
+      text?: unknown
+      payload?: unknown
+    }) => {
       if (event.senderFrame !== event.sender.mainFrame) return
-      if (typeof text !== 'string' || !text.trim() || typeof sessionId !== 'string' || !sessionId) return
-      this.runs.steer(event.sender.id, sessionId, requestId, text.trim())
+      if (typeof sessionId !== 'string' || !sessionId || typeof requestId !== 'string' || !requestId) return
+      let steerPayload: AgentSteerPayload | undefined
+      if (payload && typeof payload === 'object') {
+        const candidate = payload as { text?: unknown; contentParts?: unknown }
+        const cleanText = typeof candidate.text === 'string' ? candidate.text.trim() : ''
+        const parts = Array.isArray(candidate.contentParts)
+          ? candidate.contentParts.filter((part): part is AgentContentPart =>
+              Boolean(part && typeof part === 'object' && typeof (part as AgentContentPart).type === 'string')
+            )
+          : undefined
+        if (cleanText || parts?.length) {
+          steerPayload = { text: cleanText, ...(parts?.length ? { contentParts: parts } : {}) }
+        }
+      } else if (typeof payload === 'string' && payload.trim()) {
+        steerPayload = payload.trim()
+      } else if (typeof text === 'string' && text.trim()) {
+        steerPayload = text.trim()
+      }
+      if (!steerPayload) return
+      this.runs.steer(event.sender.id, sessionId, requestId, steerPayload)
     })
 
     ipcMain.handle('agent:getJournal', async (event, { sessionId }) => {

@@ -2,7 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
 import { runAgent } from '../agent/index'
-import type { AgentEvent, AgentHistoryMessage, AgentRunSummary } from '../../shared/agentEvents'
+import type { AgentEvent, AgentHistoryMessage, AgentRunSummary, AgentSteerPayload } from '../../shared/agentEvents'
 import { scheduledTaskMessage } from '../../shared/scheduledTasks'
 import { processManager } from '../agent/services/ProcessManager'
 import { terminalSessionManager } from '../agent/services/TerminalSessionManager'
@@ -31,10 +31,25 @@ export class AgentRunService {
 
   private activeControllers: Map<string, AbortController> = new Map()
   private activeSessionSteers = new Map<string, {
-    sessionId: string; requestId: string; runId: string; controller: AbortController; queue: string[]
+    sessionId: string; requestId: string; runId: string; controller: AbortController; queue: AgentSteerPayload[]
   }>()
   private watchedSenders = new Set<number>()
   private readonly teams = new Map<string, SubagentManager>()
+
+  private extractUserText(message: { content?: unknown } | undefined): string {
+    if (!message) return ''
+    if (typeof message.content === 'string') return message.content
+    if (!Array.isArray(message.content)) return ''
+    return message.content
+      .map(part => {
+        if (!part || typeof part !== 'object') return ''
+        const text = (part as { text?: unknown }).text
+        if (typeof text !== 'string' || text.startsWith('zipply-document:')) return ''
+        return text
+      })
+      .filter(Boolean)
+      .join(' ')
+  }
 
   async execute(
     sender: Electron.WebContents,
@@ -111,7 +126,7 @@ export class AgentRunService {
     const controller = new AbortController()
     const runId = `run_${randomUUID()}`
     this.activeControllers.set(requestKey, controller)
-    const steerQueue: string[] = []
+    const steerQueue: AgentSteerPayload[] = []
     if (sessionKey && sessionId) {
       this.activeSessionSteers.set(sessionKey, { sessionId, requestId, runId, controller, queue: steerQueue })
     }
@@ -183,35 +198,31 @@ export class AgentRunService {
       let codeContextSummary: string | undefined
       if (this.codeContext?.getSettings().enabled) {
         void this.codeContext.ensureIndexed(workspacePath).catch(() => {})
-        let hasChunks = false
         try {
           const status = await this.codeContext.getStatus(workspacePath)
-          hasChunks = status.chunkCount > 0
-          if (hasChunks) {
-            codeContextSummary = `${status.state} (файлов: ${status.fileCount}, чанков: ${status.chunkCount}, сжатие: ${status.compression})`
+          if (status.chunkCount > 0) {
+            codeContextSummary = `${status.vectorState || status.state} (файлов: ${status.fileCount}, чанков: ${status.chunkCount}, векторов: ${status.embeddedChunkCount}, сжатие: ${status.compression})`
           }
         } catch {}
-        if (hasChunks) {
-          const [
-            { ContextSearchTool },
-            { ExpandChunkTool },
-            { RelatedContextTool },
-            { RecordMemoryTool, SessionRecallTool }
-          ] = await Promise.all([
-            import('../agent/tools/context/ContextSearchTool'),
-            import('../agent/tools/context/ExpandChunkTool'),
-            import('../agent/tools/context/RelatedContextTool'),
-            import('../agent/tools/context/SessionMemoryTools')
-          ])
-          const sid = sessionId || 'default'
-          tools.push(
-            new ContextSearchTool(this.codeContext, workspacePath, sid),
-            new ExpandChunkTool(this.codeContext, workspacePath),
-            new RelatedContextTool(this.codeContext, workspacePath, sid),
-            new RecordMemoryTool(this.codeContext, workspacePath, sid),
-            new SessionRecallTool(this.codeContext, workspacePath)
-          )
-        }
+        const [
+          { ContextSearchTool },
+          { ExpandChunkTool },
+          { RelatedContextTool },
+          { RecordMemoryTool, SessionRecallTool }
+        ] = await Promise.all([
+          import('../agent/tools/context/ContextSearchTool'),
+          import('../agent/tools/context/ExpandChunkTool'),
+          import('../agent/tools/context/RelatedContextTool'),
+          import('../agent/tools/context/SessionMemoryTools')
+        ])
+        const sid = sessionId || 'default'
+        tools.push(
+          new ContextSearchTool(this.codeContext, workspacePath, sid),
+          new ExpandChunkTool(this.codeContext, workspacePath),
+          new RelatedContextTool(this.codeContext, workspacePath, sid),
+          new RecordMemoryTool(this.codeContext, workspacePath, sid),
+          new SessionRecallTool(this.codeContext, workspacePath)
+        )
       }
       if (this.tasks && sessionId && !scheduled) {
         const { ScheduleTaskTool } = await import('../agent/tools/ScheduleTaskTool')
@@ -221,7 +232,7 @@ export class AgentRunService {
       }
       if (journal && sessionId) {
         const latestUser = (history || []).findLast(message => message?.role === 'user')
-        const goal = typeof latestUser?.content === 'string' ? latestUser.content : settings?.taskState?.goal || ''
+        const goal = this.extractUserText(latestUser) || settings?.taskState?.goal || ''
         const record = await journal.startRun({
           runId,
           sessionId,
@@ -327,7 +338,7 @@ export class AgentRunService {
       }
       if (this.codeContext?.getSettings().enabled && sessionId && lastSummary) {
         const latestUser = (history || []).findLast(message => message?.role === 'user')
-        const goalSnippet = typeof latestUser?.content === 'string' ? latestUser.content.trim().slice(0, 180) : ''
+        const goalSnippet = this.extractUserText(latestUser).trim().slice(0, 180)
         const summaryText = lastSummary.message?.trim() || goalSnippet || `Завершён запуск (${lastSummary.reason})`
         void this.codeContext.recordSessionEvent(workspacePath, sessionId, lastSummary.rounds || 1, summaryText, []).catch(() => {})
       }
@@ -339,11 +350,12 @@ export class AgentRunService {
     return Array.from(this.activeSessionSteers.values()).some(run => run.sessionId === sessionId)
   }
 
-  steer(senderId: number, sessionId: string, requestId: string, text: string): void {
+  steer(senderId: number, sessionId: string, requestId: string, payload: AgentSteerPayload): void {
     const active = this.activeSessionSteers.get(`${senderId}:${sessionId}`)
     if (!active || active.requestId !== requestId || active.controller.signal.aborted) return
-    active.queue.push(text)
-    void this.journal?.appendSteer(sessionId, text, active.runId).catch(() => {})
+    active.queue.push(payload)
+    const journalText = typeof payload === 'string' ? payload : (payload.text || '[Вложение]')
+    void this.journal?.appendSteer(sessionId, journalText, active.runId).catch(() => {})
     this.interactions.rejectApprovalsForRequest(senderId, requestId)
   }
 
