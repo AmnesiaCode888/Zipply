@@ -3,7 +3,8 @@ import { isValidChatSessions } from '../../../shared/chatValidation'
 import { CHAT_STORAGE_KEY } from '../../../shared/chatSession'
 import type { PersistedBlock, PersistedChatMessage, PersistedChatSession, PersistedToolBlock, PersistedToolType } from '../../../shared/chatSession'
 export type { PersistedChatMessage, PersistedChatSession } from '../../../shared/chatSession'
-import { appendChatEntry, bubble, createStageView } from '../chat-timeline'
+import { appendChatEntry, bubble, createStageView, createUserMessageView, USER_ENTRY_SELECTOR } from '../chat-timeline'
+import { normalizeUserEntryPayload, toPersistedUserFields } from '../composer-segments'
 import { createSubagentView, getSubagentSnapshot } from '../subagent-view'
 import { normalizeSubagentSnapshot, type SubagentSnapshot } from '../../../shared/subagents'
 
@@ -85,12 +86,18 @@ export function serializeContainerToMessages(
         }
         continue
       }
-      const userBubble = entry.querySelector<HTMLElement>('.chat-message-user')
-      if (userBubble) {
+      const userEl = entry.querySelector<HTMLElement>('.chat-user-group')
+        ?? entry.querySelector<HTMLElement>('.chat-message-user')
+      if (userEl) {
         flushAssistant()
-        const text = (userBubble.dataset.rawText ?? userBubble.textContent ?? '').trim()
-        if (text) {
-          const isFirstUserInTurn = !turn.querySelector('.chat-message-user') || turn.querySelector('.chat-message-user') === userBubble
+        const payload = normalizeUserEntryPayload({
+          content: userEl.dataset.rawText ?? userEl.textContent ?? '',
+          rawAttachmentsJson: userEl.dataset.attachments,
+          rawSegmentsJson: userEl.dataset.segments
+        })
+        if (payload.hasContentOrAttachments) {
+          const firstUserEl = turn.querySelector(USER_ENTRY_SELECTOR)
+          const isFirstUserInTurn = !firstUserEl || firstUserEl === userEl || firstUserEl.contains(userEl)
           const checkpointId = isFirstUserInTurn ? turn.dataset.checkpointId?.trim() : undefined
           const rawHistoryLen = isFirstUserInTurn && turn.dataset.historyLength !== undefined
             ? Number(turn.dataset.historyLength)
@@ -101,7 +108,7 @@ export function serializeContainerToMessages(
           messages.push({
             id: nextId('msg'),
             role: 'user',
-            content: text,
+            ...toPersistedUserFields(payload),
             ...(checkpointId ? { checkpointId } : {}),
             ...(historyLength !== undefined ? { historyLength } : {})
           })
@@ -205,7 +212,8 @@ export function serializeContainerToMessages(
 
 export function restoreMessagesToContainer(
   container: HTMLElement,
-  messages: PersistedChatMessage[]
+  messages: PersistedChatMessage[],
+  folderPath?: string
 ): AgentHistoryMessage[] {
   container.replaceChildren()
   let currentTurn: HTMLElement | undefined
@@ -232,8 +240,17 @@ export function restoreMessagesToContainer(
       currentTurn.dataset.settled = ''
       if (msg.checkpointId) currentTurn.dataset.checkpointId = msg.checkpointId
       if (typeof msg.historyLength === 'number') currentTurn.dataset.historyLength = String(msg.historyLength)
-      if (msg.content) {
-        appendChatEntry(currentTurn, bubble(msg.content, 'user'))
+      const payload = normalizeUserEntryPayload({
+        content: msg.content,
+        attachments: msg.attachments,
+        segments: msg.segments
+      })
+      if (payload.hasContentOrAttachments) {
+        appendChatEntry(currentTurn, createUserMessageView(payload.text, {
+          attachments: payload.attachments,
+          segments: payload.segments,
+          folderPath
+        }))
       }
       container.append(currentTurn)
       continue

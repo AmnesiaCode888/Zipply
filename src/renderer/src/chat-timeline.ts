@@ -1,7 +1,11 @@
 import type { AgentApprovalKind, QuestionAnswer, QuestionItem, QuestionRequest } from '../../shared/agentEvents'
+import { isSafeUploadRelativePath, type AttachmentKind, type ChatAttachment, type UserMessageSegment } from '../../shared/attachments'
+import { formatByteSize } from '../../shared/codeContext'
 import { createActivityCounter } from './activity-counter'
 import { createActivityMessage } from './activity-message'
 import { renderAppleEmojiFragment } from './apple-emoji'
+import { openMediaLightbox, type LightboxItem } from './attachment-viewer'
+import { normalizeUserEntryPayload } from './composer-segments'
 import { resolveTargetFileIcon } from './file-icons'
 import { markdownHtmlToFragment, renderInlineMarkdown, renderMarkdown, renderMarkdownBlocks, type MarkdownCodeCache } from './markdown'
 import { handleMarkdownClick } from './markdown-actions'
@@ -99,6 +103,163 @@ const timeFormat = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-d
 const timeSelector = 'time.activity-meta'
 let nextActivityDetailsId = 1
 
+export interface UserMessageRenderOptions {
+  attachments?: readonly ChatAttachment[]
+  segments?: readonly UserMessageSegment[]
+  folderPath?: string
+  previewUrls?: ReadonlyMap<string, string>
+}
+
+export const USER_ENTRY_SELECTOR = '.chat-user-group, .chat-message-user'
+
+const attachmentPreviewCache = new Map<string, string>()
+
+function previewCacheKey(relPath: string, folderPath?: string): string {
+  return `${folderPath || ''}::${relPath}`
+}
+
+export function getCachedAttachmentPreviewMap(): Map<string, string> {
+  const result = new Map<string, string>()
+  for (const [key, url] of attachmentPreviewCache) {
+    const sep = key.indexOf('::')
+    const relPath = sep >= 0 ? key.slice(sep + 2) : key
+    if (relPath && !result.has(relPath)) result.set(relPath, url)
+  }
+  return result
+}
+
+function decodeDataUrlToBlobUrl(dataUrl: string, fallbackMime = 'image/png'): string | undefined {
+  const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(dataUrl)
+  if (!match) return undefined
+  try {
+    const binary = atob(match[2])
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return URL.createObjectURL(new Blob([bytes], { type: match[1] || fallbackMime }))
+  } catch {
+    return undefined
+  }
+}
+
+function cacheAttachmentPreview(relPath: string, url: string, folderPath?: string): string {
+  attachmentPreviewCache.set(previewCacheKey(relPath, folderPath), url)
+  if (!attachmentPreviewCache.has(relPath)) attachmentPreviewCache.set(relPath, url)
+  return url
+}
+
+async function resolveAttachmentImageUrl(
+  att: ChatAttachment,
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>
+): Promise<string | undefined> {
+  const immediate =
+    previewUrls?.get(att.path)
+    ?? previewUrls?.get(att.id)
+    ?? attachmentPreviewCache.get(previewCacheKey(att.path, folderPath))
+    ?? attachmentPreviewCache.get(att.path)
+  if (immediate) return cacheAttachmentPreview(att.path, immediate, folderPath)
+  if (!att.path || att.path.startsWith('demo://')) return undefined
+
+  const workspaceApi = typeof window !== 'undefined' ? window.api?.workspace : undefined
+  if (folderPath && workspaceApi?.readAttachmentBytes) {
+    try {
+      const res = await workspaceApi.readAttachmentBytes(folderPath, att.path)
+      if (res.bytes && res.bytes.byteLength > 0) {
+        const copy = new Uint8Array(res.bytes.byteLength)
+        copy.set(res.bytes)
+        const blobUrl = URL.createObjectURL(new Blob([copy], { type: res.mime || att.mime || 'image/png' }))
+        return cacheAttachmentPreview(att.path, blobUrl, folderPath)
+      }
+    } catch {
+      // Fall back to readImage below
+    }
+  }
+  if (folderPath && workspaceApi?.readImage) {
+    try {
+      const res = await workspaceApi.readImage(folderPath, att.path)
+      if (res.dataUrl) {
+        const blobUrl = decodeDataUrlToBlobUrl(res.dataUrl, att.mime)
+        if (blobUrl) return cacheAttachmentPreview(att.path, blobUrl, folderPath)
+      }
+    } catch {
+      // Ignore unavailable image
+    }
+  }
+  return undefined
+}
+
+async function openUserImageGallery(
+  images: readonly ChatAttachment[],
+  initialIndex: number,
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>
+): Promise<void> {
+  const resolved = await Promise.all(
+    images.map(async imgAtt => ({
+      att: imgAtt,
+      src: await resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls)
+    }))
+  )
+  const valid = resolved.filter((entry): entry is { att: ChatAttachment; src: string } => Boolean(entry.src))
+  if (!valid.length) return
+  const targetId = images[initialIndex]?.id
+  const targetIndex = Math.max(0, valid.findIndex(entry => entry.att.id === targetId))
+  const items: LightboxItem[] = valid.map(({ att, src }) => ({
+    src,
+    name: att.name,
+    mime: att.mime,
+    size: att.size,
+    width: att.width,
+    height: att.height
+  }))
+  openMediaLightbox(items, targetIndex)
+}
+
+function openUserAttachmentFile(att: ChatAttachment, folderPath?: string): void {
+  const openApi = typeof window !== 'undefined' ? window.api?.workspace?.openAttachment : undefined
+  if (openApi && folderPath && isSafeUploadRelativePath(att.path)) {
+    void openApi(folderPath, att.path)
+    return
+  }
+  if (isSafeUploadRelativePath(att.path)) {
+    requestOpenWorkspaceFile(att.path)
+  }
+}
+
+function createAttachmentBadgeNode(name: string, kind: AttachmentKind, className: string): HTMLElement {
+  const resolved = resolveTargetFileIcon(name)
+  if (resolved?.url) {
+    const img = document.createElement('img')
+    img.className = className
+    img.src = resolved.url
+    img.alt = ''
+    img.draggable = false
+    return img
+  }
+  const span = document.createElement('span')
+  const fallback = kind === 'image'
+    ? 'icon-image'
+    : kind === 'sqlite'
+      ? 'icon-data'
+      : kind === 'archive'
+        ? 'icon-folder'
+        : resolved?.fallbackClass ?? 'icon-document'
+  span.className = `${className} ui-icon pack-icon ${fallback}`
+  span.ariaHidden = 'true'
+  return span
+}
+
+function formatAttachmentMetaText(att: ChatAttachment): string {
+  const dot = att.name.lastIndexOf('.')
+  const ext = dot > 0 && dot < att.name.length - 1 ? att.name.slice(dot + 1).toUpperCase() : ''
+  const parts: string[] = []
+  if (ext) parts.push(ext)
+  if (typeof att.size === 'number' && Number.isFinite(att.size) && att.size > 0) {
+    parts.push(formatByteSize(att.size))
+  }
+  return parts.join(' · ') || 'Файл'
+}
+
 export function bubble(text: string, role: 'user' | 'assistant'): HTMLDivElement {
   const element = document.createElement('div')
   element.className = `chat-message chat-message-${role}`
@@ -114,6 +275,186 @@ export function bubble(text: string, role: 'user' | 'assistant'): HTMLDivElement
     element.dataset.rawText = text
   }
   return element
+}
+
+export function createUserMessageView(text: string, options?: UserMessageRenderOptions): HTMLDivElement {
+  const normalized = normalizeUserEntryPayload({
+    content: text,
+    attachments: options?.attachments,
+    segments: options?.segments
+  })
+  const { attachments, segments } = normalized
+  const hasInlineChips = segments.some(seg => seg.type === 'attachment')
+
+  if (attachments.length === 0 && !hasInlineChips) {
+    return bubble(text, 'user')
+  }
+
+  const group = document.createElement('div')
+  group.className = 'chat-user-group'
+  group.dataset.rawText = text
+  group.dataset.attachments = JSON.stringify(attachments)
+  if (segments.length) group.dataset.segments = JSON.stringify(segments)
+  if (options?.folderPath) group.dataset.folderPath = options.folderPath
+
+  const previewUrls = options?.previewUrls
+  const folderPath = options?.folderPath
+  for (const att of attachments) {
+    const immediate = previewUrls?.get(att.path) ?? previewUrls?.get(att.id)
+    if (immediate) cacheAttachmentPreview(att.path, immediate, folderPath)
+  }
+
+  const byId = new Map(attachments.map(att => [att.id, att]))
+  const images = attachments.filter(att => att.kind === 'image')
+  const files = attachments.filter(att => att.kind !== 'image')
+
+  if (images.length > 0) {
+    const media = document.createElement('div')
+    media.className = 'chat-user-media'
+    media.dataset.count = String(Math.min(images.length, 4))
+
+    images.forEach((imgAtt, index) => {
+      const tile = document.createElement('button')
+      tile.type = 'button'
+      tile.className = 'chat-media-tile'
+      tile.ariaLabel = `Открыть фото «${imgAtt.name}»`
+      tile.title = imgAtt.name
+      if (images.length === 1 && imgAtt.width && imgAtt.height) {
+        tile.style.aspectRatio = `${imgAtt.width} / ${imgAtt.height}`
+      }
+
+      const img = document.createElement('img')
+      img.className = 'chat-media-img'
+      img.alt = imgAtt.name
+      img.loading = 'lazy'
+      img.decoding = 'async'
+      img.draggable = false
+
+      const immediate =
+        previewUrls?.get(imgAtt.path)
+        ?? previewUrls?.get(imgAtt.id)
+        ?? attachmentPreviewCache.get(previewCacheKey(imgAtt.path, folderPath))
+        ?? attachmentPreviewCache.get(imgAtt.path)
+      if (immediate) {
+        img.src = immediate
+      } else {
+        tile.dataset.loading = 'true'
+        void resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls).then(url => {
+          delete tile.dataset.loading
+          if (url) img.src = url
+          else tile.dataset.unavailable = 'true'
+        })
+      }
+
+      tile.addEventListener('click', () => {
+        void openUserImageGallery(images, index, folderPath, previewUrls)
+      })
+      tile.append(img)
+      media.append(tile)
+    })
+
+    group.append(media)
+  }
+
+  if (files.length > 0) {
+    const filesWrap = document.createElement('div')
+    filesWrap.className = 'chat-user-files'
+
+    for (const fileAtt of files) {
+      const card = document.createElement('button')
+      card.type = 'button'
+      card.className = 'chat-file-card'
+      card.title = fileAtt.name
+      card.ariaLabel = `Открыть файл «${fileAtt.name}»`
+
+      const iconWrap = document.createElement('span')
+      iconWrap.className = 'chat-file-card-icon'
+      iconWrap.ariaHidden = 'true'
+      iconWrap.append(createAttachmentBadgeNode(fileAtt.name, fileAtt.kind, 'chat-file-card-icon-glyph'))
+
+      const body = document.createElement('span')
+      body.className = 'chat-file-card-body'
+
+      const nameEl = document.createElement('span')
+      nameEl.className = 'chat-file-card-name'
+      nameEl.textContent = fileAtt.name
+
+      const metaEl = document.createElement('span')
+      metaEl.className = 'chat-file-card-meta'
+      metaEl.textContent = formatAttachmentMetaText(fileAtt)
+
+      body.append(nameEl, metaEl)
+      card.append(iconWrap, body)
+      card.addEventListener('click', () => openUserAttachmentFile(fileAtt, folderPath))
+      filesWrap.append(card)
+    }
+
+    group.append(filesWrap)
+  }
+
+  if (text.trim().length > 0 || hasInlineChips) {
+    const bubbleEl = document.createElement('div')
+    bubbleEl.className = 'chat-message chat-message-user'
+    bubbleEl.dataset.rawText = text
+
+    if (hasInlineChips) {
+      for (const seg of segments) {
+        if (seg.type === 'text') {
+          if (seg.text) bubbleEl.append(renderAppleEmojiFragment(seg.text))
+          continue
+        }
+        const att = byId.get(seg.attachmentId)
+        if (!att) continue
+        const chip = document.createElement('button')
+        chip.type = 'button'
+        chip.className = 'chat-inline-chip'
+        chip.title = att.name
+
+        if (att.kind === 'image') {
+          const thumb = document.createElement('img')
+          thumb.className = 'chat-inline-chip-thumb'
+          thumb.alt = ''
+          thumb.draggable = false
+          const immediate =
+            previewUrls?.get(att.path)
+            ?? previewUrls?.get(att.id)
+            ?? attachmentPreviewCache.get(previewCacheKey(att.path, folderPath))
+            ?? attachmentPreviewCache.get(att.path)
+          if (immediate) {
+            thumb.src = immediate
+            chip.append(thumb)
+          } else {
+            const fallbackIcon = createAttachmentBadgeNode(att.name, att.kind, 'chat-inline-chip-icon')
+            chip.append(fallbackIcon)
+            void resolveAttachmentImageUrl(att, folderPath, previewUrls).then(url => {
+              if (!url) return
+              thumb.src = url
+              fallbackIcon.replaceWith(thumb)
+            })
+          }
+          const imgIdx = Math.max(0, images.findIndex(item => item.id === att.id))
+          chip.addEventListener('click', () => {
+            void openUserImageGallery(images, imgIdx, folderPath, previewUrls)
+          })
+        } else {
+          chip.append(createAttachmentBadgeNode(att.name, att.kind, 'chat-inline-chip-icon'))
+          chip.addEventListener('click', () => openUserAttachmentFile(att, folderPath))
+        }
+
+        const label = document.createElement('span')
+        label.className = 'chat-inline-chip-name'
+        label.textContent = att.name
+        chip.append(label)
+        bubbleEl.append(chip)
+      }
+    } else if (text) {
+      bubbleEl.append(renderAppleEmojiFragment(text))
+    }
+
+    group.append(bubbleEl)
+  }
+
+  return group
 }
 
 export function appendReplyFooter(turn: HTMLElement, markdown: string): void {
@@ -210,11 +551,11 @@ function ensureReplyFooter(reply: HTMLElement, stamp?: HTMLTimeElement): void {
 }
 
 export function appendChatEntry(turn: HTMLElement, item: HTMLElement, stamp?: HTMLTimeElement): HTMLElement {
-  const hasUserBubble = Boolean(turn.querySelector('.chat-message-user'))
+  const hasUserBubble = Boolean(turn.querySelector(USER_ENTRY_SELECTOR))
   const entry = document.createElement('div')
   entry.className = 'chat-entry'
   entry.append(item)
-  if (item.classList.contains('chat-message-user')) {
+  if (item.classList.contains('chat-user-group') || item.classList.contains('chat-message-user')) {
     entry.append(createMessageActions({ role: 'user', allowRevert: !hasUserBubble }))
   } else if (item.classList.contains('chat-reply')) {
     ensureReplyFooter(item, stamp)

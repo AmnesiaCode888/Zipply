@@ -1,12 +1,14 @@
 import { setChatLiveStatus } from './services/chatStatusStore'
 import { createDemoStages, type DemoAction } from './chat-demo-scenario'
+import type { UserTurnPayloadOptions } from './chat-live'
 import {
   appendChatEntry,
   bubble,
   createActionRow,
   createReplyStream,
   createStageView,
-  createTime
+  createTime,
+  createUserMessageView
 } from './chat-timeline'
 
 export interface SeedStage {
@@ -54,18 +56,33 @@ export function appendSeedTurn(list: Element, seed: SeedTurn): void {
   list.append(turn)
 }
 
-export function addDemoTurn(list: Element, text: string, sessionId: string): {
-  addToWork: (text: string) => void
+export function addDemoTurn(
+  list: Element,
+  text: string,
+  sessionId: string,
+  options?: UserTurnPayloadOptions
+): {
+  addToWork: (text: string, options?: UserTurnPayloadOptions) => void
   finished: Promise<void>
 } {
   const turn = document.createElement('article')
   turn.className = 'chat-turn'
-  appendChatEntry(turn, bubble(text, 'user'))
+  appendChatEntry(turn, createUserMessageView(text, {
+    attachments: options?.attachments,
+    segments: options?.segments,
+    folderPath: options?.folderPath,
+    previewUrls: options?.previewUrls
+  }))
   list.append(turn)
   setChatLiveStatus(sessionId, true, 'Работает…')
   return {
-    addToWork: nextText => {
-      appendChatEntry(turn, bubble(nextText, 'user'))
+    addToWork: (nextText, workOptions) => {
+      appendChatEntry(turn, createUserMessageView(nextText, {
+        attachments: workOptions?.attachments,
+        segments: workOptions?.segments,
+        folderPath: workOptions?.folderPath ?? options?.folderPath,
+        previewUrls: workOptions?.previewUrls
+      }))
     },
     finished: playDemo(turn, sessionId).finally(() => setChatLiveStatus(sessionId, false, 'Зипли отдыхает'))
   }

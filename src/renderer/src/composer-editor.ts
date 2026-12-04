@@ -530,7 +530,9 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       const attachmentList = [...items.values()].map(toAttachment)
       const previewUrls = new Map<string, string>()
       for (const item of items.values()) {
-        if (item.previewUrl) previewUrls.set(item.id, item.previewUrl)
+        if (!item.previewUrl) continue
+        previewUrls.set(item.id, item.previewUrl)
+        previewUrls.set(item.attachment?.path ?? `demo://${item.id}`, item.previewUrl)
       }
       return {
         segments,

@@ -1,10 +1,15 @@
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { openMediaLightbox, type LightboxItem } from './attachment-viewer'
 import { addDemoTurn } from './chat-demo'
-import { isLiveAgentAvailable, startLiveTurn, type ChatTurnHandle, type LiveTurnOptions } from './chat-live'
+import { isLiveAgentAvailable, startLiveTurn, type ChatTurnHandle, type LiveTurnOptions, type UserTurnPayloadOptions } from './chat-live'
 import { bindDemoChatSessions, type DemoChatSession } from './chat-sessions'
 import { createComposerEditor, type ComposerAttachmentItem } from './composer-editor'
-import { createComposerDraftStore, inferClientAttachmentKind } from './composer-segments'
+import {
+  buildContextualModelParts,
+  buildRestoredComposerDraft,
+  createComposerDraftStore,
+  inferClientAttachmentKind
+} from './composer-segments'
 import { initComposerVoice } from './composer-voice'
 import { initChatStatusPill } from './chatStatusPill'
 import { initMessageActions } from './message-actions'
@@ -499,7 +504,11 @@ if (form && input && tray && send && field && header && feed && list) {
         hasActiveTurn: Boolean(fallbackTurn)
       }
     },
-    onRevertChat: (turn, rawText) => {
+    onRevertChat: (turn, reverted) => {
+      const countRemainingUsers = (): number => Array.from(list.querySelectorAll<HTMLElement>('.chat-entry'))
+        .filter(entry => Boolean(entry.querySelector('.chat-user-group, .chat-message-user')))
+        .length
+
       if (sessions) {
         const chat = sessions.getActiveChat()
         chat.activeTurn?.cancel?.()
@@ -510,8 +519,7 @@ if (form && input && tray && send && field && header && feed && list) {
         } else {
           turn.remove()
         }
-        const remainingUserCount = list.querySelectorAll('.chat-message-user').length
-        chat.history = sliceHistoryForRevert(chat.history, turn, remainingUserCount, Math.max(0, turnIndex))
+        chat.history = sliceHistoryForRevert(chat.history, turn, countRemainingUsers(), Math.max(0, turnIndex))
         if (turnIndex === 0) chat.contextStatus = undefined
         sessions.saveChat(chat)
       } else {
@@ -523,12 +531,20 @@ if (form && input && tray && send && field && header && feed && list) {
         } else {
           turn.remove()
         }
-        const remainingUserCount = list.querySelectorAll('.chat-message-user').length
-        fallbackHistory = sliceHistoryForRevert(fallbackHistory, turn, remainingUserCount, Math.max(0, turnIndex))
+        fallbackHistory = sliceHistoryForRevert(fallbackHistory, turn, countRemainingUsers(), Math.max(0, turnIndex))
         if (turnIndex === 0) fallbackContext = undefined
       }
 
-      composerEditor.setPlainText(rawText)
+      if (reverted.attachments.length > 0 || reverted.segments.length > 0) {
+        composerEditor.restoreDraft(buildRestoredComposerDraft({
+          rawText: reverted.rawText,
+          attachments: reverted.attachments,
+          segments: reverted.segments,
+          previewUrls: reverted.previewUrls
+        }), false)
+      } else {
+        composerEditor.setPlainText(reverted.rawText)
+      }
       syncComposer()
       input.focus({ preventScroll: true })
     }
@@ -776,17 +792,33 @@ if (form && input && tray && send && field && header && feed && list) {
       const item = composerEditor.getItem(att.id)
       return !item || item.status === 'ready'
     })
-    const text = serialized.plainText || (readyAttachments.length ? serialized.promptText : '')
-    if (!text && readyAttachments.length === 0) return
+    const readyIds = new Set(readyAttachments.map(att => att.id))
+    const filteredSegments = serialized.segments.filter(seg => seg.type === 'text' || readyIds.has(seg.attachmentId))
+    const rawText = serialized.plainText
+    const hasReadyAttachments = readyAttachments.length > 0
+    if (!rawText && !hasReadyAttachments) return
+
+    const contentParts = hasReadyAttachments
+      ? buildContextualModelParts(filteredSegments, readyAttachments)
+      : undefined
+    const titleHint = serialized.promptText || rawText
+    const turnPayload: UserTurnPayloadOptions | undefined = hasReadyAttachments
+      ? {
+          attachments: readyAttachments,
+          segments: filteredSegments,
+          contentParts,
+          previewUrls: serialized.previewUrls
+        }
+      : undefined
 
     composerEditor.clear(false)
     send.disabled = true
     feed.scrollTop = 0
 
     if (sessions) {
-      const chat = sessions.prepareActiveChatForMessage(serialized.promptText || text)
+      const chat = sessions.prepareActiveChatForMessage(titleHint)
       if (chat.activeTurn) {
-        chat.activeTurn.addToWork(text)
+        chat.activeTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)
         sessions.saveChat(chat)
       } else {
         const container = sessions.getMessageContainer(chat)
@@ -799,24 +831,27 @@ if (form && input && tray && send && field && header && feed && list) {
                 sessions.saveChat(chat)
                 syncActiveWorkspace()
               }),
-              text
+              text: rawText,
+              ...(turnPayload ?? {})
             })
-          : addDemoTurn(container, text, chat.id)
+          : addDemoTurn(container, rawText, chat.id, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)
         sessions.saveChat(chat)
         trackChatTurn(chat, turn)
       }
     } else if (fallbackTurn) {
-      fallbackTurn.addToWork(text)
+      fallbackTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: fallbackWorkspacePath } : undefined)
     } else {
       if (!fallbackSessionId) {
         fallbackSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
           ? crypto.randomUUID()
           : `fallback_${Date.now()}`
+        currentDraftSessionId = fallbackSessionId
       }
       fallbackTurn = isLiveAgentAvailable()
         ? startLiveTurn({
             list,
-            text,
+            text: rawText,
+            ...(turnPayload ?? {}),
             sessionId: fallbackSessionId,
             ...workspaceOptions(fallbackWorkspacePath, fallbackSessionId, undefined, path => {
               if (fallbackWorkspacePath) return
@@ -832,7 +867,7 @@ if (form && input && tray && send && field && header && feed && list) {
               syncContext()
             }
           })
-        : addDemoTurn(list, text, fallbackSessionId)
+        : addDemoTurn(list, rawText, fallbackSessionId, turnPayload ? { ...turnPayload, folderPath: fallbackWorkspacePath } : undefined)
       syncComposer()
       void fallbackTurn.finished
         .catch(error => console.error('Ошибка переписки', error))

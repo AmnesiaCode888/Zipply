@@ -1,5 +1,9 @@
 import {
+  isAttachmentKind,
+  isChatAttachment,
+  isLegacyChatAttachment,
   isSafeUploadRelativePath,
+  isUserMessageSegment,
   summarizeAttachmentsForTitle,
   type AgentContentPart,
   type AttachmentKind,
@@ -192,4 +196,175 @@ export function segmentsToPromptText(
   const plain = segmentsToPlainText(segments, attachments).trim()
   if (plain) return plain
   return summarizeAttachmentsForTitle(attachments)
+}
+
+export interface NormalizedUserEntryPayload {
+  text: string
+  attachments: ChatAttachment[]
+  segments: UserMessageSegment[]
+  hasContentOrAttachments: boolean
+}
+
+export interface RestoredComposerDraftItem {
+  id: string
+  name: string
+  kind: AttachmentKind
+  mime?: string
+  size?: number
+  previewUrl?: string
+  attachment: ChatAttachment
+  status: 'ready'
+}
+
+export interface RestoredComposerDraft {
+  segments: UserMessageSegment[]
+  items: RestoredComposerDraftItem[]
+}
+
+function tryParseJsonArray(rawJson: string | undefined): unknown[] | undefined {
+  if (typeof rawJson !== 'string' || !rawJson.trim()) return undefined
+  try {
+    const parsed = JSON.parse(rawJson)
+    return Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function isDemoAttachment(value: unknown): value is ChatAttachment {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  return typeof rec.id === 'string' && rec.id.trim().length > 0
+    && typeof rec.name === 'string' && rec.name.trim().length > 0
+    && typeof rec.path === 'string' && /^demo:\/\/[a-z0-9_-]+$/i.test(rec.path)
+    && isAttachmentKind(rec.kind)
+}
+
+export function normalizeAttachmentList(
+  raw?: readonly unknown[],
+  rawJson?: string
+): ChatAttachment[] {
+  const source = Array.isArray(raw) ? raw : tryParseJsonArray(rawJson)
+  if (!source) return []
+  const result: ChatAttachment[] = []
+  source.forEach((item, index) => {
+    if (isChatAttachment(item) || isDemoAttachment(item)) {
+      result.push({ ...item })
+      return
+    }
+    if (isLegacyChatAttachment(item)) {
+      result.push({
+        id: `legacy_${index}_${item.path.slice(-12)}`,
+        name: item.name,
+        path: item.path,
+        kind: inferClientAttachmentKind(item.name)
+      })
+    }
+  })
+  return result
+}
+
+export function normalizeSegmentList(
+  raw: readonly unknown[] | undefined,
+  rawJson: string | undefined,
+  validIds: ReadonlySet<string>
+): UserMessageSegment[] {
+  const source = Array.isArray(raw) ? raw : tryParseJsonArray(rawJson)
+  if (!source) return []
+  const result: UserMessageSegment[] = []
+  for (const item of source) {
+    if (!isUserMessageSegment(item)) continue
+    if (item.type === 'attachment' && !validIds.has(item.attachmentId)) continue
+    result.push({ ...item })
+  }
+  return result
+}
+
+export function normalizeUserEntryPayload(input: {
+  content?: string
+  attachments?: readonly unknown[]
+  segments?: readonly unknown[]
+  rawAttachmentsJson?: string
+  rawSegmentsJson?: string
+}): NormalizedUserEntryPayload {
+  const text = typeof input.content === 'string' ? input.content.trim() : ''
+  const attachments = normalizeAttachmentList(input.attachments, input.rawAttachmentsJson)
+  const validIds = new Set(attachments.map(att => att.id))
+  const segments = normalizeSegmentList(input.segments, input.rawSegmentsJson, validIds)
+  return {
+    text,
+    attachments,
+    segments,
+    hasContentOrAttachments: text.length > 0 || attachments.length > 0
+  }
+}
+
+export function toPersistedUserFields(payload: NormalizedUserEntryPayload): {
+  content: string
+  attachments?: ChatAttachment[]
+  segments?: UserMessageSegment[]
+} {
+  return {
+    content: payload.text,
+    ...(payload.attachments.length ? { attachments: payload.attachments } : {}),
+    ...(payload.segments.length ? { segments: payload.segments } : {})
+  }
+}
+
+export function resolveUserEntryCopyText(input: {
+  rawText?: string
+  textContent?: string
+  attachments?: readonly ChatAttachment[]
+  segments?: readonly UserMessageSegment[]
+}): string {
+  const attachments = normalizeAttachmentList(input.attachments)
+  if (attachments.length === 0) {
+    return input.rawText ?? input.textContent ?? ''
+  }
+  const validIds = new Set(attachments.map(att => att.id))
+  const segments = normalizeSegmentList(input.segments, undefined, validIds)
+  const referenced = new Set<string>()
+  for (const seg of segments) {
+    if (seg.type === 'attachment') referenced.add(seg.attachmentId)
+  }
+  if (referenced.size > 0) {
+    const inline = segmentsToPlainText(segments, attachments).trim()
+    const remaining = attachments.filter(att => !referenced.has(att.id))
+    if (remaining.length > 0) {
+      return [inline, summarizeAttachmentsForTitle(remaining)].filter(Boolean).join(' ')
+    }
+    return inline
+  }
+  const base = (input.rawText ?? input.textContent ?? '').trim()
+  return [base, summarizeAttachmentsForTitle(attachments)].filter(Boolean).join(' ')
+}
+
+export function buildRestoredComposerDraft(input: {
+  rawText?: string
+  attachments?: readonly ChatAttachment[]
+  segments?: readonly UserMessageSegment[]
+  previewUrls?: ReadonlyMap<string, string>
+}): RestoredComposerDraft {
+  const attachments = normalizeAttachmentList(input.attachments)
+  const items: RestoredComposerDraftItem[] = attachments.map(att => {
+    const previewUrl = input.previewUrls?.get(att.path) ?? input.previewUrls?.get(att.id)
+    return {
+      id: att.id,
+      name: att.name,
+      kind: att.kind,
+      ...(att.mime ? { mime: att.mime } : {}),
+      ...(att.size !== undefined ? { size: att.size } : {}),
+      ...(previewUrl ? { previewUrl } : {}),
+      attachment: { ...att },
+      status: 'ready'
+    }
+  })
+  const validIds = new Set(items.map(item => item.id))
+  const normalizedSegments = normalizeSegmentList(input.segments, undefined, validIds)
+  const segments = normalizedSegments.length > 0
+    ? normalizedSegments
+    : input.rawText
+      ? [{ type: 'text' as const, text: input.rawText }]
+      : []
+  return { segments, items }
 }

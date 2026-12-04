@@ -1,4 +1,8 @@
+import type { ChatAttachment, UserMessageSegment } from '../../shared/attachments'
 import type { CheckpointChangedFile, CheckpointFileAction, CheckpointPreview } from '../../shared/workspaceChanges'
+import { getCachedAttachmentPreviewMap, USER_ENTRY_SELECTOR } from './chat-timeline'
+import { normalizeUserEntryPayload, resolveUserEntryCopyText } from './composer-segments'
+import { resolveTargetFileIcon } from './file-icons'
 
 export interface MessageActionsContext {
   sessionId: string
@@ -6,10 +10,17 @@ export interface MessageActionsContext {
   hasActiveTurn: boolean
 }
 
+export interface RevertedUserMessagePayload {
+  rawText: string
+  attachments: ChatAttachment[]
+  segments: UserMessageSegment[]
+  previewUrls: Map<string, string>
+}
+
 export interface MessageActionsOptions {
   feedList: HTMLElement
   getContext: () => MessageActionsContext
-  onRevertChat: (turn: HTMLElement, rawText: string) => void
+  onRevertChat: (turn: HTMLElement, payload: RevertedUserMessagePayload) => void
 }
 
 const copyTimers = new WeakMap<HTMLButtonElement, number>()
@@ -24,11 +35,25 @@ async function copyMessageText(button: HTMLButtonElement): Promise<void> {
   const entry = button.closest('.chat-entry')
   if (!entry) return
 
-  const userEl = entry.querySelector<HTMLElement>('.chat-message-user')
+  const userEl = entry.querySelector<HTMLElement>('.chat-user-group')
+    ?? entry.querySelector<HTMLElement>('.chat-message-user')
   const assistantEl = entry.querySelector<HTMLElement>('.chat-message-assistant')
-  const text = userEl
-    ? (userEl.dataset.rawText ?? userEl.textContent ?? '')
-    : (assistantEl?.dataset.markdown ?? assistantEl?.textContent ?? '')
+  let text = ''
+  if (userEl) {
+    const parsed = normalizeUserEntryPayload({
+      content: userEl.dataset.rawText ?? userEl.textContent ?? '',
+      rawAttachmentsJson: userEl.dataset.attachments,
+      rawSegmentsJson: userEl.dataset.segments
+    })
+    text = resolveUserEntryCopyText({
+      rawText: userEl.dataset.rawText,
+      textContent: userEl.textContent ?? '',
+      attachments: parsed.attachments,
+      segments: parsed.segments
+    })
+  } else {
+    text = assistantEl?.dataset.markdown ?? assistantEl?.textContent ?? ''
+  }
 
   let copied = false
   try {
@@ -60,33 +85,118 @@ async function copyMessageText(button: HTMLButtonElement): Promise<void> {
   }, 1800))
 }
 
-function renderChangedFilesList(files: CheckpointChangedFile[]): HTMLUListElement {
+const INITIAL_VISIBLE_FILES = 6
+
+function formatFilesCount(count: number): string {
+  const mod100 = count % 100
+  const mod10 = count % 10
+  if (mod100 >= 11 && mod100 <= 14) return `${count} файлов`
+  if (mod10 === 1) return `${count} файл`
+  if (mod10 >= 2 && mod10 <= 4) return `${count} файла`
+  return `${count} файлов`
+}
+
+function splitFilePath(filePath: string): { dir: string; name: string } {
+  const normalized = filePath.replace(/\\/gu, '/')
+  const lastSlash = normalized.lastIndexOf('/')
+  if (lastSlash === -1) return { dir: '', name: filePath }
+  return {
+    dir: filePath.slice(0, lastSlash + 1),
+    name: filePath.slice(lastSlash + 1)
+  }
+}
+
+function createRevertFileIcon(filePath: string): HTMLElement {
+  const resolved = resolveTargetFileIcon(filePath)
+  if (resolved?.url) {
+    const img = document.createElement('img')
+    img.className = 'revert-confirm-file-icon'
+    img.src = resolved.url
+    img.alt = ''
+    img.draggable = false
+    return img
+  }
+  const span = document.createElement('span')
+  span.className = `revert-confirm-file-icon pack-icon ${resolved?.fallbackClass ?? 'icon-document'}`
+  span.setAttribute('aria-hidden', 'true')
+  return span
+}
+
+function createRevertFileRow(file: CheckpointChangedFile): HTMLLIElement {
+  const item = document.createElement('li')
+  item.className = 'revert-confirm-file'
+
+  const icon = createRevertFileIcon(file.path)
+  const { dir, name } = splitFilePath(file.path)
+
+  const pathEl = document.createElement('span')
+  pathEl.className = 'revert-confirm-file-path'
+  pathEl.title = file.path
+
+  const nameEl = document.createElement('span')
+  nameEl.className = 'revert-confirm-file-name'
+  nameEl.textContent = name
+  pathEl.append(nameEl)
+
+  if (dir) {
+    const dirEl = document.createElement('span')
+    dirEl.className = 'revert-confirm-file-dir'
+    dirEl.textContent = dir.replace(/[\\/]$/u, '')
+    pathEl.append(dirEl)
+  }
+
+  const badge = document.createElement('span')
+  badge.className = `revert-confirm-file-action revert-action-${file.action}`
+  badge.textContent = ACTION_LABELS[file.action]
+
+  item.append(icon, pathEl, badge)
+  return item
+}
+
+function renderChangedFilesList(files: CheckpointChangedFile[]): HTMLDivElement {
+  const card = document.createElement('div')
+  card.className = 'revert-confirm-files-card'
+
+  const header = document.createElement('div')
+  header.className = 'revert-confirm-files-header'
+  const label = document.createElement('span')
+  label.textContent = 'Затронутые файлы'
+  const count = document.createElement('span')
+  count.className = 'revert-confirm-files-count'
+  count.textContent = formatFilesCount(files.length)
+  header.append(label, count)
+
   const list = document.createElement('ul')
-  list.className = 'revert-confirm-files'
-  const visible = files.slice(0, 6)
-  for (const file of visible) {
-    const item = document.createElement('li')
-    item.className = 'revert-confirm-file'
+  list.className = 'revert-confirm-files zipply-scroll'
 
-    const pathEl = document.createElement('span')
-    pathEl.className = 'revert-confirm-file-path'
-    pathEl.textContent = file.path
-    pathEl.title = file.path
-
-    const badge = document.createElement('span')
-    badge.className = `revert-confirm-file-action revert-action-${file.action}`
-    badge.textContent = ACTION_LABELS[file.action]
-
-    item.append(pathEl, badge)
-    list.append(item)
+  let expanded = false
+  const renderRows = (): void => {
+    const visible = expanded ? files : files.slice(0, INITIAL_VISIBLE_FILES)
+    list.replaceChildren(...visible.map(createRevertFileRow))
   }
-  if (files.length > 6) {
-    const more = document.createElement('li')
-    more.className = 'revert-confirm-more'
-    more.textContent = `и ещё ${files.length - 6}`
-    list.append(more)
+  renderRows()
+
+  card.append(header, list)
+
+  if (files.length > INITIAL_VISIBLE_FILES) {
+    const moreBtn = document.createElement('button')
+    moreBtn.type = 'button'
+    moreBtn.className = 'revert-confirm-more-btn'
+    const updateMoreLabel = (): void => {
+      moreBtn.textContent = expanded
+        ? 'Скрыть остальные'
+        : `Показать все (+${files.length - INITIAL_VISIBLE_FILES})`
+    }
+    updateMoreLabel()
+    moreBtn.addEventListener('click', () => {
+      expanded = !expanded
+      renderRows()
+      updateMoreLabel()
+    })
+    card.append(moreBtn)
   }
-  return list
+
+  return card
 }
 
 function getOrCreateDialog(): HTMLDialogElement {
@@ -117,6 +227,19 @@ function showRevertDialog({
 
   const hasFileChanges = Boolean(hasCheckpoint && preview?.available && preview.changedFiles.length > 0)
 
+  const header = document.createElement('div')
+  header.className = 'revert-confirm-header'
+
+  const iconBox = document.createElement('span')
+  iconBox.className = 'revert-confirm-icon-box'
+  iconBox.setAttribute('aria-hidden', 'true')
+  const revertIcon = document.createElement('span')
+  revertIcon.className = 'ui-icon pack-icon icon-revert'
+  iconBox.append(revertIcon)
+
+  const headingCopy = document.createElement('div')
+  headingCopy.className = 'revert-confirm-heading'
+
   const title = document.createElement('h3')
   title.className = 'revert-confirm-title'
   title.textContent = 'Вернуться к этому сообщению?'
@@ -124,10 +247,12 @@ function showRevertDialog({
   const desc = document.createElement('p')
   desc.className = 'revert-confirm-desc'
   desc.textContent = hasFileChanges
-    ? 'Вернуть файлы в состояние до этого сообщения? Сообщение и всё после него будут убраны из переписки, а текст вернётся в поле ввода.'
+    ? 'Вернуть файлы в состояние до этого сообщения? Переписка ниже будет удалена, а текст вернётся в поле ввода.'
     : 'Сообщение и всё после него будут убраны из переписки, а текст вернётся в поле ввода.'
 
-  dialog.append(title, desc)
+  headingCopy.append(title, desc)
+  header.append(iconBox, headingCopy)
+  dialog.append(header)
 
   if (hasFileChanges && preview) {
     dialog.append(renderChangedFilesList(preview.changedFiles))
@@ -225,9 +350,19 @@ export function initMessageActions({
 
     if (action === 'revert') {
       const turn = button.closest<HTMLElement>('.chat-turn')
-      const userEl = turn?.querySelector<HTMLElement>('.chat-message-user')
+      const userEl = turn?.querySelector<HTMLElement>(USER_ENTRY_SELECTOR)
       if (!turn || !userEl) return
-      const rawText = userEl.dataset.rawText ?? userEl.textContent ?? ''
+      const parsed = normalizeUserEntryPayload({
+        content: userEl.dataset.rawText ?? userEl.textContent ?? '',
+        rawAttachmentsJson: userEl.dataset.attachments,
+        rawSegmentsJson: userEl.dataset.segments
+      })
+      const revertPayload: RevertedUserMessagePayload = {
+        rawText: userEl.dataset.rawText ?? userEl.textContent ?? '',
+        attachments: parsed.attachments,
+        segments: parsed.segments,
+        previewUrls: getCachedAttachmentPreviewMap()
+      }
       const checkpointId = turn.dataset.checkpointId
       const ctx = getContext()
 
@@ -253,14 +388,14 @@ export function initMessageActions({
             try {
               const res = await window.api.changes.restoreCheckpoint(ctx.sessionId, ctx.folderPath, checkpointId)
               if (res.error) return res.error
-              onRevertChat(turn, rawText)
+              onRevertChat(turn, revertPayload)
               return undefined
             } catch (err) {
               return err instanceof Error ? err.message : 'Не удалось восстановить файлы.'
             }
           },
           onChatOnly: () => {
-            onRevertChat(turn, rawText)
+            onRevertChat(turn, revertPayload)
           }
         })
       })()

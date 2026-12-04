@@ -294,7 +294,7 @@ export function bindDemoChatSessions({
   const getMessageContainer = (chat: DemoChatSession): HTMLElement => {
     if (chat === activeChat) return feedList
     if (chat.unopenedMessages) {
-      chat.history = restoreMessagesToContainer(chat.storage, chat.unopenedMessages)
+      chat.history = restoreMessagesToContainer(chat.storage, chat.unopenedMessages, chat.folderPath)
       chat.unopenedMessages = undefined
     }
     return chat.storage

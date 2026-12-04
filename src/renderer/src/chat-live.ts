@@ -1,5 +1,6 @@
 import { isSubagentActiveStatus } from '../../shared/subagents'
-import type { AgentContextStatus, AgentEvent, AgentHistoryMessage } from '../../shared/agentEvents'
+import type { AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentSteerPayload } from '../../shared/agentEvents'
+import type { AgentContentPart, ChatAttachment, UserMessageSegment } from '../../shared/attachments'
 import { isAgentContextStatus } from '../../shared/chatValidation'
 import { setChatLiveStatus } from './services/chatStatusStore'
 import {
@@ -20,6 +21,7 @@ import {
   createReplyStream,
   createStageView,
   createTime,
+  createUserMessageView,
   type ApprovalCardController,
   type PendingPlaceholderController,
   type QuestionCardController,
@@ -30,8 +32,16 @@ import {
   type TimelineActionRow
 } from './chat-timeline'
 
+export interface UserTurnPayloadOptions {
+  attachments?: readonly ChatAttachment[]
+  segments?: readonly UserMessageSegment[]
+  contentParts?: readonly AgentContentPart[]
+  previewUrls?: ReadonlyMap<string, string>
+  folderPath?: string
+}
+
 export interface ChatTurnHandle {
-  addToWork: (text: string) => void
+  addToWork: (text: string, options?: UserTurnPayloadOptions) => void
   cancel?: () => void
   finished: Promise<void>
 }
@@ -39,6 +49,10 @@ export interface ChatTurnHandle {
 export interface LiveTurnOptions {
   list: Element
   text?: string
+  attachments?: readonly ChatAttachment[]
+  segments?: readonly UserMessageSegment[]
+  contentParts?: readonly AgentContentPart[]
+  previewUrls?: ReadonlyMap<string, string>
   sessionId: string
   workspacePath?: string
   prepareWorkspace?: () => Promise<string | undefined>
@@ -149,6 +163,10 @@ const TOOL_STATUS: ReadonlyMap<string, string> = new Map([
 export function startLiveTurn({
   list,
   text,
+  attachments,
+  segments,
+  contentParts,
+  previewUrls,
   sessionId,
   workspacePath,
   prepareWorkspace,
@@ -160,14 +178,26 @@ export function startLiveTurn({
 }: LiveTurnOptions): ChatTurnHandle {
   const turn = document.createElement('article')
   turn.className = 'chat-turn'
-  if (text) appendChatEntry(turn, bubble(text, 'user'))
+  const hasUserPayload = Boolean(text) || Boolean(attachments?.length)
+  if (hasUserPayload) {
+    appendChatEntry(turn, createUserMessageView(text ?? '', {
+      attachments,
+      segments,
+      folderPath: workspacePath,
+      previewUrls
+    }))
+  }
   list.append(turn)
 
   const agent = window.api!.agent
   const requestId = nextRequestId()
   turn.dataset.checkpointId = requestId
   turn.dataset.historyLength = String(history.length)
-  const baseHistory: AgentHistoryMessage[] = text ? [...history, { role: 'user', content: text }] : [...history]
+  const baseHistory: AgentHistoryMessage[] = contentParts?.length
+    ? [...history, { role: 'user', content: [...contentParts] }]
+    : text
+      ? [...history, { role: 'user', content: text }]
+      : [...history]
 
   type StageRecord = { view: StageView; queue: Promise<void>; state: 'working' | 'done' }
   const stages = new Map<string, StageRecord>()
@@ -201,7 +231,7 @@ export function startLiveTurn({
   const animations: Promise<unknown>[] = []
   let settled = false
   let started = false
-  const queuedSteers: string[] = []
+  const queuedSteers: AgentSteerPayload[] = []
   let pending: PendingPlaceholderController | undefined = createPendingPlaceholder(turn)
   let unsubscribe = (): void => {}
   let resolveFinished = (): void => {}
@@ -783,6 +813,10 @@ export function startLiveTurn({
           stream = createReplyStream(turn, event.content, pending)
           pending = undefined
           streams.set(roundKey, stream)
+          if (livePhaseHint !== 'Отвечает…') {
+            livePhaseHint = 'Отвечает…'
+            syncHeaderStatus()
+          }
         } else {
           stream.appendToken(event.content)
         }
@@ -859,13 +893,21 @@ export function startLiveTurn({
   }
 
   return {
-    addToWork: nextText => {
+    addToWork: (nextText, workOptions) => {
       if (settled) return
-      appendChatEntry(turn, bubble(nextText, 'user'))
+      appendChatEntry(turn, createUserMessageView(nextText, {
+        attachments: workOptions?.attachments,
+        segments: workOptions?.segments,
+        folderPath: workOptions?.folderPath ?? workspacePath,
+        previewUrls: workOptions?.previewUrls
+      }))
       if (pending) turn.append(pending.entry)
       resolvePendingApprovals('cancelled')
-      if (started) agent.steer?.(requestId, sessionId, nextText)
-      else queuedSteers.push(nextText)
+      const steerPayload: AgentSteerPayload = workOptions?.contentParts?.length
+        ? { text: nextText, contentParts: [...workOptions.contentParts] }
+        : nextText
+      if (started) agent.steer?.(requestId, sessionId, steerPayload)
+      else queuedSteers.push(steerPayload)
     },
     cancel: () => {
       if (settled) return
