@@ -17,6 +17,7 @@ import type { ScheduledTaskStore } from './ScheduledTaskStore'
 import { SubagentManager, TeamControlTool, TeamMessageTool } from '../agent/services/SubagentManager'
 import type { ToolBase } from '../agent/core/ToolBase'
 import type { CodeContextService } from './context/CodeContextService'
+import type { UserPromptStore } from './UserPromptStore'
 
 export class AgentRunService {
   constructor(
@@ -26,12 +27,18 @@ export class AgentRunService {
     private readonly changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,
     private readonly onReplyCompleted?: (sender: Electron.WebContents, sessionId?: string) => void,
-    private readonly codeContext?: CodeContextService
+    private readonly codeContext?: CodeContextService,
+    private readonly userPrompt?: UserPromptStore
   ) {}
 
   private activeControllers: Map<string, AbortController> = new Map()
   private activeSessionSteers = new Map<string, {
-    sessionId: string; requestId: string; runId: string; controller: AbortController; queue: AgentSteerPayload[]
+    sessionId: string
+    requestId: string
+    runId: string
+    controller: AbortController
+    queue: AgentSteerPayload[]
+    steerListeners: Set<() => void>
   }>()
   private watchedSenders = new Set<number>()
   private readonly teams = new Map<string, SubagentManager>()
@@ -72,6 +79,8 @@ export class AgentRunService {
       subagentOwner: _ignoredSubagentOwner,
       subagentDependencyPaths: _ignoredSubagentDeps,
       processOwner: _ignoredProcessOwner,
+      userPromptPath: _ignoredUserPromptPath,
+      onUserPromptUpdated: _ignoredOnUserPromptUpdated,
       ...safeRendererSettings
     } = (settings && typeof settings === 'object' ? settings : {}) as Record<string, unknown>
     const explicitWorkspace = resume?.record.workspacePath?.trim()
@@ -104,7 +113,20 @@ export class AgentRunService {
       })
       return
     }
-    const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig }
+    const runTrustedFolders = Array.isArray(safeRendererSettings.trustedFolders)
+      ? safeRendererSettings.trustedFolders
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => path.resolve(item.trim()))
+      : []
+    const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig, trustedFolders: runTrustedFolders }
+    if (this.userPrompt) {
+      const promptState = await this.userPrompt.readForAgent().catch(() => undefined)
+      runSettings.userPromptPath = promptState?.filePath || this.userPrompt.getFilePath()
+      runSettings.systemPrompt = promptState?.content ?? ''
+      runSettings.onUserPromptUpdated = () => {
+        void this.userPrompt?.notifyChanged().catch(() => {})
+      }
+    }
     if (scheduled) {
       if (runSettings.accessMode !== 'read-only') runSettings.accessMode = 'confirm'
       runSettings.sandbox = undefined
@@ -127,8 +149,9 @@ export class AgentRunService {
     const runId = `run_${randomUUID()}`
     this.activeControllers.set(requestKey, controller)
     const steerQueue: AgentSteerPayload[] = []
+    const steerListeners = new Set<() => void>()
     if (sessionKey && sessionId) {
-      this.activeSessionSteers.set(sessionKey, { sessionId, requestId, runId, controller, queue: steerQueue })
+      this.activeSessionSteers.set(sessionKey, { sessionId, requestId, runId, controller, queue: steerQueue, steerListeners })
     }
     try { previous?.abort() } catch {}
     try { previousSession?.controller.abort() } catch {}
@@ -163,7 +186,14 @@ export class AgentRunService {
       requestId,
       sessionId,
       signal: controller.signal,
-      isCurrent
+      isCurrent,
+      onTrustFolder: (folder: string) => {
+        const resolved = path.resolve(folder)
+        const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+        if (!runTrustedFolders.some((f) => (process.platform === 'win32' ? path.resolve(f).toLowerCase() : path.resolve(f)) === key)) {
+          runTrustedFolders.push(resolved)
+        }
+      }
     }
 
     let lastSubagentJournalKey = ''
@@ -261,13 +291,28 @@ export class AgentRunService {
           beforeTeamFinal: async () => {
             let messages = team.consumeParentMessages()
             if (!team.hasRunning() && !messages.length) return undefined
-            const outcome = team.hasRunning()
-              ? await team.waitForCompletion(undefined, 30000, controller.signal)
-              : { timedOut: false, deadlock: false, message: 'готово', agents: team.list(), recentMessages: team.listRecentMessages(20) }
+            const waitController = new AbortController()
+            const onAbort = (): void => waitController.abort()
+            controller.signal.addEventListener('abort', onAbort, { once: true })
+            const onSteer = (): void => waitController.abort()
+            steerListeners.add(onSteer)
+            let outcome
+            try {
+              outcome = team.hasRunning() && !steerQueue.length
+                ? await team.waitForCompletion(undefined, 30000, waitController.signal)
+                : { timedOut: false, deadlock: false, message: 'готово', agents: team.list(), recentMessages: team.listRecentMessages(20) }
+            } finally {
+              controller.signal.removeEventListener('abort', onAbort)
+              steerListeners.delete(onSteer)
+            }
             messages = [...messages, ...team.consumeParentMessages()]
             return `Команда ещё работает или только что завершилась (${outcome.message}). Учти результаты и при необходимости дождись остальных через manage_agents.\n${messages.join('\n')}\nСостояние: ${JSON.stringify(outcome.agents.map(({ id, name, role, status, result }) => ({ id, name, role, status, result })))}`
           },
           consumeSteers: () => steerQueue.splice(0),
+          subscribeSteer: (listener: () => void) => {
+            steerListeners.add(listener)
+            return () => steerListeners.delete(listener)
+          },
           onRunCheckpoint: journal && sessionId
             ? checkpoint => journal.updateProgress(sessionId, checkpoint, runId)
             : undefined,
@@ -357,6 +402,10 @@ export class AgentRunService {
     const journalText = typeof payload === 'string' ? payload : (payload.text || '[Вложение]')
     void this.journal?.appendSteer(sessionId, journalText, active.runId).catch(() => {})
     this.interactions.rejectApprovalsForRequest(senderId, requestId)
+    this.interactions.rejectQuestionsForRequest(senderId, requestId)
+    for (const listener of [...active.steerListeners]) {
+      try { listener() } catch {}
+    }
   }
 
   cancel(senderId: number, requestId: string): void {

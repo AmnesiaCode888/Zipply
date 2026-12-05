@@ -18,18 +18,25 @@ import {
   type DetectedShellInfo
 } from '../../shared/terminal'
 import {
+  cacheUserPromptPath,
+  calculateAppStorageBytes,
   calculateStorageSize,
   loadRouterStatus,
   loadSettings,
+  loadUserPromptState,
   OPENROUTER_DEFAULT_BASE_URL,
+  removeTrustedFolder,
   resetAppSettings,
   saveRouterSettings,
   saveSettings,
+  saveUserPromptState,
   type AccessMode,
   type AppSettings
 } from './services/settingsService'
+import { countUtf8Bytes, MAX_USER_PROMPT_BYTES, type UserPromptState } from '../../shared/userPrompt'
 import { mountLocalSttPicker } from './voice/local-stt-picker'
-import { getActiveWorkspaceContext } from './services/workspaceContext'
+import { formatByteSize, getActiveWorkspaceContext } from './services/workspaceContext'
+import { activateWorkspaceVectorization, formatVectorStatusSummary } from './services/codeContextStore'
 import type { CodeContextIndexStatus, CompressionLevel, EmbeddingMode } from '../../shared/codeContext'
 
 type SettingsStatusState = 'neutral' | 'success' | 'error'
@@ -37,7 +44,7 @@ type SettingsStatusState = 'neutral' | 'success' | 'error'
 const PANEL_META: Record<string, { title: string; subtitle: string }> = {
   general: { title: 'Основные', subtitle: 'Оформление интерфейса и поведение диалогов' },
   router: { title: 'Роутер и модели', subtitle: 'Провайдер API и модели по ролям' },
-  agent: { title: 'Агент и терминал', subtitle: 'Права действий, оболочка и системная инструкция' },
+  agent: { title: 'Агент и терминал', subtitle: 'Права действий, оболочка и личный промпт ИИ' },
   data: { title: 'Система и данные', subtitle: 'Локальное хранилище, сброс и обновления' }
 }
 
@@ -73,6 +80,10 @@ if (dialog && trigger) {
   const tabs = [...dialog.querySelectorAll<HTMLButtonElement>('.settings-tab')]
   const panels = [...dialog.querySelectorAll<HTMLElement>('.settings-panel')]
   const storageSize = dialog.querySelector<HTMLOutputElement>('#settings-storage-size')
+  const appStorageSizeEl = dialog.querySelector<HTMLOutputElement>('#settings-app-storage-size')
+  const vectorStorageSizeEl = dialog.querySelector<HTMLOutputElement>('#settings-vector-storage-size')
+  const vectorStorageDescEl = dialog.querySelector<HTMLElement>('#settings-vector-storage-desc')
+  const vectorClearButton = dialog.querySelector<HTMLButtonElement>('#settings-vector-clear')
 
   const autoTitleSwitch = dialog.querySelector<HTMLButtonElement>('[data-setting="autoTitle"]')
   const developerModeSwitch = dialog.querySelector<HTMLButtonElement>('[data-setting="developerMode"]')
@@ -81,7 +92,11 @@ if (dialog && trigger) {
   const debugClearBtn = dialog.querySelector<HTMLButtonElement>('#settings-debug-clear')
   const debugDevToolsBtn = dialog.querySelector<HTMLButtonElement>('#settings-debug-devtools')
   const accessGroup = dialog.querySelector<HTMLElement>('[data-setting="accessMode"]')
+  const trustedFoldersRow = dialog.querySelector<HTMLElement>('#settings-trusted-folders-row')
+  const trustedFoldersList = dialog.querySelector<HTMLElement>('#settings-trusted-folders-list')
   const promptField = dialog.querySelector<HTMLTextAreaElement>('#settings-system-prompt')
+  const promptCounter = dialog.querySelector<HTMLOutputElement>('#settings-user-prompt-counter')
+  const promptPathEl = dialog.querySelector<HTMLElement>('#settings-user-prompt-path')
   const terminalShellSelect = dialog.querySelector<HTMLSelectElement>('#settings-terminal-shell')
   const terminalShellDesc = dialog.querySelector<HTMLElement>('#settings-terminal-shell-desc')
   const customShellRow = dialog.querySelector<HTMLElement>('#settings-terminal-custom-shell-row')
@@ -188,8 +203,43 @@ if (dialog && trigger) {
     status.dataset.state = state
   }
 
+  let storageRefreshSeq = 0
+
   const refreshStorageSize = (): void => {
+    const seq = ++storageRefreshSeq
+    const appBytes = calculateAppStorageBytes()
     if (storageSize) storageSize.textContent = calculateStorageSize()
+    if (appStorageSizeEl) appStorageSizeEl.textContent = formatByteSize(appBytes)
+
+    const getStats = window.api?.codeContext?.getStorageStats
+    if (!getStats) {
+      if (vectorStorageSizeEl) vectorStorageSizeEl.textContent = '0 Б'
+      if (vectorStorageDescEl) vectorStorageDescEl.textContent = 'Доступно только в приложении Zipply'
+      if (vectorClearButton) vectorClearButton.disabled = true
+      return
+    }
+
+    void getStats().then(stats => {
+      if (seq !== storageRefreshSeq) return
+      if (storageSize) storageSize.textContent = formatByteSize(appBytes + stats.totalBytes)
+      if (vectorStorageSizeEl) vectorStorageSizeEl.textContent = formatByteSize(stats.totalBytes)
+      if (vectorStorageDescEl) {
+        if (stats.workspaceCount === 0) {
+          vectorStorageDescEl.textContent = 'Нет сохранённых векторных индексов'
+        } else {
+          const preview = stats.workspaces
+            .slice(0, 2)
+            .map(item => `${item.projectName} (${formatByteSize(item.sizeBytes)})`)
+            .join(', ')
+          const more = stats.workspaceCount > 2 ? ` и ещё ${stats.workspaceCount - 2}` : ''
+          vectorStorageDescEl.textContent = `Проектов: ${stats.workspaceCount} · ${preview}${more}`
+        }
+      }
+      if (vectorClearButton) vectorClearButton.disabled = stats.workspaceCount === 0
+    }).catch(() => {
+      if (seq !== storageRefreshSeq) return
+      if (vectorStorageDescEl) vectorStorageDescEl.textContent = 'Не удалось определить размер индексов'
+    })
   }
 
   const formatDebugBytes = (bytes: number): string => {
@@ -221,6 +271,45 @@ if (dialog && trigger) {
   }
 
   let detectedShells: DetectedShellInfo[] = []
+  let userPromptLoadSeq = 0
+  let pendingUserPromptSaves = 0
+  let userPromptSaveChain: Promise<void> = Promise.resolve()
+  let lastUserPromptPath = ''
+
+  const applyUserPromptMeta = (bytes: number, maxBytes = MAX_USER_PROMPT_BYTES, filePath = lastUserPromptPath): void => {
+    if (promptCounter) {
+      promptCounter.textContent = `${bytes} / ${maxBytes} Б`
+      promptCounter.dataset.overLimit = String(bytes > maxBytes)
+    }
+    if (promptPathEl) {
+      if (filePath) {
+        promptPathEl.textContent = `Файл: ${filePath}`
+        promptPathEl.hidden = false
+      } else {
+        promptPathEl.textContent = ''
+        promptPathEl.hidden = true
+      }
+    }
+  }
+
+  const syncUserPromptControls = async (): Promise<void> => {
+    if (!window.api?.userPrompt) {
+      if (promptField) promptField.value = appSettings.systemPrompt
+      applyUserPromptMeta(countUtf8Bytes(appSettings.systemPrompt), MAX_USER_PROMPT_BYTES, '')
+      return
+    }
+    const seq = ++userPromptLoadSeq
+    try {
+      const state = await loadUserPromptState()
+      if (seq !== userPromptLoadSeq || pendingUserPromptSaves > 0) return
+      lastUserPromptPath = state.filePath
+      if (promptField) promptField.value = state.content
+      applyUserPromptMeta(state.bytes, state.maxBytes, state.filePath)
+    } catch {
+      if (seq !== userPromptLoadSeq) return
+      applyUserPromptMeta(countUtf8Bytes(promptField?.value || ''), MAX_USER_PROMPT_BYTES, lastUserPromptPath)
+    }
+  }
 
   const populateShellOptions = (): void => {
     if (!terminalShellSelect) return
@@ -307,10 +396,41 @@ if (dialog && trigger) {
     updateShellDescription()
   }
 
+  const renderTrustedFolders = (): void => {
+    if (!trustedFoldersRow || !trustedFoldersList) return
+    const folders = appSettings.trustedFolders || []
+    trustedFoldersRow.hidden = folders.length === 0
+    if (folders.length === 0) {
+      trustedFoldersList.replaceChildren()
+      return
+    }
+    trustedFoldersList.replaceChildren(...folders.map(folder => {
+      const chip = document.createElement('div')
+      chip.className = 'settings-trusted-item'
+      const pathEl = document.createElement('span')
+      pathEl.className = 'settings-trusted-path'
+      pathEl.textContent = folder
+      pathEl.title = folder
+      const removeBtn = document.createElement('button')
+      removeBtn.type = 'button'
+      removeBtn.className = 'settings-trusted-remove'
+      removeBtn.textContent = 'Удалить'
+      removeBtn.addEventListener('click', () => {
+        const next = removeTrustedFolder(folder)
+        appSettings = { ...appSettings, trustedFolders: next }
+        renderTrustedFolders()
+        showStatus('Папка удалена из доверенных', 'neutral')
+      })
+      chip.append(pathEl, removeBtn)
+      return chip
+    }))
+  }
+
   const syncAppControls = (): void => {
     if (autoTitleSwitch) autoTitleSwitch.setAttribute('aria-checked', String(appSettings.autoTitle))
     if (developerModeSwitch) developerModeSwitch.setAttribute('aria-checked', String(appSettings.developerMode))
     selectSegment(accessGroup, appSettings.accessMode)
+    renderTrustedFolders()
     populateShellOptions()
     updateShellDescription()
     if (customShellInput) customShellInput.value = appSettings.terminalCustomShellPath
@@ -324,7 +444,10 @@ if (dialog && trigger) {
     if (cursorBlinkSwitch) cursorBlinkSwitch.setAttribute('aria-checked', String(appSettings.terminalCursorBlink))
     if (scrollbackSelect) scrollbackSelect.value = String(appSettings.terminalScrollback)
     if (copyOnSelectSwitch) copyOnSelectSwitch.setAttribute('aria-checked', String(appSettings.terminalCopyOnSelect))
-    if (promptField) promptField.value = appSettings.systemPrompt
+    if (!window.api?.userPrompt && promptField) {
+      promptField.value = appSettings.systemPrompt
+    }
+    void syncUserPromptControls()
     refreshStorageSize()
     void refreshDebugStatus()
     void refreshDetectedShells()
@@ -415,10 +538,13 @@ if (dialog && trigger) {
     if (!dialog.open) {
       appSettings = loadSettings()
       syncAppControls()
+      void syncCodeContextControls()
       showStatus('')
       void refreshRouterForm()
       if (typeof dialog.showModal === 'function') dialog.showModal()
       else dialog.setAttribute('open', '')
+    } else {
+      refreshStorageSize()
     }
     selectTab(initialPanel)
   }
@@ -613,13 +739,44 @@ if (dialog && trigger) {
   })
 
   promptField?.addEventListener('input', () => {
-    appSettings = { ...appSettings, systemPrompt: promptField.value }
-    saveSettings(appSettings)
-    refreshStorageSize()
+    const value = promptField.value
+    const bytes = countUtf8Bytes(value)
+    applyUserPromptMeta(bytes, MAX_USER_PROMPT_BYTES, lastUserPromptPath)
+    if (!window.api?.userPrompt) {
+      appSettings = { ...appSettings, systemPrompt: value }
+      saveSettings(appSettings)
+      refreshStorageSize()
+      if (bytes > MAX_USER_PROMPT_BYTES) {
+        showStatus(`Личный промпт превышает лимит (${bytes} из ${MAX_USER_PROMPT_BYTES} байт)`, 'error')
+      }
+      return
+    }
+    if (bytes > MAX_USER_PROMPT_BYTES) {
+      showStatus(`Личный промпт превышает лимит (${bytes} из ${MAX_USER_PROMPT_BYTES} байт)`, 'error')
+      return
+    }
+    pendingUserPromptSaves++
+    userPromptSaveChain = userPromptSaveChain.then(async () => {
+      try {
+        const saved = await saveUserPromptState(value)
+        lastUserPromptPath = saved.filePath
+        if (pendingUserPromptSaves === 1 && promptField && promptField.value === value) {
+          applyUserPromptMeta(saved.bytes, saved.maxBytes, saved.filePath)
+        }
+      } catch (error) {
+        showStatus(error instanceof Error ? error.message : 'Не удалось сохранить личный промпт', 'error')
+      } finally {
+        pendingUserPromptSaves--
+        refreshStorageSize()
+      }
+    })
   })
 
   promptField?.addEventListener('change', () => {
-    showStatus('Системная инструкция сохранена', 'neutral')
+    const bytes = countUtf8Bytes(promptField.value)
+    if (bytes <= MAX_USER_PROMPT_BYTES) {
+      showStatus('Личный промпт сохранён', 'neutral')
+    }
   })
 
   bindSegmentGroup(routerGroup, value => {
@@ -668,6 +825,10 @@ if (dialog && trigger) {
       })
       syncRouterForm(saved)
       refreshStorageSize()
+      const activeFolder = getActiveWorkspaceContext().folderPath
+      if (activeFolder) {
+        void activateWorkspaceVectorization(activeFolder).then(() => syncCodeContextControls())
+      }
       showStatus('Настройки роутера и моделей сохранены', 'success')
     } catch (error) {
       showStatus(error instanceof Error ? error.message : 'Не удалось сохранить настройки роутера', 'error')
@@ -678,6 +839,20 @@ if (dialog && trigger) {
 
   resetButton?.addEventListener('click', () => {
     appSettings = resetAppSettings()
+    if (promptField) promptField.value = ''
+    applyUserPromptMeta(0, MAX_USER_PROMPT_BYTES, lastUserPromptPath)
+    if (window.api?.userPrompt) {
+      pendingUserPromptSaves++
+      userPromptSaveChain = userPromptSaveChain.then(async () => {
+        try {
+          const saved = await saveUserPromptState('')
+          lastUserPromptPath = saved.filePath
+          applyUserPromptMeta(saved.bytes, saved.maxBytes, saved.filePath)
+        } finally {
+          pendingUserPromptSaves--
+        }
+      })
+    }
     const defaultSwatch = dialog.querySelector<HTMLButtonElement>('.appearance-swatch[data-accent="#0088ff"]')
     if (defaultSwatch && defaultSwatch.ariaPressed !== 'true') defaultSwatch.click()
     const autoScale = dialog.querySelector<HTMLButtonElement>('.appearance-auto')
@@ -716,15 +891,10 @@ if (dialog && trigger) {
       codeContextStatusEl.textContent = 'Откройте папку проекта для индексации'
       return
     }
-    const stateLabel = status.state === 'indexing'
-      ? 'Индексация…'
-      : status.state === 'ready'
-        ? 'Готов'
-        : status.state === 'error'
-          ? `Ошибка: ${status.lastError || 'неизвестно'}`
-          : 'Не проиндексирован'
+    const summary = formatVectorStatusSummary(status)
     const savingsText = savedTokens > 0 ? ` · экономия ${savedTokens} tok (${savingsPercent}%)` : ''
-    codeContextStatusEl.textContent = `${stateLabel} · ${status.fileCount} файлов, ${status.chunkCount} чанков, ${status.edgeCount} связей${savingsText}`
+    const errText = status.vectorState === 'error' && status.lastError ? ` (${status.lastError})` : ''
+    codeContextStatusEl.textContent = `${summary} · ${status.fileCount} файлов, ${status.edgeCount} связей${savingsText}${errText}`
   }
 
   const syncCodeContextControls = async (): Promise<void> => {
@@ -812,6 +982,7 @@ if (dialog && trigger) {
     try {
       await api.clearCache(folder)
       await syncCodeContextControls()
+      refreshStorageSize()
       showStatus('Кэш индекса контекста очищен', 'success')
     } catch (error) {
       showStatus(error instanceof Error ? error.message : 'Не удалось очистить кэш', 'error')
@@ -820,10 +991,38 @@ if (dialog && trigger) {
     }
   })
 
+  vectorClearButton?.addEventListener('click', async () => {
+    const api = window.api?.codeContext
+    if (!api) return
+    vectorClearButton.disabled = true
+    try {
+      await api.clearCache()
+      await syncCodeContextControls()
+      refreshStorageSize()
+      showStatus('Все векторные индексы проектов очищены', 'success')
+    } catch (error) {
+      showStatus(error instanceof Error ? error.message : 'Не удалось очистить индексы', 'error')
+    } finally {
+      refreshStorageSize()
+    }
+  })
+
+  window.api?.userPrompt?.onChanged((state: UserPromptState) => {
+    cacheUserPromptPath(state.filePath)
+    lastUserPromptPath = state.filePath
+    if (pendingUserPromptSaves > 0) return
+    if (promptField) promptField.value = state.content
+    applyUserPromptMeta(state.bytes, state.maxBytes, state.filePath)
+    if (dialog.open) refreshStorageSize()
+  })
+
   window.api?.codeContext?.onStatusChanged((status) => {
     const folder = getActiveWorkspaceContext().folderPath
     if (folder && status.workspacePath.toLowerCase() === folder.toLowerCase()) {
       renderCodeContextStatus(status)
+    }
+    if (dialog.open) {
+      refreshStorageSize()
     }
   })
 

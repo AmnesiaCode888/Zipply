@@ -408,20 +408,37 @@
               <div class="settings-row">
                 <div class="settings-row-info">
                   <span class="settings-row-label">Режим доступа</span>
-                  <p class="settings-row-desc">Политика подтверждения команд и правок</p>
+                  <p class="settings-row-desc">«Авто» подтверждает внешние пути и опасные команды; «Полный» отключает подтверждения</p>
                 </div>
                 <div class="settings-segments" role="radiogroup" aria-label="Режим доступа" data-setting="accessMode">
                   <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="read-only">Чтение</button>
                   <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="confirm">Подтверждать</button>
                   <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="automatic">Авто</button>
+                  <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="unrestricted">Полный</button>
                 </div>
               </div>
-              <div class="settings-row settings-row-stacked">
+              <div class="settings-row settings-row-stacked" id="settings-trusted-folders-row" hidden>
                 <div class="settings-row-info">
-                  <label class="settings-row-label" for="settings-system-prompt">Системная инструкция</label>
-                  <p class="settings-row-desc">Базовый промпт агента для рабочих сессий</p>
+                  <span class="settings-row-label">Доверенные папки</span>
+                  <p class="settings-row-desc">Агент не спрашивает подтверждение при обращении к этим папкам</p>
                 </div>
-                <textarea class="settings-textarea zipply-scroll" id="settings-system-prompt" rows="4"></textarea>
+                <div class="settings-trusted-list" id="settings-trusted-folders-list"></div>
+              </div>
+              <div class="settings-row settings-row-stacked">
+                <div class="settings-key-header">
+                  <div class="settings-row-info">
+                    <label class="settings-row-label" for="settings-system-prompt">Личный промпт ИИ</label>
+                    <p class="settings-row-desc">Постоянные пожелания для всех чатов (стиль, стек, запреты). ИИ также может сам обновлять этот файл.</p>
+                  </div>
+                  <output class="settings-value-tag" id="settings-user-prompt-counter">0 / 4096 Б</output>
+                </div>
+                <textarea
+                  class="settings-textarea zipply-scroll"
+                  id="settings-system-prompt"
+                  rows="4"
+                  placeholder="Например: пиши новые проекты на C#, без лишних эмодзи и стикеров"
+                ></textarea>
+                <p class="settings-row-desc settings-prompt-path" id="settings-user-prompt-path" hidden></p>
               </div>
             </div>
 
@@ -736,6 +753,11 @@
               <div class="chat-status-vector" id="chat-status-vector" hidden>
                 <span class="chat-status-project-label">Векторизация</span>
                 <span class="chat-status-vector-value" id="chat-status-vector-value"></span>
+                <div class="chat-status-vector-progress" id="chat-status-vector-progress" hidden>
+                  <div class="chat-status-vector-progress-fill" id="chat-status-vector-progress-fill"></div>
+                </div>
+                <p class="chat-status-vector-note" id="chat-status-vector-note" hidden></p>
+                <div class="chat-status-vector-actions" id="chat-status-vector-actions" hidden></div>
               </div>
               <div class="chat-status-actions">
                 <button type="button" class="zipply-menu-item" id="chat-status-open" hidden>
@@ -824,19 +846,6 @@
           </div>
         </div>
       </header>
-      <section class="vectorization-banner window-panel" id="vectorization-banner" aria-live="polite" hidden inert>
-        <div class="vectorization-banner-head">
-          <div class="vectorization-banner-info">
-            <strong class="vectorization-banner-title" id="vectorization-banner-title"></strong>
-            <span class="vectorization-banner-meta" id="vectorization-banner-meta"></span>
-          </div>
-          <div class="vectorization-banner-actions" id="vectorization-banner-actions"></div>
-        </div>
-        <div class="vectorization-progress" id="vectorization-progress" hidden>
-          <div class="vectorization-progress-fill" id="vectorization-progress-fill"></div>
-        </div>
-        <p class="vectorization-banner-note" id="vectorization-banner-note" hidden></p>
-      </section>
       <section class="chat-feed zipply-scroll" id="chat-feed" role="log" aria-label="Переписка">
         <div class="chat-welcome">
           <div class="chat-welcome-content">
@@ -854,7 +863,7 @@
               <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
             </button>
             <div
-              class="composer-input zipply-scroll"
+              class="composer-input"
               contenteditable="plaintext-only"
               role="textbox"
               aria-multiline="true"
@@ -933,6 +942,10 @@
               <span class="ui-icon pack-icon icon-attach" aria-hidden="true"></span>
               Файл добавить
             </button>
+            <button class="composer-action" id="composer-add-terminal" type="button">
+              <span class="ui-icon pack-icon icon-terminal" aria-hidden="true"></span>
+              Из терминала
+            </button>
             <button class="composer-action" type="button" disabled>
               <span class="ui-icon pack-icon icon-goal" aria-hidden="true"></span>
               Цель
@@ -945,6 +958,31 @@
               <span class="ui-icon pack-icon icon-branch" aria-hidden="true"></span>
               Команда агентов
             </button>
+          </div>
+          <div class="composer-terminal-picker" id="composer-terminal-picker" hidden>
+            <div class="composer-terminal-head">
+              <button class="composer-terminal-back" id="composer-terminal-back" type="button" aria-label="Назад">
+                <span class="ui-icon pack-icon icon-chevron-down composer-terminal-back-icon" aria-hidden="true"></span>
+                <span>Из терминала</span>
+              </button>
+              <select class="composer-terminal-select" id="composer-terminal-select" aria-label="Выбор терминала" hidden></select>
+            </div>
+            <div class="composer-terminal-modes" role="group" aria-label="Фрагмент вывода">
+              <button class="composer-terminal-mode" id="composer-terminal-mode-selection" type="button" data-mode="selection" hidden>Выделенное</button>
+              <button class="composer-terminal-mode" id="composer-terminal-mode-tail" type="button" data-mode="tail" aria-pressed="true">Последние 50 строк</button>
+              <button class="composer-terminal-mode" id="composer-terminal-mode-all" type="button" data-mode="all" aria-pressed="false">Весь вывод</button>
+            </div>
+            <textarea
+              class="composer-terminal-preview zipply-scroll"
+              id="composer-terminal-preview"
+              rows="6"
+              spellcheck="false"
+              placeholder="В активном чате пока нет вывода терминала…"
+            ></textarea>
+            <div class="composer-terminal-foot">
+              <span class="composer-terminal-meta" id="composer-terminal-meta"></span>
+              <button class="composer-terminal-insert" id="composer-terminal-insert" type="button" disabled>Добавить в чат</button>
+            </div>
           </div>
           <input id="composer-file-input" type="file" multiple hidden />
         </section>

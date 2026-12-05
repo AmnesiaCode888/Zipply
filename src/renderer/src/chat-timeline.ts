@@ -10,6 +10,8 @@ import { resolveTargetFileIcon } from './file-icons'
 import { markdownHtmlToFragment, renderInlineMarkdown, renderMarkdown, renderMarkdownBlocks, type MarkdownCodeCache } from './markdown'
 import { handleMarkdownClick } from './markdown-actions'
 import { requestOpenWorkspaceFile, requestOpenWorkspaceTerminal } from './services/workspaceContext'
+import { isUserPromptFilePath, looksLikeUserPromptFilePath } from './services/settingsService'
+import { USER_PROMPT_FILENAME } from '../../shared/userPrompt'
 import { rollText } from './text-reel'
 
 export interface TimelineActionInput {
@@ -43,6 +45,7 @@ export interface ApprovalCardInput {
   target?: string
   cwd?: string
   details?: string
+  trustFolder?: string
 }
 
 export interface ApprovalCardController {
@@ -651,7 +654,10 @@ function renderActionContent(action: TimelineActionInput, iconClass: string): Do
       })
     } else if (openableTargets.length === 1) {
       const targetPath = openableTargets[0]
-      fragment.append(createActionFileButton(action.target, targetPath, iconClass))
+      const displayLabel = isUserPromptFilePath(targetPath) || (looksLikeUserPromptFilePath(targetPath) && /^(?:[a-zA-Z]:[\\/]|\/)/.test(targetPath))
+        ? USER_PROMPT_FILENAME
+        : action.target
+      fragment.append(createActionFileButton(displayLabel, targetPath, iconClass))
     } else {
       const targetWrap = document.createElement('span')
       targetWrap.className = 'activity-action-target'
@@ -759,7 +765,7 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       if (streaming) item.dataset.streaming = 'true'
       else delete item.dataset.streaming
     },
-    setResultDetails: ({ diff, animateDiff = true, diagnosticsCount, iconClass: nextIcon, terminalSessionId }) => {
+    setResultDetails: ({ diff, animateDiff = true, iconClass: nextIcon, terminalSessionId }) => {
       if (nextIcon) {
         currentIcon = nextIcon
         item.dataset.toolIcon = nextIcon
@@ -793,16 +799,7 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
         }
       }
 
-      const existingDiag = badges.querySelector<HTMLElement>('.activity-diag-badge')
-      if (typeof diagnosticsCount === 'number' && diagnosticsCount > 0) {
-        const diagSpan = existingDiag ?? document.createElement('span')
-        diagSpan.className = 'activity-diag-badge'
-        diagSpan.textContent = `⚠ ${diagnosticsCount}`
-        diagSpan.title = `Ошибок диагностики: ${diagnosticsCount}`
-        if (!existingDiag) badges.append(diagSpan)
-      } else {
-        existingDiag?.remove()
-      }
+      badges.querySelector<HTMLElement>('.activity-diag-badge')?.remove()
 
       syncBadgesVisibility()
     },
@@ -839,7 +836,7 @@ function animateLayoutChange(element: HTMLElement, change: () => void): void {
 
 export function createApprovalCard(
   request: ApprovalCardInput,
-  onDecision: (approved: boolean) => void
+  onDecision: (approved: boolean, trustFolder?: string) => void
 ): ApprovalCardController {
   const card = document.createElement('div')
   card.className = 'approval-card'
@@ -904,24 +901,51 @@ export function createApprovalCard(
   rejectBtn.className = 'approval-btn approval-btn-reject'
   rejectBtn.textContent = 'Отклонить'
 
+  const trustFolder = typeof request.trustFolder === 'string' && request.trustFolder.trim()
+    ? request.trustFolder.trim()
+    : undefined
+  let trustBtn: HTMLButtonElement | undefined
+  if (trustFolder) {
+    trustBtn = document.createElement('button')
+    trustBtn.type = 'button'
+    trustBtn.className = 'approval-btn approval-btn-trust'
+    trustBtn.textContent = 'Доверять папке'
+    trustBtn.title = `Не спрашивать подтверждение для папки ${trustFolder}`
+  }
+
   const approveBtn = document.createElement('button')
   approveBtn.type = 'button'
   approveBtn.className = 'approval-btn approval-btn-approve'
   approveBtn.textContent = 'Разрешить'
 
   let resolved = false
-  const resolve = (state: 'approved' | 'rejected' | 'cancelled'): void => {
+  const resolve = (state: 'approved' | 'rejected' | 'cancelled', trusted = false): void => {
     if (resolved) return
     resolved = true
     card.dataset.status = state
     approveBtn.disabled = true
     rejectBtn.disabled = true
+    if (trustBtn) trustBtn.disabled = true
     animateLayoutChange(card, () => { actions.hidden = true })
     statusBadge.textContent = state === 'approved'
-      ? 'Разрешено'
+      ? (trusted ? 'Разрешено для папки' : 'Разрешено')
       : state === 'rejected'
         ? 'Отклонено'
         : 'Отменено'
+    window.setTimeout(() => {
+      if (!card.isConnected) return
+      if (reducedMotion.matches || typeof card.animate !== 'function') {
+        card.remove()
+        return
+      }
+      const before = getComputedStyle(card).blockSize
+      const easing = getComputedStyle(card).getPropertyValue('--chat-motion-ease').trim() || 'ease-out'
+      const anim = card.animate([
+        { blockSize: before, opacity: 1, overflow: 'clip' },
+        { blockSize: '0px', opacity: 0, overflow: 'clip' }
+      ], { duration: 200, easing, fill: 'forwards' })
+      anim.addEventListener('finish', () => card.remove(), { once: true })
+    }, 350)
   }
 
   approveBtn.addEventListener('click', () => {
@@ -929,13 +953,19 @@ export function createApprovalCard(
     resolve('approved')
     onDecision(true)
   })
+  trustBtn?.addEventListener('click', () => {
+    if (resolved || !trustFolder) return
+    resolve('approved', true)
+    onDecision(true, trustFolder)
+  })
   rejectBtn.addEventListener('click', () => {
     if (resolved) return
     resolve('rejected')
     onDecision(false)
   })
 
-  actions.append(rejectBtn, approveBtn)
+  if (trustBtn) actions.append(rejectBtn, trustBtn, approveBtn)
+  else actions.append(rejectBtn, approveBtn)
   card.append(header, body, actions)
 
   return { element: card, resolve }
@@ -1155,6 +1185,216 @@ export function createPendingPlaceholder(turn: HTMLElement): PendingPlaceholderC
   }
 }
 
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null
+
+function advanceGrapheme(text: string, index: number): number {
+  if (index >= text.length) return text.length
+  const code = text.charCodeAt(index)
+  const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+  if (code < 0xd800 && next < 0x0300) return index + 1
+  if (graphemeSegmenter) {
+    const slice = text.slice(index, Math.min(text.length, index + 64))
+    const first = graphemeSegmenter.segment(slice)[Symbol.iterator]().next()
+    if (!first.done && first.value.segment.length > 0) {
+      return Math.min(text.length, index + first.value.segment.length)
+    }
+  }
+  return code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+    ? Math.min(text.length, index + 2)
+    : index + 1
+}
+
+function findOpenFence(text: string, limit: number): { char: string; length: number } | null {
+  let fence: { char: string; length: number } | null = null
+  let pos = 0
+  while (pos < limit) {
+    const lineEnd = text.indexOf('\n', pos)
+    if (lineEnd === -1 || lineEnd >= limit) break
+    const line = text.slice(pos, lineEnd)
+    const match = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (match) {
+      const [, marker, info] = match
+      if (!fence) {
+        if (marker[0] !== '`' || !info.includes('`')) {
+          fence = { char: marker[0], length: marker.length }
+        }
+      } else if (marker[0] === fence.char && marker.length >= fence.length && /^[ \t]*\r?$/.test(info)) {
+        fence = null
+      }
+    }
+    pos = lineEnd + 1
+  }
+  return fence
+}
+
+function isInsideInlineCode(text: string, index: number): boolean {
+  const lineStart = text.lastIndexOf('\n', index - 1) + 1
+  let openRun = 0
+  for (let i = lineStart; i < index; i++) {
+    if (text[i] !== '`' || (i > lineStart && text[i - 1] === '\\')) continue
+    let run = 1
+    while (i + run < index && text[i + run] === '`') run++
+    if (openRun === 0) openRun = run
+    else if (run === openRun) openRun = 0
+    i += run - 1
+  }
+  return openRun > 0
+}
+
+function trySkipMarkdownSyntax(text: string, index: number, blockSyntax: boolean): number {
+  const ch = text[index]
+  if (!ch) return index
+  const possibleSyntax = blockSyntax
+    ? /[#>*+\-0-9`~_[\]! \t]/u.test(ch)
+    : /[`~_*[\]!]/u.test(ch)
+  if (!possibleSyntax) return index
+
+  const atLineStart = index === 0 || text[index - 1] === '\n'
+  const fence = blockSyntax ? findOpenFence(text, index) : null
+  if (fence) {
+    if (atLineStart) {
+      const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(?:\r?\n|$)/.exec(text.slice(index))
+      if (closeMatch && closeMatch[1][0] === fence.char && closeMatch[1].length >= fence.length) {
+        return index + closeMatch[0].length
+      }
+    }
+    return index
+  }
+
+  if (blockSyntax && atLineStart) {
+    const rest = text.slice(index)
+    const openFence = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)\n/.exec(rest)
+    if (openFence && (openFence[1][0] !== '`' || !openFence[2].includes('`'))) {
+      const info = openFence[2].trim()
+      if (/^(?:zipply-)?visual(?:\s|$)/iu.test(info)) {
+        const markerChar = openFence[1][0]
+        const markerLen = openFence[1].length
+        let pos = index + openFence[0].length
+        while (pos < text.length) {
+          const nextNl = text.indexOf('\n', pos)
+          const lineEnd = nextNl === -1 ? text.length : nextNl
+          const closeLine = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(text.slice(pos, lineEnd))
+          if (closeLine && closeLine[1][0] === markerChar && closeLine[1].length >= markerLen) {
+            return nextNl === -1 ? text.length : nextNl + 1
+          }
+          if (nextNl === -1) break
+          pos = nextNl + 1
+        }
+        return text.length
+      }
+      return index + openFence[0].length
+    }
+    if (text.indexOf('\n', index) === -1 && /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/.test(rest)) {
+      return text.length
+    }
+    const blockPrefix = /^(?:#{1,6}[ \t]|>[ \t]?|[-*+][ \t]|[0-9]{1,9}[.)][ \t])/.exec(rest)
+    if (blockPrefix) return index + blockPrefix[0].length
+  }
+
+  const prevChar = index > 0 ? text[index - 1] : ''
+  if (!isInsideInlineCode(text, index)) {
+    if (ch === '!' && text[index + 1] === '[' && prevChar !== '\\' && index + 2 < text.length && text[index + 2] !== ']' && text[index + 2] !== '\n') {
+      return index + 2
+    }
+    if (ch === '[' && prevChar !== '\\' && prevChar !== '!' && text[index + 1] !== '^' && index + 1 < text.length && text[index + 1] !== ']' && text[index + 1] !== '\n') {
+      return index + 1
+    }
+    if (ch === ']' && text[index + 1] === '(' && prevChar !== '\\') {
+      let depth = 1
+      for (let i = index + 2; i < text.length; i++) {
+        const c = text[i]
+        if (c === '\\') i++
+        else if (c === '(') depth++
+        else if (c === ')' && --depth === 0) return i + 1
+        else if (c === '\n') return index
+      }
+      return text.length
+    }
+    if (ch === '`' || ((ch === '*' || ch === '_' || ch === '~') && (
+      text[index + 1] === ch ||
+      (index + 1 < text.length && !/\s/u.test(text[index + 1])) ||
+      (prevChar !== '' && !/\s/u.test(prevChar))
+    ))) {
+      let end = index + 1
+      while (end < text.length && text[end] === ch) end++
+      return end
+    }
+  } else if (ch === '`' && prevChar !== '\\') {
+    let end = index + 1
+    while (end < text.length && text[end] === '`') end++
+    return end
+  }
+
+  return index
+}
+
+function advanceStreamCursor(text: string, index: number, steps: number, blockSyntax: boolean): number {
+  let cursor = index
+  let remaining = steps
+  while (remaining > 0 && cursor < text.length) {
+    const skipped = trySkipMarkdownSyntax(text, cursor, blockSyntax)
+    if (skipped > cursor) {
+      cursor = skipped
+      continue
+    }
+    cursor = advanceGrapheme(text, cursor)
+    remaining--
+  }
+  return cursor
+}
+
+interface StreamTextBuffer {
+  append: (chunk: string) => void
+  consume: (now: number, forceAll: boolean) => { text: string; changed: boolean; pending: boolean }
+  getText: () => string
+  hasContent: () => boolean
+  hasTrimmedContent: () => boolean
+}
+
+function createStreamTextBuffer(initialText: string, blockSyntax: boolean): StreamTextBuffer {
+  let targetText = initialText
+  let visibleLength = initialText.length
+  let lastStepAt = 0
+
+  return {
+    append: chunk => {
+      targetText += chunk
+    },
+    consume: (now, forceAll) => {
+      if (forceAll || reducedMotion.matches) {
+        const changed = visibleLength !== targetText.length
+        visibleLength = targetText.length
+        lastStepAt = 0
+        return { text: targetText, changed, pending: false }
+      }
+      if (visibleLength >= targetText.length) {
+        lastStepAt = 0
+        return { text: targetText, changed: false, pending: false }
+      }
+      const backlog = targetText.length - visibleLength
+      const dt = lastStepAt > 0 ? Math.min(now - lastStepAt, 120) : 16.6
+      if (lastStepAt > 0 && dt < 13 && backlog <= 24) {
+        return { text: targetText.slice(0, visibleLength), changed: false, pending: true }
+      }
+      const steps = backlog <= 24 && dt <= 28
+        ? 1
+        : Math.max(1, Math.min(backlog, Math.round((dt / 1000) * (backlog <= 24 ? 60 : Math.min(1200, Math.max(60, backlog * 4))))))
+      const nextLength = advanceStreamCursor(targetText, visibleLength, steps, blockSyntax)
+      const changed = nextLength !== visibleLength
+      visibleLength = nextLength
+      const pending = visibleLength < targetText.length
+      lastStepAt = pending ? now : 0
+      return { text: targetText.slice(0, visibleLength), changed, pending }
+    },
+    getText: () => targetText,
+    hasContent: () => targetText.length > 0,
+    hasTrimmedContent: () => targetText.trim().length > 0
+  }
+}
+
 export function createStageView(
   title: string,
   state: 'working' | 'done',
@@ -1311,43 +1551,52 @@ export function createStageView(
       })
     },
     startCommentaryStream: () => {
-      let rawText = ''
+      const buffer = createStreamTextBuffer('', false)
       let item: HTMLLIElement | undefined
       let body: HTMLDivElement | undefined
       let renderFrame = 0
       let finished = false
 
-      const renderNow = (): void => {
+      const renderNow = (forceAll = finished): void => {
         renderFrame = 0
-        const clean = rawText.trim()
-        if (!clean) return
-        const displayText = rawText.trimStart()
-        animateDetailsChange(() => {
-          if (!item) {
-            const created = createCommentaryItem(clean, displayText)
-            item = created.item
-            body = created.body
-            actions.append(item)
-            return
-          }
-          item.dataset.commentary = clean
-          body?.replaceChildren(renderInlineMarkdown(displayText))
-        })
+        const { text, changed, pending } = buffer.consume(performance.now(), forceAll)
+        if (!changed && !forceAll) {
+          if (pending && !finished) renderFrame = requestAnimationFrame(() => renderNow(false))
+          return
+        }
+        const clean = text.trim()
+        if (clean) {
+          const displayText = text.trimStart()
+          animateDetailsChange(() => {
+            if (!item) {
+              const created = createCommentaryItem(clean, displayText)
+              item = created.item
+              body = created.body
+              actions.append(item)
+              return
+            }
+            item.dataset.commentary = clean
+            if (body) syncReplyNodes(body, renderInlineMarkdown(displayText, !finished), false)
+          })
+        }
+        if (pending && !finished && !renderFrame) {
+          renderFrame = requestAnimationFrame(() => renderNow(false))
+        }
       }
 
       return {
         appendToken: chunk => {
           if (!chunk || finished) return
-          rawText += chunk
-          if (!rawText.trim()) return
-          if (!renderFrame) renderFrame = requestAnimationFrame(renderNow)
+          buffer.append(chunk)
+          if (!buffer.hasTrimmedContent()) return
+          if (!renderFrame) renderFrame = requestAnimationFrame(() => renderNow(false))
         },
         flush: () => {
           if (renderFrame) {
             cancelAnimationFrame(renderFrame)
             renderFrame = 0
           }
-          renderNow()
+          renderNow(true)
         },
         finish: () => {
           if (finished) return
@@ -1356,7 +1605,7 @@ export function createStageView(
             cancelAnimationFrame(renderFrame)
             renderFrame = 0
           }
-          renderNow()
+          renderNow(true)
         },
         discard: () => {
           finished = true
@@ -1374,8 +1623,8 @@ export function createStageView(
             if (actions.childElementCount === 0 && isExpanded()) setExpanded(false)
           }
         },
-        getText: () => rawText,
-        hasContent: () => rawText.trim().length > 0
+        getText: () => buffer.getText(),
+        hasContent: () => buffer.hasTrimmedContent()
       }
     },
     setStatusText: (nextText, elapsedSeconds) => {
@@ -1429,7 +1678,6 @@ export function createStageView(
   return view
 }
 
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const blockFormatting = '.md-heading, .md-list, li, .md-quote, .md-code-frame, .md-table-scroll, .md-math-block, .footnotes, .md-spoiler, .md-definition-list, zipply-visual'
 const inlineFormatting = '.md-link, .md-inline-code, strong, em, s, math, .task-list-item-checkbox'
 
@@ -1516,8 +1764,7 @@ export function createReplyStream(
   const markdownId = crypto.randomUUID()
   const codeCache: MarkdownCodeCache = new Map()
   const renderedBlocks: Array<{ html: string; nodeCount: number }> = []
-  let targetText = initialText
-  let visibleLength = initialText.length
+  const buffer = createStreamTextBuffer(initialText, true)
   let rawText = initialText
   const renderReply = (streaming: boolean, reveal: boolean): void => {
     // Parse the full document so definitions below a block can still change its HTML.
@@ -1561,7 +1808,6 @@ export function createReplyStream(
   let renderFrame = 0
   let renderTimer = 0
   let nextRenderAt = 0
-  let dirty = false
   let finished = false
   const observer = new ResizeObserver(([measured]) => {
     cancelAnimationFrame(resizeFrame)
@@ -1586,25 +1832,12 @@ export function createReplyStream(
 
   const flushMarkdown = (): void => {
     renderFrame = 0
-    if (finished) {
-      visibleLength = targetText.length
-    } else if (visibleLength < targetText.length) {
-      if (reducedMotion.matches) {
-        visibleLength = targetText.length
-      } else {
-        const backlog = targetText.length - visibleLength
-        const step = backlog <= 24 ? 1 : Math.min(backlog, Math.ceil(backlog / 12))
-        visibleLength = Math.min(targetText.length, visibleLength + step)
-        if (visibleLength < targetText.length) {
-          const code = targetText.charCodeAt(visibleLength - 1)
-          if (code >= 0xd800 && code <= 0xdbff) visibleLength++
-        }
-      }
-      dirty = true
+    const { text, changed, pending } = buffer.consume(performance.now(), finished)
+    if (!changed && !finished) {
+      if (pending) scheduleRender()
+      return
     }
-    if (!dirty && !finished) return
-    dirty = false
-    rawText = targetText.slice(0, visibleLength)
+    rawText = text
     message.dataset.markdown = rawText
     const reveal = copy.hasChildNodes() && !reducedMotion.matches
     const started = performance.now()
@@ -1613,7 +1846,7 @@ export function createReplyStream(
     // Leave time for input and animation frames between expensive stream updates.
     const cost = ended - started
     nextRenderAt = cost > 8 ? ended + Math.min(cost * 2, 100) : ended
-    if (!finished && visibleLength < targetText.length) scheduleRender()
+    if (!finished && pending) scheduleRender()
   }
 
   const cancelRender = (): void => {
@@ -1642,8 +1875,7 @@ export function createReplyStream(
     entry,
     appendToken: chunk => {
       if (!chunk || finished) return
-      targetText += chunk
-      dirty = true
+      buffer.append(chunk)
       scheduleRender()
     },
     finish: completedAt => {
@@ -1656,7 +1888,7 @@ export function createReplyStream(
       }
     },
     removeIfEmpty: () => {
-      if (targetText.trim()) return
+      if (buffer.hasTrimmedContent()) return
       finished = true
       cleanupObserver()
       entry.remove()
@@ -1670,7 +1902,7 @@ export function createReplyStream(
       cancelAnimationFrame(resizeFrame)
       entry.remove()
     },
-    getText: () => targetText,
-    hasContent: () => targetText.length > 0
+    getText: () => buffer.getText(),
+    hasContent: () => buffer.hasContent()
   }
 }

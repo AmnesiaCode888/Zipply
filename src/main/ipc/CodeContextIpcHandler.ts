@@ -7,6 +7,14 @@ import type {
 import type { CodeContextService } from '../services/context/CodeContextService'
 import { requireMainFrame } from './agentIpcTypes'
 
+function requireWorkspacePath(event: Electron.IpcMainInvokeEvent, workspacePath: unknown): string {
+  requireMainFrame(event)
+  if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
+    throw new Error('Укажите путь к рабочей папке.')
+  }
+  return workspacePath
+}
+
 /**
  * CodeContextIpcHandler — exposes Code Context Engine status, reindex, savings, and settings to renderer.
  */
@@ -27,29 +35,32 @@ export class CodeContextIpcHandler {
       }
     })
 
-    ipcMain.handle('codeContext:getStatus', async (event, workspacePath: unknown) => {
+    const handleWorkspaceAction = (
+      channel: string,
+      fn: (workspacePath: string) => Promise<unknown>
+    ): void => {
+      ipcMain.handle(channel, async (event, workspacePath: unknown) => fn(requireWorkspacePath(event, workspacePath)))
+    }
+
+    handleWorkspaceAction('codeContext:getStatus', wp => this.codeContext.getStatus(wp))
+    handleWorkspaceAction('codeContext:activateWorkspace', wp => this.codeContext.activateWorkspace(wp))
+    handleWorkspaceAction('codeContext:startVectorization', wp => this.codeContext.startVectorization(wp))
+    handleWorkspaceAction('codeContext:pauseVectorization', wp => this.codeContext.pauseVectorization(wp))
+    handleWorkspaceAction('codeContext:cancelVectorization', wp => this.codeContext.cancelVectorization(wp))
+    handleWorkspaceAction('codeContext:skipVectorization', wp => this.codeContext.skipVectorization(wp))
+
+    ipcMain.handle('codeContext:getStorageStats', async event => {
       requireMainFrame(event)
-      if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
-        throw new Error('Укажите путь к рабочей папке.')
-      }
-      return this.codeContext.getStatus(workspacePath)
+      return this.codeContext.getStorageStats()
     })
 
     ipcMain.handle('codeContext:reindex', async (event, workspacePath: unknown, force?: unknown) => {
-      requireMainFrame(event)
-      if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
-        throw new Error('Укажите путь к рабочей папке.')
-      }
-      return this.codeContext.reindex(workspacePath, { force: force === true })
+      return this.codeContext.reindex(requireWorkspacePath(event, workspacePath), { force: force === true })
     })
 
     ipcMain.handle('codeContext:getSavings', async (event, workspacePath: unknown, sessionId?: unknown) => {
-      requireMainFrame(event)
-      if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
-        throw new Error('Укажите путь к рабочей папке.')
-      }
       return this.codeContext.getSavings(
-        workspacePath,
+        requireWorkspacePath(event, workspacePath),
         typeof sessionId === 'string' && sessionId.trim() ? sessionId : undefined
       )
     })

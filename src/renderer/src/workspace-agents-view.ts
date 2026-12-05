@@ -119,7 +119,7 @@ export function mountWorkspaceAgentsView(body: HTMLElement) {
       mainBtn.append(avatar, copy)
       mainBtn.addEventListener('click', () => {
         card.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' })
-        const toggle = card.querySelector<HTMLElement>('.activity-toggle')
+        const toggle = card.querySelector<HTMLElement>('.subagent-toggle') ?? card.querySelector<HTMLElement>('.activity-toggle')
         const focusTarget = toggle ?? card
         focusTarget.focus({ preventScroll: true })
       })

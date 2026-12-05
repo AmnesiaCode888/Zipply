@@ -32,18 +32,30 @@ md.use(tasklist, { label: false })
 md.use(footnote)
 md.use(deflist)
 md.use(markdownExtras)
+const mathCache = new Map<string, string>()
+
 md.use(tex, {
   delimiters: 'all',
   mathFence: true,
   render: (source, displayMode) => {
+    const cacheKey = `${displayMode ? '1' : '0'}:${source}`
+    const cached = mathCache.get(cacheKey)
+    if (cached !== undefined) return cached
+    let rendered: string
     try {
       const formula = renderToString(source, {
         displayMode, output: 'mathml', trust: false, throwOnError: true, strict: 'ignore', maxExpand: 256, maxSize: 20
       })
-      return displayMode ? `<div class="md-math-block zipply-scroll">${formula}</div>` : formula
+      rendered = displayMode ? `<div class="md-math-block zipply-scroll">${formula}</div>` : formula
     } catch {
-      return escapeHtml(displayMode ? `$$${source}$$` : `$${source}$`)
+      rendered = escapeHtml(displayMode ? `$$${source}$$` : `$${source}$`)
     }
+    if (mathCache.size >= 128) {
+      const oldest = mathCache.keys().next().value
+      if (oldest !== undefined) mathCache.delete(oldest)
+    }
+    mathCache.set(cacheKey, rendered)
+    return rendered
   }
 })
 
@@ -353,8 +365,10 @@ function splitFrontmatter(text: string): { entries: Array<[string, string]>; bod
   return { entries, body: text.slice(match[0].length) }
 }
 
-export function renderInlineMarkdown(text: string): DocumentFragment {
-  return text ? markdownHtmlToFragment(md.renderInline(text, { activity: true }), false) : document.createDocumentFragment()
+export function renderInlineMarkdown(text: string, streaming = false): DocumentFragment {
+  return text
+    ? markdownHtmlToFragment(md.renderInline(text, { activity: true, preview: streaming }), false)
+    : document.createDocumentFragment()
 }
 
 function markdownSource(text: string, streaming: boolean): { body: string; frontmatter: string } {

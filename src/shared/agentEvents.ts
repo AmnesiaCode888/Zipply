@@ -87,7 +87,7 @@ export type AgentEvent =
   | { type: 'uncensored_mode_enabled'; requestId?: string }
   | ({ type: 'context_status'; requestId?: string } & AgentContextStatus)
   | { type: 'tool_baseline'; callId: string; content: string; requestId?: string }
-  | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; serverId?: string; toolId?: string; toolName?: string; requestId?: string }
+  | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; trustFolder?: string; serverId?: string; toolId?: string; toolName?: string; requestId?: string }
   | ({ type: 'question_request'; questionId: string; requestId?: string } & QuestionRequest)
   | { type: 'history'; messages: AgentHistoryMessage[]; requestId?: string }
   | { type: 'reminder_schedule'; taskId: string; runAt?: number; requestId?: string }

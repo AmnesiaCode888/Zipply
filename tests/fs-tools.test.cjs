@@ -515,3 +515,50 @@ test('ReadFileTool returns actionable error with received payload when path and 
   assert.match(err, /Получено: \{"limit": 130\}/)
   assert.match(err, /"path": "src\/file\.ts"/)
 })
+
+test('EditFileTool.validate returns specific field-alias hints for common AI mistakes', () => {
+  const { EditFileTool } = load('src/main/agent/tools/EditFileTool.ts')
+  const tool = new EditFileTool()
+
+  const pathErr = tool.validate(JSON.stringify({ file_path: 'a.ts', old_string: 'a', new_string: 'b' }))
+  assert.ok(pathErr)
+  assert.match(pathErr, /имя поля 'path'/)
+
+  const textErr = tool.validate(JSON.stringify({ path: 'a.ts', old_text: 'a', new_text: 'b' }))
+  assert.ok(textErr)
+  assert.match(textErr, /'old_string'\/'new_string' вместо 'old_text'\/'new_text'/)
+})
+
+test('ReadFileTool hints last read file on missing path, EditFileTool ignores empty edits/anchor_edits, and GrepFilesTool clamps context_lines > 5', async () => {
+  const { ReadFileTool } = load('src/main/agent/tools/ReadFileTool.ts')
+  const { EditFileTool } = load('src/main/agent/tools/EditFileTool.ts')
+  const { GrepFilesTool } = load('src/main/agent/tools/GrepFilesTool.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+
+  const editTool = new EditFileTool()
+  assert.equal(
+    editTool.validate(JSON.stringify({ path: 'a.ts', old_string: 'a', new_string: 'b', edits: [], anchor_edits: [] })),
+    null
+  )
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-tool-hints-'))
+  try {
+    await fs.writeFile(path.join(dir, 'sample.txt'), 'line1\nline2\nMATCH\nline4\nline5\nline6\nline7\nline8\n')
+    const board = new Blackboard()
+    board.setArtifact('config', { workspacePath: dir, accessMode: 'automatic' })
+    board.setArtifact('readFileHashes', new Map(), false)
+    const readTool = new ReadFileTool()
+    await readTool.execute(JSON.stringify({ path: 'sample.txt' }), board)
+    const missingPathRes = await readTool.execute(JSON.stringify({ limit: 50 }), board)
+    assert.equal(missingPathRes.error, true)
+    assert.match(missingPathRes.formattedContent, /sample\.txt/)
+
+    const grepTool = new GrepFilesTool()
+    assert.equal(grepTool.validate(JSON.stringify({ pattern: 'MATCH', context_lines: 12 })), null)
+    const grepRes = await grepTool.execute(JSON.stringify({ pattern: 'MATCH', context_lines: 12 }), board)
+    assert.ok(!grepRes.error)
+    assert.match(grepRes.formattedContent, /MATCH/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

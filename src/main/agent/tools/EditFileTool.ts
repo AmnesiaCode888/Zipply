@@ -8,7 +8,8 @@ import {
   type ToolResult,
   type ToolTargetRef
 } from '../core/ToolBase'
-import { isBinaryFile, writeFileAtomic } from '../../services/pathUtils'
+import { isBinaryFile, isPersonalPromptTarget, writeFileAtomic } from '../../services/pathUtils'
+import { MAX_USER_PROMPT_BYTES } from '../../../shared/userPrompt'
 import { buildFileDiff } from './fs/diffBuilder'
 import { applyStringEdits, type StringEditInput } from './fs/fuzzyEdit'
 import { applyAnchorEdits, type AnchorEditInput } from './fs/hashline'
@@ -87,14 +88,18 @@ export class EditFileTool extends ToolBase {
       },
       anchor_edits: {
         type: 'array',
-        description: 'LINE#HASH anchor edits.',
+        description: 'LINE#HASH anchor edits (from read_file).',
         items: {
           type: 'object',
           properties: {
-            start_anchor: { type: 'string', description: 'LINE#HASH' },
-            end_anchor: { type: 'string', description: 'End LINE#HASH' },
-            mode: { type: 'string', enum: ['replace', 'insert_before', 'insert_after', 'delete'] },
-            new_string: { type: 'string' }
+            start_anchor: { type: 'string', description: 'Start LINE#HASH (e.g. 12#K9).' },
+            end_anchor: { type: 'string', description: 'Inclusive end LINE#HASH for replace/delete (omit for insert_*).' },
+            mode: {
+              type: 'string',
+              enum: ['replace', 'insert_before', 'insert_after', 'delete'],
+              description: 'replace (default), insert_before, insert_after, or delete.'
+            },
+            new_string: { type: 'string', description: 'Replacement/inserted text (required unless mode=delete).' }
           },
           required: ['start_anchor']
         }
@@ -129,19 +134,25 @@ export class EditFileTool extends ToolBase {
     const args = parseToolArgs(argumentsJson)
     if (!args) return 'Ошибка: аргументы edit_file должны быть JSON-объектом.'
     if (typeof args.path !== 'string' || !args.path.trim()) {
-      return 'Ошибка: поле path обязательно и не должно быть пустым.'
+      const pathAlias = typeof args.file_path === 'string' || typeof args.file === 'string'
+        ? " (используйте имя поля 'path')"
+        : ''
+      return `Ошибка: поле path обязательно и не должно быть пустым${pathAlias}.`
     }
 
     const hasSingle = args.old_string !== undefined || args.new_string !== undefined
-    const hasBatch = args.edits !== undefined
-    const hasAnchors = args.anchor_edits !== undefined
+    const isEmptyArray = (v: unknown): boolean => Array.isArray(v) && v.length === 0
+    const hasBatch = args.edits !== undefined && !(isEmptyArray(args.edits) && (hasSingle || (args.anchor_edits !== undefined && !isEmptyArray(args.anchor_edits))))
+    const hasAnchors = args.anchor_edits !== undefined && !(isEmptyArray(args.anchor_edits) && (hasSingle || hasBatch))
     const modeCount = [hasSingle, hasBatch, hasAnchors].filter(Boolean).length
 
     if (modeCount === 0) {
-      const writeHint = args.content !== undefined
-        ? " (поле 'content' предназначено для write_file)"
-        : ''
-      return `Ошибка: укажите old_string + new_string, либо edits, либо anchor_edits${writeHint}.`
+      const aliasHints: string[] = []
+      if (args.content !== undefined) aliasHints.push("поле 'content' предназначено для write_file")
+      if (args.old_text !== undefined || args.new_text !== undefined) aliasHints.push("используйте 'old_string'/'new_string' вместо 'old_text'/'new_text'")
+      if (args.search !== undefined || args.replace !== undefined) aliasHints.push("используйте 'old_string'/'new_string' вместо 'search'/'replace'")
+      const extraHint = aliasHints.length > 0 ? ` (${aliasHints.join('; ')})` : ''
+      return `Ошибка: укажите old_string + new_string, либо edits, либо anchor_edits${extraHint}.`
     }
     if (modeCount > 1) {
       return 'Ошибка: выберите один режим правки (old_string/new_string, edits или anchor_edits) за вызов.'
@@ -265,11 +276,18 @@ export class EditFileTool extends ToolBase {
     }
 
     const outBuffer = applyLineEndingAndBom(nextLf, decoded.eol, decoded.bom)
+    const isPersonalPrompt = isPersonalPromptTarget(blackboard, target.actualPath)
+    if (isPersonalPrompt && outBuffer.length > MAX_USER_PROMPT_BYTES) {
+      return {
+        formattedContent: `Ошибка: личный промпт не должен превышать ${MAX_USER_PROMPT_BYTES} байт (получилось ${outBuffer.length} байт). Сократите или объедините старые пункты и повторите правку.`,
+        error: true
+      }
+    }
     const newSha = await writeFileAtomic(target.actualPath, outBuffer)
     await markFileRead(blackboard, target.actualPath, newSha)
 
     const diff = buildFileDiff(target.displayPath, decoded.text, nextLf)
-    const diag = await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
+    const diag = isPersonalPrompt ? null : await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
     const diagNote = formatDiagnosticsNote(diag)
 
     return {

@@ -1443,11 +1443,6 @@ zipply-visual [data-series='3'] { --visual-color: #9f92ad; }
   color: #f08982;
 }
 
-.activity-diag-badge {
-  color: #e6be60;
-  line-height: 20px;
-}
-
 .approval-card {
   inline-size: min(100%, var(--chat-card-width));
   border: 1px solid var(--outline);
@@ -1524,6 +1519,7 @@ zipply-visual [data-series='3'] { --visual-color: #9f92ad; }
 
 .approval-card-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   padding: 0 13px 12px;
@@ -1551,6 +1547,15 @@ zipply-visual [data-series='3'] { --visual-color: #9f92ad; }
 
 .approval-btn-reject:hover {
   background: #343434;
+}
+
+.approval-btn-trust {
+  background: rgb(255 255 255 / 7%);
+  color: #e4e4e7;
+}
+
+.approval-btn-trust:hover {
+  background: rgb(255 255 255 / 12%);
 }
 
 .approval-btn-approve {

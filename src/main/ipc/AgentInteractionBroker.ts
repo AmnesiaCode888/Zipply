@@ -6,6 +6,7 @@ interface PendingApproval {
   senderId: number
   requestId: string
   command: string
+  onTrustFolder?: (folder: string) => void
   resolve: (approved: boolean) => void
 }
 
@@ -22,6 +23,7 @@ export interface InteractionContext {
   sessionId?: string
   signal: AbortSignal
   isCurrent: () => boolean
+  onTrustFolder?: (folder: string) => void
 }
 
 /**
@@ -34,6 +36,12 @@ export class AgentInteractionBroker {
   rejectApprovalsForRequest(senderId: number, requestId: string): void {
     for (const pending of this.approvals.values()) {
       if (pending.senderId === senderId && pending.requestId === requestId) pending.resolve(false)
+    }
+  }
+
+  rejectQuestionsForRequest(senderId: number, requestId: string): void {
+    for (const pending of this.questions.values()) {
+      if (pending.senderId === senderId && pending.requestId === requestId) pending.resolve(null)
     }
   }
 
@@ -82,6 +90,7 @@ export class AgentInteractionBroker {
         senderId: sender.id,
         requestId,
         command: action.command,
+        onTrustFolder: ctx.onTrustFolder,
         resolve: finish
       })
       signal.addEventListener('abort', onAbort, { once: true })
@@ -92,10 +101,13 @@ export class AgentInteractionBroker {
   }
 
   register(): void {
-    ipcMain.on('agent:approval', (event, { requestId, approvalId, approved }) => {
+    ipcMain.on('agent:approval', (event, { requestId, approvalId, approved, trustFolder }) => {
       if (event.senderFrame !== event.sender.mainFrame) return
       const pending = this.approvals.get(approvalId)
       if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
+      if (approved === true && typeof trustFolder === 'string' && trustFolder.trim()) {
+        pending.onTrustFolder?.(trustFolder.trim())
+      }
       pending.resolve(approved === true)
     })
 

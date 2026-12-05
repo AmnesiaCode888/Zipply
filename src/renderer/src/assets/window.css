@@ -419,6 +419,104 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
   border-block-start: 1px solid var(--outline);
 }
 
+.chat-status-vector {
+  display: grid;
+  gap: 5px;
+  margin-inline: 9px;
+  padding-block: 7px;
+  border-block-start: 1px solid var(--outline);
+}
+
+.chat-status-vector[hidden] {
+  display: none;
+}
+
+.chat-status-vector-value {
+  color: #d3d3d3;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.chat-status-vector-progress {
+  block-size: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 9%);
+}
+
+.chat-status-vector-progress[hidden] {
+  display: none;
+}
+
+.chat-status-vector-progress-fill {
+  block-size: 100%;
+  inline-size: 0%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: inline-size 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chat-status-vector-note {
+  margin: 0;
+  color: #f199a7;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.chat-status-vector-note[hidden] {
+  display: none;
+}
+
+.chat-status-vector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-block-start: 2px;
+}
+
+.chat-status-vector-actions[hidden] {
+  display: none;
+}
+
+.chat-status-vector-btn {
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 7%);
+  color: #e2e2e2;
+  font: 500 11px/15px Inter, system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.chat-status-vector-btn:hover {
+  background: rgb(255 255 255 / 12%);
+  color: #ffffff;
+}
+
+.chat-status-vector-btn.is-primary {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.chat-status-vector-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, white);
+}
+
+.chat-status-pill[data-vector-attention='true']::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: 8px;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .chat-status-project-label {
   color: var(--text-secondary);
   font-size: 11px;

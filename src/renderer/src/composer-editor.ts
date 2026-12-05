@@ -83,16 +83,26 @@ export function createComposerEditor(options: ComposerEditorOptions) {
 
   const getRawEditorTextOnly = (): string => {
     let text = ''
+    let hasContent = false
     const walk = (node: Node): void => {
       if (node.nodeType === Node.TEXT_NODE) {
-        text += node.textContent ?? ''
+        const chunk = (node.textContent ?? '').replace(/\r\n?/g, '\n')
+        if (chunk) hasContent = true
+        text += chunk
         return
       }
       if (node instanceof HTMLElement) {
-        if (node.classList.contains('composer-inline-chip')) return
+        if (node.classList.contains('composer-inline-chip')) {
+          hasContent = true
+          return
+        }
         if (node.tagName === 'BR') {
           text += '\n'
+          hasContent = true
           return
+        }
+        if ((node.tagName === 'DIV' || node.tagName === 'P') && hasContent) {
+          text += '\n'
         }
         node.childNodes.forEach(walk)
       }
@@ -104,10 +114,11 @@ export function createComposerEditor(options: ComposerEditorOptions) {
   const readSegments = (): UserMessageSegment[] => {
     const segments: UserMessageSegment[] = []
     const pushText = (chunk: string): void => {
-      if (!chunk) return
+      const normalized = chunk.replace(/\r\n?/g, '\n')
+      if (!normalized) return
       const prev = segments[segments.length - 1]
-      if (prev && prev.type === 'text') prev.text += chunk
-      else segments.push({ type: 'text', text: chunk })
+      if (prev && prev.type === 'text') prev.text += normalized
+      else segments.push({ type: 'text', text: normalized })
     }
     const walk = (node: Node): void => {
       if (node.nodeType === Node.TEXT_NODE) {
@@ -400,6 +411,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       sel.addRange(after)
     }
     savedRange = after.cloneRange()
+    chip.scrollIntoView({ block: 'nearest' })
     syncEmptyState()
     onChange()
   }
@@ -407,7 +419,30 @@ export function createComposerEditor(options: ComposerEditorOptions) {
   const setPlainText = (text: string): void => {
     inputEl.replaceChildren()
     if (text) inputEl.append(document.createTextNode(text))
+    inputEl.scrollTop = 0
     savedRange = null
+    syncEmptyState()
+    onChange()
+  }
+
+  const appendText = (text: string): void => {
+    if (!text) return
+    const existing = getRawEditorTextOnly()
+    const needsSeparator = Boolean(existing.trim() || inputEl.querySelector('.composer-inline-chip'))
+    const prefix = needsSeparator && !existing.endsWith('\n') ? '\n' : ''
+    const node = document.createTextNode(`${prefix}${text}`)
+    inputEl.append(node)
+    inputEl.focus({ preventScroll: true })
+    const sel = window.getSelection()
+    if (sel) {
+      const range = document.createRange()
+      range.setStartAfter(node)
+      range.collapse(true)
+      sel.removeAllRanges()
+      sel.addRange(range)
+      savedRange = range.cloneRange()
+    }
+    inputEl.scrollTop = inputEl.scrollHeight
     syncEmptyState()
     onChange()
   }
@@ -438,6 +473,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       removeAttachmentCompletely(id, revokeBlobs)
     }
     inputEl.replaceChildren()
+    inputEl.scrollTop = 0
     savedRange = null
     syncEmptyState()
     onChange()
@@ -457,6 +493,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
         while (prev && prev.nodeType === Node.TEXT_NODE && !prev.textContent) prev = prev.previousSibling
         if (prev instanceof HTMLElement && prev.classList.contains('composer-inline-chip')) {
           prev.remove()
+          saveCurrentSelection()
           syncEmptyState()
           onChange()
           return true
@@ -467,6 +504,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
         while (next && next.nodeType === Node.TEXT_NODE && !next.textContent) next = next.nextSibling
         if (next instanceof HTMLElement && next.classList.contains('composer-inline-chip')) {
           next.remove()
+          saveCurrentSelection()
           syncEmptyState()
           onChange()
           return true
@@ -480,6 +518,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       const target = inputEl.childNodes[targetIdx]
       if (target instanceof HTMLElement && target.classList.contains('composer-inline-chip')) {
         target.remove()
+        saveCurrentSelection()
         syncEmptyState()
         onChange()
         return true
@@ -514,6 +553,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     getItem: (id: string): ComposerAttachmentItem | undefined => items.get(id),
     getPlainText: getRawEditorTextOnly,
     setPlainText,
+    appendText,
     getSegments: readSegments,
     hasContent: (): boolean => {
       if (items.size > 0) return true
@@ -610,6 +650,8 @@ export function createComposerEditor(options: ComposerEditorOptions) {
           sel.addRange(range)
           savedRange = range.cloneRange()
         }
+      } else {
+        savedRange = null
       }
       syncEmptyState()
       onChange()
@@ -625,6 +667,8 @@ export function createComposerEditor(options: ComposerEditorOptions) {
           if (item) inputEl.append(buildInlineChip(item))
         }
       }
+      savedRange = null
+      inputEl.scrollTop = inputEl.scrollHeight
       syncEmptyState()
       onChange()
     }

@@ -37,6 +37,8 @@ import { WorkspaceChangesService } from './services/changes/WorkspaceChangesServ
 import { registerRendererSecretIpc } from './ipc/RendererSecretIpc'
 import { CodeContextService } from './services/context/CodeContextService'
 import { CodeContextIpcHandler } from './ipc/CodeContextIpcHandler'
+import { UserPromptStore } from './services/UserPromptStore'
+import { UserPromptIpcHandler } from './ipc/UserPromptIpcHandler'
 import { APPEARANCE_STORAGE_KEY, parseAppearanceSettings } from '../shared/appearanceSettings'
 
 setupLinuxUserDataPath()
@@ -125,7 +127,18 @@ app.whenReady().then(async () => {
   })
   const codeContextIpc = new CodeContextIpcHandler(codeContext, () => windowManager.getMainWindow()?.webContents)
   codeContextIpc.register()
-  new AgentIpcHandler(provider, runJournal, workspaceChanges, scheduledTasks, codeContext).register()
+  const userPromptStore = new UserPromptStore(app.getPath('userData'), storage, (state) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('userPrompt:changed', state)
+      }
+    }
+  })
+  void userPromptStore.ensureInitialized().catch((err) => {
+    console.warn('[UserPromptStore] Failed to initialize user-prompt.md:', err)
+  })
+  new UserPromptIpcHandler(userPromptStore).register()
+  new AgentIpcHandler(provider, runJournal, workspaceChanges, scheduledTasks, codeContext, userPromptStore).register()
   const workspaceIpcHandler = new WorkspaceIpcHandler(sessions, workspaceChanges, scheduledTasks)
   workspaceIpcHandler.register()
   terminalSessionManager.setLogDirectory(path.join(app.getPath('userData'), 'terminal-logs'))
@@ -150,9 +163,10 @@ app.whenReady().then(async () => {
   const voiceOverlay = new VoiceOverlayWindow(() => windowManager.getMainWindow())
   app.on('before-quit', () => voiceOverlay.dispose())
   new VoiceAssistantIpcHandler(voiceOrchestrator, (payload) => voiceOverlay.update(payload)).register()
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => permission === 'media')
+  const allowedPermissions = new Set(['media', 'clipboard-sanitized-write', 'clipboard-read'])
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => allowedPermissions.has(permission))
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(permission === 'media')
+    callback(allowedPermissions.has(permission))
   })
   const mainWindow = windowManager.createMainWindow()
   mainWindow.webContents.on('before-input-event', (event, input) => {

@@ -29,6 +29,69 @@ export function getDefaultWorkspacesDir(platform = process.platform, homeDir?: s
   return path.join(home, 'Zipply', 'workspaces')
 }
 
+export function getDefaultProjectsDir(platform = process.platform, homeDir?: string): string {
+  if (platform === 'linux') {
+    return path.join(getLinuxDataDir(homeDir), 'projects')
+  }
+  const home = homeDir || (typeof app !== 'undefined' && app.getPath ? app.getPath('home') : (process.env.HOME || os.homedir()))
+  return path.join(home, 'Zipply', 'projects')
+}
+
+const WINDOWS_RESERVED_FOLDER_NAMES = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
+
+export function sanitizeProjectFolderName(name: string): string {
+  const collapsed = (typeof name === 'string' ? name : '').trim().replace(/\s+/gu, ' ')
+  const cleaned = collapsed
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/, '')
+    .slice(0, 80)
+  if (!cleaned || cleaned === '.' || cleaned === '..') return 'project'
+  if (WINDOWS_RESERVED_FOLDER_NAMES.test(cleaned)) return `${cleaned}_project`
+  return cleaned
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await fs.stat(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function resolveNewProjectDir(
+  projectName: string,
+  parentPath?: string,
+  platform = process.platform,
+  homeDir?: string
+): Promise<{ folderPath: string; name: string }> {
+  const cleanName = typeof projectName === 'string' ? projectName.trim().replace(/\s+/gu, ' ') : ''
+  if (!cleanName) {
+    throw new Error('Укажите название проекта.')
+  }
+  const folderName = sanitizeProjectFolderName(cleanName)
+  const rawParent = typeof parentPath === 'string' ? parentPath.trim() : ''
+  if (rawParent) {
+    const resolvedParent = path.resolve(rawParent)
+    const parentExists = await pathExists(resolvedParent)
+    const targetPath =
+      !parentExists && path.basename(resolvedParent).toLowerCase() === folderName.toLowerCase()
+        ? resolvedParent
+        : path.join(resolvedParent, folderName)
+    return { folderPath: targetPath, name: cleanName }
+  }
+
+  const baseDir = getDefaultProjectsDir(platform, homeDir)
+  let candidate = path.join(baseDir, folderName)
+  let suffix = 2
+  while (await pathExists(candidate) && suffix < 1000) {
+    candidate = path.join(baseDir, `${folderName}-${suffix}`)
+    suffix++
+  }
+  return { folderPath: candidate, name: cleanName }
+}
+
 export function sanitizeWorkspaceSessionId(sessionId?: string): string {
   const cleaned = typeof sessionId === 'string' ? sessionId.trim().replace(/[^a-zA-Z0-9_-]/g, '_') : ''
   return cleaned.slice(0, 128) || 'default'

@@ -254,3 +254,78 @@ test('updating one acceptance criterion increments only that criterion revision 
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('AgentRunner allows recovery after 3 identical tool failures and stops only at 6 repeated failed rounds', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const originalFetch = global.fetch
+  let round = 0
+  global.fetch = async () => {
+    round++
+    if (round <= 3) {
+      return Response.json({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{ id: `bad_${round}`, type: 'function', function: { name: 'flaky_tool', arguments: '{"bad":true}' } }]
+          }
+        }]
+      })
+    }
+    if (round === 4) {
+      return Response.json({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{ id: 'good_4', type: 'function', function: { name: 'flaky_tool', arguments: '{"bad":false}' } }]
+          }
+        }]
+      })
+    }
+    return Response.json({ choices: [{ message: { content: 'Recovered after 3 errors.' } }] })
+  }
+  const flakyTool = {
+    name: 'flaky_tool',
+    description: 'Fails on bad=true',
+    parameters: {},
+    validate: () => null,
+    getExecutionPolicy: () => ({ mutates: false, cacheable: false, parallelSafe: false }),
+    execute: async (argumentsJson) => {
+      const args = JSON.parse(argumentsJson)
+      if (args.bad) return { formattedContent: 'Error: missing param', isError: true }
+      return { formattedContent: 'Success!' }
+    }
+  }
+  const agent = { id: 'zipply', getTools: () => [flakyTool], getHandler: name => (name === 'flaky_tool' ? flakyTool : undefined) }
+  const events = []
+  try {
+    await AgentRunner.run(agent, [{ role: 'user', content: 'Run flaky tool' }], { model: 'test', stream: false }, e => events.push(e))
+  } finally {
+    global.fetch = originalFetch
+  }
+  const summary = events.findLast(e => e.type === 'run_summary')?.summary
+  assert.equal(summary.reason, 'completed')
+  assert.equal(round, 5)
+})
+
+test('ContextCompactor chunks oversized history instead of throwing summary budget error', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const history = [{ role: 'system', content: 'System rules' }]
+  for (let i = 0; i < 60; i++) {
+    history.push({ role: 'user', content: `Turn ${i}: ${'x'.repeat(240)}` })
+    history.push({ role: 'assistant', content: `Reply ${i}: ${'y'.repeat(240)}`, reasoning_content: 'r'.repeat(400) })
+  }
+  history.push({ role: 'user', content: 'Final question.' })
+  let summarizeCalls = 0
+  const compacted = await ContextCompactor.compactAsync(history, {
+    contextLength: 2500,
+    maxTokens: 256,
+    summaryInputBudgetTokens: 800,
+    summarize: async (chunk) => {
+      summarizeCalls++
+      assert.ok(JSON.stringify(chunk).length <= 800 * 3.2 + 50, 'Each summarize chunk should fit input budget')
+      return `Summary chunk ${summarizeCalls}`
+    }
+  })
+  assert.ok(summarizeCalls > 1, `Expected chunked summarization (>1 calls), got ${summarizeCalls}`)
+  assert.equal(compacted.at(-1).content, 'Final question.')
+})

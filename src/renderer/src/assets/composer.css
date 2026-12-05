@@ -72,10 +72,10 @@
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) 36px 40px;
   align-items: end;
-  gap: 5px;
+  gap: 0 5px;
   inline-size: var(--chat-column-width);
   min-height: 48px;
-  padding: 4px 3px 4px 4px;
+  padding: 4px;
   background: var(--control-surface);
   overflow: hidden;
   transition: min-height 210ms cubic-bezier(0.36, 0.04, 0.25, 1);
@@ -133,6 +133,7 @@
   max-height: min(184px, max(64px, 35dvh));
   padding: 8px 0;
   overflow-y: auto;
+  scrollbar-width: none;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   outline: none;
@@ -141,6 +142,10 @@
   font: 400 15.5px/22px Inter, system-ui, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+}
+
+.composer-input::-webkit-scrollbar {
+  display: none;
 }
 
 .composer-input[data-empty='true']::before {

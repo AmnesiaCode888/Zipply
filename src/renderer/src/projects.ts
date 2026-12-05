@@ -2,6 +2,13 @@ import type { DemoChatSession } from './chat-sessions'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { animateListReorder } from './list-reorder'
 import { appStorage } from './services/appStorage'
+import {
+  activateWorkspaceVectorization,
+  formatVectorStatusSummary,
+  getWorkspaceVectorStatus,
+  shouldSurfaceVectorStatus,
+  subscribeCodeContextStatus
+} from './services/codeContextStore'
 
 const PROJECTS_KEY = 'zipply_projects_v1'
 
@@ -26,8 +33,25 @@ export interface ProjectsSessionsBridge {
 interface ProjectDomNode {
   li: HTMLLIElement
   btn: HTMLButtonElement
+  vectorBadge: HTMLSpanElement
   collapse: HTMLDivElement
   sublist: HTMLUListElement
+}
+
+function sanitizeFolderPreview(name: string): string {
+  const collapsed = name.trim().replace(/\s+/gu, ' ')
+  const cleaned = collapsed
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/, '')
+    .slice(0, 80)
+  return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : 'project'
+}
+
+function joinDisplayPath(base: string, folder: string): string {
+  const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/'
+  const trimmedBase = base.replace(/[\\/]+$/, '')
+  return `${trimmedBase}${sep}${folder}`
 }
 
 function loadProjects(): ZipplyProject[] {
@@ -69,14 +93,45 @@ export function createProjectsController() {
   const projectsLabel = document.querySelector<HTMLElement>('#sidebar-projects-label')
   const chatsLabel = document.querySelector<HTMLElement>('#sidebar-chats-label')
   const chatList = document.querySelector<HTMLElement>('.sidebar-chat-list')
+  const creator = document.querySelector<HTMLDialogElement>('#sidebar-project-creator')
+  const createForm = document.querySelector<HTMLFormElement>('#project-create-form')
+  const createNameInput = document.querySelector<HTMLInputElement>('#project-create-name')
+  const createPathInput = document.querySelector<HTMLInputElement>('#project-create-path')
+  const createBrowseBtn = document.querySelector<HTMLButtonElement>('#project-create-browse')
+  const createPreview = document.querySelector<HTMLElement>('#project-create-preview')
+  const createError = document.querySelector<HTMLElement>('#project-create-error')
+  const createSubmitBtn = document.querySelector<HTMLButtonElement>('#project-create-submit')
+  const createCancelBtn = document.querySelector<HTMLButtonElement>('#project-create-cancel')
+  const createCloseBtn = document.querySelector<HTMLButtonElement>('#project-create-close')
+  const createPickBtn = document.querySelector<HTMLButtonElement>('#project-create-pick')
 
   let projects = loadProjects()
   let bridge: ProjectsSessionsBridge | undefined
   let isAddingInline = false
+  let isSelectingFolder = false
   const projectNodes = new Map<string, ProjectDomNode>()
 
   const hasFolder = (folderPath: string): boolean =>
     projects.some(p => p.folderPath.toLowerCase() === folderPath.toLowerCase())
+
+  const applyVectorBadgeState = (badge: HTMLSpanElement, status?: ReturnType<typeof getWorkspaceVectorStatus>): void => {
+    const show = shouldSurfaceVectorStatus(status)
+    badge.hidden = !show
+    if (show && status) {
+      badge.dataset.vectorState = status.vectorState
+      badge.title = formatVectorStatusSummary(status)
+    } else {
+      delete badge.dataset.vectorState
+      badge.removeAttribute('title')
+    }
+  }
+
+  const syncAllVectorBadges = (): void => {
+    for (const project of projects) {
+      const node = projectNodes.get(project.id)
+      if (node) applyVectorBadgeState(node.vectorBadge, getWorkspaceVectorStatus(project.folderPath))
+    }
+  }
 
   const createActionIconButton = (
     iconClass: string,
@@ -127,7 +182,13 @@ export function createProjectsController() {
     title.className = 'sidebar-chat-title'
     title.textContent = project.name
 
-    btn.append(chevron, folderIcon, title)
+    const vectorBadge = document.createElement('span')
+    vectorBadge.className = 'sidebar-project-vector-badge'
+    vectorBadge.ariaHidden = 'true'
+    vectorBadge.hidden = true
+
+    btn.append(chevron, folderIcon, title, vectorBadge)
+    applyVectorBadgeState(vectorBadge, getWorkspaceVectorStatus(project.folderPath))
 
     const beginRenameProject = (): void => {
       const target = projects.find(p => p.id === project.id)
@@ -229,6 +290,9 @@ export function createProjectsController() {
       target.expanded = target.expanded === false
       saveProjects(projects)
       render()
+      if (target.expanded !== false) {
+        void activateWorkspaceVectorization(target.folderPath)
+      }
     })
     btn.addEventListener('contextmenu', e => {
       e.preventDefault()
@@ -270,14 +334,15 @@ export function createProjectsController() {
     collapse.append(inner)
 
     li.append(row, collapse)
-    const node: ProjectDomNode = { li, btn, collapse, sublist }
+    const node: ProjectDomNode = { li, btn, vectorBadge, collapse, sublist }
     projectNodes.set(project.id, node)
     return node
   }
 
-  const addProjectByPath = (rawPath: string): void => {
+  const addProjectRecord = (name: string, rawPath: string): void => {
     const cleanPath = rawPath.trim()
     if (!cleanPath) return
+    const cleanName = name.trim() || extractFolderName(cleanPath)
 
     const existing = projects.find(p => p.folderPath.toLowerCase() === cleanPath.toLowerCase())
     if (existing) {
@@ -289,12 +354,13 @@ export function createProjectsController() {
       if (projectChat) bridge?.selectChat(projectChat)
       else bridge?.createChatInFolder(existing.folderPath)
       render()
+      void activateWorkspaceVectorization(existing.folderPath)
       return
     }
 
     const project: ZipplyProject = {
       id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `proj_${Date.now()}`,
-      name: extractFolderName(cleanPath),
+      name: cleanName,
       folderPath: cleanPath,
       expanded: true,
       createdAt: Date.now()
@@ -304,6 +370,11 @@ export function createProjectsController() {
     bridge?.createChatInFolder(project.folderPath)
     bridge?.renderList()
     render()
+    void activateWorkspaceVectorization(project.folderPath)
+  }
+
+  const addProjectByPath = (rawPath: string): void => {
+    addProjectRecord(extractFolderName(rawPath.trim()), rawPath)
   }
 
   const openInlineInput = (): void => {
@@ -415,16 +486,207 @@ export function createProjectsController() {
     if (!orderUnchanged) {
       animateListReorder(projectList, desired, () => projectList.replaceChildren(...desired))
     }
+    syncAllVectorBadges()
   }
 
-  newProjectBtn?.addEventListener('click', async () => {
-    if (window.api?.workspace?.selectFolder) {
-      const selected = await window.api.workspace.selectFolder()
-      if (selected) addProjectByPath(selected)
-    } else {
-      openInlineInput()
+  const defaultProjectsBase = (): string =>
+    window.api?.workspace?.defaultProjectsDir || '~/Zipply/projects'
+
+  const resolvePreviewProjectPath = (rawName: string, rawPath: string): string => {
+    const folderName = sanitizeFolderPreview(rawName || 'new-project')
+    const base = rawPath || defaultProjectsBase()
+    const normBase = base.replace(/[\\/]+$/, '')
+    const lastSeg = normBase.split(/[\\/]/).pop() || ''
+    return rawPath && lastSeg.toLowerCase() === folderName.toLowerCase()
+      ? normBase
+      : joinDisplayPath(base, folderName)
+  }
+
+  const showCreatorError = (msg: string): void => {
+    if (!createError) return
+    createError.textContent = msg
+    createError.hidden = !msg
+  }
+
+  const updateCreatorPreview = (): void => {
+    if (!createPreview || !createNameInput || !createPathInput) return
+    const rawName = createNameInput.value.trim()
+    const rawPath = createPathInput.value.trim()
+    if (!rawName && rawPath) {
+      createPreview.textContent = `Папка: ${rawPath}`
+      return
     }
+    createPreview.textContent = `Папка: ${resolvePreviewProjectPath(rawName, rawPath)}`
+  }
+
+  const isCreatorOpen = (): boolean =>
+    Boolean(creator && (creator.open || creator.hasAttribute('open')))
+
+  const setCreatorOpen = (open: boolean, restoreFocus = false): void => {
+    if (!creator || !newProjectBtn) return
+    if (open) {
+      showCreatorError('')
+      if (createNameInput) createNameInput.value = ''
+      if (createPathInput) {
+        createPathInput.value = ''
+        createPathInput.placeholder = 'Путь (необязательно)'
+      }
+      if (createBrowseBtn) {
+        createBrowseBtn.hidden = typeof window.api?.workspace?.selectFolder !== 'function'
+      }
+      updateCreatorPreview()
+      if (!creator.open) {
+        if (typeof creator.showModal === 'function') creator.showModal()
+        else creator.setAttribute('open', '')
+      }
+      requestAnimationFrame(() => createNameInput?.focus())
+    } else {
+      if (isCreatorOpen()) {
+        if (typeof creator.close === 'function') creator.close()
+        else creator.removeAttribute('open')
+      }
+      if (restoreFocus) {
+        newProjectBtn.focus({ preventScroll: true })
+      }
+    }
+  }
+
+  if (creator && createForm && createNameInput && createPathInput) {
+    let closeOnBackdrop = false
+
+    newProjectBtn?.addEventListener('click', () => {
+      setCreatorOpen(!isCreatorOpen())
+    })
+
+    createNameInput.addEventListener('input', () => {
+      showCreatorError('')
+      updateCreatorPreview()
+    })
+    createPathInput.addEventListener('input', () => {
+      showCreatorError('')
+      updateCreatorPreview()
+    })
+
+    createCancelBtn?.addEventListener('click', () => setCreatorOpen(false, true))
+    createCloseBtn?.addEventListener('click', () => setCreatorOpen(false, true))
+
+    createBrowseBtn?.addEventListener('click', async () => {
+      if (!window.api?.workspace?.selectFolder || isSelectingFolder) return
+      isSelectingFolder = true
+      try {
+        const selected = await window.api.workspace.selectFolder()
+        if (selected) {
+          createPathInput.value = selected
+          updateCreatorPreview()
+          if (!createNameInput.value.trim()) createNameInput.focus()
+        }
+      } finally {
+        isSelectingFolder = false
+      }
+    })
+
+    createPickBtn?.addEventListener('click', async () => {
+      if (window.api?.workspace?.selectFolder) {
+        if (isSelectingFolder) return
+        isSelectingFolder = true
+        try {
+          const selected = await window.api.workspace.selectFolder()
+          if (selected) {
+            addProjectByPath(selected)
+            setCreatorOpen(false)
+          }
+        } finally {
+          isSelectingFolder = false
+        }
+        return
+      }
+      createNameInput.value = ''
+      createPathInput.placeholder = 'Путь к папке (напр. D:\\Projects\\App)'
+      updateCreatorPreview()
+      createPathInput.focus()
+    })
+
+    createForm.addEventListener('submit', async event => {
+      event.preventDefault()
+      const rawName = createNameInput.value.trim().replace(/\s+/gu, ' ')
+      const rawPath = createPathInput.value.trim()
+      if (!rawName && !rawPath) {
+        showCreatorError('Укажите название проекта или путь к папке.')
+        createNameInput.focus()
+        return
+      }
+      if (!rawName && rawPath) {
+        addProjectByPath(rawPath)
+        setCreatorOpen(false)
+        return
+      }
+
+      const createProjectApi = window.api?.workspace?.createProject
+      if (createProjectApi) {
+        if (createSubmitBtn) createSubmitBtn.disabled = true
+        showCreatorError('')
+        try {
+          const res = await createProjectApi(rawName, rawPath || undefined)
+          if (!res?.success || !res.folderPath) {
+            showCreatorError(res?.error || 'Не удалось создать папку проекта.')
+            return
+          }
+          addProjectRecord(res.name || rawName, res.folderPath)
+          setCreatorOpen(false)
+        } catch (err) {
+          showCreatorError(err instanceof Error ? err.message : 'Не удалось создать проект.')
+        } finally {
+          if (createSubmitBtn) createSubmitBtn.disabled = false
+        }
+        return
+      }
+
+      addProjectRecord(rawName, resolvePreviewProjectPath(rawName, rawPath))
+      setCreatorOpen(false)
+    })
+
+    creator.addEventListener('cancel', event => {
+      event.preventDefault()
+      if (!isSelectingFolder) setCreatorOpen(false, true)
+    })
+
+    creator.addEventListener('pointerdown', event => {
+      closeOnBackdrop = !isSelectingFolder && event.target === creator && event.button === 0
+    })
+    creator.addEventListener('pointercancel', () => {
+      closeOnBackdrop = false
+    })
+    creator.addEventListener('click', event => {
+      // Do not close when text selection drag starts inside an input and finishes on the backdrop.
+      const shouldClose = closeOnBackdrop && event.target === creator && event.detail > 0
+      closeOnBackdrop = false
+      if (shouldClose) setCreatorOpen(false, true)
+    })
+  } else {
+    newProjectBtn?.addEventListener('click', async () => {
+      if (window.api?.workspace?.selectFolder) {
+        const selected = await window.api.workspace.selectFolder()
+        if (selected) addProjectByPath(selected)
+      } else {
+        openInlineInput()
+      }
+    })
+  }
+
+  subscribeCodeContextStatus(() => {
+    syncAllVectorBadges()
   })
+
+  if (window.api?.codeContext?.getStatus) {
+    for (const proj of projects) {
+      if (!getWorkspaceVectorStatus(proj.folderPath)) {
+        void window.api.codeContext.getStatus(proj.folderPath).then(status => {
+          const node = projectNodes.get(proj.id)
+          if (node) applyVectorBadgeState(node.vectorBadge, status)
+        }).catch(() => {})
+      }
+    }
+  }
 
   return {
     hasFolder,

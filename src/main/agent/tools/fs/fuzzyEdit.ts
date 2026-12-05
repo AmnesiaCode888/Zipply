@@ -121,6 +121,32 @@ function extractHintTokens(lines: readonly string[]): Set<string> {
   return tokens
 }
 
+const HASH_LINE_PREFIX_RE = /^\s*\d+#[0-9A-Za-z]{2}\|/u
+
+function hasAnyAnchorPrefix(text: string): boolean {
+  return text.split('\n').some(l => HASH_LINE_PREFIX_RE.test(l))
+}
+
+function clampPreview(text: string, maxLen = 100): string {
+  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text
+}
+
+function findFirstLineMismatch(
+  fileLines: readonly string[],
+  startIdx: number,
+  needleLines: readonly string[]
+): string {
+  const limit = Math.min(needleLines.length, fileLines.length - startIdx)
+  for (let i = 0; i < limit; i++) {
+    const fileTrimmed = fileLines[startIdx + i].trim()
+    const needleTrimmed = needleLines[i].trim()
+    if (fileTrimmed !== needleTrimmed) {
+      return `Первое расхождение на строке ${startIdx + i + 1}: в файле «${clampPreview(fileTrimmed, 90)}», в old_string «${clampPreview(needleTrimmed, 90)}».`
+    }
+  }
+  return ''
+}
+
 function findClosestWindowHint(fileLines: readonly string[], needleLines: readonly string[]): string {
   if (fileLines.length === 0 || (fileLines.length === 1 && fileLines[0] === '')) {
     return 'Файл пуст — для добавления содержимого используйте write_file.'
@@ -129,12 +155,12 @@ function findClosestWindowHint(fileLines: readonly string[], needleLines: readon
   const needleTokens = extractHintTokens(needleLines)
   if (needleTokens.size === 0) return ''
 
-  const winSize = Math.min(Math.max(needleLines.filter(l => l.trim()).length, 3), 7, fileLines.length)
+  const winSize = Math.min(Math.max(needleLines.length, 3), 16, fileLines.length)
   let bestScore = 0
   let bestStart = -1
 
   // Limit scan on huge files to keep failure handling fast and bounded.
-  const maxStart = Math.min(fileLines.length - winSize, 4000)
+  const maxStart = Math.min(fileLines.length - winSize, 20000)
   for (let start = 0; start <= maxStart; start++) {
     const windowLines = fileLines.slice(start, start + winSize)
     const winTokens = extractHintTokens(windowLines)
@@ -152,12 +178,16 @@ function findClosestWindowHint(fileLines: readonly string[], needleLines: readon
 
   if (bestStart === -1 || bestScore < 0.25) return ''
 
+  const mismatchNote = bestScore >= 0.35 ? findFirstLineMismatch(fileLines, bestStart, needleLines) : ''
   const fromIdx = Math.max(0, bestStart - 1)
   const toIdx = Math.min(fileLines.length, bestStart + winSize + 1)
   const snippetLines = formatHashlinedLines(fileLines.slice(fromIdx, toIdx), fromIdx + 1)
   let snippet = snippetLines.join('\n')
-  if (snippet.length > 600) snippet = `${snippet.slice(0, 600)}…`
-  return `Ближайший фрагмент (строки ${fromIdx + 1}–${toIdx}):\n${snippet}`
+  if (snippet.length > 900) snippet = `${snippet.slice(0, 900)}…`
+  return [
+    mismatchNote,
+    `Ближайший фрагмент (строки ${fromIdx + 1}–${toIdx}):\n${snippet}`
+  ].filter(Boolean).join('\n')
 }
 
 function formatLineMatchesError(fileLines: readonly string[], lineNumbers: readonly number[]): string {
@@ -166,12 +196,13 @@ function formatLineMatchesError(fileLines: readonly string[], lineNumbers: reado
   const previewAnchors = lineNumbers
     .slice(0, 3)
     .map(ln => {
-      const text = fileLines[ln - 1] ?? ''
-      const clamped = text.length > 120 ? `${text.slice(0, 119)}…` : text
-      return formatHashlinedLines([clamped], ln)[0]
+      const from = Math.max(1, ln - 1)
+      const to = Math.min(fileLines.length, ln + 1)
+      const clamped = fileLines.slice(from - 1, to).map(t => clampPreview(t, 100))
+      return formatHashlinedLines(clamped, from).join('\n')
     })
-    .join('\n')
-  return `Ошибка: фрагмент old_string найден ${lineNumbers.length} раз (строки: ${shown}${extra}). Добавьте окружающий контекст или укажите replace_all: true.\nЯкоря совпадений:\n${previewAnchors}`
+    .join('\n---\n')
+  return `Ошибка: фрагмент old_string найден ${lineNumbers.length} раз (строки: ${shown}${extra}). Добавьте окружающий контекст, укажите replace_all: true или используйте anchor_edits.\nЯкоря совпадений:\n${previewAnchors}`
 }
 
 function applySingleEdit(
@@ -181,6 +212,13 @@ function applySingleEdit(
   const oldStr = edit.old_string.replace(/\r\n/g, '\n')
   const newStr = edit.new_string.replace(/\r\n/g, '\n')
   const replaceAll = edit.replace_all === true
+
+  if (hasAnyAnchorPrefix(newStr)) {
+    return {
+      ok: false,
+      error: "Ошибка: new_string содержит префиксы 'НОМЕР#ХЭШ|' из read_file. Уберите их, чтобы не записать служебные якоря в файл."
+    }
+  }
 
   if (!oldStr) {
     return { ok: false, error: 'Ошибка: old_string не должен быть пустым. Для создания или полной перезаписи используйте write_file.' }
@@ -265,7 +303,7 @@ function applySingleEdit(
     return { ok: false, error: formatLineMatchesError(fileLines, normMatches.map(m => m.startLineIdx + 1)) }
   }
 
-  const hasAnchorPrefix = needleLines.some(l => /^\s*\d+#[0-9A-Za-z]{2}\|/u.test(l))
+  const hasAnchorPrefix = needleLines.some(l => HASH_LINE_PREFIX_RE.test(l))
   const closestHint = findClosestWindowHint(fileLines, needleLines)
   const notes = [
     hasAnchorPrefix

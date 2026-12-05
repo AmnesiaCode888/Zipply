@@ -2,7 +2,7 @@ import { createHash } from 'crypto'
 import * as fs from 'fs/promises'
 import { createRequire } from 'module'
 import * as path from 'path'
-import type { CodeChunkKind, CodeEdgeType, TokenSavingsSummary } from '../../../shared/codeContext'
+import type { CodeChunkKind, CodeEdgeType, TokenSavingsSummary, WorkspaceVectorStorageItem } from '../../../shared/codeContext'
 import type { ParsedChunk } from './AstChunker'
 import type { CodeEdgeRecord } from './GraphExtractor'
 import { deserializeVector, serializeVector } from './VectorIndex'
@@ -356,6 +356,57 @@ export class WorkspaceContextDb {
     this.scheduleSave()
   }
 
+  updateChunkEmbeddingsBatch(items: ReadonlyArray<{ id: string; embedding: Float32Array }>): void {
+    if (items.length === 0) return
+    const db = this.requireDb()
+    db.run('BEGIN TRANSACTION')
+    try {
+      for (const item of items) {
+        db.run('UPDATE chunks SET embedding = ? WHERE id = ?', [serializeVector(item.embedding), item.id])
+      }
+      db.run('COMMIT')
+      this.scheduleSave()
+    } catch (error) {
+      db.run('ROLLBACK')
+      throw error
+    }
+  }
+
+  getPendingEmbeddingChunks(limit?: number): StoredChunkRow[] {
+    const sql = typeof limit === 'number' && limit > 0
+      ? 'SELECT * FROM chunks WHERE embedding IS NULL ORDER BY file_path ASC, start_line ASC LIMIT ?'
+      : 'SELECT * FROM chunks WHERE embedding IS NULL ORDER BY file_path ASC, start_line ASC'
+    const rows = typeof limit === 'number' && limit > 0
+      ? this.queryAll<Record<string, unknown>>(sql, [Math.floor(limit)])
+      : this.queryAll<Record<string, unknown>>(sql)
+    return rows.map(row => this.mapChunkRow(row))
+  }
+
+  getEmbeddingCounts(): { totalChunks: number; embeddedChunks: number } {
+    const rows = this.queryAll<{ total: number; embedded: number }>(
+      'SELECT COUNT(*) AS total, COUNT(embedding) AS embedded FROM chunks'
+    )
+    return {
+      totalChunks: Number(rows[0]?.total ?? 0),
+      embeddedChunks: Number(rows[0]?.embedded ?? 0)
+    }
+  }
+
+  clearAllEmbeddings(): void {
+    this.requireDb().run('UPDATE chunks SET embedding = NULL')
+    this.scheduleSave()
+  }
+
+  async getDbFileSizeBytes(): Promise<number> {
+    try {
+      const stat = await fs.stat(this.dbFilePath)
+      if (!this.dirty) return stat.size
+      return Math.max(stat.size, this.db ? this.db.export().byteLength : 0)
+    } catch {
+      return this.db ? this.db.export().byteLength : 0
+    }
+  }
+
   removeFile(filePath: string): void {
     const db = this.requireDb()
     db.run('DELETE FROM chunks WHERE file_path = ?', [filePath])
@@ -545,6 +596,42 @@ export class WorkspaceContextDb {
       this.db.close()
       this.db = null
     }
+  }
+}
+
+function extractProjectName(workspacePath: string | null, fallbackName: string): string {
+  if (!workspacePath) return fallbackName
+  const trimmed = workspacePath.replace(/[\\/]+$/, '')
+  const parts = trimmed.split(/[\\/]/)
+  return parts[parts.length - 1] || trimmed || fallbackName
+}
+
+export async function inspectWorkspaceContextDb(dbFilePath: string): Promise<WorkspaceVectorStorageItem | null> {
+  try {
+    const stat = await fs.stat(dbFilePath)
+    if (!stat.isFile()) return null
+    const dbFileName = path.basename(dbFilePath)
+    const db = new WorkspaceContextDb(dbFilePath)
+    await db.open()
+    try {
+      const workspacePath = db.getMeta('workspace_path')
+      const lastIndexedRaw = db.getMeta('last_indexed_at')
+      const lastIndexedAt = lastIndexedRaw && Number.isFinite(Number(lastIndexedRaw)) ? Number(lastIndexedRaw) : null
+      const counts = db.getEmbeddingCounts()
+      return {
+        dbFileName,
+        workspacePath,
+        projectName: extractProjectName(workspacePath, dbFileName.replace(/\.db$/i, '')),
+        sizeBytes: stat.size,
+        chunkCount: counts.totalChunks,
+        embeddedChunkCount: counts.embeddedChunks,
+        lastIndexedAt
+      }
+    } finally {
+      await db.close()
+    }
+  } catch {
+    return null
   }
 }
 

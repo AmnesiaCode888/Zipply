@@ -42,3 +42,21 @@ test('classifyCommand detects external paths inside inline interpreter code args
   assert.ok(res.externalPaths.some(p => p.replace(/\\/g, '/').endsWith('/etc/passwd')))
   assert.equal(res.requiresConfirmation, true)
 })
+
+test('classifyCommand skips confirmation for external paths inside trustedFolders unless dangerous', () => {
+  const { classifyCommand } = load('src/main/agent/core/CommandPolicy.ts')
+  const externalFile = path.resolve(process.cwd(), '..', 'shared-data', 'archive.zip')
+  const trustedDir = path.resolve(process.cwd(), '..', 'shared-data')
+
+  const untrusted = classifyCommand(`node scripts/test.js "${externalFile}"`, process.cwd())
+  assert.equal(untrusted.requiresConfirmation, true)
+  assert.equal(untrusted.externalPaths.length, 1)
+
+  const trusted = classifyCommand(`node scripts/test.js "${externalFile}"`, process.cwd(), [trustedDir])
+  assert.equal(trusted.requiresConfirmation, false)
+  assert.equal(trusted.externalPaths, undefined)
+
+  const dangerous = classifyCommand(`rm -rf "${externalFile}"`, process.cwd(), [trustedDir])
+  assert.equal(dangerous.requiresConfirmation, true)
+  assert.equal(dangerous.risk, 'dangerous')
+})

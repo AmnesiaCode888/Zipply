@@ -5,6 +5,12 @@ import { resolveTargetFileIcon } from './file-icons'
 import { renderMarkdown } from './markdown'
 import { handleMarkdownClick } from './markdown-actions'
 import { getLiveFileStream, subscribeLiveFileStreams } from './services/liveFileStreams'
+import {
+  cacheUserPromptPath,
+  ensureUserPromptPathLoaded,
+  isUserPromptFilePath,
+  looksLikeUserPromptFilePath
+} from './services/settingsService'
 import { formatByteSize, normalizeToWorkspaceRelative } from './services/workspaceContext'
 import { renderWorkspaceSqliteViewer } from './workspace-sqlite-view'
 
@@ -167,6 +173,7 @@ export interface WorkspaceFileViewerOptions {
   getSessionId: () => string
   folderPath: string
   filePath: string
+  isPersonalPrompt?: boolean
   startInEditMode?: boolean
   onBack?: () => void
   onSaved?: () => void
@@ -185,7 +192,9 @@ export function mountWorkspaceFileViewer(
   let diagTimer: number | undefined
   let diskSnapshot = ''
   let previewData: WorkspaceFilePreview | null = null
+  let loadError: string | null = null
   let diagnosticsData: WorkspaceDiagnostics | null = null
+  let resolvedPersonalPrompt = Boolean(opts.isPersonalPrompt)
   const isMd = isMarkdownFile(opts.filePath)
   let mode: 'view' | 'edit' | 'markdown' = opts.startInEditMode ? 'edit' : isMd ? 'markdown' : 'view'
   let diagOpen = false
@@ -209,7 +218,7 @@ export function mountWorkspaceFileViewer(
   }
 
   const runDiagnostics = async (sourceText?: string): Promise<void> => {
-    if (!window.api?.workspace?.diagnostics) return
+    if (resolvedPersonalPrompt || !opts.folderPath || !window.api?.workspace?.diagnostics) return
     try {
       const res = await window.api.workspace.diagnostics(opts.folderPath, opts.filePath, false, sourceText)
       if (destroyed) return
@@ -348,10 +357,39 @@ export function mountWorkspaceFileViewer(
   })
 
   const saveEditor = async (): Promise<void> => {
-    const writeText = window.api?.workspace?.writeText
-    if (!editorEl || saving || !writeText) return
+    if (!editorEl || saving) return
     const nextText = editorEl.value
     if (nextText === diskSnapshot) return
+
+    if (resolvedPersonalPrompt) {
+      const saveUserPrompt = window.api?.userPrompt?.save
+      if (!saveUserPrompt) return
+      saving = true
+      setNotice('Сохраняю…', 'info')
+      renderActions()
+      try {
+        const saved = await saveUserPrompt(nextText)
+        if (destroyed) return
+        cacheUserPromptPath(saved.filePath)
+        diskSnapshot = saved.content
+        previewData = { kind: 'text', text: saved.content, size: saved.bytes }
+        dirtyDot.hidden = true
+        setNotice('Сохранено', 'info')
+        window.setTimeout(() => {
+          if (!destroyed && statusMessage === 'Сохранено') setNotice('')
+        }, 1600)
+        opts.onSaved?.()
+      } catch (err) {
+        if (!destroyed) setNotice(err instanceof Error ? err.message : 'Ошибка сохранения', 'error')
+      } finally {
+        saving = false
+        if (!destroyed) renderActions()
+      }
+      return
+    }
+
+    const writeText = window.api?.workspace?.writeText
+    if (!writeText || !opts.folderPath) return
     saving = true
     setNotice('Сохраняю…', 'info')
     renderActions()
@@ -391,6 +429,14 @@ export function mountWorkspaceFileViewer(
     codeEl = undefined
     lastLiveLineCount = 0
     while (objectUrls.length) URL.revokeObjectURL(objectUrls.pop()!)
+
+    if (loadError) {
+      const box = document.createElement('div')
+      box.className = 'ws-empty-state'
+      box.textContent = 'Предпросмотр файла недоступен.'
+      body.replaceChildren(box)
+      return
+    }
 
     if (!previewData) {
       const loading = document.createElement('div')
@@ -600,11 +646,20 @@ export function mountWorkspaceFileViewer(
         items.push(editBtn)
       }
     }
-    const revealFile = window.api?.workspace?.revealFile
-    if (revealFile) {
-      items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
-        void revealFile(opts.folderPath, opts.filePath)
-      }))
+    if (resolvedPersonalPrompt) {
+      const revealPersonalPrompt = window.api?.userPrompt?.reveal
+      if (revealPersonalPrompt) {
+        items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
+          void revealPersonalPrompt()
+        }))
+      }
+    } else {
+      const revealFile = window.api?.workspace?.revealFile
+      if (revealFile && opts.folderPath && !loadError) {
+        items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
+          void revealFile(opts.folderPath, opts.filePath)
+        }))
+      }
     }
     actionsGroup.replaceChildren(...items)
   }
@@ -613,10 +668,58 @@ export function mountWorkspaceFileViewer(
   const viewerNormRel = normalizeToWorkspaceRelative(opts.filePath, opts.folderPath).toLowerCase()
 
   const loadFromDisk = async (): Promise<void> => {
+    if (!resolvedPersonalPrompt && looksLikeUserPromptFilePath(opts.filePath)) {
+      await ensureUserPromptPathLoaded()
+      if (destroyed) return
+      resolvedPersonalPrompt = isUserPromptFilePath(opts.filePath)
+    }
+
+    if (resolvedPersonalPrompt) {
+      const getUserPrompt = window.api?.userPrompt?.get
+      if (!getUserPrompt) {
+        loadError = 'Просмотр личного промпта недоступен в этом режиме.'
+        previewData = null
+        setNotice(loadError, 'error')
+        renderActions()
+        renderBody()
+        return
+      }
+      try {
+        const state = await getUserPrompt()
+        if (destroyed) return
+        cacheUserPromptPath(state.filePath)
+        loadError = null
+        setNotice('')
+        previewData = { kind: 'text', text: state.content, size: state.bytes }
+        diskSnapshot = state.content
+        renderActions()
+        renderBody()
+        if (opts.startInEditMode) editorEl?.focus()
+      } catch (err) {
+        if (!destroyed) {
+          loadError = err instanceof Error ? err.message : 'Ошибка чтения личного промпта.'
+          previewData = null
+          setNotice(loadError, 'error')
+          renderActions()
+          renderBody()
+        }
+      }
+      return
+    }
+
     const readPreview = window.api?.workspace?.readPreview
     if (!readPreview) {
-      previewData = { kind: 'binary', size: 0 }
-      setNotice('Просмотр файлов недоступен в этом режиме.', 'error')
+      loadError = 'Просмотр файлов недоступен в этом режиме.'
+      previewData = null
+      setNotice(loadError, 'error')
+      renderActions()
+      renderBody()
+      return
+    }
+    if (!opts.folderPath) {
+      loadError = 'Папка проекта не выбрана.'
+      previewData = null
+      setNotice(loadError, 'error')
       renderActions()
       renderBody()
       return
@@ -629,8 +732,9 @@ export function mountWorkspaceFileViewer(
         if (activeLive && (activeLive.status === 'streaming' || activeLive.status === 'applying')) {
           return
         }
-        setNotice(res.error || 'Не удалось открыть файл.', 'error')
-        previewData = { kind: 'binary', size: 0 }
+        loadError = res.error || 'Не удалось открыть файл.'
+        previewData = null
+        setNotice(loadError, 'error')
         renderActions()
         renderBody()
         return
@@ -638,6 +742,7 @@ export function mountWorkspaceFileViewer(
       if (activeLive && (activeLive.status === 'streaming' || activeLive.status === 'applying')) {
         return
       }
+      loadError = null
       setNotice('')
       previewData = res.data
       if (res.data.kind === 'text') {
@@ -649,7 +754,11 @@ export function mountWorkspaceFileViewer(
       if (opts.startInEditMode) editorEl?.focus()
     } catch (err) {
       if (!destroyed && !getLiveFileStream(opts.folderPath, opts.filePath)) {
-        setNotice(err instanceof Error ? err.message : 'Ошибка чтения файла.', 'error')
+        loadError = err instanceof Error ? err.message : 'Ошибка чтения файла.'
+        previewData = null
+        setNotice(loadError, 'error')
+        renderActions()
+        renderBody()
       }
     }
   }
@@ -724,12 +833,25 @@ export function mountWorkspaceFileViewer(
     }, wait)
   }
 
-  const unsubLive = subscribeLiveFileStreams((folder, relPath) => {
-    const cleanFolder = folder.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-    const targetFolder = opts.folderPath.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-    if (cleanFolder !== targetFolder || relPath.toLowerCase() !== viewerNormRel) return
-    scheduleLiveSync()
-  })
+  const unsubLive = !resolvedPersonalPrompt && opts.folderPath
+    ? subscribeLiveFileStreams((folder, relPath) => {
+        const cleanFolder = folder.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        const targetFolder = opts.folderPath.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        if (cleanFolder !== targetFolder || relPath.toLowerCase() !== viewerNormRel) return
+        scheduleLiveSync()
+      })
+    : () => {}
+
+  const unsubUserPrompt = window.api?.userPrompt?.onChanged?.((state) => {
+    cacheUserPromptPath(state.filePath)
+    if (destroyed || !resolvedPersonalPrompt || mode === 'edit') return
+    loadError = null
+    setNotice('')
+    diskSnapshot = state.content
+    previewData = { kind: 'text', text: state.content, size: state.bytes }
+    renderActions()
+    renderBody()
+  }) ?? (() => {})
 
   renderActions()
   renderBody()
@@ -741,6 +863,7 @@ export function mountWorkspaceFileViewer(
       destroyed = true
       if (liveStreamTimer !== undefined) window.clearTimeout(liveStreamTimer)
       unsubLive()
+      unsubUserPrompt()
       cleanupResources()
     }
   }

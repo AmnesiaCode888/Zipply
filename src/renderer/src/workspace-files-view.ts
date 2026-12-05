@@ -12,6 +12,11 @@ import {
   subscribeWorkspaceContext
 } from './services/workspaceContext'
 import { getLiveFileStream, listLiveFileStreams, subscribeLiveFileStreams } from './services/liveFileStreams'
+import {
+  ensureUserPromptPathLoaded,
+  isUserPromptFilePath,
+  looksLikeUserPromptFilePath
+} from './services/settingsService'
 import { mountWorkspaceChangesView, type WorkspaceChangesViewHandle } from './workspace-changes-view'
 import { mountWorkspaceFileViewer, renderPathBadgeIcon, type MountedViewHandle } from './workspace-diff-view'
 
@@ -41,6 +46,10 @@ function parentRel(p: string): string {
   const norm = normalizeRel(p)
   const idx = norm.lastIndexOf('/')
   return idx === -1 ? '' : norm.slice(0, idx)
+}
+
+function isAbsoluteFilePath(p: string): boolean {
+  return /^(?:[a-zA-Z]:[\\/]|\/)/.test(p.trim())
 }
 
 const SEARCH_SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'dist', 'build', '.next'])
@@ -478,10 +487,16 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     openFilePath = relPath
     openFileEditMode = startInEditMode
     activeSubTab = 'tree'
-    const newlyExpanded = expandAncestors(relPath)
-    if (newlyExpanded.length > 0 && context.folderPath) {
-      void Promise.all(newlyExpanded.map(d => loadDirectory(d))).then(() => {
-        if (!destroyed && activeSubTab === 'tree') renderTreePane()
+    if (!isAbsoluteFilePath(relPath)) {
+      const newlyExpanded = expandAncestors(relPath)
+      if (newlyExpanded.length > 0 && context.folderPath) {
+        void Promise.all(newlyExpanded.map(d => loadDirectory(d))).then(() => {
+          if (!destroyed && activeSubTab === 'tree') renderTreePane()
+        })
+      }
+    } else if (looksLikeUserPromptFilePath(relPath) && !isUserPromptFilePath(relPath)) {
+      void ensureUserPromptPathLoaded().then(() => {
+        if (!destroyed && activeSubTab === 'tree') renderBody()
       })
     }
     renderBody()
@@ -1073,20 +1088,23 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     }
     treePane.hidden = false
 
-    if (context.folderPath && openFilePath) {
+    const isPersonalPromptOpen = Boolean(openFilePath && isUserPromptFilePath(openFilePath))
+    const viewerFolder = context.folderPath || ''
+    if (openFilePath) {
       viewerPane.hidden = false
-      const desiredKey = `${context.folderPath}::${openFilePath}::${openFileEditMode ? 'edit' : 'view'}`
+      const desiredKey = `${viewerFolder}::${openFilePath}::${isPersonalPromptOpen ? 'prompt' : 'ws'}::${openFileEditMode ? 'edit' : 'view'}`
       if (renderedViewerKey !== desiredKey) {
         teardownViewer()
         renderedViewerKey = desiredKey
         fileViewerHandle = mountWorkspaceFileViewer(viewerPane, {
           getSessionId: () => context.sessionId,
-          folderPath: context.folderPath,
+          folderPath: viewerFolder,
           filePath: openFilePath,
+          isPersonalPrompt: isPersonalPromptOpen,
           startInEditMode: openFileEditMode,
           onBack: closeFile,
           onSaved: () => {
-            void refreshChangesOverlay()
+            if (!isPersonalPromptOpen) void refreshChangesOverlay()
           }
         })
       }
@@ -1225,7 +1243,13 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   const pending = consumePendingOpenWorkspaceFile()
   if (pending) {
     openFilePath = normalizeToWorkspaceRelative(pending, context.folderPath)
-    expandAncestors(openFilePath)
+    if (!isAbsoluteFilePath(openFilePath)) {
+      expandAncestors(openFilePath)
+    } else if (looksLikeUserPromptFilePath(openFilePath) && !isUserPromptFilePath(openFilePath)) {
+      void ensureUserPromptPathLoaded().then(() => {
+        if (!destroyed && activeSubTab === 'tree') renderBody()
+      })
+    }
   }
 
   syncWatches(context.folderPath)

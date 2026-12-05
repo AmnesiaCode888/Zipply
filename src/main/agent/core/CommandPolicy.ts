@@ -194,10 +194,23 @@ function sanitizeSegmentForDangerCheck(segment: string): string {
   return stripQuotedText(segment)
 }
 
-export function classifyCommand(command: string, workspacePath?: string): CommandAssessment {
+export function isPathWithinFolder(folder: string, target: string): boolean {
+  if (!folder || !target) return false
+  const resolvedFolder = path.resolve(folder)
+  const resolvedTarget = path.resolve(target)
+  const normFolder = process.platform === 'win32' ? resolvedFolder.toLowerCase() : resolvedFolder
+  const normTarget = process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget
+  const rel = path.relative(normFolder, normTarget)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
+export function classifyCommand(command: string, workspacePath?: string, trustedFolders?: readonly string[]): CommandAssessment {
   const segments = splitShellSegments(command)
   const sanitizedCommand = segments.map(sanitizeSegmentForDangerCheck).join(' ; ')
-  const externalPaths = findExternalPaths(segments, workspacePath)
+  const rawExternalPaths = findExternalPaths(segments, workspacePath)
+  const externalPaths = trustedFolders?.length
+    ? rawExternalPaths.filter(p => !trustedFolders.some(folder => isPathWithinFolder(folder, p)))
+    : rawExternalPaths
   const netMatch = NETWORK_PATTERNS.find(({ re }) => re.test(sanitizedCommand) || re.test(command))
   const networkFields = netMatch ? { requiresNetwork: true, networkReason: netMatch.reason } : { requiresNetwork: false }
 
@@ -245,6 +258,6 @@ export function classifyCommand(command: string, workspacePath?: string): Comman
   return { risk: 'workspace_write', requiresConfirmation: false, ...networkFields, segments }
 }
 
-export function requiresConfirmation(command: string, workspacePath?: string): boolean {
-  return classifyCommand(command, workspacePath).requiresConfirmation
+export function requiresConfirmation(command: string, workspacePath?: string, trustedFolders?: readonly string[]): boolean {
+  return classifyCommand(command, workspacePath, trustedFolders).requiresConfirmation
 }

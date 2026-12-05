@@ -286,6 +286,339 @@
   outline: none;
 }
 
+.project-dialog {
+  --project-dialog-motion: 180ms cubic-bezier(0.36, 0.04, 0.25, 1);
+  box-sizing: border-box;
+  inline-size: min(400px, calc(100vw - 32px));
+  max-inline-size: none;
+  margin: auto;
+  padding: 18px;
+  border: 0;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--surface) 44%, var(--background));
+  box-shadow:
+    inset 0 0 0 0.4px rgb(255 255 255 / 7%),
+    0 20px 56px rgb(0 0 0 / 60%);
+  color: #ededed;
+  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font-synthesis: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  opacity: 0;
+  transform: scale(0.985);
+  transition:
+    opacity var(--project-dialog-motion),
+    transform var(--project-dialog-motion),
+    display 180ms allow-discrete,
+    overlay 180ms allow-discrete;
+}
+
+.project-dialog:not([open]) {
+  display: none;
+}
+
+.project-dialog[open] {
+  opacity: 1;
+  transform: none;
+}
+
+@starting-style {
+  .project-dialog[open] {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+.project-dialog::backdrop {
+  background: rgb(0 0 0 / 56%);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition:
+    opacity var(--project-dialog-motion),
+    display 180ms allow-discrete,
+    overlay 180ms allow-discrete;
+}
+
+.project-dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  .project-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+.project-dialog button:focus-visible {
+  outline: 1px solid rgb(255 255 255 / 22%);
+  outline-offset: -1px;
+}
+
+.project-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project-dialog-title {
+  margin: 0;
+  color: #efefef;
+  font: 500 15px/20px Inter, system-ui, sans-serif;
+}
+
+.project-dialog-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.project-dialog-close .ui-icon {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.project-dialog-close:hover {
+  background: var(--hover-fill);
+  color: #f5f5f5;
+}
+
+.project-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-block-start: 14px;
+}
+
+.project-dialog-input,
+.project-dialog-path-row {
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 9px;
+  background: rgb(0 0 0 / 28%);
+  transition: background-color 140ms ease;
+}
+
+.project-dialog-input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 36px;
+  padding: 7px 11px;
+  color: #e6e6e6;
+  font: 400 13px/18px Inter, system-ui, sans-serif;
+  caret-color: var(--accent);
+  user-select: text;
+  outline: none;
+}
+
+.project-dialog-input:hover,
+.project-dialog-path-row:hover {
+  background: rgb(0 0 0 / 36%);
+}
+
+.project-dialog-input:focus,
+.project-dialog-input:focus-visible {
+  outline: none;
+}
+
+.project-dialog-input:focus,
+.project-dialog-path-row:focus-within {
+  background: rgb(0 0 0 / 42%);
+}
+
+.project-dialog-input::placeholder {
+  color: #787878;
+}
+
+.project-dialog-path-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.project-dialog-path-row .project-dialog-input,
+.project-dialog-path-row .project-dialog-input:hover,
+.project-dialog-path-row .project-dialog-input:focus {
+  flex: 1 1 auto;
+  background: transparent;
+}
+
+.project-dialog-browse {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 30px;
+  block-size: 30px;
+  margin-inline-end: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.project-dialog-browse[hidden] {
+  display: none;
+}
+
+.project-dialog-browse:hover {
+  background: rgb(255 255 255 / 8%);
+  color: #f4f4f6;
+}
+
+.project-dialog-browse .ui-icon {
+  inline-size: 15px;
+  block-size: 15px;
+}
+
+.project-dialog-preview {
+  margin: 0;
+  padding: 0 2px;
+  color: var(--text-muted);
+  font: 400 12px/16px Inter, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.project-dialog-error {
+  margin: 0;
+  padding: 0 2px;
+  color: #ff6b63;
+  font: 400 12.5px/17px Inter, system-ui, sans-serif;
+  user-select: text;
+}
+
+.project-dialog-error[hidden] {
+  display: none;
+}
+
+.project-dialog-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: rgb(255 255 255 / 5%);
+  color: #dcdcdc;
+  font: 400 12.5px/18px Inter, system-ui, sans-serif;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.project-dialog-pick:hover {
+  background: rgb(255 255 255 / 9%);
+  color: #ffffff;
+}
+
+.project-dialog-pick .ui-icon {
+  flex: none;
+  inline-size: 15px;
+  block-size: 15px;
+  color: var(--text-muted);
+  transition: color 140ms ease;
+}
+
+.project-dialog-pick:hover .ui-icon {
+  color: #e6e6e6;
+}
+
+.project-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 6px;
+}
+
+.project-dialog-submit,
+.project-dialog-cancel {
+  border: 0;
+  border-radius: 9px;
+  padding: 7px 14px;
+  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, filter 120ms ease, opacity 120ms ease;
+}
+
+.project-dialog-cancel {
+  background: transparent;
+  color: #8e8e97;
+}
+
+.project-dialog-cancel:hover {
+  background: rgb(255 255 255 / 7%);
+  color: #ececf0;
+}
+
+.project-dialog-submit {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.project-dialog-submit:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.project-dialog-submit:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.sidebar-project-vector-badge {
+  flex: none;
+  margin-inline-start: auto;
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  transition: opacity 140ms ease;
+}
+
+.sidebar-project-vector-badge[hidden] {
+  display: none;
+}
+
+.sidebar-project-row:is(:hover, :focus-within) .sidebar-project-vector-badge {
+  opacity: 0;
+}
+
+.sidebar-project-vector-badge[data-vector-state='scanning'],
+.sidebar-project-vector-badge[data-vector-state='chunking'],
+.sidebar-project-vector-badge[data-vector-state='vectorizing'] {
+  border: 1.5px solid rgb(255 255 255 / 18%);
+  border-top-color: var(--accent);
+  animation: sidebar-chat-spin 850ms linear infinite;
+}
+
+.sidebar-project-vector-badge[data-vector-state='awaiting_confirmation'],
+.sidebar-project-vector-badge[data-vector-state='paused'] {
+  inline-size: 7px;
+  block-size: 7px;
+  background: #e5a93c;
+}
+
+.sidebar-project-vector-badge[data-vector-state='error'] {
+  inline-size: 7px;
+  block-size: 7px;
+  background: #ff5b52;
+}
+
 .sidebar-project-item {
   display: flex;
   flex-direction: column;
@@ -844,6 +1177,17 @@ body[data-section='voice'] .sidebar-collapsed-actions {
   .sidebar .sidebar-profile,
   .sidebar-profile img,
   .sidebar-profile-name,
+  .project-dialog,
+  .project-dialog::backdrop,
+  .project-dialog-close,
+  .project-dialog-input,
+  .project-dialog-path-row,
+  .project-dialog-browse,
+  .project-dialog-pick,
+  .project-dialog-pick .ui-icon,
+  .project-dialog-submit,
+  .project-dialog-cancel,
+  .sidebar-project-vector-badge,
   .sidebar-project-chevron,
   .sidebar-project-collapse,
   .sidebar-project-sublist,
@@ -855,7 +1199,8 @@ body[data-section='voice'] .sidebar-collapsed-actions {
     transition: none;
   }
 
-  .sidebar-chat-item[data-working] .sidebar-chat-indicator {
+  .sidebar-chat-item[data-working] .sidebar-chat-indicator,
+  .sidebar-project-vector-badge {
     animation: none;
   }
 }

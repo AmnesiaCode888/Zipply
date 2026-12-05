@@ -16,7 +16,6 @@ import { initMessageActions } from './message-actions'
 import { createProjectsController } from './projects'
 import { formatVectorStatusSummary, initCodeContextStore } from './services/codeContextStore'
 import { getActiveWorkspaceContext, requestOpenWorkspaceSmartSearch, setActiveWorkspaceContext } from './services/workspaceContext'
-import { initVectorizationBanner } from './vectorizationBanner'
 
 const form = document.querySelector<HTMLFormElement>('#message-form')
 const composer = form?.closest<HTMLElement>('.composer') ?? null
@@ -309,7 +308,8 @@ if (form && input && tray && send && field && header && feed && list) {
     } else {
       delete send.dataset.stop
       send.ariaLabel = busy ? 'Добавить в работу' : idleSendLabel
-      send.removeAttribute('title')
+      if (busy) send.title = 'Добавить в работу (Enter)'
+      else send.removeAttribute('title')
       if (sendIcon) sendIcon.className = 'ui-icon pack-icon icon-send'
     }
   }
@@ -458,7 +458,6 @@ if (form && input && tray && send && field && header && feed && list) {
   initCodeContextStore()
   syncActiveWorkspace()
   initChatStatusPill()
-  initVectorizationBanner()
   syncContext()
 
   const sliceHistoryForRevert = (
@@ -698,6 +697,15 @@ if (form && input && tray && send && field && header && feed && list) {
     if (files?.length) void attachFiles(files, false)
   })
 
+  document.addEventListener('zipply:composer-add-terminal-output', event => {
+    const detail = (event as CustomEvent<{ text?: string; title?: string }>).detail
+    const raw = detail?.text?.replace(/\r\n/g, '\n').trimEnd()
+    if (!raw?.trim()) return
+    const fence = raw.includes('```') ? '````' : '```'
+    const header = detail?.title?.trim() ? `# ${detail.title.trim()}\n` : ''
+    composerEditor.appendText(`${fence}\n${header}${raw}\n${fence}`)
+  })
+
   input.addEventListener('paste', event => {
     const dt = event.clipboardData
     const directFiles = dt?.files?.length ? Array.from(dt.files) : []
@@ -771,6 +779,22 @@ if (form && input && tray && send && field && header && feed && list) {
     activeTurn?.cancel?.()
     syncComposer()
   })
+  field.addEventListener('pointerdown', event => {
+    const target = event.target as HTMLElement | null
+    if (!target || target === input || input.contains(target)) return
+    if (target.closest('button, .composer-attachments, .composer-dune')) return
+    event.preventDefault()
+    input.focus({ preventScroll: true })
+    const sel = window.getSelection()
+    if (sel) {
+      const range = document.createRange()
+      range.selectNodeContents(input)
+      range.collapse(false)
+      sel.removeAllRanges()
+      sel.addRange(range)
+    }
+  })
+
   input.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !composerEditor.hasContent()) {
       const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn

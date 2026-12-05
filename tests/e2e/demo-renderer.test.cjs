@@ -4575,18 +4575,23 @@ rendererTest('project creator creates project by name and optional path, shows v
   assert.equal(createdProjects[0].folderPath, 'C:\\Users\\demo\\Zipply\\projects\\VectorApp')
   assert.equal(await page.locator('.sidebar-project-button .sidebar-chat-title').textContent(), 'VectorApp')
 
-  // 2. Vectorization banner and sidebar badge appear with % and GB estimate
-  const banner = page.locator('#vectorization-banner')
-  await banner.waitFor()
-  assert.match(await page.locator('#vectorization-banner-title').textContent(), /40%/)
-  assert.match(await page.locator('#vectorization-banner-meta').textContent(), /1\.5 ГБ/)
+  // 2. Floating bottom-right banner is gone; status, controls and sidebar badge live in #chat-status-details
+  assert.equal(await page.locator('#vectorization-banner').count(), 0)
+  const pill = page.locator('#chat-status-pill')
+  await page.waitForFunction(() => document.querySelector('#chat-status-pill')?.dataset.vectorAttention === 'true')
+  await pill.click()
+  const details = page.locator('#chat-status-details')
+  await details.waitFor()
+  assert.match(await page.locator('#chat-status-vector-value').textContent(), /40%/)
+  assert.match(await page.locator('#chat-status-vector-value').textContent(), /1\.5 ГБ/)
   assert.equal(await page.locator('.sidebar-project-vector-badge').isVisible(), true)
 
-  // Pause shows Продолжить, clicking Продолжить finishes vectorization and hides banner
-  await banner.getByRole('button', { name: 'Пауза' }).click()
-  assert.match(await page.locator('#vectorization-banner-title').textContent(), /паузе/)
-  await banner.getByRole('button', { name: 'Продолжить' }).click()
-  await banner.waitFor({ state: 'hidden' })
+  // Pause shows Продолжить, clicking Продолжить finishes vectorization and clears attention state
+  await details.getByRole('button', { name: 'Пауза' }).click()
+  assert.match(await page.locator('#chat-status-vector-value').textContent(), /паузе/i)
+  await details.getByRole('button', { name: 'Продолжить' }).click()
+  await page.waitForFunction(() => document.querySelector('#chat-status-pill')?.dataset.vectorAttention === 'false')
+  await pill.click()
 
   // 3. Pick existing folder option works cleanly too
   await page.locator('.sidebar-new-project').click()

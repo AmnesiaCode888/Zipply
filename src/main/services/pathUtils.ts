@@ -38,7 +38,7 @@ export function resolveWorkspacePath(blackboard: Blackboard, targetPath: string)
   return { absPath, relPath, workspaceRoot }
 }
 
-async function canonicalPath(target: string): Promise<string> {
+export async function canonicalPath(target: string): Promise<string> {
   let current = path.resolve(target)
   const suffix: string[] = []
   while (true) {
@@ -52,6 +52,16 @@ async function canonicalPath(target: string): Promise<string> {
       current = parent
     }
   }
+}
+
+export function isSameNormalizedPath(a: string, b: string): boolean {
+  return fileHashKey(a) === fileHashKey(b)
+}
+
+export function isPersonalPromptTarget(blackboard: Blackboard | undefined, actualPath: string): boolean {
+  if (!blackboard || typeof blackboard.getArtifact !== 'function' || !actualPath) return false
+  const allowed = blackboard.getArtifact('userPromptCanonicalPath')
+  return typeof allowed === 'string' && allowed.trim().length > 0 && isSameNormalizedPath(actualPath, allowed)
 }
 
 export async function inspectWorkspacePath(

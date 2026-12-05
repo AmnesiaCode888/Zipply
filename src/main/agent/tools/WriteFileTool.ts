@@ -8,7 +8,8 @@ import {
   type ToolResult,
   type ToolTargetRef
 } from '../core/ToolBase'
-import { isBinaryFile, writeFileAtomic } from '../../services/pathUtils'
+import { isBinaryFile, isPersonalPromptTarget, writeFileAtomic } from '../../services/pathUtils'
+import { MAX_USER_PROMPT_BYTES } from '../../../shared/userPrompt'
 import { buildFileDiff } from './fs/diffBuilder'
 import {
   applyLineEndingAndBom,
@@ -154,11 +155,18 @@ export class WriteFileTool extends ToolBase {
     }
 
     const outBuffer = applyLineEndingAndBom(afterLf, preserveEol, preserveBom)
+    const isPersonalPrompt = isPersonalPromptTarget(blackboard, target.actualPath)
+    if (isPersonalPrompt && outBuffer.length > MAX_USER_PROMPT_BYTES) {
+      return {
+        formattedContent: `Ошибка: личный промпт не должен превышать ${MAX_USER_PROMPT_BYTES} байт (получилось ${outBuffer.length} байт). Сократите или объедините старые пункты и повторите запись.`,
+        error: true
+      }
+    }
     const newSha = await writeFileAtomic(target.actualPath, outBuffer)
     await markFileRead(blackboard, target.actualPath, newSha)
 
     const diff = buildFileDiff(target.displayPath, beforeText, afterLf)
-    const diag = await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
+    const diag = isPersonalPrompt ? null : await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
     const diagNote = formatDiagnosticsNote(diag)
     const actionWord = isNewFile ? 'Создан файл' : 'Перезаписан файл'
     const lineCount = afterLf === '' ? 0 : afterLf.split('\n').length

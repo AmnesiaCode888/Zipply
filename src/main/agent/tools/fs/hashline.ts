@@ -85,9 +85,10 @@ function validateAnchor(
     }
   }
   if (parsed.line > lines.length) {
+    const tail = formatLineContext(lines, lines.length)
     return {
       ok: false,
-      error: `Ошибка: якорь ${label} '${parsed.line}#${parsed.tag}' выходит за пределы файла (всего строк: ${lines.length}).`
+      error: `Ошибка: якорь ${label} '${parsed.line}#${parsed.tag}' выходит за пределы файла (всего строк: ${lines.length}). Конец файла:\n${tail}`
     }
   }
   const actualLine = lines[parsed.line - 1]

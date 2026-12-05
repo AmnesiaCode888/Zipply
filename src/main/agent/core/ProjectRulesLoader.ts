@@ -3,31 +3,26 @@ import * as path from 'path'
 import { Blackboard } from './Blackboard'
 import type { ChatConfig } from '../services/ChatService'
 import { inspectWorkspacePath } from '../../services/pathUtils'
+import { MAX_ZIPPLY_PROJECT_PROMPT_BYTES, sliceUtf8ByBytes } from '../../../shared/userPrompt'
 
 export const MAX_PROJECT_RULES_BYTES = 32 * 1024 // 32 KiB (OpenAI Codex standard)
+export { MAX_ZIPPLY_PROJECT_PROMPT_BYTES }
 
-const RULE_FILENAMES = ['AGENTS.override.md', 'AGENTS.md'] as const
-const TRUNCATION_NOTICE = '\n[...усечено по лимиту 32 KiB; прочитайте файл полностью при необходимости...]'
+const AGENTS_RULE_FILENAMES = ['AGENTS.override.md', 'AGENTS.md'] as const
+const ZIPPLY_RULE_FILENAMES = ['zipply.md', 'ZIPPLY.md'] as const
+const AGENTS_TRUNCATION_NOTICE = '\n[...усечено по лимиту 32 KiB; прочитайте файл полностью при необходимости...]'
+const ZIPPLY_TRUNCATION_NOTICE = '\n[...усечено по лимиту 4 KiB; прочитайте файл полностью при необходимости...]'
 
 export interface ProjectRulesSession {
   workspaceRoot: string
   workspaceCanonical: string
   loadedDirs: Set<string>
+  loadedZipplyDirs: Set<string>
   usedBytes: number
   remainingBytes: number
+  zipplyUsedBytes: number
+  zipplyRemainingBytes: number
   initialPrompt: string
-}
-
-function sliceUtf8ByBytes(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  const buf = Buffer.from(text, 'utf8')
-  if (buf.length <= maxBytes) return text
-  let end = maxBytes
-  // Avoid cutting in the middle of a multi-byte UTF-8 character
-  while (end > 0 && (buf[end] & 0b1100_0000) === 0b1000_0000) {
-    end--
-  }
-  return buf.subarray(0, end).toString('utf8')
 }
 
 async function findGitRoot(startDir: string): Promise<string | null> {
@@ -64,9 +59,10 @@ async function readDirRuleFile(
   workspaceRoot: string,
   blackboard: Blackboard,
   config: ChatConfig,
-  isAncestorAboveWorkspace: boolean
+  isAncestorAboveWorkspace: boolean,
+  filenames: readonly string[]
 ): Promise<{ fileName: string; displayPath: string; content: string } | null> {
-  for (const fileName of RULE_FILENAMES) {
+  for (const fileName of filenames) {
     const candidate = path.join(dir, fileName)
     let inspected: { actualPath: string; external: boolean }
     try {
@@ -122,7 +118,8 @@ function appendSectionWithinBudget(
   sections: string[],
   header: string,
   content: string,
-  remainingBytes: number
+  remainingBytes: number,
+  truncationNotice: string
 ): { addedBytes: number; exhausted: boolean } {
   const trimmed = content.trim()
   if (!trimmed || remainingBytes <= 0) {
@@ -136,20 +133,81 @@ function appendSectionWithinBudget(
     return { addedBytes: fullBytes, exhausted: false }
   }
 
-  const overhead = Buffer.byteLength(`${header}\n${TRUNCATION_NOTICE}`, 'utf8')
+  const overhead = Buffer.byteLength(`${header}\n${truncationNotice}`, 'utf8')
   if (remainingBytes <= overhead + 16) {
     return { addedBytes: 0, exhausted: true }
   }
   const clipped = sliceUtf8ByBytes(trimmed, remainingBytes - overhead).trimEnd()
-  const truncatedSection = `${header}\n${clipped}${TRUNCATION_NOTICE}`
+  const truncatedSection = `${header}\n${clipped}${truncationNotice}`
   sections.push(truncatedSection)
   return { addedBytes: Buffer.byteLength(truncatedSection, 'utf8'), exhausted: true }
 }
 
+interface RuleFamilySpec {
+  filenames: readonly string[]
+  truncationNotice: string
+  maxBytes: number
+  loadedDirs: Set<string>
+  getUsedBytes: () => number
+  setUsedBytes: (bytes: number) => void
+  getRemainingBytes: () => number
+  setRemainingBytes: (bytes: number) => void
+}
+
+async function collectDirRulesForFamily(
+  dir: string,
+  canonicalDir: string,
+  workspaceRoot: string,
+  blackboard: Blackboard,
+  config: ChatConfig,
+  isAncestorAboveWorkspace: boolean,
+  sections: string[],
+  family: RuleFamilySpec,
+  skipOnError: boolean
+): Promise<void> {
+  if (family.loadedDirs.has(canonicalDir)) return
+  family.loadedDirs.add(canonicalDir)
+  if (family.getRemainingBytes() <= 0) return
+
+  const loaded = skipOnError
+    ? await readDirRuleFile(dir, workspaceRoot, blackboard, config, isAncestorAboveWorkspace, family.filenames).catch(() => null)
+    : await readDirRuleFile(dir, workspaceRoot, blackboard, config, isAncestorAboveWorkspace, family.filenames)
+  if (!loaded) return
+
+  const header = `### ${loaded.fileName} (${loaded.displayPath})`
+  const { addedBytes } = appendSectionWithinBudget(
+    sections,
+    header,
+    loaded.content,
+    family.getRemainingBytes(),
+    family.truncationNotice
+  )
+  const nextUsed = family.getUsedBytes() + addedBytes
+  family.setUsedBytes(nextUsed)
+  family.setRemainingBytes(Math.max(0, family.maxBytes - nextUsed))
+}
+
+function ensureWorkspaceBoard(
+  blackboard: Blackboard,
+  workspaceRoot: string,
+  config: ChatConfig
+): Blackboard {
+  if ((blackboard.getArtifact('config') as ChatConfig | undefined)?.workspacePath) {
+    return blackboard
+  }
+  const child = new Blackboard(blackboard)
+  child.setArtifact('config', { ...config, workspacePath: workspaceRoot }, false)
+  return child
+}
+
 export class ProjectRulesLoader {
+  static hasRemainingBudget(session: ProjectRulesSession): boolean {
+    return session.remainingBytes > 0 || session.zipplyRemainingBytes > 0
+  }
+
   /**
-   * Load hierarchical AGENTS.md / AGENTS.override.md from git root (if any) down to workspacePath,
-   * bounded to MAX_PROJECT_RULES_BYTES (32 KiB).
+   * Load hierarchical AGENTS.md / AGENTS.override.md (up to 32 KiB) and zipply.md (up to 4 KiB)
+   * from git root (if any) down to workspacePath.
    */
   static async loadInitial(
     workspacePath: string | undefined,
@@ -162,60 +220,88 @@ export class ProjectRulesLoader {
         workspaceRoot: '',
         workspaceCanonical: '',
         loadedDirs: new Set(),
+        loadedZipplyDirs: new Set(),
         usedBytes: 0,
         remainingBytes: MAX_PROJECT_RULES_BYTES,
+        zipplyUsedBytes: 0,
+        zipplyRemainingBytes: MAX_ZIPPLY_PROJECT_PROMPT_BYTES,
         initialPrompt: ''
       }
     }
 
     const resolvedRoot = path.resolve(trimmedRoot)
     const workspaceCanonical = await fs.realpath(resolvedRoot).catch(() => resolvedRoot)
-    const inspectionBoard = (blackboard.getArtifact('config') as ChatConfig | undefined)?.workspacePath
-      ? blackboard
-      : (() => {
-          const b = new Blackboard(blackboard)
-          b.setArtifact('config', { ...config, workspacePath: resolvedRoot }, false)
-          return b
-        })()
+    const inspectionBoard = ensureWorkspaceBoard(blackboard, resolvedRoot, config)
     const gitRoot = await findGitRoot(resolvedRoot)
     const chain = gitRoot ? directoryChain(gitRoot, resolvedRoot) : [resolvedRoot]
 
-    const loadedDirs = new Set<string>()
+    const session: ProjectRulesSession = {
+      workspaceRoot: resolvedRoot,
+      workspaceCanonical,
+      loadedDirs: new Set<string>(),
+      loadedZipplyDirs: new Set<string>(),
+      usedBytes: 0,
+      remainingBytes: MAX_PROJECT_RULES_BYTES,
+      zipplyUsedBytes: 0,
+      zipplyRemainingBytes: MAX_ZIPPLY_PROJECT_PROMPT_BYTES,
+      initialPrompt: ''
+    }
     const sections: string[] = []
-    let usedBytes = 0
-    let remainingBytes = MAX_PROJECT_RULES_BYTES
+    const families = ProjectRulesLoader.createFamilies(session)
 
     for (const dir of chain) {
       const canonicalDir = await fs.realpath(dir).catch(() => path.resolve(dir))
-      loadedDirs.add(canonicalDir)
-
-      if (remainingBytes <= 0) continue
-
       const relToWorkspace = path.relative(workspaceCanonical, canonicalDir)
       const isAncestorAboveWorkspace = relToWorkspace === '..' || relToWorkspace.startsWith(`..${path.sep}`)
-      const loaded = await readDirRuleFile(dir, resolvedRoot, inspectionBoard, config, isAncestorAboveWorkspace)
-      if (!loaded) continue
 
-      const header = `### ${loaded.fileName} (${loaded.displayPath})`
-      const { addedBytes, exhausted } = appendSectionWithinBudget(sections, header, loaded.content, remainingBytes)
-      usedBytes += addedBytes
-      remainingBytes = Math.max(0, MAX_PROJECT_RULES_BYTES - usedBytes)
-      if (exhausted) break
+      for (const family of families) {
+        await collectDirRulesForFamily(
+          dir,
+          canonicalDir,
+          resolvedRoot,
+          inspectionBoard,
+          config,
+          isAncestorAboveWorkspace,
+          sections,
+          family,
+          false
+        )
+      }
+      if (!ProjectRulesLoader.hasRemainingBudget(session)) break
     }
 
-    return {
-      workspaceRoot: resolvedRoot,
-      workspaceCanonical,
-      loadedDirs,
-      usedBytes,
-      remainingBytes,
-      initialPrompt: sections.join('\n\n')
-    }
+    session.initialPrompt = sections.join('\n\n')
+    return session
+  }
+
+  private static createFamilies(session: ProjectRulesSession): RuleFamilySpec[] {
+    return [
+      {
+        filenames: AGENTS_RULE_FILENAMES,
+        truncationNotice: AGENTS_TRUNCATION_NOTICE,
+        maxBytes: MAX_PROJECT_RULES_BYTES,
+        loadedDirs: session.loadedDirs,
+        getUsedBytes: () => session.usedBytes,
+        setUsedBytes: (bytes) => { session.usedBytes = bytes },
+        getRemainingBytes: () => session.remainingBytes,
+        setRemainingBytes: (bytes) => { session.remainingBytes = bytes }
+      },
+      {
+        filenames: ZIPPLY_RULE_FILENAMES,
+        truncationNotice: ZIPPLY_TRUNCATION_NOTICE,
+        maxBytes: MAX_ZIPPLY_PROJECT_PROMPT_BYTES,
+        loadedDirs: session.loadedZipplyDirs,
+        getUsedBytes: () => session.zipplyUsedBytes,
+        setUsedBytes: (bytes) => { session.zipplyUsedBytes = bytes },
+        getRemainingBytes: () => session.zipplyRemainingBytes,
+        setRemainingBytes: (bytes) => { session.zipplyRemainingBytes = bytes }
+      }
+    ]
   }
 
   /**
-   * Lazily discover nested AGENTS.md / AGENTS.override.md along paths touched by file tools
-   * inside workspaceRoot without mutating the system prompt prefix.
+   * Lazily discover nested AGENTS.md / AGENTS.override.md and zipply.md along paths touched by
+   * file tools inside workspaceRoot without mutating the system prompt prefix.
    */
   static async loadForPaths(
     session: ProjectRulesSession,
@@ -223,19 +309,21 @@ export class ProjectRulesLoader {
     targetPaths: readonly (string | { path: string; isFile?: boolean })[],
     config: ChatConfig = {}
   ): Promise<string> {
-    if (!session.workspaceRoot || session.remainingBytes <= 0 || targetPaths.length === 0) {
+    if (!session.workspaceRoot || !ProjectRulesLoader.hasRemainingBudget(session) || targetPaths.length === 0) {
       return ''
     }
 
     const sections: string[] = []
+    const families = ProjectRulesLoader.createFamilies(session)
+    const inspectionBoard = ensureWorkspaceBoard(blackboard, session.workspaceRoot, config)
 
     for (const entry of targetPaths) {
       const rawTarget = typeof entry === 'string' ? entry : entry?.path
       const knownFile = typeof entry === 'object' && entry !== null ? entry.isFile === true : false
-      if (!rawTarget || typeof rawTarget !== 'string' || session.remainingBytes <= 0) continue
+      if (!rawTarget || typeof rawTarget !== 'string' || !ProjectRulesLoader.hasRemainingBudget(session)) continue
       let inspected: { actualPath: string; external: boolean }
       try {
-        inspected = await inspectWorkspacePath(blackboard, rawTarget)
+        inspected = await inspectWorkspacePath(inspectionBoard, rawTarget)
       } catch {
         continue
       }
@@ -250,18 +338,20 @@ export class ProjectRulesLoader {
       const dirs = directoryChain(session.workspaceCanonical, targetDir)
       for (const dir of dirs) {
         const canonicalDir = await fs.realpath(dir).catch(() => path.resolve(dir))
-        if (session.loadedDirs.has(canonicalDir)) continue
-        session.loadedDirs.add(canonicalDir)
-
-        if (session.remainingBytes <= 0) continue
-        const loaded = await readDirRuleFile(dir, session.workspaceRoot, blackboard, config, false).catch(() => null)
-        if (!loaded) continue
-
-        const header = `### ${loaded.fileName} (${loaded.displayPath})`
-        const { addedBytes, exhausted } = appendSectionWithinBudget(sections, header, loaded.content, session.remainingBytes)
-        session.usedBytes += addedBytes
-        session.remainingBytes = Math.max(0, MAX_PROJECT_RULES_BYTES - session.usedBytes)
-        if (exhausted) break
+        for (const family of families) {
+          await collectDirRulesForFamily(
+            dir,
+            canonicalDir,
+            session.workspaceRoot,
+            inspectionBoard,
+            config,
+            false,
+            sections,
+            family,
+            true
+          )
+        }
+        if (!ProjectRulesLoader.hasRemainingBudget(session)) break
       }
     }
 

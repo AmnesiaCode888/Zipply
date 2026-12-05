@@ -133,7 +133,7 @@ export class ChatService {
     input: string | string[],
     abortSignal?: AbortSignal
   ): Promise<number[][]> {
-    const model = config.embeddingModel?.trim() || config.model?.trim()
+    const model = config.embeddingModel?.trim()
     if (!model) {
       throw new Error('Укажите модель векторизации в настройках роутера.')
     }
@@ -143,6 +143,7 @@ export class ChatService {
       'Content-Type': 'application/json',
       'HTTP-Referer': 'https://zipply.my',
       'X-Title': 'Zipply',
+      'X-OpenRouter-Title': 'Zipply',
       'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
     }
     if (config.apiKey && config.apiKey.trim()) {
@@ -214,6 +215,7 @@ export class ChatService {
       'Content-Type': 'application/json',
       'HTTP-Referer': 'https://zipply.my',
       'X-Title': 'Zipply',
+      'X-OpenRouter-Title': 'Zipply',
       'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
     }
 

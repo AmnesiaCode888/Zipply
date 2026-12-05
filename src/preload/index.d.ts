@@ -2,6 +2,7 @@ import type { PersistedChatSession } from '../shared/chatSession'
 import type { AgentEvent, AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
+import type { UserPromptState } from '../shared/userPrompt'
 import type { UpdateState } from '../shared/updates'
 import type {
   DetectedShellInfo,
@@ -46,6 +47,12 @@ export interface WindowApi {
   provider: {
     getStatus: () => Promise<ProviderStatus>
     save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>
+  }
+  userPrompt?: {
+    get: () => Promise<UserPromptState>
+    save: (content: string) => Promise<UserPromptState>
+    reveal?: () => Promise<boolean>
+    onChanged: (callback: (state: UserPromptState) => void) => () => void
   }
   updates?: {
     getState: () => Promise<UpdateState>
@@ -104,7 +111,7 @@ export interface WindowApi {
     discardSession: (sessionId: string) => void
     cancel: (requestId: string) => void
     cancelSubagent?: (requestId: string, agentId: string) => void
-    approve: (requestId: string, approvalId: string, approved: boolean) => void
+    approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string) => void
     answer: (requestId: string, questionId: string, answer: QuestionAnswer) => void
     generateTitle: (userMessage: string, settings?: any) => Promise<string | null>
     polishVoiceText?: (rawText: string) => Promise<string | null>
@@ -137,6 +144,8 @@ export interface WindowApi {
     deleteAttachment?: (folderPath: string, relativePath: string) => Promise<{ deleted?: boolean; error?: string }>
     readAttachmentBytes?: (folderPath: string, relativePath: string) => Promise<{ bytes?: Uint8Array; mime?: string; error?: string }>
     openAttachment?: (folderPath: string, relativePath: string) => Promise<{ opened?: boolean; error?: string }>
+    writeClipboardText?: (text: string) => Promise<{ ok: boolean; error?: string }>
+    readClipboardText?: () => Promise<{ text: string; error?: string }>
     readClipboardFiles?: () => Promise<{ files?: Array<{ name: string; bytes: Uint8Array; mime?: string }>; error?: string }>
     initializeSessions?: (legacy?: string | null) => Promise<{ sessions: PersistedChatSession[]; errors: string[] }>
     loadSessions?: () => { sessions: PersistedChatSession[]; errors: string[] }

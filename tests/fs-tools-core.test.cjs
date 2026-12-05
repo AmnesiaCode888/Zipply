@@ -67,6 +67,14 @@ test('hashline formats tags deterministically and rejects stale or overlapping a
   ])
   assert.equal(overlapRes.ok, false)
   assert.match(overlapRes.error, /пересека/i)
+
+  // Out-of-bounds anchor includes tail context
+  const oobRes = applyAnchorEdits([...lines], [
+    { start_anchor: '99#AA', mode: 'replace', new_content: 'x' }
+  ])
+  assert.equal(oobRes.ok, false)
+  assert.match(oobRes.error, /Конец файла:/)
+  assert.match(oobRes.error, /3#/)
 })
 
 test('fuzzyEdit applies exact, trailing-space, dedent/reindent, typographic, and multi-edit cascades', () => {
@@ -112,6 +120,20 @@ test('fuzzyEdit applies exact, trailing-space, dedent/reindent, typographic, and
     { old_string: 'missing', new_string: 'Z' }
   ])
   assert.equal(failedBatch.ok, false)
+
+  // 6. Rejects LINE#HASH| in new_string so service anchors are never written to file
+  const pollutedNew = applyStringEdits('const a = 1\n', [
+    { old_string: 'const a = 1', new_string: '1#K9|const a = 2' }
+  ])
+  assert.equal(pollutedNew.ok, false)
+  assert.match(pollutedNew.error, /НОМЕР#ХЭШ\|/)
+
+  // 7. Mismatch hint points out the exact differing line
+  const mismatch = applyStringEdits('function sum(a, b) {\n  const total = a + b\n  return total\n}\n', [
+    { old_string: 'function sum(a, b) {\n  const total = a - b\n  return total\n}' , new_string: 'x' }
+  ])
+  assert.equal(mismatch.ok, false)
+  assert.match(mismatch.error, /Первое расхождение на строке 2/)
 })
 
 test('diffBuilder builds unified diff and bounded UI hunk summary', () => {

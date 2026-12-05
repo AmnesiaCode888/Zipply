@@ -8,7 +8,7 @@ import {
   finishLiveFileStream,
   upsertLiveFileStream
 } from './services/liveFileStreams'
-import { loadSettings, toChatConfig } from './services/settingsService'
+import { addTrustedFolder, loadSettings, toChatConfig } from './services/settingsService'
 import { normalizeToWorkspaceRelative } from './services/workspaceContext'
 import { createSubagentView } from './subagent-view'
 import {
@@ -385,9 +385,23 @@ export function startLiveTurn({
     for (const roundKey of [...commentaryStreams.keys()]) {
       commitCommentaryStream(roundKey)
     }
-    for (const stream of streams.values()) {
-      stream.finish(completedAt)
+    for (const [roundKey, stream] of [...streams]) {
+      if (stream.hasContent()) stream.finish(completedAt)
+      else stream.removeIfEmpty()
+      streams.delete(roundKey)
     }
+  }
+
+  const clearInterruptedStreamingTools = (): void => {
+    for (const [callId, info] of streamingTools) {
+      const tracked = toolRows.get(callId)
+      tracked?.row.setStreaming(false)
+      tracked?.row.setProgressBadge(undefined)
+      if (info.targetPath && (info.toolName === 'write_file' || info.toolName === 'edit_file') && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(info.targetPath)) {
+        finishLiveFileStream(workspacePath, info.targetPath, 'error')
+      }
+    }
+    streamingTools.clear()
   }
 
   const resolveWorkingStageRecord = (includeFallback = true): StageRecord | undefined => {
@@ -596,7 +610,7 @@ export function startLiveTurn({
           tracked.row.setResultDetails({ diff: { additions, deletions }, animateDiff: false })
         }
 
-        if ((toolName === 'write_file' || toolName === 'edit_file') && displayTarget && workspacePath) {
+        if ((toolName === 'write_file' || toolName === 'edit_file') && displayTarget && workspacePath && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(displayTarget)) {
           upsertLiveFileStream(workspacePath, displayTarget, {
             toolName,
             ...(event.previewContent !== undefined ? { content: event.previewContent } : {}),
@@ -656,7 +670,7 @@ export function startLiveTurn({
         }
 
         const editTarget = target || prevStream?.targetPath
-        if ((event.toolName === 'write_file' || event.toolName === 'edit_file') && editTarget && workspacePath) {
+        if ((event.toolName === 'write_file' || event.toolName === 'edit_file') && editTarget && workspacePath && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(editTarget)) {
           upsertLiveFileStream(workspacePath, editTarget, {
             toolName: event.toolName,
             status: 'applying'
@@ -706,7 +720,7 @@ export function startLiveTurn({
         }
         tracked.row.setStreaming(false)
         tracked.row.setProgressBadge(undefined)
-        if (tracked.target && (tracked.toolName === 'write_file' || tracked.toolName === 'edit_file')) {
+        if (tracked.target && (tracked.toolName === 'write_file' || tracked.toolName === 'edit_file') && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(tracked.target)) {
           finishLiveFileStream(workspacePath, tracked.target, event.error ? 'error' : 'done')
         }
         if (event.error) {
@@ -745,11 +759,14 @@ export function startLiveTurn({
       }
       case 'approval_request': {
         resetStageWorkingStatus()
-        const card = createApprovalCard(event, approved => {
+        const card = createApprovalCard(event, (approved, trustFolder) => {
           pendingApprovals.delete(event.approvalId)
           resetStageWorkingStatus()
           syncHeaderStatus()
-          agent.approve?.(requestId, event.approvalId, approved)
+          if (approved && trustFolder) {
+            addTrustedFolder(trustFolder)
+          }
+          agent.approve?.(requestId, event.approvalId, approved, trustFolder)
         })
         pendingApprovals.set(event.approvalId, card)
         consumePendingInto(card.element)
@@ -778,7 +795,9 @@ export function startLiveTurn({
       }
       case 'steer_applied': {
         resolvePendingApprovals('cancelled')
+        clearInterruptedStreamingTools()
         resetStageWorkingStatus()
+        livePhaseHint = 'Думает…'
         syncHeaderStatus()
         break
       }
@@ -895,6 +914,8 @@ export function startLiveTurn({
   return {
     addToWork: (nextText, workOptions) => {
       if (settled) return
+      finishStreams(new Date())
+      clearInterruptedStreamingTools()
       appendChatEntry(turn, createUserMessageView(nextText, {
         attachments: workOptions?.attachments,
         segments: workOptions?.segments,
@@ -902,7 +923,10 @@ export function startLiveTurn({
         previewUrls: workOptions?.previewUrls
       }))
       if (pending) turn.append(pending.entry)
+      else pending = createPendingPlaceholder(turn)
       resolvePendingApprovals('cancelled')
+      livePhaseHint = 'Учитываю поправку…'
+      syncHeaderStatus()
       const steerPayload: AgentSteerPayload = workOptions?.contentParts?.length
         ? { text: nextText, contentParts: [...workOptions.contentParts] }
         : nextText

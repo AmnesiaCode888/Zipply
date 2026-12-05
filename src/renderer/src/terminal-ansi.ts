@@ -405,4 +405,23 @@ export class AnsiTerminalBuffer {
     }
     return div
   }
+
+  /** Converts the parsed terminal buffer into clean plain-text lines. */
+  toPlainText(): string {
+    const rawLines = this.lines.map(line => line.chars.join('').replace(/\s+$/, ''))
+    while (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+      rawLines.pop()
+    }
+    return rawLines.join('\n')
+  }
+}
+
+/**
+ * Converts raw VT100/ANSI terminal output into readable plain text.
+ */
+export function ansiToPlainText(raw: string, maxLines = 4000): string {
+  if (!raw) return ''
+  const buf = new AnsiTerminalBuffer(maxLines)
+  buf.append(raw)
+  return buf.toPlainText()
 }

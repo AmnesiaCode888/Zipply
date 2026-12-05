@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
+import type { UserPromptState } from '../shared/userPrompt'
 import type { UpdateState } from '../shared/updates'
 import type {
   DetectedShellInfo,
@@ -64,6 +65,16 @@ const api = {
   provider: {
     getStatus: (): Promise<ProviderStatus> => ipcRenderer.invoke('provider:getStatus'),
     save: (settings: ProviderSettingsInput): Promise<ProviderStatus> => ipcRenderer.invoke('provider:save', settings)
+  },
+  userPrompt: {
+    get: (): Promise<UserPromptState> => ipcRenderer.invoke('userPrompt:get'),
+    save: (content: string): Promise<UserPromptState> => ipcRenderer.invoke('userPrompt:save', content),
+    reveal: (): Promise<boolean> => ipcRenderer.invoke('userPrompt:reveal'),
+    onChanged: (callback: (state: UserPromptState) => void): (() => void) => {
+      const listener = (_: unknown, state: UserPromptState) => callback(state)
+      ipcRenderer.on('userPrompt:changed', listener)
+      return () => ipcRenderer.removeListener('userPrompt:changed', listener)
+    }
   },
   updates: {
     getState: (): Promise<UpdateState> => ipcRenderer.invoke('updates:getState'),
@@ -132,7 +143,7 @@ const api = {
       ipcRenderer.invoke('agent:getJournal', { sessionId }),
     discardSession: (sessionId: string): void => ipcRenderer.send('agent:discardSession', { sessionId }),
     cancel: (requestId: string): void => ipcRenderer.send('agent:cancel', { requestId }),
-    approve: (requestId: string, approvalId: string, approved: boolean): void => ipcRenderer.send('agent:approval', { requestId, approvalId, approved }),
+    approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string): void => ipcRenderer.send('agent:approval', { requestId, approvalId, approved, ...(trustFolder ? { trustFolder } : {}) }),
     answer: (requestId: string, questionId: string, answer: QuestionAnswer): void => ipcRenderer.send('agent:answer', { requestId, questionId, answer }),
     generateTitle: (userMessage: string, settings?: any): Promise<string | null> =>
       ipcRenderer.invoke('agent:generateTitle', { userMessage, settings }),
@@ -179,6 +190,10 @@ const api = {
       ipcRenderer.invoke('workspace:readAttachmentBytes', { folderPath, relativePath }),
     openAttachment: (folderPath: string, relativePath: string): Promise<{ opened?: boolean; error?: string }> =>
       ipcRenderer.invoke('workspace:openAttachment', { folderPath, relativePath }),
+    writeClipboardText: (text: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('workspace:writeClipboardText', text),
+    readClipboardText: (): Promise<{ text: string; error?: string }> =>
+      ipcRenderer.invoke('workspace:readClipboardText'),
     readClipboardFiles: (): Promise<{ files?: Array<{ name: string; bytes: Uint8Array; mime?: string }>; error?: string }> =>
       ipcRenderer.invoke('workspace:readClipboardFiles'),
     initializeSessions: (legacy?: string | null): Promise<{ sessions: PersistedChatSession[]; errors: string[] }> =>

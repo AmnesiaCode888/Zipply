@@ -344,7 +344,8 @@ export class SubagentManager extends EventEmitter {
       beforeTeamFinal: undefined,
       onFinalizing: finalizing => { record.finalizing = finalizing },
       onRunCheckpoint: undefined, onMutationStart: undefined, onMutationResult: undefined,
-      onBeforeMutate: undefined, resumeContext: undefined, resumeHasAppliedMutation: undefined,
+      onBeforeMutate: undefined, userPromptPath: undefined, onUserPromptUpdated: undefined,
+      resumeContext: undefined, resumeHasAppliedMutation: undefined,
       runLimits: { ...parentConfig.runLimits, rounds: 20 }
     }
     record.running = (async () => {

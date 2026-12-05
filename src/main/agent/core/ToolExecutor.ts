@@ -9,8 +9,8 @@ import { OutputTruncator } from './OutputTruncator'
 import { ToolExecutionPolicy, ToolResult, ToolBase, ToolParameterDef, ToolApprovalRequest } from './ToolBase'
 import type { OpenAiToolDefinition } from '../services/ChatService'
 import type { AgentEvent } from '../../../shared/agentEvents'
-import { requiresConfirmation, classifyCommand } from './CommandPolicy'
-import { resolveWorkspacePath, inspectWorkspacePath } from '../../services/pathUtils'
+import { requiresConfirmation, classifyCommand, isPathWithinFolder } from './CommandPolicy'
+import { resolveWorkspacePath, inspectWorkspacePath, canonicalPath, isPersonalPromptTarget } from '../../services/pathUtils'
 import { executionArgumentKey } from './toolArguments'
 import { extractToolTargetPaths } from './ToolPathExtractor'
 import { resolveSandboxPolicy, type SandboxPolicy } from '../../../shared/sandbox'
@@ -114,6 +114,49 @@ function isAllowedExternalRead(blackboard: Blackboard, actualPath: string, mutat
     if (isWithinDirectory(root, actualPath)) return true
   }
   return false
+}
+
+function getTrustedFolders(blackboard: Blackboard, config?: { trustedFolders?: unknown }): string[] {
+  const result: string[] = []
+  const seen = new Set<string>()
+  const pushFolder = (raw: unknown): void => {
+    if (typeof raw !== 'string') return
+    const trimmed = raw.trim()
+    if (!trimmed) return
+    const resolved = path.resolve(trimmed)
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    if (!seen.has(key)) {
+      seen.add(key)
+      result.push(resolved)
+    }
+  }
+  if (Array.isArray(config?.trustedFolders)) {
+    for (const item of config.trustedFolders) pushFolder(item)
+  }
+  const boardTrusted = blackboard.getArtifact('trustedFolders')
+  if (boardTrusted instanceof Set || Array.isArray(boardTrusted)) {
+    for (const item of boardTrusted) pushFolder(item)
+  }
+  return result
+}
+
+function isTrustedExternalPath(trustedFolders: readonly string[], actualPath: string): boolean {
+  return trustedFolders.some((folder) => isPathWithinFolder(folder, actualPath))
+}
+
+async function resolveTrustFolder(targetPath: string, workspaceRoot: string): Promise<string | undefined> {
+  if (!targetPath || !targetPath.trim()) return undefined
+  const resolved = path.resolve(targetPath)
+  const stat = await fs.stat(resolved).catch(() => null)
+  const candidate = stat?.isDirectory() ? resolved : path.dirname(resolved)
+  if (!candidate || path.dirname(candidate) === candidate) return undefined
+  if (isPathWithinFolder(workspaceRoot, candidate)) return undefined
+  return candidate
+}
+
+function isAllowedPersonalPromptTool(blackboard: Blackboard, actualPath: string, toolName: string): boolean {
+  if (toolName !== 'read_file' && toolName !== 'edit_file' && toolName !== 'write_file') return false
+  return isPersonalPromptTarget(blackboard, actualPath)
 }
 
 function modelToolContent(content: string, error: boolean, data?: unknown): string {
@@ -259,7 +302,8 @@ export class ToolExecutor {
           if (typeof target !== 'string') { external = true; break }
           try {
             const inspected = await inspectWorkspacePath(blackboard, target)
-            if (inspected.external && !isAllowedExternalRead(blackboard, inspected.actualPath, policy.mutates, policy.domain)) {
+            const trusted = getTrustedFolders(blackboard, blackboard.getArtifact('config') as { trustedFolders?: unknown } | undefined)
+            if (inspected.external && !isTrustedExternalPath(trusted, inspected.actualPath) && !isAllowedExternalRead(blackboard, inspected.actualPath, policy.mutates, policy.domain) && !isAllowedPersonalPromptTool(blackboard, inspected.actualPath, call.name)) {
               external = true; break
             }
           }
@@ -270,7 +314,8 @@ export class ToolExecutor {
           const rawCmd = spec?.command ?? (args.command || args.cmd || '')
           const cmdText = Array.isArray(rawCmd) ? rawCmd.join(' ') : String(rawCmd)
           const wsRoot = resolveWorkspacePath(blackboard, '.').absPath
-          const assessment = classifyCommand(cmdText, wsRoot)
+          const trusted = getTrustedFolders(blackboard, blackboard.getArtifact('config') as { trustedFolders?: unknown } | undefined)
+          const assessment = classifyCommand(cmdText, wsRoot, trusted)
           if (assessment.requiresConfirmation || (assessment.externalPaths && assessment.externalPaths.length > 0)) {
             external = true
           }
@@ -378,8 +423,19 @@ export class ToolExecutor {
       }
 
       const executionArguments = executionArgumentKey(call.argumentsJson)
-      const valErr = tool.validate(executionArguments)
+      let valErr = tool.validate(executionArguments)
       if (valErr) {
+        if (tool.name === 'read_file' && typeof parsedArgs.path !== 'string' && !Array.isArray(parsedArgs.paths)) {
+          const readHashes = blackboard.getArtifact('readFileHashes') as Map<string, string> | undefined
+          const lastReadPath = readHashes && readHashes.size > 0 ? Array.from(readHashes.keys()).at(-1) : undefined
+          if (lastReadPath) {
+            const cfg = blackboard.getArtifact('config') as { workspacePath?: string } | undefined
+            const workspaceRoot = cfg?.workspacePath || '.'
+            const rel = path.relative(workspaceRoot, lastReadPath).replace(/\\/g, '/')
+            const hintPath = rel && !rel.startsWith('..') ? rel : lastReadPath
+            valErr += ` Последний прочитанный файл: "${hintPath}" — укажите его в path.`
+          }
+        }
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -405,20 +461,24 @@ export class ToolExecutor {
         planMode?: boolean
         sandbox?: Partial<SandboxPolicy>
         workspacePath?: string
+        trustedFolders?: string[]
         confirmCommand?: (command: string) => Promise<boolean>
         confirmAction?: (action: ToolApprovalRequest) => Promise<boolean>
         onBeforeMutate?: (targets: string[]) => Promise<void>
+        onUserPromptUpdated?: () => void
       } | undefined
       const workspaceRoot = resolveWorkspacePath(blackboard, '.').absPath
+      const trustedFolders = getTrustedFolders(blackboard, config)
       const sandboxPolicy = resolveSandboxPolicy(
         { accessMode: config?.accessMode, planMode: config?.planMode ?? Boolean(blackboard.getArtifact('planMode')), sandbox: config?.sandbox },
         workspaceRoot
       )
-      const commandAssessment = isCommand ? classifyCommand(commandText, workspaceRoot) : undefined
+      const commandAssessment = isCommand ? classifyCommand(commandText, workspaceRoot, trustedFolders) : undefined
       const isAllowedSpillRead = (actual: string): boolean => isAllowedExternalRead(blackboard, actual, policy.mutates, policy.domain)
       const declaredTargets = tool.getTargetPaths?.(parsedArgs)
       const isFileTool = policy.domain === 'read' || policy.domain === 'edit' || policy.domain === 'analysis'
       let external = false
+      let isPersonalPrompt = false
       let actualTarget = String(declaredTargets?.[0]?.path || parsedArgs.path || parsedArgs.filePath || parsedArgs.file_path || parsedArgs.filepath || parsedArgs.filename || '.')
       let resolvedBatchTargets: string[] | undefined
       const rawCwd = commandSpec?.cwd
@@ -430,7 +490,7 @@ export class ToolExecutor {
       if (isCommand && rawCwd) {
         try {
           const inspectedCwd = await inspectWorkspacePath(blackboard, rawCwd)
-          external = inspectedCwd.external
+          external = inspectedCwd.external && !isTrustedExternalPath(trustedFolders, inspectedCwd.actualPath)
         } catch (err) {
           const result = `Ошибка проверки пути cwd: ${err instanceof Error ? err.message : String(err)}`
           messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
@@ -447,8 +507,9 @@ export class ToolExecutor {
         try {
           for (const entry of declaredTargets) {
             const inspected = await inspectWorkspacePath(blackboard, entry.path)
-            if (inspected.external && !isAllowedSpillRead(inspected.actualPath)) {
-              const action = { kind: 'file' as const, command: '', target: inspected.actualPath, cwd: workspaceRoot, details: 'Чтение файла в пакетном запросе' }
+            if (inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isAllowedPersonalPromptTool(blackboard, inspected.actualPath, tool.name)) {
+              const trustFolder = await resolveTrustFolder(inspected.actualPath, workspaceRoot)
+              const action = { kind: 'file' as const, command: '', target: inspected.actualPath, cwd: workspaceRoot, details: 'Чтение файла в пакетном запросе', ...(trustFolder ? { trustFolder } : {}) }
               if (!config?.confirmAction || !await config.confirmAction(action) || abortSignal?.aborted) { denied = true; break }
             }
             resolvedBatchTargets.push(inspected.actualPath)
@@ -467,7 +528,8 @@ export class ToolExecutor {
         try {
           const inspected = await inspectWorkspacePath(blackboard, actualTarget)
           actualTarget = inspected.actualPath
-          external = inspected.external && !isAllowedSpillRead(inspected.actualPath)
+          isPersonalPrompt = isAllowedPersonalPromptTool(blackboard, inspected.actualPath, tool.name)
+          external = inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isPersonalPrompt
         }
         catch (err) {
           const result = `Ошибка проверки пути: ${err instanceof Error ? err.message : String(err)}`
@@ -482,7 +544,7 @@ export class ToolExecutor {
       const requiresExplicitApproval = Boolean(explicitApproval && (
         explicitApproval.approvalPolicy !== 'respect_access_mode' || config?.accessMode !== 'unrestricted'
       ))
-      if (requiresExplicitApproval || external || (config?.accessMode === 'confirm' && policy.mutates && !policy.skipApproval) || (isCommand && config?.accessMode !== 'unrestricted' && ((commandAssessment?.requiresConfirmation ?? requiresConfirmation(commandText, workspaceRoot)) || networkRequired))) {
+      if (requiresExplicitApproval || external || (!isPersonalPrompt && config?.accessMode === 'confirm' && policy.mutates && !policy.skipApproval) || (isCommand && config?.accessMode !== 'unrestricted' && ((commandAssessment?.requiresConfirmation ?? requiresConfirmation(commandText, workspaceRoot, trustedFolders)) || networkRequired))) {
         const isAnalysisMutate = policy.domain === 'analysis' && policy.mutates
         const kind: 'command' | 'file' | 'network' = networkRequired && !external
           ? 'network'
@@ -494,12 +556,15 @@ export class ToolExecutor {
           : isCommand
             ? [commandAssessment?.reason, networkRequired ? commandAssessment?.networkReason : undefined].filter(Boolean).join(' ')
             : JSON.stringify(parsedArgs, null, 2)
+        const target = isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name)
+        const trustFolder = !explicitApproval && external ? await resolveTrustFolder(target, workspaceRoot) : undefined
         const action: ToolApprovalRequest = explicitApproval ?? {
           kind,
           command: isAnalysisMutate ? `Анализ кода: ${String(parsedArgs.path || '')}` : commandText,
-          target: isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name),
+          target,
           cwd: resolveWorkspacePath(blackboard, isCommand ? String(rawCwd || '.') : '.').absPath,
-          details
+          details,
+          ...(trustFolder ? { trustFolder } : {})
         }
         const approved = config?.confirmAction ? await config.confirmAction(action) : isCommand && config?.confirmCommand ? await config.confirmCommand(commandText) : false
         askedEscalation = true
@@ -545,17 +610,26 @@ export class ToolExecutor {
       // Execute the resolved target rather than following the originally
       // requested symlink again after the approval dialog.
       const { activity: _activity, ...toolArgs } = parsedArgs
-      const executionArgs = isFileTool && external && !resolvedBatchTargets ? JSON.stringify({ ...toolArgs, path: actualTarget }) : executionArguments
+      const executionArgs = isFileTool && (external || isPersonalPrompt) && !resolvedBatchTargets ? JSON.stringify({ ...toolArgs, path: actualTarget }) : executionArguments
       const declaredTargetFiles = policy.mutates
         ? extractToolTargetPaths(tool.name, executionArgs, agent).filter(target => target.isFile)
             .map(target => resolveWorkspacePath(execBoard, target.path).absPath)
         : []
-      const targets = (hooks?.onMutationStart || config?.onBeforeMutate) ? declaredTargetFiles : []
+      const workspaceTargetFiles: string[] = []
+      for (const targetPath of declaredTargetFiles) {
+        const canonicalTarget = await canonicalPath(targetPath).catch(() => targetPath)
+        if (!isPersonalPromptTarget(blackboard, canonicalTarget)) {
+          workspaceTargetFiles.push(targetPath)
+        }
+      }
+      const targets = (hooks?.onMutationStart || config?.onBeforeMutate) ? workspaceTargetFiles : []
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
       if (targets.length && config?.onBeforeMutate) await config.onBeforeMutate(targets).catch(() => {})
       if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, tool.name, toolArgs)
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
-      const startMutation = policy.mutates ? hooks?.onMutationStart : undefined
+      const startMutation = policy.mutates && (declaredTargetFiles.length === 0 || workspaceTargetFiles.length > 0)
+        ? hooks?.onMutationStart
+        : undefined
       if (startMutation) {
         const reconciledResult = await startMutation({ callId: call.id, toolName: tool.name, argsJson: executionArgs, targetPaths: targets })
         if (abortSignal?.aborted || hooks?.shouldYield()) {
@@ -637,7 +711,7 @@ export class ToolExecutor {
         toolRes = { formattedContent: `Операция прервана во время выполнения; результат неизвестен, проверьте файл или состояние перед повтором.\n${toolRes.formattedContent}`, error: true }
       }
 
-      const workspaceNotice = isFileTool && !config?.workspacePath?.trim()
+      const workspaceNotice = isFileTool && !isPersonalPrompt && !config?.workspacePath?.trim()
         ? `Рабочая папка не выбрана. Используется: ${resolveWorkspacePath(blackboard, '.').absPath}\n\n`
         : ''
       const rawOutputContent = workspaceNotice + toolRes.formattedContent
@@ -693,6 +767,14 @@ export class ToolExecutor {
         content: modelToolContent(outputContent, isError, toolRes.data)
       })
 
+      if (
+        isPersonalPrompt &&
+        policy.mutates &&
+        !isError &&
+        (toolRes.data as { changed?: boolean } | undefined)?.changed !== false
+      ) {
+        config?.onUserPromptUpdated?.()
+      }
       if (startMutation) {
         await hooks?.onMutationResult?.({
           callId: call.id, result: outputContent, error: isError, interrupted: Boolean(abortSignal?.aborted && isError)

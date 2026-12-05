@@ -27,11 +27,15 @@ export interface ChatConfig {
   requestTransport?: typeof fetch
   tavilyKey?: string
   systemPrompt?: string
+  userPromptPath?: string
+  onUserPromptUpdated?: () => void
   workspacePath?: string
+  trustedFolders?: string[]
   terminalShell?: TerminalShellPreference
   taskState?: AgentTaskState
   attachmentMeta?: AttachmentResolutionMap
   consumeSteers?: () => AgentSteerPayload[]
+  subscribeSteer?: (listener: () => void) => () => void
   consumeAgentMessages?: () => string[]
   beforeTeamFinal?: () => Promise<string | undefined>
   onFinalizing?: (finalizing: boolean) => void

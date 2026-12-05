@@ -102,11 +102,11 @@ export class ReadFileTool extends ToolBase {
     return {
       path: {
         type: 'string',
-        description: 'File path (required unless paths[] given).'
+        description: 'File path (required on EVERY call including offset/limit pagination, unless paths[] is given).'
       },
       paths: {
         type: 'array',
-        description: 'Batch 1-6 paths (required unless path given).',
+        description: 'Batch 1-6 paths (required unless path given).' ,
         items: { type: 'string' }
       },
       offset: {
@@ -193,7 +193,19 @@ export class ReadFileTool extends ToolBase {
     const valErr = this.validate(argumentsJson)
     const args = parseToolArgs(argumentsJson)
     if (!args || valErr) {
-      return { formattedContent: valErr || 'Ошибка параметров read_file.', error: true }
+      let msg = valErr || 'Ошибка параметров read_file.'
+      if (args && typeof args.path !== 'string' && !Array.isArray(args.paths)) {
+        const readHashes = blackboard.getArtifact('readFileHashes') as Map<string, string> | undefined
+        const lastReadPath = readHashes && readHashes.size > 0 ? Array.from(readHashes.keys()).at(-1) : undefined
+        if (lastReadPath) {
+          const cfg = blackboard.getArtifact('config') as { workspacePath?: string } | undefined
+          const workspaceRoot = cfg?.workspacePath || '.'
+          const rel = path.relative(workspaceRoot, lastReadPath).replace(/\\/g, '/')
+          const hintPath = rel && !rel.startsWith('..') ? rel : lastReadPath
+          msg += ` Последний прочитанный файл: "${hintPath}" — укажите его в path.`
+        }
+      }
+      return { formattedContent: msg, error: true }
     }
 
     const offset = (args.offset as number | undefined) ?? 1

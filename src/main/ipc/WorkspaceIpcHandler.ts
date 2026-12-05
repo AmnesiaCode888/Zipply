@@ -260,6 +260,24 @@ export class WorkspaceIpcHandler {
         return { error: error instanceof Error ? error.message : String(error) }
       }
     })
+    ipcMain.handle('workspace:writeClipboardText', async (event, text: unknown) => {
+      try {
+        requireMainFrame(event)
+        const value = typeof text === 'string' ? text : ''
+        clipboard.writeText(value)
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:readClipboardText', async (event) => {
+      try {
+        requireMainFrame(event)
+        return { text: clipboard.readText() }
+      } catch (error) {
+        return { text: '', error: error instanceof Error ? error.message : String(error) }
+      }
+    })
     ipcMain.handle('workspace:readClipboardFiles', async (event) => {
       try {
         requireMainFrame(event)

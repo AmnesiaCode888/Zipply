@@ -1,5 +1,6 @@
 import { appStorage } from './appStorage'
 import { isValidChatSessions } from '../../../shared/chatValidation'
+import { formatByteSize } from '../../../shared/codeContext'
 import {
   normalizeTerminalCursorStyle,
   normalizeTerminalCwdMode,
@@ -23,6 +24,13 @@ import type {
   VoiceProviderKind
 } from '../../../shared/provider'
 import { DEFAULT_ROUTER_MODELS } from '../../../shared/models'
+import {
+  LEGACY_DEFAULT_SYSTEM_PROMPTS,
+  MAX_USER_PROMPT_BYTES,
+  USER_PROMPT_FILENAME,
+  countUtf8Bytes,
+  type UserPromptState
+} from '../../../shared/userPrompt'
 
 export type AccessMode = 'read-only' | 'confirm' | 'automatic' | 'unrestricted'
 export type { TerminalShellPreference }
@@ -30,6 +38,7 @@ export type { TerminalShellPreference }
 export interface AppSettings {
   systemPrompt: string
   accessMode: AccessMode
+  trustedFolders: string[]
   terminalShell: TerminalShellPreference
   terminalCustomShellPath: string
   terminalShellArgs: string
@@ -53,11 +62,29 @@ const LOCAL_SECRET_PREFIX = 'zipply_router_local_key_'
 
 const SETTINGS_KEY = 'zipply_app_settings_v1'
 
-export const DEFAULT_AGENT_INSTRUCTION = 'Отвечай сверхкратко и строго по делу — без приветствий, воды и лишних вступлений.'
+export const DEFAULT_AGENT_INSTRUCTION = ''
+
+function normalizeTrustedFolders(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      result.push(trimmed)
+    }
+  }
+  return result
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   systemPrompt: DEFAULT_AGENT_INSTRUCTION,
   accessMode: 'confirm',
+  trustedFolders: [],
   terminalShell: 'auto',
   terminalCustomShellPath: '',
   terminalShellArgs: '',
@@ -78,14 +105,11 @@ export function loadSettings(): AppSettings {
   try {
     const raw = appStorage.getItem(SETTINGS_KEY)
     const parsed = raw ? JSON.parse(raw) : {}
-    const legacyPrompts = new Set([
-      'Ты первоклассный ИИ-разработчик и ассистент. Отвечай предельно кратко, емко и по существу, без лишней воды и пустых вступлений. В задачах с кодом действуй напрямую через инструменты.',
-      'Помогай с вопросами, исследованиями и разработкой. Подбирай глубину ответа под задачу и честно сообщай о проверках и ограничениях.'
-    ])
     return {
-      systemPrompt: typeof parsed.systemPrompt === 'string' && !legacyPrompts.has(parsed.systemPrompt)
+      systemPrompt: typeof parsed.systemPrompt === 'string' && !LEGACY_DEFAULT_SYSTEM_PROMPTS.has(parsed.systemPrompt)
         ? parsed.systemPrompt : DEFAULT_SETTINGS.systemPrompt,
       accessMode: ['read-only', 'confirm', 'automatic', 'unrestricted'].includes(parsed.accessMode) ? parsed.accessMode : 'confirm',
+      trustedFolders: normalizeTrustedFolders(parsed.trustedFolders),
       terminalShell: normalizeTerminalShell(parsed.terminalShell),
       terminalCustomShellPath: typeof parsed.terminalCustomShellPath === 'string' ? parsed.terminalCustomShellPath.trim() : '',
       terminalShellArgs: typeof parsed.terminalShellArgs === 'string' ? parsed.terminalShellArgs : '',
@@ -110,10 +134,28 @@ export function toChatConfig(settings: AppSettings, workspacePath?: string) {
   return {
     systemPrompt: settings.systemPrompt,
     accessMode: settings.accessMode,
+    trustedFolders: normalizeTrustedFolders(settings.trustedFolders),
     terminalShell: normalizeTerminalShell(settings.terminalShell),
     workspacePath: (workspacePath || '').trim(),
     stream: true
   }
+}
+
+export function addTrustedFolder(folder: string): string[] {
+  const trimmed = folder.trim()
+  if (!trimmed) return loadSettings().trustedFolders
+  const current = loadSettings()
+  const next = normalizeTrustedFolders([...current.trustedFolders, trimmed])
+  saveSettings({ ...current, trustedFolders: next })
+  return next
+}
+
+export function removeTrustedFolder(folder: string): string[] {
+  const key = folder.trim().toLowerCase()
+  const current = loadSettings()
+  const next = current.trustedFolders.filter(item => item.trim().toLowerCase() !== key)
+  saveSettings({ ...current, trustedFolders: next })
+  return next
 }
 
 export function saveSettings(settings: AppSettings): boolean {
@@ -121,6 +163,7 @@ export function saveSettings(settings: AppSettings): boolean {
     const cleanSettings: AppSettings = {
       systemPrompt: settings.systemPrompt,
       accessMode: ['read-only', 'confirm', 'automatic', 'unrestricted'].includes(settings.accessMode) ? settings.accessMode : 'confirm',
+      trustedFolders: normalizeTrustedFolders(settings.trustedFolders),
       terminalShell: normalizeTerminalShell(settings.terminalShell),
       terminalCustomShellPath: typeof settings.terminalCustomShellPath === 'string' ? settings.terminalCustomShellPath.trim() : '',
       terminalShellArgs: typeof settings.terminalShellArgs === 'string' ? settings.terminalShellArgs : '',
@@ -154,6 +197,84 @@ export function resetAppSettings(): AppSettings {
   const defaults: AppSettings = { ...DEFAULT_SETTINGS }
   saveSettings(defaults)
   return defaults
+}
+
+let cachedUserPromptPath = ''
+
+function normalizeComparablePath(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[a-zA-Z]:\//.test(trimmed) ? trimmed.toLowerCase() : trimmed
+}
+
+export function cacheUserPromptPath(filePath?: string): void {
+  if (typeof filePath === 'string' && filePath.trim()) {
+    cachedUserPromptPath = filePath.trim()
+  }
+}
+
+export function getCachedUserPromptPath(): string {
+  return cachedUserPromptPath
+}
+
+export function isUserPromptFilePath(rawPath: string): boolean {
+  if (!rawPath || !cachedUserPromptPath) return false
+  return normalizeComparablePath(rawPath) === normalizeComparablePath(cachedUserPromptPath)
+}
+
+export async function ensureUserPromptPathLoaded(): Promise<string> {
+  if (cachedUserPromptPath) return cachedUserPromptPath
+  const api = typeof window !== 'undefined' ? window.api?.userPrompt : undefined
+  if (!api?.get) return ''
+  try {
+    const state = await api.get()
+    cacheUserPromptPath(state.filePath)
+    return cachedUserPromptPath
+  } catch {
+    return ''
+  }
+}
+
+export function looksLikeUserPromptFilePath(rawPath: string): boolean {
+  const norm = rawPath.trim().replace(/\\/g, '/')
+  return norm.toLowerCase().endsWith(`/${USER_PROMPT_FILENAME}`)
+}
+
+export async function loadUserPromptState(): Promise<UserPromptState> {
+  const api = typeof window !== 'undefined' ? window.api?.userPrompt : undefined
+  if (api?.get) {
+    const state = await api.get()
+    cacheUserPromptPath(state.filePath)
+    return state
+  }
+  const content = loadSettings().systemPrompt
+  return {
+    content,
+    filePath: '',
+    bytes: countUtf8Bytes(content),
+    maxBytes: MAX_USER_PROMPT_BYTES
+  }
+}
+
+export async function saveUserPromptState(content: string): Promise<UserPromptState> {
+  const api = typeof window !== 'undefined' ? window.api?.userPrompt : undefined
+  if (api?.save) {
+    const state = await api.save(content)
+    cacheUserPromptPath(state.filePath)
+    return state
+  }
+  const normalized = content.replace(/\r\n/g, '\n')
+  const bytes = countUtf8Bytes(normalized)
+  if (bytes > MAX_USER_PROMPT_BYTES) {
+    throw new Error(`Личный промпт превышает лимит (${bytes} из ${MAX_USER_PROMPT_BYTES} байт). Сократите текст.`)
+  }
+  const current = loadSettings()
+  saveSettings({ ...current, systemPrompt: normalized })
+  return {
+    content: normalized,
+    filePath: '',
+    bytes,
+    maxBytes: MAX_USER_PROMPT_BYTES
+  }
 }
 
 function defaultRouterStatus(): ProviderStatus {
@@ -305,18 +426,20 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
   return next
 }
 
-export function calculateStorageSize(): string {
+export function calculateAppStorageBytes(): number {
   try {
     let totalBytes = 0
     for (const key of appStorage.keys()) {
       totalBytes += ((appStorage.getItem(key)?.length || 0) + key.length) * 2
     }
-    if (totalBytes < 1024) return `${totalBytes} Б`
-    if (totalBytes < 1024 * 1024) return `${(totalBytes / 1024).toFixed(1)} КБ`
-    return `${(totalBytes / (1024 * 1024)).toFixed(2)} МБ`
+    return totalBytes
   } catch {
-    return '0 КБ'
+    return 0
   }
+}
+
+export function calculateStorageSize(extraBytes = 0): string {
+  return formatByteSize(calculateAppStorageBytes() + Math.max(0, extraBytes))
 }
 
 export function exportChatsToJson(sessions: ChatSession[]): void {

@@ -121,8 +121,8 @@ export class GrepFilesTool extends ToolBase {
     if (args.glob !== undefined && typeof args.glob !== 'string') {
       return 'Ошибка: поле glob должно быть строкой.'
     }
-    if (args.context_lines !== undefined && (typeof args.context_lines !== 'number' || !Number.isInteger(args.context_lines) || args.context_lines < 0 || args.context_lines > 5)) {
-      return 'Ошибка: context_lines должен быть целым числом от 0 до 5.'
+    if (args.context_lines !== undefined && (typeof args.context_lines !== 'number' || !Number.isInteger(args.context_lines) || args.context_lines < 0)) {
+      return 'Ошибка: context_lines должен быть целым числом >= 0.'
     }
     if (args.output_mode !== undefined && (typeof args.output_mode !== 'string' || !OUTPUT_MODES.has(args.output_mode))) {
       return 'Ошибка: output_mode должен быть "content", "files" или "count".'
@@ -146,7 +146,7 @@ export class GrepFilesTool extends ToolBase {
     const pattern = args.pattern as string
     const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '.'
     const outputMode = (args.output_mode as 'content' | 'files' | 'count' | undefined) ?? 'content'
-    const contextLines = (args.context_lines as number | undefined) ?? 0
+    const contextLines = Math.min(5, Math.max(0, (args.context_lines as number | undefined) ?? 0))
     const maxResults = (args.max_results as number | undefined) ?? 80
     const offset = (args.offset as number | undefined) ?? 0
 

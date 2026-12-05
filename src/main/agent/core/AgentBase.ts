@@ -8,6 +8,7 @@ export interface AgentContext {
   subagentConstraints?: string[]
   workspacePath?: string
   userRulesPrompt?: string
+  userPromptPath?: string
   projectRules?: string
   hasVerificationTools?: boolean
   [key: string]: unknown

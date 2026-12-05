@@ -1,5 +1,15 @@
 export type CompressionLevel = 'off' | 'lite' | 'standard' | 'max'
 export type EmbeddingMode = 'auto' | 'api' | 'bm25-only'
+export type VectorizationState =
+  | 'idle'
+  | 'scanning'
+  | 'chunking'
+  | 'vectorizing'
+  | 'awaiting_confirmation'
+  | 'paused'
+  | 'ready'
+  | 'bm25_only'
+  | 'error'
 
 export type CodeChunkKind =
   | 'function'
@@ -23,20 +33,46 @@ export interface CodeContextSettings {
 export const DEFAULT_CODE_CONTEXT_SETTINGS: CodeContextSettings = {
   enabled: true,
   compression: 'standard',
-  embeddingMode: 'auto'
+  embeddingMode: 'api'
 }
 
 export interface CodeContextIndexStatus {
   workspacePath: string
   state: 'idle' | 'indexing' | 'ready' | 'error'
+  vectorState: VectorizationState
+  phaseLabel?: string
   fileCount: number
+  totalFiles?: number
+  processedFiles?: number
   chunkCount: number
   edgeCount: number
   embeddedChunkCount: number
+  pendingEmbeddingCount: number
+  embeddingModel?: string
+  embeddingDim?: number
+  dbSizeBytes: number
+  estimatedTotalBytes: number
   compression: CompressionLevel
   embeddingMode: EmbeddingMode
   lastIndexedAt: number | null
   lastError?: string
+  canResume?: boolean
+}
+
+export interface WorkspaceVectorStorageItem {
+  dbFileName: string
+  workspacePath: string | null
+  projectName: string
+  sizeBytes: number
+  chunkCount: number
+  embeddedChunkCount: number
+  lastIndexedAt: number | null
+}
+
+export interface CodeContextStorageStats {
+  totalBytes: number
+  workspaceCount: number
+  workspaces: WorkspaceVectorStorageItem[]
 }
 
 export interface TokenSavingsSummary {
@@ -111,7 +147,7 @@ export function normalizeCompressionLevel(value: unknown, fallback: CompressionL
   return fallback
 }
 
-export function normalizeEmbeddingMode(value: unknown, fallback: EmbeddingMode = 'auto'): EmbeddingMode {
+export function normalizeEmbeddingMode(value: unknown, fallback: EmbeddingMode = 'api'): EmbeddingMode {
   if (value === 'auto' || value === 'api' || value === 'bm25-only') {
     return value
   }
@@ -125,4 +161,17 @@ export function normalizeCodeContextSettings(raw: unknown): CodeContextSettings 
     compression: normalizeCompressionLevel(input.compression, DEFAULT_CODE_CONTEXT_SETTINGS.compression),
     embeddingMode: normalizeEmbeddingMode(input.embeddingMode, DEFAULT_CODE_CONTEXT_SETTINGS.embeddingMode)
   }
+}
+
+/**
+ * Formats byte count into compact Russian storage units (Б, КБ, МБ, ГБ).
+ */
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б'
+  if (bytes < 1024) return `${Math.round(bytes)} Б`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, '')} КБ`
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} МБ`
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2).replace(/\.?0+$/, '')} ГБ`
 }

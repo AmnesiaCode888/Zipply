@@ -172,8 +172,15 @@ export class ContextCompactor {
     const reserve = Math.max(Math.floor(limit * 0.2), typeof options.maxTokens === 'number' ? options.maxTokens : 0)
     // The provider receives tool schemas on every request too.
     const schemaTokens = typeof options.toolSchemaTokens === 'number' ? options.toolSchemaTokens : 0
-    const budget = Math.max(1, limit - reserve - schemaTokens)
-    if (!options.force && this._estimateTokens(messages, meta) <= budget) return messages.map(m => ({ ...m }))
+    const baseBudget = Math.max(1, limit - reserve - schemaTokens)
+    const initialTokens = this._estimateTokens(messages, meta)
+    if (!options.force && initialTokens <= baseBudget) return messages.map(m => ({ ...m }))
+
+    // When forced after a provider context-limit rejection, target a tighter budget
+    // so compaction actually shrinks the payload even if our token estimate was optimistic.
+    const budget = options.force && initialTokens <= baseBudget
+      ? Math.max(1, Math.floor(initialTokens * 0.7))
+      : baseBudget
 
     // Cheap deterministic observation masking first: drop stale tool bodies before paying for LLM summarization.
     const masked = this.maskStaleToolOutputs(messages, 4)
@@ -187,7 +194,7 @@ export class ContextCompactor {
     const split = candidate !== undefined && this._estimateTokens([masked[0], ...masked.slice(candidate)], meta) < budget * 0.6
       ? candidate : userIndexes[userIndexes.length - 1]
     let result = masked.map(m => ({ ...m }))
-    const expandAttachmentsForSummary = ({ responsesOutput: _responsesOutput, content: originalContent, ...msg }: OpenAiMessage): OpenAiMessage => {
+    const expandAttachmentsForSummary = ({ responsesOutput: _responsesOutput, reasoning_content: _reasoningContent, content: originalContent, ...msg }: OpenAiMessage): OpenAiMessage => {
       const summaryContent = AttachmentResolver.withoutGeneratedImages(originalContent)
       if (!meta || !Array.isArray(summaryContent)) return { ...msg, content: summaryContent }
       const content = summaryContent.map((part) => {
@@ -199,36 +206,100 @@ export class ContextCompactor {
       })
       return { ...msg, content }
     }
+    const truncateMessageForSummary = (message: OpenAiMessage, maxContentChars: number): void => {
+      if (typeof message.content === 'string' && message.content.length > maxContentChars) {
+        const keep = Math.max(80, maxContentChars)
+        const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
+        message.content = `${message.content.slice(0, head)}\n[Содержимое усечено перед резюмированием.]\n${tail ? message.content.slice(-tail) : ''}`
+      } else if (Array.isArray(message.content)) {
+        for (const part of message.content) {
+          if (part.type === 'text' && typeof part.text === 'string' && part.text.length > maxContentChars) {
+            const keep = Math.max(80, maxContentChars)
+            const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
+            part.text = `${part.text.slice(0, head)}\n[Содержимое усечено перед резюмированием.]\n${tail ? part.text.slice(-tail) : ''}`
+          }
+        }
+      }
+      if (message.tool_calls?.length) {
+        for (const tc of message.tool_calls) {
+          if (tc.function.arguments && tc.function.arguments.length > maxContentChars) {
+            tc.function = { ...tc.function, arguments: `${tc.function.arguments.slice(0, Math.max(60, maxContentChars))}...` }
+          }
+        }
+      }
+    }
+    const callSummarizer = async (chunk: OpenAiMessage[]): Promise<string> => {
+      let summary: string
+      try { summary = (await options.summarize!(chunk)).trim() }
+      catch { throw new Error('Не удалось выполнить резюмирование контекста. История сохранена; повторите запрос.') }
+      if (!summary) throw new Error('Не удалось выполнить резюмирование контекста: модель вернула пустой ответ.')
+      return summary
+    }
     const summarize = async (oldMessages: OpenAiMessage[]): Promise<string> => {
       if (!options.summarize) throw new Error('Не удалось выполнить резюмирование контекста.')
       // The summarizer is another model request with its own context limit.
-      // Shrink only tool outputs, leaving user instructions and call pairs intact.
+      // Shrink tool outputs first, then other oversized messages, and chunk if still above budget.
       const input = oldMessages
         .filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
         .map(expandAttachmentsForSummary)
         .filter(m => m.name !== this.TOOL_ATTACHMENTS_NAME || !Array.isArray(m.content) || m.content.length > 0)
       const inputBudget = typeof options.summaryInputBudgetTokens === 'number' ? options.summaryInputBudgetTokens : undefined
-      if (inputBudget !== undefined) {
-        const maxChars = Math.max(0, Math.floor(inputBudget * 3.2))
-        let currentJsonLen = JSON.stringify(input).length
-        for (const message of input) {
-          if (currentJsonLen <= maxChars) break
-          if (message.role !== 'tool' || typeof message.content !== 'string') continue
-          const prevContent = message.content
-          const overflow = currentJsonLen - maxChars
-          const keep = Math.max(0, prevContent.length - overflow - 150)
-          if (keep >= prevContent.length) continue
-          const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
-          message.content = `${prevContent.slice(0, head)}\n[Результат усечён перед резюмированием.]\n${tail ? prevContent.slice(-tail) : ''}`
-          currentJsonLen -= JSON.stringify(prevContent).length - JSON.stringify(message.content).length
-        }
-        if (currentJsonLen > maxChars) throw new Error('Контекст слишком велик для резюмирования. История сохранена.')
+      if (inputBudget === undefined) {
+        return callSummarizer(input)
       }
-      let summary: string
-      try { summary = (await options.summarize(input)).trim() }
-      catch { throw new Error('Не удалось выполнить резюмирование контекста. История сохранена; повторите запрос.') }
-      if (!summary) throw new Error('Не удалось выполнить резюмирование контекста: модель вернула пустой ответ.')
-      return summary
+      const maxChars = Math.max(512, Math.floor(inputBudget * 3.2))
+      let currentJsonLen = JSON.stringify(input).length
+      for (const message of input) {
+        if (currentJsonLen <= maxChars) break
+        if (message.role !== 'tool' || typeof message.content !== 'string') continue
+        const prevContent = message.content
+        const overflow = currentJsonLen - maxChars
+        const keep = Math.max(0, prevContent.length - overflow - 150)
+        if (keep >= prevContent.length) continue
+        const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
+        message.content = `${prevContent.slice(0, head)}\n[Результат усечён перед резюмированием.]\n${tail ? prevContent.slice(-tail) : ''}`
+        currentJsonLen -= JSON.stringify(prevContent).length - JSON.stringify(message.content).length
+      }
+      if (currentJsonLen <= maxChars) {
+        return callSummarizer(input)
+      }
+      // Shrink any individual oversized messages so every single item fits inside a chunk.
+      const perMessageCap = Math.max(200, Math.floor(maxChars * 0.45))
+      for (const message of input) {
+        if (JSON.stringify(message).length > perMessageCap) {
+          truncateMessageForSummary(message, perMessageCap)
+        }
+      }
+      if (JSON.stringify(input).length <= maxChars) {
+        return callSummarizer(input)
+      }
+      // Chunked incremental summarization for very long histories (hundreds of messages).
+      const chunkBudget = Math.max(512, Math.floor(maxChars * 0.85))
+      let runningSummary = ''
+      let idx = 0
+      while (idx < input.length) {
+        const chunk: OpenAiMessage[] = runningSummary
+          ? [{ role: 'user', name: this.SUMMARY_NAME, content: `Предыдущее резюме диалога:\n${runningSummary}` }]
+          : []
+        let chunkLen = JSON.stringify(chunk).length
+        while (idx < input.length) {
+          const item = input[idx]
+          const itemLen = JSON.stringify(item).length + 2
+          if (chunk.length > (runningSummary ? 1 : 0) && chunkLen + itemLen > chunkBudget) break
+          if (chunkLen + itemLen > maxChars && chunk.length === 0) {
+            truncateMessageForSummary(item, Math.max(120, Math.floor(chunkBudget * 0.6)))
+          }
+          chunk.push(item)
+          chunkLen += JSON.stringify(item).length + 2
+          idx++
+          if (chunkLen >= chunkBudget) break
+        }
+        runningSummary = await callSummarizer(chunk)
+        if (runningSummary.length > Math.floor(maxChars * 0.35)) {
+          runningSummary = runningSummary.slice(0, Math.floor(maxChars * 0.35))
+        }
+      }
+      return runningSummary
     }
     if (split !== undefined && split > 1) {
       const runtimeBeforeSplit = masked.slice(1, split).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
@@ -267,6 +338,51 @@ export class ContextCompactor {
       const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
       message.content = `${message.content.slice(0, head)}\n[Результат усечён для контекста; при необходимости прочитайте повторно.]\n${message.content.slice(-tail)}`
       totalChars -= length - message.content.length
+    }
+    if (totalChars > budgetChars) {
+      for (const message of result) {
+        if (totalChars <= budgetChars) break
+        if (message.reasoning_content) {
+          totalChars -= message.reasoning_content.length
+          delete message.reasoning_content
+        }
+        if (message.responsesOutput?.length) {
+          const prevLen = JSON.stringify(message.responsesOutput).length
+          delete message.responsesOutput
+          totalChars = this._estimateChars(result, meta)
+          if (prevLen <= 0) continue
+        }
+      }
+    }
+    if (this._estimateTokens(result, meta) > budget) {
+      const latestUser = result.findLastIndex(m => this.isRealUserMessage(m))
+      if (latestUser > 1) {
+        const oldSlice = result.slice(1, latestUser).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+        if (oldSlice.length > 0 && !(oldSlice.length === 1 && oldSlice[0].name === this.SUMMARY_NAME)) {
+          const summary = await summarize(oldSlice)
+          result = [
+            result[0],
+            { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${summary}` },
+            ...result.slice(latestUser)
+          ]
+        }
+      }
+      totalChars = this._estimateChars(result, meta)
+      for (let i = 1; i < result.length; i++) {
+        const excessChars = totalChars - budgetChars
+        if (excessChars <= 0) break
+        const message = result[i]
+        if (message.name === this.RUNTIME_CONTEXT_NAME) continue
+        if (typeof message.content === 'string' && message.content.length > 160) {
+          const prevLen = message.content.length
+          const keep = Math.max(80, prevLen - Math.ceil(excessChars) - 100)
+          if (keep < prevLen) {
+            const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
+            message.content = `${message.content.slice(0, head)}\n[Содержимое усечено для контекста.]\n${tail ? message.content.slice(-tail) : ''}`
+            totalChars -= prevLen - message.content.length
+          }
+        }
+      }
     }
     result = this.withTaskState(result, options.taskState)
     if (this._estimateTokens(result, meta) > budget) throw new Error('Контекст слишком велик даже после резюмирования. История сохранена.')

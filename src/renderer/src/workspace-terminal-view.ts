@@ -13,6 +13,8 @@ import {
 } from '../../shared/terminal'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { loadSettings, SETTINGS_CHANGED_EVENT, type AppSettings } from './services/settingsService'
+import { dispatchAddTerminalOutputToChat, registerTerminalSelectionProvider } from './services/terminalSelection'
+import { copyTextToClipboard, readTextFromClipboard } from './utils/clipboard'
 import {
   consumePendingOpenWorkspaceTerminal,
   getActiveWorkspaceContext,
@@ -595,7 +597,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     if (event.ctrlKey && !event.altKey && !event.metaKey) {
       if (lower === 'c' && !event.shiftKey) {
         if (xterm.hasSelection()) {
-          void navigator.clipboard?.writeText?.(xterm.getSelection()).catch(() => {})
+          void copyTextToClipboard(xterm.getSelection())
           xterm.clearSelection()
           return false
         }
@@ -603,7 +605,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       }
       if (lower === 'c' && event.shiftKey) {
         if (xterm.hasSelection()) {
-          void navigator.clipboard?.writeText?.(xterm.getSelection()).catch(() => {})
+          void copyTextToClipboard(xterm.getSelection())
         }
         return false
       }
@@ -619,7 +621,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   const selectionDisp = xterm.onSelectionChange(() => {
     if (!loadSettings().terminalCopyOnSelect || !xterm.hasSelection()) return
     const text = xterm.getSelection()
-    if (text) void navigator.clipboard?.writeText?.(text).catch(() => {})
+    if (text) void copyTextToClipboard(text)
   })
 
   screen.addEventListener('mouseup', () => {
@@ -637,7 +639,14 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       items.push({
         label: 'Копировать',
         icon: 'icon-copy',
-        action: () => { void navigator.clipboard?.writeText?.(selected).catch(() => {}) }
+        action: () => { void copyTextToClipboard(selected) }
+      })
+      items.push({
+        label: 'Добавить в чат',
+        icon: 'icon-terminal',
+        action: () => {
+          dispatchAddTerminalOutputToChat({ text: selected, title: active.title })
+        }
       })
     }
     if (live && active.origin !== 'ai') {
@@ -645,10 +654,10 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
         label: 'Вставить',
         icon: 'icon-edit',
         action: () => {
-          void navigator.clipboard?.readText?.().then(text => {
+          void readTextFromClipboard().then(text => {
             if (text) xterm.paste(text)
             focusTerminal()
-          }).catch(() => {})
+          })
         }
       })
     }
@@ -863,6 +872,18 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     else void refreshSessions(terminalId)
   })
 
+  const unsubSelection = registerTerminalSelectionProvider(() => {
+    if (destroyed || !xterm.hasSelection()) return null
+    const text = xterm.getSelection()
+    if (!text.trim()) return null
+    const active = activeSession()
+    return {
+      text,
+      title: active?.title,
+      terminalId: active?.id
+    }
+  })
+
   const pendingTerminalId = consumePendingOpenWorkspaceTerminal()
   void refreshSessions(pendingTerminalId)
 
@@ -879,6 +900,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       writeDisp.dispose()
       selectionDisp.dispose()
       xterm.dispose()
+      unsubSelection()
       unsubTerminal()
       unsubContext()
       unsubOpenRequest()

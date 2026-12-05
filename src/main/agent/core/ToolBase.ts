@@ -49,6 +49,7 @@ export interface ToolApprovalRequest {
   target?: string
   cwd?: string
   details?: string
+  trustFolder?: string
 }
 
 export interface ToolDisplayInfo {

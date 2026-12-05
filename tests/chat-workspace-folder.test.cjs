@@ -184,3 +184,77 @@ test('AgentIpcHandler assigns and creates an isolated per-chat workspacePath ins
     await fs.rm(tempRoot, { recursive: true, force: true })
   }
 })
+
+test('resolveNewProjectDir and WorkspaceIpcHandler workspace:createProject support name and optional path', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-proj-create-'))
+  const userData = path.join(tempRoot, 'userData')
+  const homeDir = path.join(tempRoot, 'home')
+  const prevXdg = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = path.join(homeDir, '.local', 'share')
+
+  const handlers = {}
+  const ipcMain = {
+    on: (name, fn) => { handlers[name] = fn },
+    handle: (name, fn) => { handlers[name] = fn }
+  }
+  const mocks = {
+    electron: {
+      ipcMain,
+      dialog: {},
+      shell: {},
+      app: { getPath: k => (k === 'home' ? homeDir : userData) },
+      BrowserWindow: { fromWebContents: () => null },
+      webContents: {}
+    }
+  }
+
+  try {
+    const pathsMod = loadBundled('src/main/services/PlatformPaths.ts', mocks)
+    assert.equal(typeof pathsMod.getDefaultProjectsDir, 'function')
+    assert.equal(typeof pathsMod.sanitizeProjectFolderName, 'function')
+    assert.equal(typeof pathsMod.resolveNewProjectDir, 'function')
+
+    assert.equal(pathsMod.sanitizeProjectFolderName('  My:App/Demo*  '), 'My_App_Demo_')
+    assert.equal(pathsMod.sanitizeProjectFolderName('CON'), 'CON_project')
+
+    const baseProjects = pathsMod.getDefaultProjectsDir(process.platform, homeDir)
+    assert.ok(baseProjects.endsWith('projects'))
+
+    const firstDefault = await pathsMod.resolveNewProjectDir('Alpha App', undefined, process.platform, homeDir)
+    assert.equal(firstDefault.folderPath, path.join(baseProjects, 'Alpha App'))
+    await fs.mkdir(firstDefault.folderPath, { recursive: true })
+    const secondDefault = await pathsMod.resolveNewProjectDir('Alpha App', undefined, process.platform, homeDir)
+    assert.equal(secondDefault.folderPath, path.join(baseProjects, 'Alpha App-2'))
+
+    const customParent = path.join(tempRoot, 'custom-root')
+    await fs.mkdir(customParent, { recursive: true })
+    const withParent = await pathsMod.resolveNewProjectDir('BetaApp', customParent, process.platform, homeDir)
+    assert.equal(withParent.folderPath, path.join(customParent, 'BetaApp'))
+
+    const { WorkspaceIpcHandler } = loadBundled('src/main/ipc/WorkspaceIpcHandler.ts', mocks)
+    new WorkspaceIpcHandler().register()
+
+    const frame = {}
+    const event = { sender: { mainFrame: frame }, senderFrame: frame }
+    const createdDefault = await handlers['workspace:createProject'](event, { name: 'Gamma Tool' })
+    assert.equal(createdDefault.success, true)
+    assert.equal(createdDefault.name, 'Gamma Tool')
+    assert.equal(createdDefault.folderPath, path.join(pathsMod.getDefaultProjectsDir(), 'Gamma Tool'))
+    assert.equal((await fs.stat(createdDefault.folderPath)).isDirectory(), true)
+
+    const createdCustom = await handlers['workspace:createProject'](event, {
+      name: 'Delta Service',
+      parentPath: customParent
+    })
+    assert.equal(createdCustom.success, true)
+    assert.equal(createdCustom.folderPath, path.join(customParent, 'Delta Service'))
+    assert.equal((await fs.stat(createdCustom.folderPath)).isDirectory(), true)
+
+    const invalid = await handlers['workspace:createProject'](event, { name: '   ' })
+    assert.equal(invalid.success, false)
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = prevXdg
+    await fs.rm(tempRoot, { recursive: true, force: true })
+  }
+})

@@ -130,9 +130,4 @@ export function subscribeOpenWorkspaceSmartSearch(listener: OpenSmartSearchListe
   return () => openSmartSearchListeners.delete(listener)
 }
 
-export function formatByteSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 Б'
-  if (bytes < 1024) return `${bytes} Б`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, '')} КБ`
-  return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} МБ`
-}
+export { formatByteSize } from '../../../shared/codeContext'

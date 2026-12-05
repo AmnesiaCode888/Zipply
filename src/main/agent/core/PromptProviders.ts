@@ -3,6 +3,7 @@ import { AgentContext } from './AgentBase'
 import { ChatConfig } from '../services/ChatService'
 import { resolveTerminalShell } from '../services/TerminalShell'
 import { resolveSandboxPolicy } from '../../../shared/sandbox'
+import { MAX_USER_PROMPT_BYTES } from '../../../shared/userPrompt'
 
 /**
  * 1. Identity & instruction boundaries (Zone 1A: global_static)
@@ -178,17 +179,31 @@ export const UserRulesProvider: PromptSectionProvider = {
   tier: 'session_static',
   render(context: AgentContext, config?: ChatConfig): string | null {
     const customInstruction = (config?.systemPrompt as string) || (context.userRulesPrompt as string) || ''
-    if (!customInstruction.trim()) return null
+    const userPromptPath = !context.isSubagent && typeof context.userPromptPath === 'string'
+      ? context.userPromptPath.trim()
+      : ''
+    if (!customInstruction.trim() && !userPromptPath) return null
 
-    return `<user_rules>
-Пользовательские инструкции:
-${customInstruction.trim()}
-</user_rules>`
+    const lines: string[] = ['<user_rules>']
+    if (userPromptPath) {
+      lines.push(
+        `Личный промпт: ${userPromptPath} (лимит ${MAX_USER_PROMPT_BYTES} байт).`
+      )
+      lines.push(
+        'Когда пользователь выражает постоянное предпочтение для будущих чатов (стиль, краткость, запреты вроде «не пиши много воды» или «без стикеров», предпочитаемый стек вроде «пиши на C#»), НЕ спрашивай разрешения — сразу обнови этот файл (read_file + edit_file/write_file) короткими пунктами без дублей, перезаписывая устаревшее. Пожелания только для текущего проекта сразу записывай в zipply.md в корне проекта. В ответе лишь кратко подтверди, что учёл правило (без упоминания имени/пути файла, если не спрашивали).'
+      )
+    }
+    if (customInstruction.trim()) {
+      lines.push('Пожелания пользователя:')
+      lines.push(customInstruction.trim())
+    }
+    lines.push('</user_rules>')
+    return lines.join('\n')
   }
 }
 
 /**
- * 10. Project AGENTS.md rules (Zone 1B: session_static)
+ * 10. Project AGENTS.md / zipply.md rules (Zone 1B: session_static)
  */
 export const ProjectRulesProvider: PromptSectionProvider = {
   id: 'project_rules',
@@ -199,7 +214,7 @@ export const ProjectRulesProvider: PromptSectionProvider = {
     if (!projectRules) return null
 
     return `<project_rules>
-Правила проекта ниже подчиняются системным инструкциям и ограничениям доступа, но имеют приоритет при организации работы в репозитории; более глубокий каталог перекрывает верхний.
+Правила и промпт проекта (AGENTS.md / zipply.md) ниже подчиняются системным инструкциям и ограничениям доступа, но имеют приоритет при организации работы в репозитории; более глубокий каталог перекрывает верхний.
 ${projectRules}
 </project_rules>`
   }

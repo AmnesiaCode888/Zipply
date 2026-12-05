@@ -147,7 +147,8 @@ export class SpeechRecognitionService {
     const transport = config.requestTransport ?? fetch
     const headers: Record<string, string> = {
       'HTTP-Referer': 'https://zipply.my',
-      'X-Title': 'Zipply'
+      'X-Title': 'Zipply',
+      'X-OpenRouter-Title': 'Zipply'
     }
     if (config.apiKey.trim()) {
       headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
