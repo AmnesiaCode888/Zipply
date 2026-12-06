@@ -31,57 +31,61 @@ test('semver comparison ignores prereleases and detects newer stable releases', 
   assert.equal(isUpdateAvailable('0.2.0', 'v0.1.9'), false)
 })
 
-test('UpdateService checks GitHub releases with ETag, handles 404, and opens zipply.my', async () => {
+test('UpdateService checks Zipply OAuth update API, preserves releaseNotes & downloadUrl, and handles errors', async () => {
   const { UpdateService } = load('src/main/services/UpdateService.ts')
   const opened = []
-  let mode = '404'
-  const seenHeaders = []
+  let mode = 'up-to-date'
+  const seenUrls = []
 
   const service = new UpdateService({
     currentVersion: '0.1.0',
     isPackaged: false,
     openExternal: async (url) => { opened.push(url) },
-    fetchFn: async (_url, init) => {
-      seenHeaders.push(init.headers)
-      if (mode === '404') {
-        return new Response('Not Found', { status: 404 })
+    fetchFn: async (url) => {
+      seenUrls.push(String(url))
+      if (mode === 'up-to-date') {
+        return Response.json({
+          clientId: 'zipply-code',
+          displayName: 'Zipply Code',
+          latestVersion: '0.1.0',
+          downloadUrl: 'https://zipply.my/download',
+          releaseNotes: null,
+          hasUpdate: false
+        })
       }
-      if (mode === '200-new') {
-        return new Response(
-          JSON.stringify({ tag_name: 'v0.2.0', name: 'Zipply 0.2.0', published_at: '2026-11-27T00:00:00Z' }),
-          { status: 200, headers: { etag: '"v0.2.0-etag"' } }
-        )
-      }
-      if (mode === '304') {
-        return new Response(null, { status: 304 })
+      if (mode === 'available') {
+        return Response.json({
+          clientId: 'zipply-code',
+          displayName: 'Zipply Code 0.2.0',
+          latestVersion: '0.2.0',
+          downloadUrl: 'https://zipply.my/releases/0.2.0',
+          releaseNotes: 'Поддержка OAuth и динамических моделей.',
+          hasUpdate: true
+        })
       }
       throw new Error('offline')
     }
   })
 
-  const state404 = await service.checkForUpdates({ manual: true })
-  assert.equal(state404.status, 'up-to-date')
-  assert.equal(state404.error, null)
+  const upToDate = await service.checkForUpdates({ manual: true })
+  assert.match(seenUrls[0], /^https:\/\/api\.zipply\.my\/api\/oauth\/apps\/zipply-code\/update\?currentVersion=0\.1\.0$/)
+  assert.equal(upToDate.status, 'up-to-date')
+  assert.equal(upToDate.releaseNotes, null)
 
-  mode = '200-new'
-  const stateNew = await service.checkForUpdates({ manual: true })
-  assert.equal(stateNew.status, 'available')
-  assert.equal(stateNew.latestVersion, '0.2.0')
-  assert.equal(stateNew.releaseUrl, 'https://zipply.my')
-
-  mode = '304'
-  const stateCached = await service.checkForUpdates({ manual: true })
-  assert.equal(seenHeaders[2]['If-None-Match'], '"v0.2.0-etag"')
-  assert.equal(stateCached.status, 'available')
-  assert.equal(stateCached.latestVersion, '0.2.0')
+  mode = 'available'
+  const available = await service.checkForUpdates({ manual: true })
+  assert.equal(available.status, 'available')
+  assert.equal(available.latestVersion, '0.2.0')
+  assert.equal(available.releaseUrl, 'https://zipply.my/releases/0.2.0')
+  assert.equal(available.releaseNotes, 'Поддержка OAuth и динамических моделей.')
 
   mode = 'error'
-  const stateBgError = await service.checkForUpdates({ manual: false })
-  assert.equal(stateBgError.status, 'available')
+  const bgError = await service.checkForUpdates({ manual: false })
+  assert.equal(bgError.status, 'available')
 
-  const stateManualError = await service.checkForUpdates({ manual: true })
-  assert.equal(stateManualError.status, 'error')
+  const manualError = await service.checkForUpdates({ manual: true })
+  assert.equal(manualError.status, 'error')
 
   await service.openDownloadPage()
-  assert.deepEqual(opened, ['https://zipply.my/'])
+  assert.deepEqual(opened, ['https://zipply.my/releases/0.2.0'])
 })
