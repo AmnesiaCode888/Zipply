@@ -31,11 +31,7 @@ export interface WakeWordDetectionEvent {
   timestamp: number
 }
 
-export type VoiceRecognitionProtocol =
-  | 'local_whisper'
-  | 'transcriptions'
-  | 'openrouter_transcriptions'
-  | 'chat_input_audio'
+export type VoiceRecognitionProtocol = 'local_whisper'
 
 export type VoiceRecognitionLanguage = 'ru' | 'en'
 

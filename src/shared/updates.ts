@@ -6,13 +6,14 @@ export interface UpdateState {
   latestVersion: string | null
   releaseName: string | null
   releaseUrl: string
+  releaseNotes: string | null
   publishedAt: string | null
   checkedAt: number | null
   error: string | null
 }
 
 export const ZIPPLY_DOWNLOAD_URL = 'https://zipply.my'
-export const ZIPPLY_RELEASES_API_URL = 'https://api.github.com/repos/AmnesiaCode888/Zipply/releases/latest'
+export const ZIPPLY_UPDATE_API_URL = 'https://api.zipply.my/api/oauth/apps/zipply-code/update'
 
 interface ParsedSemver {
   major: number

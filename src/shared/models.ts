@@ -1,66 +1,82 @@
 export const DEFAULT_MODEL_CONTEXT_LENGTH = 500000
 
-export const DEFAULT_ROUTER_MODELS = {
-  model: 'zipply-1-pro',
-  fastModel: 'zipply-1-lite',
-  classifierModel: 'typesafe/jev-1.14',
+export const DEFAULT_GUEST_MODELS = {
+  model: 'gpt-4.1',
+  fastModel: 'gpt-4.1-mini',
+  classifierModel: 'gpt-4.1-mini',
   embeddingModel: 'text-embedding-3-small',
   voiceModel: 'faster-whisper-large-v3-turbo'
 } as const
 
-export const ROUTER_TEXT_MODEL_PRESETS: readonly string[] = [
-  'zipply-1-pro',
-  'zipply-1-lite',
-  'gpt-6.2-astra',
-  'gpt-6.2-sol',
-  'claude-opus-5.5',
-  'claude-sonnet-5.5',
-  'claude-haiku-5.5',
-  'gemini-4-neon',
-  'gemini-4-carbon',
-  'deepseek-v4.1-flash',
-  'glm-5.3',
-  'kimi-k3.1-pro',
-  'anthropic/claude-sonnet-4',
-  'openai/gpt-4.1',
-  'openai/gpt-4.1-mini',
-  'google/gemini-2.5-flash',
-  'deepseek/deepseek-chat'
+export const DEFAULT_ROUTER_MODELS = DEFAULT_GUEST_MODELS
+
+export const GUEST_TEXT_MODEL_PRESETS: readonly string[] = [
+  'gpt-4.1',
+  'gpt-4.1-mini',
+  'claude-sonnet-4',
+  'gemini-2.5-flash',
+  'deepseek-chat'
 ]
 
-export const ROUTER_CLASSIFIER_MODEL_PRESETS: readonly string[] = [
-  'typesafe/jev-1.14',
-  'zipply-1-lite',
-  'openai/gpt-4.1-mini'
+export const GUEST_CLASSIFIER_MODEL_PRESETS: readonly string[] = [
+  'gpt-4.1-mini',
+  'liquid/d1.3-ultra',
+  'deepseek-chat'
 ]
 
-export const ROUTER_EMBEDDING_MODEL_PRESETS: readonly string[] = [
+export const GUEST_EMBEDDING_MODEL_PRESETS: readonly string[] = [
   'text-embedding-3-small',
-  'openai/text-embedding-3-small',
-  'openai/text-embedding-3-large',
-  'qwen/qwen3-embedding-8b'
+  'text-embedding-3-large',
+  'mongodb/voyage-code-4'
 ]
 
-export const ROUTER_VOICE_MODEL_PRESETS: readonly string[] = [
-  'gigaam-v4',
-  'gigaam-v3',
-  'faster-whisper-large-v3-turbo',
-  'parakeet-v3',
-  'faster-whisper-small',
-  'x-ai/grok-stt-2.0',
-  'google/gemini-2.5-flash',
-  'openai/gpt-4o-audio-preview',
-  'openai/gpt-4o-mini-transcribe',
-  'whisper-1',
-  'whisper-large-v3'
-]
+export type ModelBrandKey =
+  | 'zipply'
+  | 'openai'
+  | 'claude'
+  | 'gemini'
+  | 'deepseek'
+  | 'zai'
+  | 'hunyuan'
+  | 'minimax'
+  | 'kimi'
+
+export function resolveModelBrand(modelId: string, iconKey?: string | null): ModelBrandKey {
+  const key = (iconKey || '').trim().toLowerCase()
+  const target = `${key} ${modelId.trim().toLowerCase()}`
+  if (/(?:^|[\s/_-])(claude|anthropic|fable)(?:$|[\s/_.-])/.test(target)) return 'claude'
+  if (/(?:^|[\s/_-])(openai|gpt-|o[134](?:$|[-._])|codex)/.test(target)) return 'openai'
+  if (/(?:^|[\s/_-])(gemini|google)(?:$|[\s/_.-])/.test(target)) return 'gemini'
+  if (/^deepseek-(?:v4-1-flash-1017-uncensored|1)/.test(modelId.trim().toLowerCase()) || /\bzipply\b/.test(target)) {
+    return 'zipply'
+  }
+  if (/deepseek/.test(target)) return 'deepseek'
+  if (/(?:z-?ai|glm)/.test(target)) return 'zai'
+  if (/(?:hunyuan|hy-4)/.test(target)) return 'hunyuan'
+  if (/minimax/.test(target)) return 'minimax'
+  if (/(?:kimi|moonshot)/.test(target)) return 'kimi'
+  return 'zipply'
+}
+
+export function formatReasoningLabel(level: string): string {
+  const clean = level.trim().toLowerCase()
+  if (clean === 'off' || clean === 'none') return 'Выкл'
+  if (clean === 'low') return 'Low'
+  if (clean === 'medium' || clean === 'pro') return 'Pro'
+  if (clean === 'high') return 'High'
+  if (clean === 'max') return 'Max'
+  return level.trim() || 'Pro'
+}
 
 export const MODEL_CONTEXT_LENGTHS: Record<string, number> = {
+  'zipply-pro': 65536,
+  'zipply-lite': 65536,
   'zipply-1-pro': 500000,
   'zipply-1-lite': 500000,
   'deepseek-v4-1-flash-1017-uncensored': 500000,
   'glm-5-3-flash-uncensored': 500000,
-  'zipply-ultra': 500000,
+  'mongodb/voyage-code-4': 32000,
+  'liquid/d1.3-ultra': 65536,
   'gpt-4o': 128000,
   'gpt-4o-mini': 128000,
   'gpt-4-turbo': 128000,
@@ -99,8 +115,8 @@ export function getModelContextLength(model?: string, explicitOverride?: number)
 
   if (/^deepseek-v4/.test(bare)) return 500000
   if (/^glm-5/.test(bare)) return 500000
-  if (/^(?:gpt-4\.1|gemini-(?:1\.5|2|3))/.test(bare)) return 1000000
-  if (/^(?:claude-|o[134](?:$|[-._])|gpt-5|codex)/.test(bare)) return 200000
+  if (/^(?:gpt-4\.1|gemini-(?:1\.5|2|3|4))/.test(bare)) return 1000000
+  if (/^(?:claude-|o[134](?:$|[-._])|gpt-5|gpt-6|codex)/.test(bare)) return 200000
   if (/^(?:gpt-4o|gpt-4-turbo|deepseek-|qwen)/.test(bare)) return 128000
   if (/^gpt-3\.5/.test(bare)) return 16384
 

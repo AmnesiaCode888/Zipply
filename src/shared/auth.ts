@@ -1,0 +1,172 @@
+export type AuthMode = 'unselected' | 'zipply' | 'guest'
+export type ZipplySessionStatus = 'signed_out' | 'authorizing' | 'authenticated' | 'expired'
+export type ZipplyModelCategory = 'chat' | 'classifier' | 'embeddings'
+
+export const ZIPPLY_OAUTH_API_BASE_URL = 'https://api.zipply.my'
+export const ZIPPLY_OAUTH_AUTHORIZE_UI_URL = 'https://web.zipply.my/oauth/authorize'
+export const ZIPPLY_WEB_APP_URL = 'https://web.zipply.my'
+export const ZIPPLY_CODE_API_BASE_URL = 'https://api.zipply.my/api/code'
+export const ZIPPLY_OAUTH_CLIENT_ID = 'zipply-code'
+export const ZIPPLY_OAUTH_SCOPES = 'profile:read limits:read code:api'
+
+export interface ZipplyCodeModel {
+  id: string
+  display_name: string
+  description?: string | null
+  category: ZipplyModelCategory
+  context_length: number
+  is_cybersecurity?: boolean
+  icon_key?: string | null
+  icon_url?: string | null
+  is_default?: boolean
+  reasoning_levels?: string[]
+  default_reasoning_effort?: string | null
+}
+
+export interface ZipplyUserProfile {
+  id: string
+  displayName: string
+  username: string | null
+  email: string | null
+  hasTelegramLinked: boolean
+  hasGoogleLinked: boolean
+  avatarUrl: string | null
+}
+
+export interface UsageWindowSnapshot {
+  spent: number
+  reserved: number
+  limit: number
+  resetsAt: string | null
+  remainingApprox: number | null
+}
+
+export interface ZipplyLimitsSnapshot {
+  fiveHours: UsageWindowSnapshot
+  week: UsageWindowSnapshot
+  activePlanId: string | null
+  activeExpiresAt: string | null
+  averageCostPerRequest: number | null
+  requiresTelegramLink: boolean
+}
+
+export interface ZipplyAvatarPayload {
+  bytes: Uint8Array
+  mimeType: string
+}
+
+export interface ZipplyAuthState {
+  authMode: AuthMode
+  sessionStatus: ZipplySessionStatus
+  profile: ZipplyUserProfile | null
+  avatarVersion: number
+  limits: ZipplyLimitsSnapshot | null
+  models: ZipplyCodeModel[]
+  modelsFetchedAt: number | null
+  lastError: string | null
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function asFiniteNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+export function mapUserDtoToProfile(raw: unknown): ZipplyUserProfile | null {
+  const dto = asRecord(raw)
+  if (!dto) return null
+  const id = asNonEmptyString(dto.id)
+  if (!id) return null
+  const tg = asRecord(dto.telegramProfile)
+  const email = asNonEmptyString(dto.email)
+  const username = asNonEmptyString(tg?.username)
+  const displayName =
+    asNonEmptyString(tg?.displayName) ||
+    username ||
+    email ||
+    'Пользователь Zipply'
+  return {
+    id,
+    displayName,
+    username,
+    email,
+    hasTelegramLinked: dto.hasTelegramLinked === true,
+    hasGoogleLinked: dto.hasGoogleLinked === true,
+    avatarUrl: asNonEmptyString(tg?.avatarUrl)
+  }
+}
+
+function mapWindowSnapshot(raw: unknown): UsageWindowSnapshot {
+  const win = asRecord(raw)
+  return {
+    spent: asFiniteNumber(win?.spent, 0),
+    reserved: asFiniteNumber(win?.reserved, 0),
+    limit: asFiniteNumber(win?.limit, 0),
+    resetsAt: asNonEmptyString(win?.resetsAt),
+    remainingApprox: typeof win?.remainingApprox === 'number' && Number.isFinite(win.remainingApprox)
+      ? win.remainingApprox
+      : null
+  }
+}
+
+export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot | null {
+  const dto = asRecord(raw)
+  if (!dto) return null
+  const active = asRecord(dto.active)
+  return {
+    fiveHours: mapWindowSnapshot(dto.fiveHours),
+    week: mapWindowSnapshot(dto.week),
+    activePlanId: asNonEmptyString(active?.planId),
+    activeExpiresAt: asNonEmptyString(active?.expiresAt ?? active?.expiresAtUtc),
+    averageCostPerRequest: typeof dto.averageCostPerRequest === 'number' && Number.isFinite(dto.averageCostPerRequest)
+      ? dto.averageCostPerRequest
+      : null,
+    requiresTelegramLink: dto.requiresTelegramLink === true
+  }
+}
+
+function normalizeModelCategory(raw: unknown): ZipplyModelCategory {
+  if (raw === 'classifier' || raw === 'embeddings') return raw
+  return 'chat'
+}
+
+export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
+  const obj = asRecord(raw)
+  const list = Array.isArray(raw) ? raw : Array.isArray(obj?.data) ? obj.data : []
+  const models: ZipplyCodeModel[] = []
+  const seen = new Set<string>()
+  for (const item of list) {
+    const rec = asRecord(item)
+    const id = asNonEmptyString(rec?.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const levels = Array.isArray(rec?.reasoning_levels)
+      ? rec.reasoning_levels.filter((lv): lv is string => typeof lv === 'string' && lv.trim().length > 0).map(lv => lv.trim())
+      : undefined
+    const contextLen = typeof rec?.context_length === 'number' && Number.isFinite(rec.context_length) && rec.context_length > 0
+      ? Math.floor(rec.context_length)
+      : 65536
+    models.push({
+      id,
+      display_name: asNonEmptyString(rec?.display_name) || id,
+      description: asNonEmptyString(rec?.description),
+      category: normalizeModelCategory(rec?.category),
+      context_length: contextLen,
+      is_cybersecurity: rec?.is_cybersecurity === true,
+      icon_key: asNonEmptyString(rec?.icon_key),
+      icon_url: asNonEmptyString(rec?.icon_url),
+      is_default: rec?.is_default === true,
+      ...(levels ? { reasoning_levels: levels } : {}),
+      default_reasoning_effort: asNonEmptyString(rec?.default_reasoning_effort)
+    })
+  }
+  return models
+}

@@ -1,42 +1,42 @@
-export type RouterKind = 'openrouter' | 'custom'
+import type { AuthMode } from './auth'
+
 export type ApiMode = 'chat_completions' | 'responses'
-export type VoiceProviderKind = 'local' | 'router'
 
 export interface RouterModelRoles {
   /** Основная текстовая модель. */
   model: string
-  /** Дешёвая / быстрая текстовая модель (в т.ч. для генерации названий чатов). */
+  /** Дешёвая / быстрая текстовая модель (в т.ч. для автоназваний, компакции и голоса). */
   fastModel: string
   /** Модель классификатора. */
   classifierModel: string
   /** Модель векторизации (embeddings). */
   embeddingModel: string
-  /** Источник распознавания речи: локальный Whisper (без API) или через роутер. */
-  voiceProvider: VoiceProviderKind
-  /** Модель распознавания речи (после wake word или нажатия в режиме рации). */
+  /** Локальная модель распознавания речи (Whisper / GigaAM / Parakeet). */
   voiceModel: string
 }
 
 export interface ProviderStatus extends RouterModelRoles {
-  router: RouterKind
+  authMode: AuthMode
   baseUrl: string
   apiMode: ApiMode
+  reasoningEffort: string
+  reasoningByModel: Record<string, string>
   hasKey: boolean
-  hasTavilyKey?: boolean
-  hasFishAudioKey?: boolean
-  fishAudioVoiceId?: string
-  fishAudioEnabled?: boolean
+  hasTavilyKey: boolean
+  hasFishAudioKey: boolean
+  fishAudioVoiceId: string
+  fishAudioEnabled: boolean
 }
 
 export interface ProviderSettingsInput {
-  router?: RouterKind
+  authMode?: AuthMode
   baseUrl?: string
   apiMode?: ApiMode
   model: string
+  reasoningEffort?: string
   fastModel?: string
   classifierModel?: string
   embeddingModel?: string
-  voiceProvider?: VoiceProviderKind
   voiceModel?: string
   apiKey?: string
   tavilyApiKey?: string
