@@ -15,6 +15,7 @@ import {
   type PersistedChatSession
 } from './services/chatPersistence'
 import { loadSettings } from './services/settingsService'
+import { registerStartupTask } from './startup-loader'
 import { rollText } from './text-reel'
 
 export interface DemoChatSession {
@@ -333,8 +334,18 @@ export function bindDemoChatSessions({
     onActiveChange()
   }
 
+  const leaveSettingsIfOpen = (): void => {
+    if (document.body.dataset.section === 'settings') {
+      window.dispatchEvent(new CustomEvent('zipply:set-section', { detail: { section: 'workspace' } }))
+    }
+  }
+
   const selectChat = (chat: DemoChatSession): void => {
-    if (chat === activeChat) return
+    leaveSettingsIfOpen()
+    if (chat === activeChat) {
+      onFocusInput()
+      return
+    }
     switchFeedTo(chat)
     onFocusInput()
   }
@@ -411,6 +422,7 @@ export function bindDemoChatSessions({
   }
 
   const createChatInFolder = (folderPath?: string): void => {
+    leaveSettingsIfOpen()
     const matchesFolder = (chat: DemoChatSession): boolean =>
       (chat.folderPath || undefined) === (folderPath || undefined)
 
@@ -499,7 +511,7 @@ export function bindDemoChatSessions({
   }
 
   if (isSessionPersistenceAvailable()) {
-    void loadPersistedSessions().then(({ sessions: saved, errors }) => {
+    const restoreTask = loadPersistedSessions().then(({ sessions: saved, errors }) => {
       const canSelectRestoredChat = activeChat.isDraft && !chats.includes(activeChat)
       for (const item of saved) {
         chats.push({
@@ -521,6 +533,7 @@ export function bindDemoChatSessions({
       else renderList()
       if (errors.length) showPersistenceError('Часть истории чатов не удалось загрузить.', errors)
     }).catch(error => showPersistenceError('Не удалось загрузить историю чатов.', error))
+    registerStartupTask(restoreTask)
   } else {
     for (const seed of createDemoSeedChats()) {
       const storage = document.createElement('div')

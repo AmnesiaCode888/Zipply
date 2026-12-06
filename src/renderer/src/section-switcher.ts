@@ -10,6 +10,8 @@ export interface SectionSwitcherOptions {
   workspaceButton: HTMLButtonElement
   voiceButton: HTMLButtonElement
   voiceHost: HTMLElement
+  settingsButton?: HTMLButtonElement | null
+  settingsHost?: HTMLElement | null
   sidebarPanel?: PanelHandle
   workspacePanel?: PanelHandle
   syncCollapsedActions?: (open: boolean) => void
@@ -38,6 +40,8 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     workspaceButton,
     voiceButton,
     voiceHost,
+    settingsButton,
+    settingsHost,
     sidebarPanel,
     workspacePanel,
     syncCollapsedActions,
@@ -61,6 +65,12 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     }
   }
 
+  const setSettingsVisible = (visible: boolean): void => {
+    if (!settingsHost) return
+    settingsHost.hidden = !visible
+    settingsHost.inert = !visible
+  }
+
   const ensureVoiceHandle = (): Promise<VoiceWorkspaceHandle> => {
     if (voiceHandle) return Promise.resolve(voiceHandle)
     if (!voiceLoadPromise) {
@@ -74,31 +84,36 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
 
   const syncSectionButtons = (section: AppSection): void => {
     const isVoice = section === 'voice'
-    if (isVoice) {
-      workspaceButton.removeAttribute('aria-current')
-      voiceButton.setAttribute('aria-current', 'page')
-    } else {
-      voiceButton.removeAttribute('aria-current')
-      workspaceButton.setAttribute('aria-current', 'page')
-    }
+    const isWorkspace = section === 'workspace'
+    const isSettings = section === 'settings'
+    workspaceButton.toggleAttribute('aria-current', isWorkspace)
+    if (isWorkspace) workspaceButton.setAttribute('aria-current', 'page')
+    voiceButton.toggleAttribute('aria-current', isVoice)
+    if (isVoice) voiceButton.setAttribute('aria-current', 'page')
     voiceButton.setAttribute('aria-pressed', String(isVoice))
+    settingsButton?.setAttribute('aria-pressed', String(isSettings))
     document.body.dataset.section = section
   }
 
   const setSection = async (next: AppSection): Promise<void> => {
     if (activeSection === next) return
+    const previous = activeSection
     const sequence = ++switchSequence
     activeSection = next
     document.body.dataset.sectionAnimated = 'true'
     closeOpenPopovers()
 
-    if (next === 'voice') {
+    if (previous === 'workspace') {
       savedPanels = {
         sidebar: sidebarPanel?.isOpen() ?? false,
         workspace: workspacePanel?.isOpen() ?? false
       }
+    }
+
+    if (next === 'voice') {
       sidebarPanel?.setOpen(false)
       workspacePanel?.setOpen(false)
+      setSettingsVisible(false)
       syncSectionButtons('voice')
       setWorkspaceViewsVisible(false)
       syncCollapsedActions?.(true)
@@ -111,7 +126,20 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
       return
     }
 
+    if (next === 'settings') {
+      voiceHandle?.deactivate()
+      workspacePanel?.setOpen(false)
+      syncSectionButtons('settings')
+      setWorkspaceViewsVisible(false)
+      setSettingsVisible(true)
+      syncCollapsedActions?.(sidebarPanel?.isOpen() ?? false)
+      window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: 'settings' } }))
+      onSectionChange?.('settings')
+      return
+    }
+
     voiceHandle?.deactivate()
+    setSettingsVisible(false)
     syncSectionButtons('workspace')
     setWorkspaceViewsVisible(true)
     sidebarPanel?.setOpen(savedPanels.sidebar)
@@ -128,7 +156,12 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
   })
 
   voiceButton.addEventListener('click', () => {
-    void setSection('voice')
+    void setSection(activeSection === 'voice' ? 'workspace' : 'voice')
+  })
+
+  window.addEventListener('zipply:set-section', event => {
+    const next = (event as CustomEvent<{ section?: AppSection }>).detail?.section
+    if (next) void setSection(next)
   })
 
   return {

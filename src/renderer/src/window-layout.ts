@@ -6,6 +6,7 @@ import { bindWorkspaceTabs } from './workspace-tabs'
 const sidebar = document.querySelector<HTMLElement>('.sidebar')
 const sidebarToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-workspace')
 const voiceToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-voice')
+const settingsTrigger = sidebar?.querySelector<HTMLButtonElement>('#sidebar-profile')
 const chats = sidebar?.querySelector<HTMLElement>('#sidebar-chats')
 const sidebarBody = sidebar?.querySelector<HTMLElement>('.sidebar-body')
 const sidebarHandle = sidebarBody?.querySelector<HTMLElement>('.sidebar-resizer')
@@ -66,6 +67,7 @@ const panel = frame?.querySelector<HTMLElement>('#workspace-panel')
 const tools = frame?.querySelector<HTMLElement>('#workspace-tools')
 const workspaceHandle = frame?.querySelector<HTMLElement>('.workspace-resizer')
 const voiceHost = workspace?.querySelector<HTMLElement>('#voice-workspace')
+const settingsHost = workspace?.querySelector<HTMLElement>('#settings-workspace')
 
 let workspacePanelHandle: PanelHandle | undefined
 
@@ -111,6 +113,8 @@ if (sidebarToggle && voiceToggle && voiceHost) {
     workspaceButton: sidebarToggle,
     voiceButton: voiceToggle,
     voiceHost,
+    settingsButton: settingsTrigger,
+    settingsHost,
     sidebarPanel: sidebarPanelHandle,
     workspacePanel: workspacePanelHandle,
     syncCollapsedActions: syncCollapsedControlsFn

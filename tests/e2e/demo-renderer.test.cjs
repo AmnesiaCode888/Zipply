@@ -986,7 +986,7 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
 
   const sidebarToggle = page.locator('#sidebar-workspace')
   const profileBtn = page.locator('#sidebar-profile')
-  const dialog = page.locator('#settings-dialog')
+  const settingsView = page.locator('#settings-workspace')
 
   assert.equal(await profileBtn.isVisible(), true)
   await sidebarToggle.click()
@@ -1002,96 +1002,108 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   assert.equal(alignment.avatarLeft, alignment.newChatLeft)
 
   await profileBtn.click()
-  assert.equal(await dialog.evaluate(node => node.open), true)
+  assert.equal(await settingsView.isVisible(), true)
+  assert.equal(await page.evaluate(() => document.body.dataset.section), 'settings')
 
-  const modalBox = await dialog.boundingBox()
-  assert.ok(modalBox && modalBox.width >= 760 && modalBox.height >= 560)
-  const uppercaseCount = await dialog.locator('.settings-card-title').evaluateAll(titles =>
+  const viewBox = await settingsView.boundingBox()
+  assert.ok(viewBox && viewBox.width >= 600 && viewBox.height >= 560)
+  const uppercaseCount = await settingsView.locator('.settings-card-title').evaluateAll(titles =>
     titles.filter(node => getComputedStyle(node).textTransform !== 'none').length
   )
   assert.equal(uppercaseCount, 0)
-  assert.equal(await dialog.getByRole('tab').count(), 4)
+  assert.equal(await settingsView.getByRole('tab').count(), 6)
 
-  await dialog.locator('button[data-accent="#8b6de9"]').click()
+  await settingsView.locator('button[data-accent="#8b6de9"]').click()
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#8b6de9')
 
-  const autoTitleSwitch = dialog.getByRole('switch', { name: 'Автоматическое название чатов' })
+  const autoTitleSwitch = settingsView.getByRole('switch', { name: 'Автоматическое название чатов' })
   assert.equal(await autoTitleSwitch.getAttribute('aria-checked'), 'true')
   await autoTitleSwitch.click()
   assert.equal(await autoTitleSwitch.getAttribute('aria-checked'), 'false')
 
-  await dialog.locator('.settings-content').evaluate(node => { node.scrollTop = 120 })
-  const generalTab = dialog.getByRole('tab', { name: 'Основные' })
+  await settingsView.locator('.settings-content').evaluate(node => { node.scrollTop = 120 })
+  const generalTab = settingsView.getByRole('tab', { name: 'Основные' })
   await generalTab.focus()
   await generalTab.press('ArrowDown')
-  const routerTab = dialog.getByRole('tab', { name: 'Роутер и модели' })
-  assert.equal(await routerTab.getAttribute('aria-selected'), 'true')
-  assert.equal(await dialog.locator('.settings-content').evaluate(node => node.scrollTop), 0)
-  assert.equal(await dialog.locator('#settings-panel-router').isVisible(), true)
+  const providersTab = settingsView.getByRole('tab', { name: 'Провайдер и модели' })
+  assert.equal(await providersTab.getAttribute('aria-selected'), 'true')
+  assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
+  assert.equal(await settingsView.locator('#settings-panel-providers').isVisible(), true)
 
-  const mainModel = dialog.locator('#settings-model-main')
-  const fastModel = dialog.locator('#settings-model-fast')
-  const classifierModel = dialog.locator('#settings-model-classifier')
-  const embeddingModel = dialog.locator('#settings-model-embedding')
-  const voiceModel = dialog.locator('#settings-model-voice')
+  const mainModel = settingsView.locator('#settings-model-main')
+  const fastModel = settingsView.locator('#settings-model-fast')
+  const classifierModel = settingsView.locator('#settings-model-classifier')
+  const embeddingModel = settingsView.locator('#settings-model-embedding')
+  const voiceModel = settingsView.locator('#settings-model-voice')
   assert.equal(await mainModel.inputValue(), 'zipply-1-pro')
   assert.equal(await fastModel.inputValue(), 'zipply-1-lite')
   assert.equal(await classifierModel.inputValue(), 'typesafe/jev-1.14')
   assert.equal(await embeddingModel.inputValue(), 'text-embedding-3-small')
   assert.equal(await voiceModel.inputValue(), 'faster-whisper-large-v3-turbo')
 
-  // Selecting text across dialog boundary to backdrop before pasting must NOT close settings.
+  // Selecting text across input boundary must NOT close non-modal settings.
   const mainBox = await mainModel.boundingBox()
   assert.ok(mainBox)
   await page.mouse.move(mainBox.x + 20, mainBox.y + mainBox.height / 2)
   await page.mouse.down()
   await page.mouse.move(8, 8)
   await page.mouse.up()
-  assert.equal(await dialog.evaluate(node => node.open), true)
+  assert.equal(await settingsView.isVisible(), true)
 
   // Switch to custom OpenAI-compatible router, edit models/URL, and verify persistence across reload.
-  await dialog.getByRole('radiogroup', { name: 'Провайдер' }).getByRole('radio', { name: 'Свой API' }).click()
-  await dialog.locator('#settings-router-base-url').fill('http://localhost:11434/v1')
-  await dialog.getByRole('radiogroup', { name: 'Источник распознавания речи' }).getByRole('radio', { name: 'Роутер' }).click()
+  await settingsView.getByRole('radiogroup', { name: 'Провайдер' }).getByRole('radio', { name: 'Свой API' }).click()
+  await settingsView.locator('#settings-router-base-url').fill('http://localhost:11434/v1')
   await mainModel.fill('openai/gpt-5.4')
   await fastModel.fill('zipply-1-lite')
   await classifierModel.fill('typesafe/jev-1.14')
   await embeddingModel.fill('openai/text-embedding-3-small')
+  await settingsView.getByRole('tab', { name: 'Голос' }).click()
+  await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).getByRole('radio', { name: 'Через API' }).click()
   await voiceModel.fill('whisper-1')
-  await dialog.locator('#settings-router-save').click()
-  assert.match(await dialog.locator('.settings-status').textContent(), /Настройки роутера и моделей сохранены/)
+  await settingsView.locator('#settings-router-save').click()
+  assert.match(await settingsView.locator('.settings-status').textContent(), /Подключения и модели сохранены/)
 
-  await dialog.getByRole('tab', { name: 'Агент и терминал' }).click()
-  assert.equal(await dialog.locator('#settings-panel-agent').isVisible(), true)
-  const autoAccess = dialog.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Авто' })
+  await settingsView.getByRole('tab', { name: 'Агент' }).click()
+  assert.equal(await settingsView.locator('#settings-panel-agent').isVisible(), true)
+  const autoAccess = settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' })
   await autoAccess.click()
-  const bashShell = dialog.getByRole('radiogroup', { name: 'Оболочка терминала' }).getByRole('radio', { name: 'Bash' })
-  await bashShell.click()
-  const promptField = dialog.locator('#settings-system-prompt')
+  const promptField = settingsView.locator('#settings-system-prompt')
   await promptField.fill('Тестовая инструкция')
 
   await page.reload()
   await profileBtn.click()
-  await dialog.getByRole('tab', { name: 'Роутер и модели' }).click()
-  assert.equal(await dialog.locator('#settings-router-base-url').inputValue(), 'http://localhost:11434/v1')
-  assert.equal(await dialog.locator('#settings-model-main').inputValue(), 'openai/gpt-5.4')
-  assert.equal(await dialog.locator('#settings-model-classifier').inputValue(), 'typesafe/jev-1.14')
-  assert.equal(await dialog.locator('#settings-model-voice').inputValue(), 'whisper-1')
-  await dialog.getByRole('tab', { name: 'Агент и терминал' }).click()
-  assert.equal(await dialog.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Авто' }).getAttribute('aria-checked'), 'true')
-  assert.equal(await dialog.getByRole('radiogroup', { name: 'Оболочка терминала' }).getByRole('radio', { name: 'Bash' }).getAttribute('aria-checked'), 'true')
-  assert.equal(await dialog.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
+  await settingsView.getByRole('tab', { name: 'Провайдер и модели' }).click()
+  assert.equal(await settingsView.locator('#settings-router-base-url').inputValue(), 'http://localhost:11434/v1')
+  assert.equal(await settingsView.locator('#settings-model-main').inputValue(), 'openai/gpt-5.4')
+  assert.equal(await settingsView.locator('#settings-model-classifier').inputValue(), 'typesafe/jev-1.14')
+  await settingsView.getByRole('tab', { name: 'Голос' }).click()
+  assert.equal(await settingsView.locator('#settings-model-voice').inputValue(), 'whisper-1')
+  await settingsView.getByRole('tab', { name: 'Агент' }).click()
+  assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
+  assert.equal(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
 
-  await dialog.getByRole('tab', { name: 'Система и данные' }).click()
-  await dialog.locator('#settings-reset').click()
-  await dialog.getByRole('tab', { name: 'Основные' }).click()
-  assert.equal(await dialog.getByRole('switch', { name: 'Автоматическое название чатов' }).getAttribute('aria-checked'), 'true')
-  await dialog.getByRole('tab', { name: 'Агент и терминал' }).click()
-  assert.equal(await dialog.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Авто' }).getAttribute('aria-checked'), 'false')
-  assert.notEqual(await dialog.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
+  await settingsView.getByRole('tab', { name: 'Система' }).click()
+  await settingsView.locator('#settings-reset').click()
+  await settingsView.locator('#settings-reset').click()
+  await settingsView.getByRole('tab', { name: 'Основные' }).click()
+  assert.equal(await settingsView.getByRole('switch', { name: 'Автоматическое название чатов' }).getAttribute('aria-checked'), 'true')
+  await settingsView.getByRole('tab', { name: 'Агент' }).click()
+  assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'false')
+  assert.notEqual(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
 
-  await dialog.locator('.settings-close').click()
-  assert.equal(await dialog.evaluate(node => node.open), false)
+  await settingsView.locator('.settings-close').click()
+  assert.equal(await settingsView.isVisible(), false)
+
+  // Clicking a chat while settings are open must close settings and switch back to workspace.
+  if (await sidebarToggle.getAttribute('aria-expanded') !== 'true') {
+    await sidebarToggle.click()
+  }
+  await profileBtn.click()
+  assert.equal(await settingsView.isVisible(), true)
+  await page.locator('.sidebar-chat-button').first().click()
+  assert.equal(await settingsView.isVisible(), false)
+  assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
+
   await page.evaluate(() => localStorage.clear())
 })
 
@@ -1127,8 +1139,8 @@ rendererTest('chat auto-title calls light-model IPC when enabled and skips when 
 
   // Disable autoTitle in Settings and verify subsequent chat keeps temporary title.
   await page.locator('#sidebar-profile').click()
-  await page.locator('#settings-dialog').getByRole('switch', { name: 'Автоматическое название чатов' }).click()
-  await page.locator('#settings-dialog .settings-close').click()
+  await page.locator('#settings-workspace').getByRole('switch', { name: 'Автоматическое название чатов' }).click()
+  await page.locator('#settings-workspace .settings-close').click()
 
   await page.locator('.sidebar-new-chat').click()
   await sendMessage(page, 'Второй диалог без автоназвания')
@@ -1435,9 +1447,9 @@ rendererTest('live chat renders tool_start inside active stage and formats strea
   await docs.hover()
   assert.deepEqual(await linkStyle(), baseLinkStyle)
 
-  // Verify Tavily API key field exists in Settings -> Роутер и модели
+  // Verify Tavily API key field exists in Settings -> Провайдер и модели
   await page.locator('#sidebar-profile').click()
-  await page.locator('#settings-dialog').getByRole('tab', { name: 'Роутер и модели' }).click()
+  await page.locator('#settings-workspace').getByRole('tab', { name: 'Провайдер и модели' }).click()
   assert.equal(await page.locator('#settings-tavily-api-key').isVisible(), true)
 })
 
@@ -4600,11 +4612,12 @@ rendererTest('project creator creates project by name and optional path, shows v
 
   // 4. Data settings accounts for vector index size in GB and supports clearing
   await page.locator('#sidebar-profile').click()
-  const dialog = page.locator('#settings-dialog')
-  await dialog.getByRole('tab', { name: 'Система и данные' }).click()
+  const settingsView = page.locator('#settings-workspace')
+  await settingsView.getByRole('tab', { name: 'Система' }).click()
   await page.waitForFunction(() => /ГБ/.test(document.querySelector('#settings-vector-storage-size')?.textContent || ''))
   assert.match(await page.locator('#settings-storage-size').textContent(), /1\.5\d?\s*ГБ/)
   assert.match(await page.locator('#settings-vector-storage-desc').textContent(), /VectorApp/)
+  await page.locator('#settings-vector-clear').click()
   await page.locator('#settings-vector-clear').click()
   await page.waitForFunction(() => document.querySelector('#settings-vector-storage-size')?.textContent === '0 Б')
 })
@@ -4844,6 +4857,35 @@ rendererTest('attachments tray, inline chips, paste, messenger media grid, light
   assert.equal(await page.locator('.composer-input .composer-inline-chip').count(), 1)
   assert.match(await page.locator('.composer-input').evaluate(el => el.textContent), /Что на/)
 })
+
+rendererTest('startup loader waits for session loading, rotates funny phrases, and hides', async page => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.addInitScript(() => {
+    window.api = {
+      workspace: {
+        initializeSessions: () => new Promise(resolve => {
+          window.setTimeout(() => resolve({ sessions: [], errors: [] }), 1_500)
+        })
+      }
+    }
+  })
+
+  await page.goto(rendererUrl, { waitUntil: 'domcontentloaded' })
+  const loader = page.locator('#startup-loader')
+  await loader.waitFor({ state: 'visible' })
+  await loader.locator('.startup-loader-mark').waitFor({ state: 'visible' })
+
+  const firstPhrase = await loader.locator('.startup-loader-copy').textContent()
+  assert.ok(firstPhrase && firstPhrase.length > 0)
+
+  await page.waitForFunction(initial => {
+    const copy = document.querySelector('#startup-loader .startup-loader-copy')
+    return Boolean(copy && copy.textContent && copy.textContent !== initial)
+  }, firstPhrase)
+
+  await loader.waitFor({ state: 'detached' })
+})
+
 
 
 

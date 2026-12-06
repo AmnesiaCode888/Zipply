@@ -657,16 +657,16 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
   color: #757575;
 }
 
-body[data-section='voice'] .window-header {
+body:is([data-section='voice'], [data-section='settings']) .window-header {
   --controls-width: 126px;
 }
 
-body[data-section='voice'] .window-controls {
+body:is([data-section='voice'], [data-section='settings']) .window-controls {
   grid-template-columns: repeat(3, 1fr);
   width: var(--controls-width);
 }
 
-body[data-section='voice'] #window-workspace {
+body:is([data-section='voice'], [data-section='settings']) #window-workspace {
   display: none;
 }
 

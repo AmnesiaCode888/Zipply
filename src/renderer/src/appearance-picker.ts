@@ -96,8 +96,12 @@ if (picker && range && value && auto && custom && customLabel && status) {
     save()
   }
 
+  const workspaceSection = picker.closest<HTMLElement>('.settings-workspace')
   const dialog = picker.closest<HTMLDialogElement>('dialog')
-  const isOpen = (): boolean => (dialog ? dialog.open : picker.matches(':popover-open'))
+  const isOpen = (): boolean => {
+    if (workspaceSection) return !workspaceSection.hidden
+    return dialog ? dialog.open : picker.matches(':popover-open')
+  }
 
   for (const button of swatches) {
     const color = button.dataset.accent
@@ -113,7 +117,11 @@ if (picker && range && value && auto && custom && customLabel && status) {
     if (isInterfaceScale(percent)) chooseScale(percent)
   })
   auto.addEventListener('click', () => chooseScale(null))
-  if (dialog) {
+  if (workspaceSection) {
+    new MutationObserver(() => {
+      if (!workspaceSection.hidden) syncScale()
+    }).observe(workspaceSection, { attributes: true, attributeFilter: ['hidden'] })
+  } else if (dialog) {
     new MutationObserver(() => {
       if (dialog.open) syncScale()
     }).observe(dialog, { attributes: true, attributeFilter: ['open'] })
