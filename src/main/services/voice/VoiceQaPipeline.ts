@@ -1,11 +1,9 @@
-import * as fs from 'fs/promises'
-import * as os from 'os'
-import * as path from 'path'
 import { runAgent } from '../../agent/index'
 import type { OpenAiMessage } from '../../agent/core/ContextCompactor'
 import { ChatService, type ChatConfig, type ChatResponse } from '../../agent/services/ChatService'
 import type { AgentEvent } from '../../../shared/agentEvents'
 import type { VoiceHistoryTurn } from '../../../shared/voiceAssistant'
+import { executeWebSearch } from '../WebSearchClient'
 import { normalizeForSpeech, SentenceChunker } from './VoiceTextNormalizer'
 
 export type VoiceChatFn = (
@@ -61,8 +59,6 @@ export interface VoiceQaRunResult {
   ignored?: boolean
 }
 
-const TAVILY_SEARCH_URL = 'https://api.tavily.com/search'
-const TAVILY_TIMEOUT_MS = 12_000
 const SPEECH_SENTENCE_IDLE_MS = 220
 
 const FOLLOWUP_IGNORE_ADDENDUM = `
@@ -85,51 +81,6 @@ Rules:
 - Write numbers, units, percentages, and symbols in speakable words.`
 
 const AGENT_SUMMARY_PROMPT = `Summarize the assistant result in one short, natural spoken sentence in the user's language. Preserve errors and uncertainty. Use more detail only when necessary. No markdown or code blocks.`
-
-function parseDotTavilyContent(raw: string): string {
-  for (const rawLine of raw.split(/\r?\n/u)) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith('#')) continue
-    const eqIndex = line.indexOf('=')
-    if (eqIndex > 0) {
-      const keyName = line.slice(0, eqIndex).trim().toUpperCase()
-      if (keyName === 'TAVILY_API_KEY' || keyName === 'API_KEY' || keyName === 'KEY') {
-        return line.slice(eqIndex + 1).trim().replace(/^["']|["']$/gu, '')
-      }
-      continue
-    }
-    return line.replace(/^["']|["']$/gu, '')
-  }
-  return ''
-}
-
-export async function resolveVoiceTavilyKey(config: ChatConfig, workspacePath?: string): Promise<string> {
-  if (typeof config.tavilyKey === 'string' && config.tavilyKey.trim()) {
-    return config.tavilyKey.trim()
-  }
-
-  const candidates = [
-    workspacePath?.trim() ? path.join(workspacePath.trim(), '.tavily') : '',
-    path.join(process.cwd(), '.tavily'),
-    path.join(os.homedir(), '.tavily')
-  ].filter(Boolean)
-
-  const seen = new Set<string>()
-  for (const filePath of candidates) {
-    const resolved = path.resolve(filePath)
-    if (seen.has(resolved)) continue
-    seen.add(resolved)
-    try {
-      const raw = await fs.readFile(resolved, 'utf8')
-      const key = parseDotTavilyContent(raw)
-      if (key) return key
-    } catch {
-      // Ignore missing .tavily
-    }
-  }
-
-  return typeof process.env.TAVILY_API_KEY === 'string' ? process.env.TAVILY_API_KEY.trim() : ''
-}
 
 function buildMessages(
   systemPrompt: string,
@@ -418,60 +369,27 @@ export class VoiceQaPipeline {
     workspacePath: string | undefined,
     abortSignal: AbortSignal
   ): Promise<{ context?: string; note?: string }> {
-    const apiKey = await resolveVoiceTavilyKey(config, workspacePath)
-    if (!apiKey) {
-      return { note: 'Tavily API key is not configured; answer briefly or mention web search is unavailable.' }
-    }
-
-    const timeoutController = new AbortController()
-    const timer = setTimeout(() => timeoutController.abort(), TAVILY_TIMEOUT_MS)
-    const onParentAbort = (): void => timeoutController.abort()
-    abortSignal.addEventListener('abort', onParentAbort, { once: true })
-
     try {
-      const response = await this.fetchImpl(TAVILY_SEARCH_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          api_key: apiKey,
-          query,
-          search_depth: 'basic',
-          topic: 'general',
-          max_results: 4,
-          include_answer: true
-        }),
-        signal: timeoutController.signal
-      })
-
-      if (!response.ok) {
-        return { note: `Web search failed with HTTP ${response.status}.` }
-      }
-
-      const data = (await response.json()) as {
-        answer?: string
-        results?: Array<{ title?: string; content?: string }>
-      }
-      const lines: string[] = []
-      if (typeof data.answer === 'string' && data.answer.trim()) {
-        lines.push(`Summary: ${data.answer.trim().slice(0, 500)}`)
-      }
-      for (const item of (data.results ?? []).slice(0, 4)) {
-        const title = typeof item.title === 'string' ? item.title.trim() : ''
-        const snippet = typeof item.content === 'string' ? item.content.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
-        if (title || snippet) {
-          lines.push(`- ${title}${snippet ? `: ${snippet}` : ''}`)
-        }
-      }
-      return lines.length ? { context: lines.join('\n') } : { note: 'No web search results found.' }
+      const result = await executeWebSearch(
+        { query, searchDepth: 'basic', topic: 'general', maxResults: 4, includeAnswer: true },
+        {
+          authMode: config.authMode,
+          tavilyKey: config.tavilyKey,
+          workspacePath,
+          requestTransport: config.requestTransport
+        },
+        abortSignal,
+        this.fetchImpl
+      )
+      return result.formattedText
+        ? { context: result.formattedText }
+        : { note: 'No web search results found.' }
     } catch (error) {
       if (abortSignal.aborted) {
         throw new Error('Cancelled by user.')
       }
       const msg = error instanceof Error ? error.message : String(error)
-      return { note: `Web search error: ${msg}` }
-    } finally {
-      clearTimeout(timer)
-      abortSignal.removeEventListener('abort', onParentAbort)
+      return { note: msg }
     }
   }
 }

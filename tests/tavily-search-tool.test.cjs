@@ -123,3 +123,49 @@ test('ZipplyAgent registers web_search alongside stage_message', () => {
   assert.ok(agent.getHandler('web_search'))
   assert.ok(agent.getHandler('stage_message'))
 })
+
+test('TavilySearchTool (web_search) routes Zipply OAuth mode to /api/code/tools/search without Tavily key', async () => {
+  const { TavilySearchTool } = load('src/main/agent/tools/TavilySearchTool.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+  const captured = []
+  const tool = new TavilySearchTool(async (url, init) => {
+    captured.push({ url: String(url), body: JSON.parse(init.body) })
+    return Response.json({
+      query: 'zipply oauth',
+      sources: [
+        { title: 'Zipply Docs', url: 'https://web.zipply.my/docs', domain: 'web.zipply.my' }
+      ],
+      snippets: 'OAuth 2.0 + PKCE flow details.'
+    })
+  })
+
+  const board = new Blackboard()
+  board.setArtifact('config', { authMode: 'zipply' })
+  const res = await tool.execute(JSON.stringify({ query: 'zipply oauth' }), board)
+  assert.equal(res.success, true)
+  assert.equal(captured[0].url, 'https://api.zipply.my/api/code/tools/search')
+  assert.deepEqual(captured[0].body, { query: 'zipply oauth' })
+  assert.match(res.formattedContent, /OAuth 2\.0 \+ PKCE/)
+  assert.match(res.formattedContent, /https:\/\/web\.zipply\.my\/docs/)
+  assert.deepEqual(res.data, { toolIcon: 'search', query: 'zipply oauth', resultCount: 1 })
+})
+
+test('VoiceQaPipeline.searchWeb reuses WebSearchClient in Zipply OAuth mode', async () => {
+  const { VoiceQaPipeline } = load('src/main/services/voice/VoiceQaPipeline.ts')
+  const captured = []
+  const pipeline = new VoiceQaPipeline({
+    fetchImpl: async (url, init) => {
+      captured.push({ url: String(url), body: JSON.parse(init.body) })
+      return Response.json({
+        query: 'погода в Москве',
+        sources: [{ title: 'Погода', url: 'https://weather.example', domain: 'weather.example' }],
+        snippets: 'Ясно, +15°C.'
+      })
+    }
+  })
+
+  const controller = new AbortController()
+  const out = await pipeline.searchWeb('погода в Москве', { authMode: 'zipply' }, undefined, controller.signal)
+  assert.equal(captured[0].url, 'https://api.zipply.my/api/code/tools/search')
+  assert.match(out.context || '', /Ясно, \+15°C/)
+})

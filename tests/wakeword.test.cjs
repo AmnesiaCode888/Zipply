@@ -644,90 +644,39 @@ test('wake capture strips only an actual leading invocation, keeping Zipply insi
   }
 })
 
-test('SpeechRecognitionService routes OpenRouter Grok STT, Whisper multipart, and Gemini input_audio', async () => {
-  const { SpeechRecognitionService, detectSpeechRecognitionProtocol } = load(
-    'src/main/services/SpeechRecognitionService.ts'
-  )
-
-  assert.equal(detectSpeechRecognitionProtocol('x-ai/grok-stt-2.0', 'openrouter', 'https://openrouter.ai/api/v1'), 'openrouter_transcriptions')
-  assert.equal(detectSpeechRecognitionProtocol('whisper-1', 'custom', 'https://api.openai.com/v1'), 'transcriptions')
-  assert.equal(detectSpeechRecognitionProtocol('openai/gpt-4o-mini-transcribe', 'custom', 'https://api.openai.com/v1'), 'transcriptions')
-  assert.equal(detectSpeechRecognitionProtocol('google/gemini-2.5-flash', 'openrouter', 'https://openrouter.ai/api/v1'), 'chat_input_audio')
-
-  const calls = []
-  let activeRouter = 'openrouter'
-  let activeUrl = 'https://openrouter.ai/api/v1'
-  let activeModel = 'x-ai/grok-stt-2.0'
-  const service = new SpeechRecognitionService(() => ({
-    router: activeRouter,
-    baseUrl: activeUrl,
-    apiKey: 'test-key',
-    voiceModel: activeModel,
-    requestTransport: async (url, init) => {
-      calls.push({ url, isForm: init.body instanceof FormData, form: init.body instanceof FormData ? init.body : null, body: typeof init.body === 'string' ? JSON.parse(init.body) : null })
-      if (url.endsWith('/audio/transcriptions')) {
-        return Response.json({ text: 'привет мир' })
-      }
-      return Response.json({ choices: [{ message: { content: 'открой настройки проекта' } }] })
-    }
-  }))
-
+test('SpeechRecognitionService transcribes strictly via installed local STT model', async () => {
+  const { SpeechRecognitionService } = load('src/main/services/SpeechRecognitionService.ts')
   const fakeWav = Buffer.concat([Buffer.alloc(44), Buffer.from([1, 2, 3, 4])])
 
-  const grokRes = await service.transcribeWav(fakeWav, 'Zipply, Зипли.', { language: 'ru' })
-  assert.equal(grokRes.protocol, 'openrouter_transcriptions')
-  assert.equal(grokRes.text, 'привет мир')
-  assert.equal(calls[0].url, 'https://openrouter.ai/api/v1/audio/transcriptions')
-  assert.equal(calls[0].isForm, false)
-  assert.equal(calls[0].body.model, 'x-ai/grok-stt-2.0')
-  assert.equal(calls[0].body.input_audio.format, 'wav')
-  assert.equal(calls[0].body.prompt, 'Zipply, Зипли.')
-  assert.deepEqual(calls[0].body.keyterms, ['Zipply', 'Зипли'])
-  assert.equal(calls[0].body.language, 'ru')
+  const missingService = new SpeechRecognitionService(() => ({ voiceModel: 'gigaam-v3' }))
+  await assert.rejects(missingService.transcribeWav(fakeWav), /Локальный сервис распознавания речи не подключён/)
 
-  activeModel = 'google/gemini-2.5-flash'
-  const chatRes = await service.transcribeWav(fakeWav, 'Zipply, Зипли.', { language: 'en' })
-  assert.equal(chatRes.protocol, 'chat_input_audio')
-  assert.equal(chatRes.text, 'открой настройки проекта')
-  assert.equal(calls[1].url, 'https://openrouter.ai/api/v1/chat/completions')
-  assert.equal(calls[1].body.model, 'google/gemini-2.5-flash')
-  assert.equal(calls[1].body.messages[1].content[1].type, 'input_audio')
-  assert.match(calls[1].body.messages[1].content[0].text, /Zipply, Зипли/)
-  assert.match(calls[1].body.messages[1].content[0].text, /English/)
-  assert.equal(calls[1].body.messages[1].content[1].input_audio.format, 'wav')
+  const notInstalledService = new SpeechRecognitionService(
+    () => ({ voiceModel: 'gigaam-v3' }),
+    {
+      isModelInstalled: () => false,
+      listModels: () => [{ id: 'gigaam-v3', installed: false }],
+      transcribeWav: async () => ({ text: '', model: 'gigaam-v3', protocol: 'local_whisper' })
+    }
+  )
+  await assert.rejects(notInstalledService.transcribeWav(fakeWav), /Нет установленной локальной модели/)
 
-  activeRouter = 'custom'
-  activeUrl = 'https://api.openai.com/v1'
-  activeModel = 'whisper-1'
-  const whisperRes = await service.transcribeWav(fakeWav, undefined, { language: 'ru' })
-  assert.equal(whisperRes.protocol, 'transcriptions')
-  assert.equal(whisperRes.text, 'привет мир')
-  assert.equal(calls[2].url, 'https://api.openai.com/v1/audio/transcriptions')
-  assert.equal(calls[2].isForm, true)
-  assert.equal(calls[2].form.get('language'), 'ru')
-
-  // preferLocal routes to installed local STT even when router voiceProvider is active
   const localCalls = []
-  const hybridService = new SpeechRecognitionService(
-    () => ({
-      router: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      apiKey: 'test-key',
-      voiceProvider: 'router',
-      voiceModel: 'google/gemini-2.5-flash'
-    }),
+  const localService = new SpeechRecognitionService(
+    () => ({ voiceModel: 'faster-whisper-large-v3-turbo' }),
     {
       isModelInstalled: () => false,
       listModels: () => [{ id: 'gigaam-v3', installed: true }],
-      transcribeWav: async (_buf, model, _prompt, language) => {
-        localCalls.push([model, language])
+      transcribeWav: async (_buf, model, prompt, language) => {
+        localCalls.push([model, prompt, language])
         return { text: 'джарвис открой настройки', model, protocol: 'local_whisper' }
       }
     }
   )
-  const localRes = await hybridService.transcribeWav(fakeWav, 'Джарвис', { preferLocal: true, language: 'ru' })
-  assert.deepEqual(localCalls, [['gigaam-v3', 'ru']])
+  const localRes = await localService.transcribeWav(fakeWav, 'Джарвис', { language: 'ru' })
+  assert.deepEqual(localCalls, [['gigaam-v3', 'Джарвис', 'ru']])
   assert.equal(localRes.protocol, 'local_whisper')
+  assert.equal(localRes.text, 'джарвис открой настройки')
 })
 
 test('SpeechQueryRecorder supports Silero vadProb + Smart Turn pause probing and local Whisper routing', async () => {
@@ -3117,14 +3066,10 @@ test('passive STT probe sends wake prompt, preserves ONNX buffer on mismatch, dr
     adapter.setAssistantSpeaking(false)
     assert.equal(runnerResets, resetsBeforeEndTts + 1)
 
-    // 5. SpeechRecognitionService falls back to installed local model when voiceProvider === 'local' without preferLocal
+    // 5. SpeechRecognitionService falls back to installed local model
     const localModelsCalled = []
     const localOnlyService = new SpeechRecognitionService(
       () => ({
-        router: 'openrouter',
-        baseUrl: 'https://openrouter.ai/api/v1',
-        apiKey: '',
-        voiceProvider: 'local',
         voiceModel: 'missing-model'
       }),
       {
