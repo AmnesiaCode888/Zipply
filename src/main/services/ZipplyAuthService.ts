@@ -1,0 +1,669 @@
+import * as crypto from 'crypto'
+import { EventEmitter } from 'events'
+import * as fs from 'fs/promises'
+import * as http from 'http'
+import * as path from 'path'
+import {
+  mapUsageLimitsDtoToSnapshot,
+  mapUserDtoToProfile,
+  normalizeCodeModelsResponse,
+  ZIPPLY_OAUTH_API_BASE_URL,
+  ZIPPLY_OAUTH_AUTHORIZE_UI_URL,
+  ZIPPLY_OAUTH_CLIENT_ID,
+  ZIPPLY_OAUTH_SCOPES,
+  type AuthMode,
+  type ZipplyAuthState,
+  type ZipplyAvatarPayload,
+  type ZipplyCodeModel,
+  type ZipplyLimitsSnapshot,
+  type ZipplySessionStatus,
+  type ZipplyUserProfile
+} from '../../shared/auth'
+import type { AppStorage } from './AppStorage'
+import type { SecretStore } from './SecretStore'
+
+const OAUTH_TOKENS_SECRET_KEY = 'zipply_oauth_tokens_v1'
+const AUTH_CACHE_STORAGE_KEY = 'zipply_oauth_cache_v1'
+const ACCESS_TOKEN_REFRESH_SKEW_MS = 5 * 60 * 1000
+const SIGN_IN_TIMEOUT_MS = 300_000
+const NETWORK_TIMEOUT_MS = 15_000
+
+interface StoredOAuthTokens {
+  accessToken: string
+  refreshToken: string
+  expiresAt: number
+  scope: string
+}
+
+interface DiscoveryMetadata {
+  authorization_endpoint: string
+  token_endpoint: string
+  revocation_endpoint: string
+}
+
+interface AuthCachePayload {
+  authMode?: AuthMode
+  profile?: ZipplyUserProfile | null
+  avatarVersion?: number
+  limits?: ZipplyLimitsSnapshot | null
+  models?: ZipplyCodeModel[]
+  modelsFetchedAt?: number | null
+}
+
+interface PendingAuthFlow {
+  state: string
+  codeVerifier: string
+  redirectUri: string
+  server?: http.Server
+  timer: NodeJS.Timeout
+  resolve: (code: string) => void
+  reject: (err: Error) => void
+}
+
+export class ZipplyAuthExpiredError extends Error {
+  readonly code = 'ZIPPLY_AUTH_EXPIRED'
+  constructor(message = 'Сессия Zipply истекла — войдите снова или переключитесь на свой API.') {
+    super(message)
+    this.name = 'ZipplyAuthExpiredError'
+  }
+}
+
+export interface ZipplyAuthServiceDeps {
+  userDataDir: string
+  secrets: Pick<SecretStore, 'get' | 'set'>
+  storage: Pick<AppStorage, 'get' | 'set'>
+  openExternal: (url: string) => Promise<void>
+  focusWindow?: () => void
+  fetchFn?: typeof fetch
+  apiBaseUrl?: string
+  authorizeUiUrl?: string
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch))
+}
+
+function renderCallbackHtml(title: string, detail: string, ok: boolean): string {
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#101010;color:#ededed;font:14px/1.5 Inter,system-ui,sans-serif}
+.card{max-width:420px;padding:28px;border-radius:16px;background:#171717;border:1px solid #303030;text-align:center}
+h1{margin:0 0 8px;font-size:18px;font-weight:600;color:${ok ? '#f5f5f5' : '#ff6b63'}}
+p{margin:0;color:#a0a0a0}</style></head>
+<body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></main></body></html>`
+}
+
+/**
+ * Manages Zipply OAuth 2.0 + PKCE (S256), token rotation, profile/avatar/limits, and model catalog caching.
+ */
+export class ZipplyAuthService extends EventEmitter {
+  private readonly fetchFn: typeof fetch
+  private readonly apiBaseUrl: string
+  private readonly authorizeUiUrl: string
+  private readonly avatarBinPath: string
+  private readonly avatarMetaPath: string
+  private discoveryCache: DiscoveryMetadata | null = null
+  private pendingFlow: PendingAuthFlow | null = null
+  private refreshPromise: Promise<string> | null = null
+  private cachedState: ZipplyAuthState
+  private cachedAvatar: ZipplyAvatarPayload | null = null
+
+  constructor(private readonly deps: ZipplyAuthServiceDeps) {
+    super()
+    this.fetchFn = deps.fetchFn ?? fetch
+    this.apiBaseUrl = (deps.apiBaseUrl ?? ZIPPLY_OAUTH_API_BASE_URL).replace(/\/+$/, '')
+    this.authorizeUiUrl = (deps.authorizeUiUrl ?? ZIPPLY_OAUTH_AUTHORIZE_UI_URL).replace(/\/+$/, '')
+    this.avatarBinPath = path.join(deps.userDataDir, 'oauth-avatar.bin')
+    this.avatarMetaPath = path.join(deps.userDataDir, 'oauth-avatar.meta.json')
+
+    const cache = this.readCache()
+    const tokens = this.readTokens()
+    const authMode: AuthMode = tokens
+      ? 'zipply'
+      : cache.authMode === 'guest' || cache.authMode === 'zipply'
+        ? cache.authMode
+        : 'unselected'
+    const sessionStatus: ZipplySessionStatus = tokens
+      ? 'authenticated'
+      : authMode === 'zipply'
+        ? 'expired'
+        : 'signed_out'
+
+    this.cachedState = {
+      authMode,
+      sessionStatus,
+      profile: cache.profile ?? null,
+      avatarVersion: typeof cache.avatarVersion === 'number' ? cache.avatarVersion : 0,
+      limits: cache.limits ?? null,
+      models: Array.isArray(cache.models) ? cache.models : [],
+      modelsFetchedAt: typeof cache.modelsFetchedAt === 'number' ? cache.modelsFetchedAt : null,
+      lastError: null
+    }
+  }
+
+  public static createPkcePair(): { codeVerifier: string; codeChallenge: string } {
+    const codeVerifier = crypto.randomBytes(48).toString('base64url')
+    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url')
+    return { codeVerifier, codeChallenge }
+  }
+
+  public createPkcePair(): { codeVerifier: string; codeChallenge: string } {
+    return ZipplyAuthService.createPkcePair()
+  }
+
+  public getState(): ZipplyAuthState {
+    return {
+      ...this.cachedState,
+      models: [...this.cachedState.models]
+    }
+  }
+
+  public hasTokens(): boolean {
+    const tokens = this.readTokens()
+    return Boolean(tokens?.accessToken && tokens?.refreshToken)
+  }
+
+  public setAuthMode(authMode: AuthMode): void {
+    const sessionStatus: ZipplySessionStatus = this.hasTokens()
+      ? 'authenticated'
+      : authMode === 'zipply'
+        ? 'expired'
+        : 'signed_out'
+    this.updateState({ authMode, sessionStatus, lastError: null })
+  }
+
+  public enterGuestMode(): ZipplyAuthState {
+    this.cancelSignIn()
+    this.updateState({ authMode: 'guest', lastError: null })
+    return this.getState()
+  }
+
+  public async getAvatar(): Promise<ZipplyAvatarPayload | null> {
+    if (this.cachedAvatar) return this.cachedAvatar
+    try {
+      const [bytes, metaRaw] = await Promise.all([
+        fs.readFile(this.avatarBinPath),
+        fs.readFile(this.avatarMetaPath, 'utf8')
+      ])
+      const meta = JSON.parse(metaRaw) as { mimeType?: unknown }
+      if (typeof meta.mimeType === 'string' && bytes.length > 0) {
+        this.cachedAvatar = { bytes: new Uint8Array(bytes), mimeType: meta.mimeType }
+        return this.cachedAvatar
+      }
+    } catch { /* missing avatar cache */ }
+    return null
+  }
+
+  public cancelSignIn(): void {
+    if (!this.pendingFlow) return
+    const flow = this.pendingFlow
+    this.pendingFlow = null
+    clearTimeout(flow.timer)
+    try { flow.server?.close() } catch {}
+    flow.reject(new Error('Авторизация отменена.'))
+    if (this.cachedState.sessionStatus === 'authorizing') {
+      this.updateState({
+        sessionStatus: this.hasTokens() ? 'authenticated' : 'signed_out'
+      })
+    }
+  }
+
+  public async startSignIn(): Promise<ZipplyAuthState> {
+    this.cancelSignIn()
+    const discovery = await this.getDiscovery()
+    const { codeVerifier, codeChallenge } = this.createPkcePair()
+    const state = crypto.randomBytes(24).toString('base64url')
+
+    const { server, port } = await this.startLoopbackServer()
+    const redirectUri = `http://127.0.0.1:${port}/callback`
+
+    const codePromise = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pendingFlow?.state === state) {
+          this.pendingFlow = null
+          try { server.close() } catch {}
+          reject(new Error('Время ожидания входа в браузере истекло.'))
+        }
+      }, SIGN_IN_TIMEOUT_MS)
+      timer.unref?.()
+      this.pendingFlow = { state, codeVerifier, redirectUri, server, timer, resolve, reject }
+    })
+    // Prevent unhandled rejections if openExternal throws before codePromise is awaited.
+    codePromise.catch(() => {})
+
+    this.updateState({ sessionStatus: 'authorizing', lastError: null })
+
+    const authUrl = new URL(discovery.authorization_endpoint)
+    authUrl.searchParams.set('client_id', ZIPPLY_OAUTH_CLIENT_ID)
+    authUrl.searchParams.set('redirect_uri', redirectUri)
+    authUrl.searchParams.set('response_type', 'code')
+    authUrl.searchParams.set('scope', ZIPPLY_OAUTH_SCOPES)
+    authUrl.searchParams.set('state', state)
+    authUrl.searchParams.set('code_challenge', codeChallenge)
+    authUrl.searchParams.set('code_challenge_method', 'S256')
+
+    try {
+      await this.deps.openExternal(authUrl.toString())
+      const code = await codePromise
+      const tokens = await this.exchangeAuthorizationCode(discovery.token_endpoint, code, redirectUri, codeVerifier)
+      this.writeTokens(tokens)
+      this.updateState({
+        authMode: 'zipply',
+        sessionStatus: 'authenticated',
+        lastError: null
+      })
+      await this.syncInBackground()
+      return this.getState()
+    } catch (error) {
+      this.cancelSignIn()
+      const msg = error instanceof Error ? error.message : 'Не удалось войти через Zipply.'
+      this.updateState({
+        sessionStatus: this.hasTokens() ? 'authenticated' : 'signed_out',
+        lastError: msg
+      })
+      throw error
+    }
+  }
+
+  public async handleCallbackUrl(rawUrl: string): Promise<boolean> {
+    let parsed: URL
+    try { parsed = new URL(rawUrl) } catch { return false }
+    const flow = this.pendingFlow
+    if (!flow) return false
+
+    const errorParam = parsed.searchParams.get('error')
+    const errorDesc = parsed.searchParams.get('error_description')
+    const code = parsed.searchParams.get('code')
+    const state = parsed.searchParams.get('state')
+
+    if (!state || state !== flow.state) return false
+    this.pendingFlow = null
+    clearTimeout(flow.timer)
+    try { flow.server?.close() } catch {}
+    this.deps.focusWindow?.()
+
+    if (errorParam) {
+      flow.reject(new Error(errorDesc || `Ошибка OAuth: ${errorParam}`))
+      return true
+    }
+    if (!code) {
+      flow.reject(new Error('Сервер авторизации не вернул код подтверждения.'))
+      return true
+    }
+    flow.resolve(code)
+    return true
+  }
+
+  public async signOut(): Promise<ZipplyAuthState> {
+    this.cancelSignIn()
+    const tokens = this.readTokens()
+    if (tokens) {
+      try {
+        const discovery = await this.getDiscovery()
+        await Promise.allSettled([
+          this.revokeToken(discovery.revocation_endpoint, tokens.refreshToken),
+          this.revokeToken(discovery.revocation_endpoint, tokens.accessToken)
+        ])
+      } catch { /* best-effort revoke */ }
+    }
+    this.clearTokens()
+    await this.clearAvatarCache()
+    this.updateState({
+      authMode: 'unselected',
+      sessionStatus: 'signed_out',
+      profile: null,
+      avatarVersion: this.cachedState.avatarVersion + 1,
+      limits: null,
+      models: [],
+      modelsFetchedAt: null,
+      lastError: null
+    })
+    return this.getState()
+  }
+
+  public async getValidAccessToken(): Promise<string> {
+    const tokens = this.readTokens()
+    if (!tokens?.accessToken) {
+      this.handleExpiredTokens()
+      throw new ZipplyAuthExpiredError()
+    }
+    if (Date.now() + ACCESS_TOKEN_REFRESH_SKEW_MS < tokens.expiresAt) {
+      return tokens.accessToken
+    }
+    return this.refreshSession(tokens.accessToken)
+  }
+
+  public async refreshSession(failedAccessToken?: string): Promise<string> {
+    const current = this.readTokens()
+    if (!current?.refreshToken) {
+      this.handleExpiredTokens()
+      throw new ZipplyAuthExpiredError()
+    }
+    if (failedAccessToken && current.accessToken && current.accessToken !== failedAccessToken &&
+        Date.now() + ACCESS_TOKEN_REFRESH_SKEW_MS < current.expiresAt) {
+      return current.accessToken
+    }
+    if (this.refreshPromise) return this.refreshPromise
+
+    const run = (async (): Promise<string> => {
+      const discovery = await this.getDiscovery()
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: ZIPPLY_OAUTH_CLIENT_ID,
+        refresh_token: current.refreshToken
+      })
+      const response = await this.fetchFn(discovery.token_endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
+      })
+      if (response.status === 400 || response.status === 401) {
+        this.handleExpiredTokens()
+        throw new ZipplyAuthExpiredError()
+      }
+      if (!response.ok) {
+        throw new Error(`Не удалось обновить токен Zipply (HTTP ${response.status}).`)
+      }
+      const payload = (await response.json()) as {
+        access_token?: string
+        refresh_token?: string
+        expires_in?: number
+        scope?: string
+      }
+      if (!payload.access_token || !payload.refresh_token) {
+        this.handleExpiredTokens()
+        throw new ZipplyAuthExpiredError()
+      }
+      const next: StoredOAuthTokens = {
+        accessToken: payload.access_token,
+        refreshToken: payload.refresh_token,
+        expiresAt: Date.now() + Math.max(60, Number(payload.expires_in) || 3600) * 1000,
+        scope: typeof payload.scope === 'string' && payload.scope ? payload.scope : current.scope
+      }
+      this.writeTokens(next)
+      this.updateState({ sessionStatus: 'authenticated', lastError: null })
+      return next.accessToken
+    })().finally(() => {
+      this.refreshPromise = null
+    })
+
+    this.refreshPromise = run
+    return run
+  }
+
+  public createAuthorizedFetch(): typeof fetch {
+    return async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
+      const sendWithToken = (token: string): Promise<Response> => {
+        const headers = new Headers(init?.headers)
+        headers.set('Authorization', `Bearer ${token}`)
+        return this.fetchFn(input, { ...init, headers })
+      }
+      const token = await this.getValidAccessToken()
+      const response = await sendWithToken(token)
+      if (response.status !== 401 || init?.signal?.aborted) {
+        return response
+      }
+      const refreshed = await this.refreshSession(token)
+      return sendWithToken(refreshed)
+    }
+  }
+
+  public async refreshProfileAndLimits(): Promise<ZipplyAuthState> {
+    if (!this.hasTokens()) return this.getState()
+    const authedFetch = this.createAuthorizedFetch()
+    const [meRes, limitsRes] = await Promise.allSettled([
+      authedFetch(`${this.apiBaseUrl}/api/auth/me`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) }),
+      authedFetch(`${this.apiBaseUrl}/api/auth/me/limits`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+    ])
+
+    let nextProfile = this.cachedState.profile
+    let nextAvatarVersion = this.cachedState.avatarVersion
+    if (meRes.status === 'fulfilled' && meRes.value.ok) {
+      const parsed = mapUserDtoToProfile(await meRes.value.json())
+      if (parsed) {
+        nextProfile = parsed
+        if (parsed.avatarUrl) {
+          const updated = await this.fetchAndCacheAvatar(authedFetch, parsed.avatarUrl)
+          if (updated) nextAvatarVersion++
+        }
+      }
+    }
+
+    let nextLimits = this.cachedState.limits
+    if (limitsRes.status === 'fulfilled' && limitsRes.value.ok) {
+      const parsedLimits = mapUsageLimitsDtoToSnapshot(await limitsRes.value.json())
+      if (parsedLimits) nextLimits = parsedLimits
+    }
+
+    this.updateState({
+      profile: nextProfile,
+      avatarVersion: nextAvatarVersion,
+      limits: nextLimits
+    })
+    return this.getState()
+  }
+
+  public async refreshModels(): Promise<ZipplyAuthState> {
+    if (!this.hasTokens()) return this.getState()
+    const authedFetch = this.createAuthorizedFetch()
+    const res = await authedFetch(`${this.apiBaseUrl}/api/code/models`, {
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
+    })
+    if (res.ok) {
+      const models = normalizeCodeModelsResponse(await res.json())
+      if (models.length > 0) {
+        this.updateState({ models, modelsFetchedAt: Date.now() })
+      }
+    }
+    return this.getState()
+  }
+
+  public async syncInBackground(): Promise<void> {
+    if (!this.hasTokens()) return
+    await Promise.allSettled([this.refreshProfileAndLimits(), this.refreshModels()])
+  }
+
+  public dispose(): void {
+    this.cancelSignIn()
+  }
+
+  private async fetchAndCacheAvatar(authedFetch: typeof fetch, avatarPath: string): Promise<boolean> {
+    try {
+      const url = /^https?:\/\//i.test(avatarPath) ? avatarPath : `${this.apiBaseUrl}${avatarPath.startsWith('/') ? '' : '/'}${avatarPath}`
+      const res = await authedFetch(url, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+      if (res.status === 404) {
+        await this.clearAvatarCache()
+        return false
+      }
+      if (!res.ok) return false
+      const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png'
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      if (bytes.length === 0) return false
+      this.cachedAvatar = { bytes, mimeType }
+      await fs.mkdir(path.dirname(this.avatarBinPath), { recursive: true })
+      await Promise.all([
+        fs.writeFile(this.avatarBinPath, bytes),
+        fs.writeFile(this.avatarMetaPath, JSON.stringify({ mimeType }), 'utf8')
+      ])
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async clearAvatarCache(): Promise<void> {
+    this.cachedAvatar = null
+    await Promise.allSettled([fs.unlink(this.avatarBinPath), fs.unlink(this.avatarMetaPath)])
+  }
+
+  private async getDiscovery(): Promise<DiscoveryMetadata> {
+    if (this.discoveryCache) return this.discoveryCache
+    const candidates = [
+      `${this.apiBaseUrl}/.well-known/oauth-authorization-server`,
+      `${this.apiBaseUrl}/api/oauth/.well-known/oauth-authorization-server`
+    ]
+    for (const url of candidates) {
+      try {
+        const res = await this.fetchFn(url, { signal: AbortSignal.timeout(5000) })
+        if (!res.ok) continue
+        const json = (await res.json()) as Partial<DiscoveryMetadata>
+        if (json.token_endpoint && json.authorization_endpoint) {
+          this.discoveryCache = {
+            authorization_endpoint: json.authorization_endpoint,
+            token_endpoint: json.token_endpoint,
+            revocation_endpoint: json.revocation_endpoint || `${this.apiBaseUrl}/api/oauth/revoke`
+          }
+          return this.discoveryCache
+        }
+      } catch { /* fallback below */ }
+    }
+    this.discoveryCache = {
+      authorization_endpoint: this.authorizeUiUrl,
+      token_endpoint: `${this.apiBaseUrl}/api/oauth/token`,
+      revocation_endpoint: `${this.apiBaseUrl}/api/oauth/revoke`
+    }
+    return this.discoveryCache
+  }
+
+  private startLoopbackServer(): Promise<{ server: http.Server; port: number }> {
+    return new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        const rawPath = req.url || '/'
+        if (!rawPath.startsWith('/callback')) {
+          res.writeHead(404)
+          res.end()
+          return
+        }
+        const fullUrl = `http://127.0.0.1${rawPath}`
+        const parsed = new URL(fullUrl)
+        const hasError = Boolean(parsed.searchParams.get('error'))
+        void this.handleCallbackUrl(fullUrl)
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(
+          hasError
+            ? renderCallbackHtml('Вход не выполнен', 'Можно закрыть эту вкладку и вернуться в Zipply.', false)
+            : renderCallbackHtml('Вход выполнен', 'Вы можете закрыть эту вкладку и вернуться в Zipply.', true)
+        )
+      })
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address()
+        if (!addr || typeof addr === 'string') {
+          server.close()
+          reject(new Error('Не удалось запустить локальный обработчик OAuth.'))
+          return
+        }
+        resolve({ server, port: addr.port })
+      })
+    })
+  }
+
+  private async exchangeAuthorizationCode(
+    tokenEndpoint: string,
+    code: string,
+    redirectUri: string,
+    codeVerifier: string
+  ): Promise<StoredOAuthTokens> {
+    const body = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: ZIPPLY_OAUTH_CLIENT_ID,
+      code,
+      redirect_uri: redirectUri,
+      code_verifier: codeVerifier
+    })
+    const res = await this.fetchFn(tokenEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
+    })
+    const payload = (await res.json().catch(() => ({}))) as {
+      access_token?: string
+      refresh_token?: string
+      expires_in?: number
+      scope?: string
+      error_description?: string
+      error?: string
+    }
+    if (!res.ok || !payload.access_token || !payload.refresh_token) {
+      throw new Error(payload.error_description || payload.error || `Ошибка обмена кода OAuth (HTTP ${res.status}).`)
+    }
+    return {
+      accessToken: payload.access_token,
+      refreshToken: payload.refresh_token,
+      expiresAt: Date.now() + Math.max(60, Number(payload.expires_in) || 3600) * 1000,
+      scope: payload.scope || ZIPPLY_OAUTH_SCOPES
+    }
+  }
+
+  private async revokeToken(revocationEndpoint: string, token: string): Promise<void> {
+    if (!token) return
+    await this.fetchFn(revocationEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+      signal: AbortSignal.timeout(4000)
+    })
+  }
+
+  private handleExpiredTokens(): void {
+    this.clearTokens()
+    this.updateState({
+      sessionStatus: 'expired',
+      lastError: 'Сессия Zipply истекла — войдите снова или переключитесь на свой API.'
+    })
+  }
+
+  private readTokens(): StoredOAuthTokens | null {
+    try {
+      const raw = this.deps.secrets.get(OAUTH_TOKENS_SECRET_KEY)
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as Partial<StoredOAuthTokens>
+      if (!parsed.accessToken || !parsed.refreshToken) return null
+      return {
+        accessToken: parsed.accessToken,
+        refreshToken: parsed.refreshToken,
+        expiresAt: typeof parsed.expiresAt === 'number' ? parsed.expiresAt : 0,
+        scope: typeof parsed.scope === 'string' ? parsed.scope : ZIPPLY_OAUTH_SCOPES
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private writeTokens(tokens: StoredOAuthTokens): void {
+    this.deps.secrets.set(OAUTH_TOKENS_SECRET_KEY, JSON.stringify(tokens))
+  }
+
+  private clearTokens(): void {
+    try { this.deps.secrets.set(OAUTH_TOKENS_SECRET_KEY, '') } catch {}
+  }
+
+  private readCache(): AuthCachePayload {
+    try {
+      const res = this.deps.storage.get(AUTH_CACHE_STORAGE_KEY)
+      if (!res.exists || !res.value) return {}
+      return JSON.parse(res.value) as AuthCachePayload
+    } catch {
+      return {}
+    }
+  }
+
+  private writeCache(state: ZipplyAuthState): void {
+    const payload: AuthCachePayload = {
+      authMode: state.authMode,
+      profile: state.profile,
+      avatarVersion: state.avatarVersion,
+      limits: state.limits,
+      models: state.models,
+      modelsFetchedAt: state.modelsFetchedAt
+    }
+    try { this.deps.storage.set(AUTH_CACHE_STORAGE_KEY, JSON.stringify(payload)) } catch {}
+  }
+
+  private updateState(patch: Partial<ZipplyAuthState>): void {
+    this.cachedState = { ...this.cachedState, ...patch }
+    this.writeCache(this.cachedState)
+    this.emit('state-changed', this.getState())
+  }
+}
