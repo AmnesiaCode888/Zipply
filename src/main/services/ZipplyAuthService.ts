@@ -449,11 +449,12 @@ export class ZipplyAuthService extends EventEmitter {
     const res = await authedFetch(`${this.apiBaseUrl}/api/code/models`, {
       signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
     })
-    if (res.ok) {
-      const models = normalizeCodeModelsResponse(await res.json())
-      if (models.length > 0) {
-        this.updateState({ models, modelsFetchedAt: Date.now() })
-      }
+    if (!res.ok) {
+      throw new Error(`Не удалось загрузить каталог моделей Zipply (HTTP ${res.status}).`)
+    }
+    const models = normalizeCodeModelsResponse(await res.json())
+    if (models.length > 0) {
+      this.updateState({ models, modelsFetchedAt: Date.now(), lastError: null })
     }
     return this.getState()
   }

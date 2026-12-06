@@ -1,13 +1,21 @@
 import type { AuthMode, ZipplyAuthState, ZipplyCodeModel } from '../../shared/auth'
-import { formatReasoningLabel, resolveModelBrand, type ModelBrandKey } from '../../shared/models'
+import {
+  REAL_ZIPPLY_FALLBACK_MODELS,
+  formatModelContextCompact,
+  formatReasoningLabel,
+  resolveModelBrand,
+  type ModelBrandKey
+} from '../../shared/models'
 import type { ProviderStatus } from '../../shared/provider'
 import {
   getCachedAuthState,
   isElectronAuthAvailable,
   loadAuthState,
+  refreshZipplyModels,
   subscribeAuthState
 } from './services/authService'
 import {
+  importRouterModels,
   loadRouterStatus,
   PROVIDER_CHANGED_EVENT,
   saveActiveModel
@@ -56,11 +64,14 @@ const picker = document.querySelector<HTMLElement>('#model-picker')
 const reasoning = picker?.querySelector<HTMLElement>('.model-reasoning')
 const catalog = picker?.querySelector<HTMLElement>('#model-catalog')
 const options = catalog?.querySelector<HTMLElement>('.model-options')
+const catalogInfo = catalog?.querySelector<HTMLElement>('#model-catalog-info')
 const track = picker?.querySelector<HTMLElement>('.model-slider')
 const sliderTrack = track?.querySelector<HTMLElement>('.model-slider-track')
 const thumb = track?.querySelector<HTMLElement>('.model-slider-thumb')
 const slider = track?.querySelector<HTMLInputElement>('#model-effort')
 const select = picker?.querySelector<HTMLButtonElement>('.model-picker-select')
+const activeCyberBadge = picker?.querySelector<HTMLElement>('#model-active-cyber')
+const activeInfoEl = picker?.querySelector<HTMLElement>('#model-active-info')
 const back = catalog?.querySelector<HTMLButtonElement>('.model-picker-back')
 const currentModel = document.querySelector<HTMLElement>('#composer-model')
 const modelTrigger = currentModel?.closest<HTMLButtonElement>('.composer-model-trigger')
@@ -86,7 +97,8 @@ if (
   let selectedModelId = ''
   let selectedModelName = ''
   let currentAuthMode: AuthMode = isElectronAuthAvailable() ? 'unselected' : 'guest'
-  let zipplyModels: ZipplyCodeModel[] = []
+  let catalogModels: ZipplyCodeModel[] = [...REAL_ZIPPLY_FALLBACK_MODELS]
+  let isFallbackCatalog = false
   let providerStatus: ProviderStatus | null = null
   const levelsByModel = new Map<string, number>()
 
@@ -94,6 +106,9 @@ if (
   let drag: { pointerId: number; startX: number; thumbOffset: number | undefined } | undefined
 
   const getMaxLevel = (): number => Math.max(0, activeLevels.length - 1)
+
+  const findModelMeta = (id: string): ZipplyCodeModel | undefined =>
+    catalogModels.find(m => m.id === id) ?? REAL_ZIPPLY_FALLBACK_MODELS.find(m => m.id === id)
 
   const syncSliderTicks = (): void => {
     const maxLevel = getMaxLevel()
@@ -120,6 +135,70 @@ if (
   const formatLevelDisplay = (raw: string): string =>
     isElectronAuthAvailable() ? formatReasoningLabel(raw) : raw
 
+  const renderActiveCyberInfo = (meta: ZipplyCodeModel | undefined, domCyber = false): void => {
+    const isCyber = Boolean(meta?.is_cybersecurity || domCyber)
+    if (activeCyberBadge) activeCyberBadge.hidden = !isCyber
+    if (!activeInfoEl) return
+    if (!isCyber) {
+      activeInfoEl.hidden = true
+      activeInfoEl.textContent = ''
+      delete picker.dataset.cyberInfo
+      return
+    }
+    const ctxText = formatModelContextCompact(meta?.context_length)
+    const desc = meta?.description?.trim() || 'Модель для задач кибербезопасности и без фильтр-ограничений'
+    activeInfoEl.textContent = ctxText ? `${ctxText} · ${desc}` : desc
+    activeInfoEl.title = activeInfoEl.textContent
+    activeInfoEl.hidden = false
+    picker.dataset.cyberInfo = 'true'
+  }
+
+  const renderCatalogInfoFor = (modelId: string, domCyber = false): void => {
+    if (!catalogInfo) return
+    const meta = findModelMeta(modelId)
+    const isCyber = Boolean(meta?.is_cybersecurity || domCyber)
+    const ctxText = formatModelContextCompact(meta?.context_length)
+    const desc = meta?.description?.trim() || (isCyber ? 'Модель для задач кибербезопасности' : '')
+
+    if (!isCyber && !desc && !ctxText) {
+      catalogInfo.hidden = true
+      catalogInfo.replaceChildren()
+      return
+    }
+
+    catalogInfo.replaceChildren()
+    const head = document.createElement('div')
+    head.className = 'model-catalog-info-head'
+
+    if (isCyber) {
+      const cyberBadge = document.createElement('span')
+      cyberBadge.className = 'model-cyber-badge'
+      cyberBadge.textContent = 'Cybersecurity'
+      head.appendChild(cyberBadge)
+    }
+
+    if (ctxText) {
+      const ctxBadge = document.createElement('span')
+      ctxBadge.className = 'model-catalog-ctx'
+      ctxBadge.textContent = ctxText
+      head.appendChild(ctxBadge)
+    }
+
+    if (head.childElementCount > 0) {
+      catalogInfo.appendChild(head)
+    }
+
+    if (desc) {
+      const descEl = document.createElement('p')
+      descEl.className = 'model-catalog-desc'
+      descEl.textContent = desc
+      descEl.title = desc
+      catalogInfo.appendChild(descEl)
+    }
+
+    catalogInfo.hidden = false
+  }
+
   const renderLevel = (position = slider.valueAsNumber): void => {
     const maxLevel = getMaxLevel()
     const clampedPos = maxLevel > 0 ? Math.max(0, Math.min(maxLevel, position)) : 0
@@ -139,9 +218,9 @@ if (
     if (!isElectronAuthAvailable()) {
       return Math.min(1, getMaxLevel())
     }
-    if (currentAuthMode === 'zipply') {
-      const serverModel = zipplyModels.find(m => m.id === selectedModelId)
-      const def = serverModel?.default_reasoning_effort || activeLevels[0]
+    const modelMeta = findModelMeta(selectedModelId)
+    if (currentAuthMode === 'zipply' || modelMeta?.default_reasoning_effort) {
+      const def = modelMeta?.default_reasoning_effort || activeLevels[0]
       const idx = def ? activeLevels.indexOf(def) : -1
       return idx >= 0 ? idx : 0
     }
@@ -196,6 +275,11 @@ if (
     reasoning.inert = visible
     catalog.inert = !visible
     picker.ariaLabel = visible ? 'Выбор модели' : 'Настройки модели'
+    if (visible) {
+      const selectedBtn = getSelectedButton()
+      const targetId = selectedBtn?.value || selectedModelId
+      renderCatalogInfoFor(targetId, selectedBtn?.dataset.cybersecurity === 'true')
+    }
   }
 
   const goBack = (): void => {
@@ -203,13 +287,16 @@ if (
     select.focus({ preventScroll: true })
   }
 
-  const setActiveModelDisplay = (id: string, displayName: string, brand: string): void => {
+  const setActiveModelDisplay = (id: string, displayName: string, brand: string, domCyber = false): void => {
     selectedModelId = id
     selectedModelName = displayName
     modelTrigger.dataset.modelBrand = brand
     select.ariaLabel = `Выбрать модель (${displayName})`
     rollText(currentModel, displayName)
     rollText(modelLabel, displayName)
+    const meta = findModelMeta(id)
+    renderActiveCyberInfo(meta, domCyber)
+    renderCatalogInfoFor(id, domCyber)
   }
 
   const applySelectionToDom = (btn: HTMLButtonElement, persist: boolean): void => {
@@ -218,23 +305,30 @@ if (
     }
     btn.ariaPressed = 'true'
     const nextId = btn.value || btn.dataset.modelId || btn.textContent?.trim() || ''
-    const nextName = btn.dataset.displayName || btn.querySelector('.model-option-label')?.textContent?.trim() || btn.textContent?.trim() || nextId
+    const nextName =
+      btn.dataset.displayName ||
+      btn.querySelector('.model-option-label')?.textContent?.trim() ||
+      btn.textContent?.trim() ||
+      nextId
     const nextBrand = btn.dataset.modelBrand || resolveModelBrand(nextId)
+    const domCyber = btn.dataset.cybersecurity === 'true'
 
     if (isElectronAuthAvailable()) {
-      if (currentAuthMode === 'zipply') {
-        const modelInfo = zipplyModels.find(m => m.id === nextId)
-        const levels = Array.isArray(modelInfo?.reasoning_levels)
-          ? modelInfo!.reasoning_levels.map(s => s.trim()).filter(Boolean)
-          : []
-        activeLevels = levels.length > 1 ? levels : []
+      const modelInfo = findModelMeta(nextId)
+      const levels = Array.isArray(modelInfo?.reasoning_levels)
+        ? modelInfo.reasoning_levels.map(s => s.trim()).filter(Boolean)
+        : []
+      if (levels.length > 1) {
+        activeLevels = levels
+      } else if (currentAuthMode === 'zipply') {
+        activeLevels = []
       } else {
         activeLevels = [...GUEST_REASONING_LEVELS]
       }
       syncSliderTicks()
     }
 
-    setActiveModelDisplay(nextId, nextName, nextBrand)
+    setActiveModelDisplay(nextId, nextName, nextBrand, domCyber)
     restoreLevel()
 
     if (persist && isElectronAuthAvailable() && nextId) {
@@ -244,120 +338,166 @@ if (
     }
   }
 
+  const renderGroupedCatalog = (chatList: readonly ZipplyCodeModel[]): void => {
+    const grouped = new Map<ModelBrandKey, ZipplyCodeModel[]>()
+    for (const brand of BRAND_ORDER) grouped.set(brand, [])
+
+    for (const m of chatList) {
+      const brand = resolveModelBrand(m.id, m.icon_key)
+      grouped.get(brand)?.push(m)
+    }
+
+    for (const brand of BRAND_ORDER) {
+      const list = grouped.get(brand)
+      if (!list || list.length === 0) continue
+
+      const group = document.createElement('div')
+      group.className = 'model-company'
+
+      const heading = document.createElement('span')
+      heading.className = 'model-company-name'
+      heading.textContent = BRAND_GROUP_LABELS[brand]
+      group.appendChild(heading)
+
+      for (const m of list) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.value = m.id
+        btn.dataset.modelId = m.id
+        btn.dataset.displayName = m.display_name || m.id
+        btn.dataset.modelBrand = resolveModelBrand(m.id, m.icon_key)
+        if (m.is_cybersecurity) btn.dataset.cybersecurity = 'true'
+        btn.ariaPressed = m.id === selectedModelId ? 'true' : 'false'
+
+        const descParts: string[] = []
+        if (m.is_cybersecurity) descParts.push('Cybersecurity')
+        const ctx = formatModelContextCompact(m.context_length)
+        if (ctx) descParts.push(ctx)
+        if (m.description) descParts.push(m.description)
+        if (descParts.length > 0) btn.title = descParts.join(' · ')
+
+        const safeIcon = toSafeHttpsIconUrl(m.icon_url)
+        if (safeIcon) {
+          btn.dataset.customIcon = 'true'
+          const img = document.createElement('img')
+          img.className = 'model-option-icon'
+          img.width = 16
+          img.height = 16
+          img.alt = ''
+          img.src = safeIcon
+          img.addEventListener('error', () => {
+            img.remove()
+            delete btn.dataset.customIcon
+          })
+          btn.appendChild(img)
+        }
+
+        const labelSpan = document.createElement('span')
+        labelSpan.className = 'model-option-label'
+        labelSpan.textContent = m.display_name || m.id
+        btn.appendChild(labelSpan)
+
+        if (m.is_cybersecurity) {
+          const badge = document.createElement('span')
+          badge.className = 'model-cyber-badge'
+          badge.textContent = 'Cybersec'
+          btn.appendChild(badge)
+        }
+
+        group.appendChild(btn)
+      }
+
+      options.appendChild(group)
+    }
+  }
+
   const renderElectronCatalog = (): void => {
     options.replaceChildren()
 
-    if (currentAuthMode === 'zipply') {
-      const chatList = zipplyModels.filter(m => m.category === 'chat')
-      const grouped = new Map<ModelBrandKey, ZipplyCodeModel[]>()
-      for (const brand of BRAND_ORDER) grouped.set(brand, [])
-
-      if (chatList.length > 0) {
-        for (const m of chatList) {
-          const brand = resolveModelBrand(m.id, m.icon_key)
-          grouped.get(brand)?.push(m)
+    const chatList = catalogModels.filter(m => m.category === 'chat')
+    if (chatList.length > 0) {
+      renderGroupedCatalog(chatList)
+      if (currentAuthMode === 'zipply') {
+        const footer = document.createElement('div')
+        footer.className = 'model-guest-note'
+        if (isFallbackCatalog) {
+          footer.textContent = 'Показан базовый каталог Zipply. Нажмите для синхронизации с сервером:'
         }
-      } else if (selectedModelId) {
-        const brand = resolveModelBrand(selectedModelId)
-        grouped.get(brand)?.push({
-          id: selectedModelId,
-          display_name: selectedModelName || selectedModelId,
-          category: 'chat',
-          context_length: 0
-        })
-      }
-
-      for (const brand of BRAND_ORDER) {
-        const list = grouped.get(brand)
-        if (!list || list.length === 0) continue
-
-        const group = document.createElement('div')
-        group.className = 'model-company'
-
-        const heading = document.createElement('span')
-        heading.className = 'model-company-name'
-        heading.textContent = BRAND_GROUP_LABELS[brand]
-        group.appendChild(heading)
-
-        for (const m of list) {
-          const btn = document.createElement('button')
-          btn.type = 'button'
-          btn.value = m.id
-          btn.dataset.modelId = m.id
-          btn.dataset.displayName = m.display_name || m.id
-          btn.dataset.modelBrand = resolveModelBrand(m.id, m.icon_key)
-          btn.ariaPressed = m.id === selectedModelId ? 'true' : 'false'
-
-          const safeIcon = toSafeHttpsIconUrl(m.icon_url)
-          if (safeIcon) {
-            btn.dataset.customIcon = 'true'
-            const img = document.createElement('img')
-            img.className = 'model-option-icon'
-            img.width = 16
-            img.height = 16
-            img.alt = ''
-            img.src = safeIcon
-            img.addEventListener('error', () => {
-              img.remove()
-              delete btn.dataset.customIcon
+        const refreshBtn = document.createElement('button')
+        refreshBtn.type = 'button'
+        refreshBtn.className = 'model-catalog-settings-btn'
+        refreshBtn.textContent = 'Обновить список моделей'
+        refreshBtn.addEventListener('click', () => {
+          refreshBtn.disabled = true
+          refreshBtn.textContent = 'Обновляем…'
+          void refreshZipplyModels()
+            .catch(() => {})
+            .finally(() => {
+              refreshBtn.disabled = false
+              refreshBtn.textContent = 'Обновить список моделей'
             })
-            btn.appendChild(img)
-          }
-
-          const labelSpan = document.createElement('span')
-          labelSpan.className = 'model-option-label'
-          labelSpan.textContent = m.display_name || m.id
-          btn.appendChild(labelSpan)
-
-          if (m.is_cybersecurity) {
-            const badge = document.createElement('span')
-            badge.className = 'model-cyber-badge'
-            badge.textContent = 'Cyber'
-            btn.appendChild(badge)
-          }
-
-          group.appendChild(btn)
-        }
-
-        options.appendChild(group)
+        })
+        footer.appendChild(refreshBtn)
+        options.appendChild(footer)
+        return
       }
 
-      if (chatList.length === 0) {
-        const note = document.createElement('div')
-        note.className = 'model-guest-note'
-        note.textContent = 'Список моделей обновится после подключения к серверу Zipply.'
-        options.appendChild(note)
-      }
+      const footer = document.createElement('div')
+      footer.className = 'model-guest-note'
+      footer.textContent = 'Список импортирован из вашего API.'
+      const reimportBtn = document.createElement('button')
+      reimportBtn.type = 'button'
+      reimportBtn.className = 'model-catalog-settings-btn'
+      reimportBtn.textContent = 'Обновить из API'
+      reimportBtn.addEventListener('click', () => {
+        reimportBtn.disabled = true
+        reimportBtn.textContent = 'Импорт…'
+        void importRouterModels()
+          .catch(() => {})
+          .finally(() => {
+            reimportBtn.disabled = false
+            reimportBtn.textContent = 'Обновить из API'
+          })
+      })
+      footer.appendChild(reimportBtn)
+      options.appendChild(footer)
       return
     }
 
     const activeId = selectedModelId || providerStatus?.model || 'gpt-4.1'
-    const guestGroup = document.createElement('div')
-    guestGroup.className = 'model-company'
-
-    const heading = document.createElement('span')
-    heading.className = 'model-company-name'
-    heading.textContent = 'Гостевой API'
-    guestGroup.appendChild(heading)
-
-    const guestBtn = document.createElement('button')
-    guestBtn.type = 'button'
-    guestBtn.value = activeId
-    guestBtn.dataset.modelId = activeId
-    guestBtn.dataset.displayName = activeId
-    guestBtn.dataset.modelBrand = resolveModelBrand(activeId)
-    guestBtn.ariaPressed = 'true'
-
-    const guestLabel = document.createElement('span')
-    guestLabel.className = 'model-option-label'
-    guestLabel.textContent = activeId
-    guestBtn.appendChild(guestLabel)
-    guestGroup.appendChild(guestBtn)
-    options.appendChild(guestGroup)
+    const fallbackMeta = findModelMeta(activeId)
+    renderGroupedCatalog([
+      fallbackMeta ?? {
+        id: activeId,
+        display_name: activeId,
+        category: 'chat',
+        context_length: 0
+      }
+    ])
 
     const note = document.createElement('div')
     note.className = 'model-guest-note'
-    note.textContent = 'Гостевой режим использует модель из настроек вашего API.'
+    note.textContent = providerStatus?.baseUrl
+      ? 'Модели ещё не импортированы с этого сервера.'
+      : 'Укажите Base URL в Настройках для импорта моделей.'
+
+    if (providerStatus?.baseUrl) {
+      const importBtn = document.createElement('button')
+      importBtn.type = 'button'
+      importBtn.className = 'model-catalog-settings-btn'
+      importBtn.textContent = 'Импортировать из API'
+      importBtn.addEventListener('click', () => {
+        importBtn.disabled = true
+        importBtn.textContent = 'Импорт…'
+        void importRouterModels()
+          .catch(() => {})
+          .finally(() => {
+            importBtn.disabled = false
+            importBtn.textContent = 'Импортировать из API'
+          })
+      })
+      note.appendChild(importBtn)
+    }
 
     const openSettingsBtn = document.createElement('button')
     openSettingsBtn.type = 'button'
@@ -374,51 +514,57 @@ if (
 
   const syncElectronState = (authState: ZipplyAuthState, status: ProviderStatus): void => {
     currentAuthMode = authState.authMode
-    zipplyModels = authState.models
     providerStatus = status
+
+    if (authState.authMode === 'zipply') {
+      const serverModels = Array.isArray(authState.models) ? authState.models : []
+      isFallbackCatalog = serverModels.length === 0
+      catalogModels = serverModels.length > 0 ? serverModels : [...REAL_ZIPPLY_FALLBACK_MODELS]
+    } else {
+      isFallbackCatalog = false
+      catalogModels = Array.isArray(status.models) ? status.models : []
+    }
 
     selectedModelId = status.model
     const byModel = status.reasoningByModel || {}
+    const matched = findModelMeta(status.model)
+    selectedModelName = matched?.display_name || status.model
 
-    if (authState.authMode === 'zipply') {
-      const chatModels = zipplyModels.filter(m => m.category === 'chat')
-      const matched = chatModels.find(m => m.id === status.model)
-      selectedModelName = matched?.display_name || status.model
-
-      for (const m of chatModels) {
-        const levels = Array.isArray(m.reasoning_levels)
-          ? m.reasoning_levels.map(s => s.trim()).filter(Boolean)
-          : []
-        if (levels.length > 1) {
-          const preferred = byModel[m.id] || m.default_reasoning_effort || levels[0]
-          const idx = levels.indexOf(preferred)
-          if (idx >= 0) levelsByModel.set(m.id, idx)
-        }
-      }
-
-      const activeLevelsList = Array.isArray(matched?.reasoning_levels)
-        ? matched!.reasoning_levels.map(s => s.trim()).filter(Boolean)
+    for (const m of catalogModels.filter(entry => entry.category === 'chat')) {
+      const levels = Array.isArray(m.reasoning_levels)
+        ? m.reasoning_levels.map(s => s.trim()).filter(Boolean)
         : []
-      activeLevels = activeLevelsList.length > 1 ? activeLevelsList : []
-      syncSliderTicks()
-      if (activeLevels.length > 1) {
-        const eff = status.reasoningEffort || matched?.default_reasoning_effort || activeLevels[0]
-        const idx = activeLevels.indexOf(eff)
-        levelsByModel.set(selectedModelId, idx >= 0 ? idx : 0)
+      if (levels.length > 1) {
+        const preferred = byModel[m.id] || m.default_reasoning_effort || levels[0]
+        const idx = levels.indexOf(preferred)
+        if (idx >= 0) levelsByModel.set(m.id, idx)
       }
+    }
 
-      setActiveModelDisplay(
-        selectedModelId,
-        selectedModelName,
-        resolveModelBrand(selectedModelId, matched?.icon_key)
-      )
+    const activeLevelsList = Array.isArray(matched?.reasoning_levels)
+      ? matched.reasoning_levels.map(s => s.trim()).filter(Boolean)
+      : []
+    if (activeLevelsList.length > 1) {
+      activeLevels = activeLevelsList
+    } else if (authState.authMode === 'zipply') {
+      activeLevels = []
     } else {
       activeLevels = [...GUEST_REASONING_LEVELS]
-      syncSliderTicks()
-      const idx = GUEST_REASONING_LEVELS.indexOf(status.reasoningEffort)
-      levelsByModel.set(selectedModelId, idx >= 0 ? idx : 1)
-      setActiveModelDisplay(selectedModelId, selectedModelId, resolveModelBrand(selectedModelId))
     }
+
+    syncSliderTicks()
+    if (activeLevels.length > 1) {
+      const eff = status.reasoningEffort || matched?.default_reasoning_effort || activeLevels[0]
+      const idx = activeLevels.indexOf(eff)
+      levelsByModel.set(selectedModelId, idx >= 0 ? idx : 0)
+    }
+
+    setActiveModelDisplay(
+      selectedModelId,
+      selectedModelName,
+      resolveModelBrand(selectedModelId, matched?.icon_key),
+      Boolean(matched?.is_cybersecurity)
+    )
 
     renderElectronCatalog()
     restoreLevel()
@@ -500,6 +646,20 @@ if (
 
   back.addEventListener('click', goBack)
 
+  const previewCatalogOption = (target: EventTarget | null): void => {
+    const el = target instanceof Element ? target : null
+    const btn = el?.closest<HTMLButtonElement>('.model-company button')
+    if (!btn || !options.contains(btn)) return
+    const modelId = btn.value || btn.dataset.modelId || ''
+    if (modelId) renderCatalogInfoFor(modelId, btn.dataset.cybersecurity === 'true')
+  }
+
+  options.addEventListener('mouseover', event => previewCatalogOption(event.target))
+  options.addEventListener('focusin', event => previewCatalogOption(event.target))
+  options.addEventListener('mouseleave', () => {
+    renderCatalogInfoFor(selectedModelId, findModelMeta(selectedModelId)?.is_cybersecurity === true)
+  })
+
   options.addEventListener('click', event => {
     const target = event.target instanceof Element ? event.target : null
     const btn = target?.closest<HTMLButtonElement>('.model-company button')
@@ -517,7 +677,11 @@ if (
     const initialModelBtn = getSelectedButton()
     if (initialModelBtn) {
       selectedModelId = initialModelBtn.value || initialModelBtn.textContent?.trim() || ''
-      selectedModelName = initialModelBtn.textContent?.trim() || selectedModelId
+      selectedModelName =
+        initialModelBtn.querySelector('.model-option-label')?.textContent?.trim() ||
+        initialModelBtn.textContent?.trim() ||
+        selectedModelId
+      renderActiveCyberInfo(findModelMeta(selectedModelId), initialModelBtn.dataset.cybersecurity === 'true')
     }
     renderedLevel = slider.valueAsNumber
     syncSliderTicks()

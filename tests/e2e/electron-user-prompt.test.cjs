@@ -21,8 +21,10 @@ test('Electron Settings edits user-prompt.md on disk, syncs live updates, and cl
   const app = await launchElectron(profile)
   try {
     const page = await app.firstWindow()
+    await page.evaluate(() => window.api.auth.enterGuestMode())
+    await page.locator('#sidebar-profile').waitFor({ state: 'visible' })
     await page.locator('#sidebar-profile').click()
-    await page.getByRole('tab', { name: 'Агент и терминал' }).click()
+    await page.getByRole('tab', { name: 'Агент' }).click()
 
     const field = page.locator('#settings-system-prompt')
     const counter = page.locator('#settings-user-prompt-counter')
@@ -54,9 +56,10 @@ test('Electron Settings edits user-prompt.md on disk, syncs live updates, and cl
     )
     assert.equal(await counter.textContent(), `${Buffer.byteLength(secondPrompt, 'utf8')} / 4096 Б`)
 
-    await page.getByRole('tab', { name: 'Система и данные' }).click()
+    await page.getByRole('tab', { name: 'Система' }).click()
     await page.locator('#settings-reset').click()
-    await page.getByRole('tab', { name: 'Агент и терминал' }).click()
+    await page.locator('#settings-reset').click()
+    await page.getByRole('tab', { name: 'Агент' }).click()
     await page.waitForFunction(
       () => document.querySelector('#settings-user-prompt-counter')?.textContent === '0 / 4096 Б'
     )
@@ -114,6 +117,7 @@ test('Electron clicking user-prompt.md in chat opens and edits it cleanly, and i
   let app = await launchElectron(profile)
   try {
     let page = await app.firstWindow()
+    await page.evaluate(() => window.api.auth.enterGuestMode())
     assert.deepEqual(await page.evaluate(s => window.api.workspace.saveSession(s), session), { success: true })
     await app.close()
 

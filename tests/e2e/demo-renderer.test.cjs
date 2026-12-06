@@ -1011,7 +1011,8 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
     titles.filter(node => getComputedStyle(node).textTransform !== 'none').length
   )
   assert.equal(uppercaseCount, 0)
-  assert.equal(await settingsView.getByRole('tab').count(), 6)
+  assert.equal(await settingsView.getByRole('tab').count(), 7)
+  assert.equal(await settingsView.getByRole('tab', { name: 'Аккаунт' }).count(), 1)
 
   await settingsView.locator('button[data-accent="#8b6de9"]').click()
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#8b6de9')
@@ -1034,12 +1035,12 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   const fastModel = settingsView.locator('#settings-model-fast')
   const classifierModel = settingsView.locator('#settings-model-classifier')
   const embeddingModel = settingsView.locator('#settings-model-embedding')
-  const voiceModel = settingsView.locator('#settings-model-voice')
-  assert.equal(await mainModel.inputValue(), 'zipply-1-pro')
-  assert.equal(await fastModel.inputValue(), 'zipply-1-lite')
+  assert.equal(await mainModel.inputValue(), 'gpt-4.1')
+  assert.equal(await fastModel.inputValue(), 'gpt-4.1-mini')
   assert.equal(await classifierModel.inputValue(), 'typesafe/jev-1.14')
   assert.equal(await embeddingModel.inputValue(), 'text-embedding-3-small')
-  assert.equal(await voiceModel.inputValue(), 'faster-whisper-large-v3-turbo')
+  assert.equal(await settingsView.locator('#settings-model-voice').count(), 0)
+  assert.equal(await settingsView.getByRole('radiogroup', { name: 'Провайдер' }).count(), 0)
 
   // Selecting text across input boundary must NOT close non-modal settings.
   const mainBox = await mainModel.boundingBox()
@@ -1050,16 +1051,14 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   await page.mouse.up()
   assert.equal(await settingsView.isVisible(), true)
 
-  // Switch to custom OpenAI-compatible router, edit models/URL, and verify persistence across reload.
-  await settingsView.getByRole('radiogroup', { name: 'Провайдер' }).getByRole('radio', { name: 'Свой API' }).click()
+  // Configure custom OpenAI-compatible guest API, edit models/URL, and verify persistence across reload.
   await settingsView.locator('#settings-router-base-url').fill('http://localhost:11434/v1')
   await mainModel.fill('openai/gpt-5.4')
-  await fastModel.fill('zipply-1-lite')
-  await classifierModel.fill('typesafe/jev-1.14')
+  await fastModel.fill('gpt-4.1-mini')
+  await classifierModel.fill('liquid/d1.3-ultra')
   await embeddingModel.fill('openai/text-embedding-3-small')
   await settingsView.getByRole('tab', { name: 'Голос' }).click()
-  await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).getByRole('radio', { name: 'Через API' }).click()
-  await voiceModel.fill('whisper-1')
+  assert.equal(await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).count(), 0)
   await settingsView.locator('#settings-router-save').click()
   assert.match(await settingsView.locator('.settings-status').textContent(), /Подключения и модели сохранены/)
 
@@ -1075,9 +1074,7 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   await settingsView.getByRole('tab', { name: 'Провайдер и модели' }).click()
   assert.equal(await settingsView.locator('#settings-router-base-url').inputValue(), 'http://localhost:11434/v1')
   assert.equal(await settingsView.locator('#settings-model-main').inputValue(), 'openai/gpt-5.4')
-  assert.equal(await settingsView.locator('#settings-model-classifier').inputValue(), 'typesafe/jev-1.14')
-  await settingsView.getByRole('tab', { name: 'Голос' }).click()
-  assert.equal(await settingsView.locator('#settings-model-voice').inputValue(), 'whisper-1')
+  assert.equal(await settingsView.locator('#settings-model-classifier').inputValue(), 'liquid/d1.3-ultra')
   await settingsView.getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
   assert.equal(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')

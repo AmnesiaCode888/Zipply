@@ -1,5 +1,5 @@
-import type { AuthMode, ZipplyAuthState, ZipplyCodeModel } from '../../shared/auth'
-import { DEFAULT_GUEST_MODELS, getModelContextLength } from '../../shared/models'
+import { normalizeCodeModelsResponse, type AuthMode, type ZipplyAuthState, type ZipplyCodeModel } from '../../shared/auth'
+import { DEFAULT_GUEST_MODELS, DEFAULT_ZIPPLY_MODELS, getModelContextLength } from '../../shared/models'
 import type { ApiMode, ProviderStatus } from '../../shared/provider'
 import type { ChatConfig } from '../agent/services/chat/types'
 import type { SecretStore } from './SecretStore'
@@ -31,6 +31,7 @@ interface StoredProviderSettingsV2 {
   guestClassifierModel: string
   guestEmbeddingModel: string
   guestApiKey: string
+  guestModels?: ZipplyCodeModel[]
   reasoningByModel: Record<string, string>
   voiceModel: string
   fishAudioVoiceId: string
@@ -102,7 +103,8 @@ function defaultState(): StoredProviderSettingsV2 {
 export class ProviderSettings {
   constructor(
     private readonly secrets: Pick<SecretStore, 'get' | 'set'>,
-    private readonly auth?: ZipplyAuthBridge
+    private readonly auth?: ZipplyAuthBridge,
+    private readonly fetchFn: typeof fetch = fetch
   ) {
     // Ensure upgraded users with legacy openrouter_settings_v1 skip #auth-gate cleanly.
     const initial = this.load()
@@ -185,14 +187,22 @@ export class ProviderSettings {
       : defaultChat?.id) || model
     const classifierModels = models.filter(m => m.category === 'classifier')
     const defaultClassifier = pickDefaultCategoryModel(models, 'classifier')
-    const classifierModel = (saved.zipplyClassifierModel && classifierModels.some(m => m.id === saved.zipplyClassifierModel)
-      ? saved.zipplyClassifierModel
-      : defaultClassifier?.id) || fastModel
+    const classifierModel = classifierModels.length > 0
+      ? ((saved.zipplyClassifierModel && classifierModels.some(m => m.id === saved.zipplyClassifierModel)
+          ? saved.zipplyClassifierModel
+          : defaultClassifier?.id) || DEFAULT_ZIPPLY_MODELS.classifierModel)
+      : (saved.zipplyClassifierModel && !chatModels.some(m => m.id === saved.zipplyClassifierModel)
+          ? saved.zipplyClassifierModel
+          : DEFAULT_ZIPPLY_MODELS.classifierModel)
     const embeddingModels = models.filter(m => m.category === 'embeddings')
     const defaultEmbedding = pickDefaultCategoryModel(models, 'embeddings')
-    const embeddingModel = (saved.zipplyEmbeddingModel && embeddingModels.some(m => m.id === saved.zipplyEmbeddingModel)
-      ? saved.zipplyEmbeddingModel
-      : defaultEmbedding?.id) || 'mongodb/voyage-code-4'
+    const embeddingModel = embeddingModels.length > 0
+      ? ((saved.zipplyEmbeddingModel && embeddingModels.some(m => m.id === saved.zipplyEmbeddingModel)
+          ? saved.zipplyEmbeddingModel
+          : defaultEmbedding?.id) || DEFAULT_ZIPPLY_MODELS.embeddingModel)
+      : (saved.zipplyEmbeddingModel && !chatModels.some(m => m.id === saved.zipplyEmbeddingModel)
+          ? saved.zipplyEmbeddingModel
+          : DEFAULT_ZIPPLY_MODELS.embeddingModel)
 
     const allowedLevels = chatModel?.reasoning_levels ?? []
     const storedEffort = saved.reasoningByModel[model]
@@ -212,6 +222,7 @@ export class ProviderSettings {
 
     if (authMode === 'zipply') {
       const resolved = this.resolveZipplyModels(saved)
+      const zipplyCatalog = this.auth?.getState().models ?? []
       return {
         authMode,
         baseUrl: ZIPPLY_CODE_BASE_URL,
@@ -227,17 +238,21 @@ export class ProviderSettings {
         hasTavilyKey: Boolean(tavilyKey),
         hasFishAudioKey: Boolean(fishKey),
         fishAudioVoiceId: saved.fishAudioVoiceId,
-        fishAudioEnabled: saved.fishAudioEnabled
+        fishAudioEnabled: saved.fishAudioEnabled,
+        models: zipplyCatalog
       }
     }
 
     const activeGuestModel = saved.guestModel || DEFAULT_GUEST_MODELS.model
+    const guestCatalog = Array.isArray(saved.guestModels) ? saved.guestModels : []
+    const matchedGuest = guestCatalog.find(m => m.id === activeGuestModel)
+    const fallbackGuestEffort = matchedGuest?.default_reasoning_effort || matchedGuest?.reasoning_levels?.[0] || 'medium'
     return {
       authMode,
       baseUrl: saved.guestBaseUrl,
       apiMode: saved.guestApiMode,
       model: activeGuestModel,
-      reasoningEffort: saved.reasoningByModel[activeGuestModel] || 'medium',
+      reasoningEffort: saved.reasoningByModel[activeGuestModel] || fallbackGuestEffort,
       reasoningByModel: { ...saved.reasoningByModel },
       fastModel: saved.guestFastModel || DEFAULT_GUEST_MODELS.fastModel,
       classifierModel: saved.guestClassifierModel || DEFAULT_GUEST_MODELS.classifierModel,
@@ -247,7 +262,8 @@ export class ProviderSettings {
       hasTavilyKey: Boolean(tavilyKey),
       hasFishAudioKey: Boolean(fishKey),
       fishAudioVoiceId: saved.fishAudioVoiceId,
-      fishAudioEnabled: saved.fishAudioEnabled
+      fishAudioEnabled: saved.fishAudioEnabled,
+      models: guestCatalog
     }
   }
 
@@ -328,6 +344,7 @@ export class ProviderSettings {
       if (typeof raw.reasoningEffort === 'string' && raw.reasoningEffort.trim()) {
         nextReasoning[guestModel] = raw.reasoningEffort.trim()
       }
+      const baseChanged = guestBaseUrl !== previous.guestBaseUrl
       next = {
         ...previous,
         authMode: targetMode,
@@ -338,6 +355,7 @@ export class ProviderSettings {
         guestClassifierModel,
         guestEmbeddingModel,
         guestApiKey,
+        ...(baseChanged ? { guestModels: [] } : {}),
         reasoningByModel: nextReasoning,
         voiceModel,
         fishAudioVoiceId,
@@ -413,6 +431,10 @@ export class ProviderSettings {
       throw new Error('Укажите основную модель в настройках «Провайдер и модели».')
     }
     const tavilyKey = (this.secrets.get(TAVILY_SECRET_KEY) || '').trim()
+    const matchedGuest = Array.isArray(saved.guestModels)
+      ? saved.guestModels.find(m => m.id === saved.guestModel)
+      : undefined
+    const fallbackGuestEffort = matchedGuest?.default_reasoning_effort || matchedGuest?.reasoning_levels?.[0] || 'medium'
     return {
       authMode: 'guest',
       apiKey: saved.guestApiKey,
@@ -423,10 +445,75 @@ export class ProviderSettings {
       voiceModel: saved.voiceModel,
       baseUrl: saved.guestBaseUrl,
       apiMode: saved.guestApiMode,
-      reasoningEffort: saved.reasoningByModel[saved.guestModel] || 'medium',
-      contextLength: getModelContextLength(saved.guestModel),
+      reasoningEffort: saved.reasoningByModel[saved.guestModel] || fallbackGuestEffort,
+      contextLength: getModelContextLength(saved.guestModel, matchedGuest?.context_length),
       ...(tavilyKey ? { tavilyKey } : {})
     }
+  }
+
+  public async importGuestModels(overrideBaseUrl?: string, overrideApiKey?: string): Promise<ProviderStatus> {
+    const previous = this.load()
+    const targetBaseUrl = normalizeGuestBaseUrl(
+      typeof overrideBaseUrl === 'string' && overrideBaseUrl.trim() ? overrideBaseUrl : previous.guestBaseUrl,
+      true
+    )
+    const incomingKey = typeof overrideApiKey === 'string' ? overrideApiKey.trim() : ''
+    const apiKey = incomingKey || previous.guestApiKey
+
+    const headers: Record<string, string> = { Accept: 'application/json' }
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+
+    const res = await this.fetchFn(`${targetBaseUrl}/models`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(12_000)
+    })
+    if (!res.ok) {
+      throw new Error(`Не удалось импортировать модели из API (HTTP ${res.status}).`)
+    }
+
+    const imported = normalizeCodeModelsResponse(await res.json())
+    if (imported.length === 0) {
+      throw new Error(`Сервер ${targetBaseUrl}/models не вернул доступных моделей.`)
+    }
+
+    const chatModels = imported.filter(m => m.category === 'chat')
+    const defaultChat = pickDefaultCategoryModel(imported, 'chat')
+    const classifierModels = imported.filter(m => m.category === 'classifier')
+    const defaultClassifier = pickDefaultCategoryModel(imported, 'classifier')
+    const embeddingModels = imported.filter(m => m.category === 'embeddings')
+    const defaultEmbedding = pickDefaultCategoryModel(imported, 'embeddings')
+
+    const nextGuestModel = chatModels.some(m => m.id === previous.guestModel)
+      ? previous.guestModel
+      : (defaultChat?.id || previous.guestModel)
+    const nextGuestFastModel = chatModels.some(m => m.id === previous.guestFastModel)
+      ? previous.guestFastModel
+      : (defaultChat?.id || nextGuestModel)
+    const nextGuestClassifierModel = classifierModels.length > 0
+      ? (classifierModels.some(m => m.id === previous.guestClassifierModel)
+          ? previous.guestClassifierModel
+          : defaultClassifier!.id)
+      : previous.guestClassifierModel
+    const nextGuestEmbeddingModel = embeddingModels.length > 0
+      ? (embeddingModels.some(m => m.id === previous.guestEmbeddingModel)
+          ? previous.guestEmbeddingModel
+          : defaultEmbedding!.id)
+      : previous.guestEmbeddingModel
+
+    const next: StoredProviderSettingsV2 = {
+      ...previous,
+      authMode: previous.authMode === 'zipply' ? 'zipply' : 'guest',
+      guestBaseUrl: targetBaseUrl,
+      guestApiKey: apiKey,
+      guestModel: nextGuestModel,
+      guestFastModel: nextGuestFastModel,
+      guestClassifierModel: nextGuestClassifierModel,
+      guestEmbeddingModel: nextGuestEmbeddingModel,
+      guestModels: imported
+    }
+    this.secrets.set(STORAGE_KEY_V2, JSON.stringify(next))
+    return this.getStatus()
   }
 
   public getSpeechConfig(): { voiceModel: string } {

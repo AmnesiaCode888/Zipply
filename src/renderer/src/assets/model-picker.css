@@ -61,12 +61,47 @@
   max-block-size: var(--model-catalog-height);
 }
 
+.model-picker[data-cyber-info='true']:not(:has(.model-catalog:not([inert]))) {
+  --model-picker-height: 132px;
+}
+
 .model-picker[data-no-reasoning='true']:not(:has(.model-catalog:not([inert]))) {
   --model-picker-height: 44px;
 }
 
+.model-picker[data-no-reasoning='true'][data-cyber-info='true']:not(:has(.model-catalog:not([inert]))) {
+  --model-picker-height: 76px;
+}
+
 .model-picker[data-no-reasoning='true'] .model-current-level,
 .model-picker[data-no-reasoning='true'] .model-slider {
+  display: none;
+}
+
+.model-picker .model-picker-select {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-inline-size: 100%;
+  margin: 1px auto 0;
+  padding-inline: 8px;
+}
+
+.model-active-info {
+  margin: 4px 0 0;
+  color: #fbbf24;
+  font: 400 11px/14px Inter, system-ui, sans-serif;
+  text-align: center;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.model-active-info[hidden],
+.model-cyber-badge[hidden],
+.model-catalog-info[hidden] {
   display: none;
 }
 
@@ -265,6 +300,8 @@
 }
 
 .model-options {
+  flex: 1 1 auto;
+  min-block-size: 0;
   display: grid;
   gap: 6px;
   align-content: start;
@@ -383,9 +420,49 @@
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgb(16 185 129 / 14%);
-  color: #6ee7b7;
-  font: 500 10.5px/15px Inter, system-ui, sans-serif;
+  border: 1px solid rgb(245 158 11 / 30%);
+  background: rgb(245 158 11 / 14%);
+  color: #fbbf24;
+  font: 500 10px/14px Inter, system-ui, sans-serif;
+  letter-spacing: 0.01em;
+}
+
+.model-catalog-info {
+  flex: none;
+  margin-block-start: 4px;
+  padding: 7px 10px 6px;
+  border-top: 1px solid rgb(255 255 255 / 7%);
+  background: rgb(255 255 255 / 2.5%);
+  border-end-start-radius: var(--model-catalog-edge-radius);
+  border-end-end-radius: var(--model-catalog-edge-radius);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.model-catalog-info-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.model-catalog-ctx {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 7%);
+  color: #cfcfcf;
+  font: 500 10px/14px Inter, system-ui, sans-serif;
+}
+
+.model-catalog-desc {
+  margin: 0;
+  color: var(--text-muted);
+  font: 400 11px/15px Inter, system-ui, sans-serif;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 .model-guest-note {

@@ -446,13 +446,13 @@
             <button
               class="composer-meta-item composer-model-trigger"
               type="button"
-              data-model-brand="zipply"
+              data-model-brand="zai"
               aria-haspopup="dialog"
               popovertarget="model-picker"
             >
               <span class="ui-icon model-brand-icon" aria-hidden="true"></span>
               <span class="composer-meta-value text-reel" id="composer-model" data-reel-resize>
-                <span class="text-reel-value">Zipply 1 Lite</span>
+                <span class="text-reel-value">GLM 5.3 Flash Uncensored</span>
               </span>
             </button>
           </div>
@@ -512,11 +512,13 @@
             <span class="text-reel model-current-level" id="model-level-label" aria-hidden="true">
               <span class="text-reel-value">Pro</span>
             </span>
-            <button class="model-picker-select" type="button" aria-label="Выбрать модель (Zipply 1 Lite)" aria-controls="model-catalog">
+            <button class="model-picker-select" type="button" aria-label="Выбрать модель (GLM 5.3 Flash Uncensored)" aria-controls="model-catalog">
               <span class="text-reel model-name-reel icon-chevron" id="model-name-label">
-                <span class="text-reel-value">Zipply 1 Lite</span>
+                <span class="text-reel-value">GLM 5.3 Flash Uncensored</span>
               </span>
+              <span class="model-cyber-badge" id="model-active-cyber" hidden>Cybersec</span>
             </button>
+            <p class="model-active-info" id="model-active-info" hidden></p>
             <div class="model-slider">
               <span class="model-slider-track" aria-hidden="true">
                 <span></span>
@@ -549,19 +551,26 @@
             <div class="model-options zipply-scroll" role="group" aria-label="Доступные модели">
               <div class="model-company" role="group" aria-labelledby="model-company-zipply">
                 <h2 class="model-company-name" id="model-company-zipply">Zipply</h2>
-                <button type="button" value="zipply-1-pro" data-model-brand="zipply" aria-pressed="false">Zipply 1 Pro</button>
-                <button type="button" value="zipply-1-lite" data-model-brand="zipply" aria-pressed="true">Zipply 1 Lite</button>
+                <button type="button" value="deepseek-v4-1-flash-1017-uncensored" data-model-brand="zipply" data-cybersecurity="true" aria-pressed="false"><span class="model-option-label">DeepSeek V4.1 Flash 1017 Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
+              </div>
+              <div class="model-company" role="group" aria-labelledby="model-company-zai">
+                <h2 class="model-company-name" id="model-company-zai">Z.ai</h2>
+                <button type="button" value="glm-5-3-flash-uncensored" data-model-brand="zai" data-cybersecurity="true" aria-pressed="true"><span class="model-option-label">GLM 5.3 Flash Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
+                <button type="button" value="z-ai-glm-5.4" data-model-brand="zai" aria-pressed="false">GLM 5.4</button>
+                <button type="button" value="z-ai-glm-5.3-flash" data-model-brand="zai" aria-pressed="false">GLM 5.3 Flash</button>
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-openai">
                 <h2 class="model-company-name" id="model-company-openai">OpenAI</h2>
-                <button type="button" value="gpt-6.2-astra" data-model-brand="openai" aria-pressed="false">GPT-6.2 Astra</button>
-                <button type="button" value="gpt-6.2-sol" data-model-brand="openai" aria-pressed="false">GPT-6.2 Sol</button>
+                <button type="button" value="openai-gpt-62-astra" data-model-brand="openai" aria-pressed="false">GPT-6.2 Astra</button>
+                <button type="button" value="openai-gpt-62-sol" data-model-brand="openai" aria-pressed="false">GPT-6.2 Sol</button>
+                <button type="button" value="openai-gpt-61-terra" data-model-brand="openai" aria-pressed="false">GPT-6.1 Terra</button>
+                <button type="button" value="openai-gpt-6-luna" data-model-brand="openai" aria-pressed="false">GPT-6 Luna</button>
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-anthropic">
                 <h2 class="model-company-name" id="model-company-anthropic">Anthropic</h2>
-                <button type="button" value="claude-opus-5.5" data-model-brand="claude" aria-pressed="false">Claude Opus 5.5</button>
-                <button type="button" value="claude-sonnet-5.5" data-model-brand="claude" aria-pressed="false">Claude Sonnet 5.5</button>
-                <button type="button" value="claude-haiku-5.5" data-model-brand="claude" aria-pressed="false">Claude Haiku 5.5</button>
+                <button type="button" value="anthropic-claude-opus-5.5" data-model-brand="claude" aria-pressed="false">Claude Opus 5.5</button>
+                <button type="button" value="anthropic-claude-sonnet-5.5" data-model-brand="claude" aria-pressed="false">Claude Sonnet 5.5</button>
+                <button type="button" value="anthropic-claude-haiku-5.5" data-model-brand="claude" aria-pressed="false">Claude Haiku 5.5</button>
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-google">
                 <h2 class="model-company-name" id="model-company-google">Google</h2>
@@ -572,25 +581,19 @@
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-deepseek">
                 <h2 class="model-company-name" id="model-company-deepseek">DeepSeek</h2>
-                <button type="button" value="deepseek-v4.1-flash" data-model-brand="deepseek" aria-pressed="false">DeepSeek V4.1 Flash</button>
-              </div>
-              <div class="model-company" role="group" aria-labelledby="model-company-zai">
-                <h2 class="model-company-name" id="model-company-zai">Z.ai</h2>
-                <button type="button" value="glm-5.3" data-model-brand="zai" aria-pressed="false">GLM-5.3</button>
-              </div>
-              <div class="model-company" role="group" aria-labelledby="model-company-tencent">
-                <h2 class="model-company-name" id="model-company-tencent">Tencent</h2>
-                <button type="button" value="hy-4" data-model-brand="hunyuan" aria-pressed="false">HY 4</button>
+                <button type="button" value="deepseek-v4-1-flash-uncensored" data-model-brand="deepseek" data-cybersecurity="true" aria-pressed="false"><span class="model-option-label">DeepSeek V4.1 Flash Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
+                <button type="button" value="deepseek-v4.1-flash-1017" data-model-brand="deepseek" aria-pressed="false">DeepSeek V4.1 Flash 1017</button>
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-minimax">
                 <h2 class="model-company-name" id="model-company-minimax">MiniMax</h2>
-                <button type="button" value="minimax-m3.1-flash" data-model-brand="minimax" aria-pressed="false">MiniMax M3.1 Flash</button>
+                <button type="button" value="minimax-minimax-m4" data-model-brand="minimax" aria-pressed="false">MiniMax M4</button>
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-moonshot">
                 <h2 class="model-company-name" id="model-company-moonshot">Moonshot AI</h2>
-                <button type="button" value="kimi-k3.1-pro" data-model-brand="kimi" aria-pressed="false">Kimi K3.1 Pro</button>
+                <button type="button" value="moonshotai-kimi-k3.1-pro" data-model-brand="kimi" aria-pressed="false">Kimi K3.1 Pro</button>
               </div>
             </div>
+            <div class="model-catalog-info" id="model-catalog-info" hidden></div>
           </div>
         </section>
       </main>
@@ -599,6 +602,10 @@
         <div class="settings-topbar-wrap">
           <nav class="settings-topbar window-panel" aria-label="Разделы настроек">
             <div class="settings-tablist" role="tablist" aria-label="Разделы настроек" aria-orientation="horizontal">
+              <button class="settings-tab" id="settings-tab-account" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-account" data-panel="account" tabindex="-1">
+                <span class="ui-icon pack-icon icon-scheduled" aria-hidden="true"></span>
+                <span>Аккаунт</span>
+              </button>
               <button class="settings-tab" id="settings-tab-general" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-general" data-panel="general">
                 <span class="ui-icon pack-icon icon-settings" aria-hidden="true"></span>
                 <span>Основные</span>
@@ -655,6 +662,67 @@
           <p class="settings-status" role="status" aria-live="polite"></p>
           <div class="settings-content zipply-scroll">
             <div class="settings-content-inner">
+              <section class="settings-panel" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account" data-panel-label="Аккаунт" hidden>
+                <p class="settings-panel-section-label" hidden>Аккаунт</p>
+                <div class="settings-card">
+                  <h4 class="settings-card-title">Профиль и режим работы</h4>
+                  <div class="settings-row settings-account-row">
+                    <div class="settings-account-identity">
+                      <img class="settings-account-avatar" id="settings-account-avatar" src="./src/assets/sidebar-avatar.png" width="44" height="44" alt="" draggable="false" />
+                      <div class="settings-row-info">
+                        <span class="settings-row-label" id="settings-account-name">Гость</span>
+                        <p class="settings-row-desc" id="settings-account-meta">Используется собственный OpenAI-совместимый API</p>
+                      </div>
+                    </div>
+                    <span class="settings-value-tag" id="settings-account-mode-badge">Гостевой режим</span>
+                  </div>
+                  <div class="settings-account-alert" id="settings-account-telegram-alert" hidden>
+                    <span>Для полного доступа к лимитам Zipply привяжите Telegram в личном кабинете на web.zipply.my.</span>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-label">Управление входом</span>
+                      <p class="settings-row-desc">Чаты, проекты, промпты и индекс кода общие для обоих режимов</p>
+                    </div>
+                    <div class="settings-actions settings-account-actions">
+                      <button class="settings-action-btn settings-action-primary" id="settings-account-signin" type="button">Войти через Zipply</button>
+                      <button class="settings-action-btn" id="settings-account-refresh" type="button" hidden>Обновить</button>
+                      <button class="settings-action-btn" id="settings-account-web" type="button" hidden>Кабинет на web.zipply.my</button>
+                      <button class="settings-action-btn" id="settings-account-switch-guest" type="button" hidden>Гостевой режим</button>
+                      <button class="settings-action-btn settings-action-danger" id="settings-account-signout" type="button" data-confirm-label="Выйти из Zipply?" hidden>Выйти</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="settings-card" id="settings-account-limits-card" hidden>
+                  <h4 class="settings-card-title">Лимиты использования Zipply</h4>
+                  <div class="settings-row settings-row-stacked">
+                    <div class="settings-limit-header">
+                      <span class="settings-row-label">Окно 5 часов</span>
+                      <span class="settings-limit-value" id="settings-limit-5h-text">Нет данных</span>
+                    </div>
+                    <div class="settings-limit-track" aria-hidden="true">
+                      <div class="settings-limit-fill" id="settings-limit-5h-fill" style="width: 0%"></div>
+                    </div>
+                    <p class="settings-row-desc" id="settings-limit-5h-reset">Сброс: —</p>
+                  </div>
+                  <div class="settings-row settings-row-stacked">
+                    <div class="settings-limit-header">
+                      <span class="settings-row-label">Недельный лимит</span>
+                      <span class="settings-limit-value" id="settings-limit-week-text">Нет данных</span>
+                    </div>
+                    <div class="settings-limit-track" aria-hidden="true">
+                      <div class="settings-limit-fill" id="settings-limit-week-fill" style="width: 0%"></div>
+                    </div>
+                    <p class="settings-row-desc" id="settings-limit-week-reset">Сброс: —</p>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-label">Тариф и оценка расхода</span>
+                      <p class="settings-row-desc" id="settings-account-plan">Лимиты не загружены</p>
+                    </div>
+                  </div>
+                </div>
+              </section>
               <section class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" data-panel-label="Основные">
                 <p class="settings-panel-section-label" hidden>Основные</p>
                 <div class="settings-card appearance-picker" id="appearance-picker" aria-labelledby="settings-appearance-heading">
@@ -703,32 +771,36 @@
                 </div>
               </section>
 
-              <section class="settings-panel" id="settings-panel-providers" role="tabpanel" aria-labelledby="settings-tab-providers" data-panel-label="Подключения и API" hidden>
-                <p class="settings-panel-section-label" hidden>Подключения и API</p>
-                <div class="settings-card">
-                  <h4 class="settings-card-title">Подключение роутера</h4>
+              <section class="settings-panel" id="settings-panel-providers" role="tabpanel" aria-labelledby="settings-tab-providers" data-panel-label="Провайдер и модели" hidden>
+                <p class="settings-panel-section-label" hidden>Провайдер и модели</p>
+                <div class="settings-card" id="settings-provider-zipply-info" hidden>
+                  <h4 class="settings-card-title">Подключение Zipply</h4>
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <span class="settings-row-label">Провайдер</span>
-                      <p class="settings-row-desc">OpenRouter или свой OpenAI-совместимый сервер</p>
+                      <span class="settings-row-label">Активен аккаунт Zipply</span>
+                      <p class="settings-row-desc">Чат-модели, классификатор, эмбеддинги и веб-поиск работают через api.zipply.my</p>
                     </div>
-                    <div class="settings-segments" role="radiogroup" aria-label="Провайдер" data-setting="router">
-                      <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="openrouter">OpenRouter</button>
-                      <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="custom">Свой API</button>
-                    </div>
+                    <button class="settings-action-btn" id="settings-provider-refresh-models" type="button">Обновить модели</button>
                   </div>
-                  <div class="settings-row settings-row-stacked" id="settings-router-base-url-row" hidden>
+                </div>
+                <div class="settings-card" id="settings-guest-connection-card">
+                  <div class="settings-card-header-row">
+                    <h4 class="settings-card-title">Подключение гостевого API</h4>
+                    <button class="settings-action-btn settings-action-subtle" id="settings-guest-import-models" type="button">Импортировать модели</button>
+                  </div>
+                  <div class="settings-row settings-row-stacked" id="settings-router-base-url-row">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-router-base-url">Адрес сервера (Base URL)</label>
-                      <p class="settings-row-desc">OpenAI-совместимая точка входа, например http://localhost:11434/v1</p>
+                      <p class="settings-row-desc">OpenAI-совместимая точка входа, например https://api.openai.com/v1 или http://localhost:11434/v1</p>
                     </div>
                     <input
                       class="settings-input"
                       id="settings-router-base-url"
                       type="url"
-                      value="https://openrouter.ai/api/v1"
-                      placeholder="https://api.example.com/v1"
-                      readonly
+                      value=""
+                      placeholder="https://api.openai.com/v1"
+                      autocomplete="off"
+                      spellcheck="false"
                     />
                   </div>
                   <div class="settings-row">
@@ -754,7 +826,7 @@
                         class="settings-input"
                         id="settings-router-api-key"
                         type="password"
-                        placeholder="sk-or-v1-..."
+                        placeholder="sk-..."
                         autocomplete="off"
                         spellcheck="false"
                       />
@@ -762,8 +834,11 @@
                     </div>
                   </div>
                 </div>
-                <div class="settings-card">
-                  <h4 class="settings-card-title">Модели</h4>
+                <div class="settings-card" id="settings-models-card">
+                  <div class="settings-card-header-row">
+                    <h4 class="settings-card-title">Модели</h4>
+                    <button class="settings-action-btn settings-action-subtle" id="settings-models-reset" type="button" hidden>Сбросить по умолчанию</button>
+                  </div>
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-model-main">Основная модель</label>
@@ -771,13 +846,14 @@
                     </div>
                     <div class="zipply-combobox" data-combobox-presets="text">
                       <div class="zipply-combobox-wrap">
-                        <input class="settings-input" id="settings-model-main" type="text" placeholder="zipply-1-pro" autocomplete="off" spellcheck="false" />
+                        <input class="settings-input" id="settings-model-main" type="text" placeholder="gpt-4.1" autocomplete="off" spellcheck="false" />
                         <button class="zipply-combobox-toggle" type="button" aria-label="Выбрать из пресетов" aria-expanded="false">
                           <span class="ui-icon pack-icon icon-chevron" aria-hidden="true"></span>
                         </button>
                       </div>
                       <div class="zipply-dropdown-menu zipply-scroll" role="listbox" hidden></div>
                     </div>
+                    <div class="settings-model-meta" id="settings-model-main-meta" hidden></div>
                   </div>
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
@@ -786,7 +862,7 @@
                     </div>
                     <div class="zipply-combobox" data-combobox-presets="text">
                       <div class="zipply-combobox-wrap">
-                        <input class="settings-input" id="settings-model-fast" type="text" placeholder="zipply-1-lite" autocomplete="off" spellcheck="false" />
+                        <input class="settings-input" id="settings-model-fast" type="text" placeholder="gpt-4.1-mini" autocomplete="off" spellcheck="false" />
                         <button class="zipply-combobox-toggle" type="button" aria-label="Выбрать из пресетов" aria-expanded="false">
                           <span class="ui-icon pack-icon icon-chevron" aria-hidden="true"></span>
                         </button>
@@ -808,6 +884,7 @@
                       </div>
                       <div class="zipply-dropdown-menu zipply-scroll" role="listbox" hidden></div>
                     </div>
+                    <div class="settings-model-meta" id="settings-model-classifier-meta" hidden></div>
                   </div>
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
@@ -823,15 +900,16 @@
                       </div>
                       <div class="zipply-dropdown-menu zipply-scroll" role="listbox" hidden></div>
                     </div>
+                    <div class="settings-model-meta" id="settings-model-embedding-meta" hidden></div>
                   </div>
                 </div>
-                <div class="settings-card">
+                <div class="settings-card" id="settings-tavily-card">
                   <h4 class="settings-card-title">Веб-поиск</h4>
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-key-header">
                       <div class="settings-row-info">
                         <label class="settings-row-label" for="settings-tavily-api-key">Tavily API-ключ</label>
-                        <p class="settings-row-desc">Нужен, чтобы агент мог искать свежую информацию в интернете</p>
+                        <p class="settings-row-desc">Нужен в гостевом режиме, чтобы агент мог искать информацию в интернете</p>
                       </div>
                       <span class="settings-value-tag" id="settings-tavily-key-badge">Ключ не задан</span>
                     </div>
@@ -853,36 +931,11 @@
               <section class="settings-panel" id="settings-panel-voice" role="tabpanel" aria-labelledby="settings-tab-voice" data-panel-label="Голос" hidden>
                 <p class="settings-panel-section-label" hidden>Голос</p>
                 <div class="settings-card">
-                  <h4 class="settings-card-title">Распознавание речи (микрофон)</h4>
-                  <div class="settings-row">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Источник распознавания речи</span>
-                      <p class="settings-row-desc">Локально на устройстве (офлайн) или через API роутера</p>
-                    </div>
-                    <div class="settings-segments" role="radiogroup" aria-label="Источник распознавания речи" data-setting="voiceProvider">
-                      <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="local">Локально</button>
-                      <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="router">Через API</button>
-                    </div>
-                  </div>
-                  <div class="settings-row settings-row-stacked">
-                    <div class="settings-row-info">
-                      <label class="settings-row-label" for="settings-model-voice">Модель распознавания</label>
-                      <p class="settings-row-desc">Используется при диктовке с микрофона</p>
-                    </div>
-                    <div class="zipply-combobox" data-combobox-presets="voice">
-                      <div class="zipply-combobox-wrap">
-                        <input class="settings-input" id="settings-model-voice" type="text" placeholder="gigaam-v3" autocomplete="off" spellcheck="false" />
-                        <button class="zipply-combobox-toggle" type="button" aria-label="Выбрать из пресетов" aria-expanded="false">
-                          <span class="ui-icon pack-icon icon-chevron" aria-hidden="true"></span>
-                        </button>
-                      </div>
-                      <div class="zipply-dropdown-menu zipply-scroll" role="listbox" hidden></div>
-                    </div>
-                  </div>
+                  <h4 class="settings-card-title">Распознавание речи (локально)</h4>
                   <div class="settings-row settings-row-stacked" id="settings-local-stt-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Локальные модели на диске</span>
-                      <p class="settings-row-desc">Скачайте модель один раз — далее речь распознаётся офлайн</p>
+                      <p class="settings-row-desc">Скачайте модель один раз — далее речь распознаётся локально без отправки аудио в API</p>
                     </div>
                     <div class="settings-local-stt-picker" id="settings-local-stt-picker"></div>
                   </div>
@@ -1247,6 +1300,12 @@
                       <p class="settings-row-desc">Проверка актуальной сборки и обновлений</p>
                     </div>
                     <button class="settings-action-btn" id="settings-update-check" type="button">Проверить</button>
+                  </div>
+                  <div class="settings-update-details" id="settings-update-details" hidden>
+                    <p class="settings-update-notes" id="settings-update-notes"></p>
+                    <div class="settings-actions">
+                      <button class="settings-action-btn settings-action-primary" id="settings-update-download" type="button" hidden>Скачать обновление</button>
+                    </div>
                   </div>
                 </div>
               </section>

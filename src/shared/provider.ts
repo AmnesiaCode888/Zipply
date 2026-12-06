@@ -1,4 +1,4 @@
-import type { AuthMode } from './auth'
+import type { AuthMode, ZipplyCodeModel } from './auth'
 
 export type ApiMode = 'chat_completions' | 'responses'
 
@@ -26,6 +26,7 @@ export interface ProviderStatus extends RouterModelRoles {
   hasFishAudioKey: boolean
   fishAudioVoiceId: string
   fishAudioEnabled: boolean
+  models?: ZipplyCodeModel[]
 }
 
 export interface ProviderSettingsInput {

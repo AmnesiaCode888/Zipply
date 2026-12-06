@@ -103,9 +103,9 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
   }
   try {
     let page = await app.firstWindow()
-    await page.getByText('Чат для отложенных задач', { exact: true }).waitFor()
-    await page.evaluate(baseUrl => window.api.provider.save({ router: 'custom', baseUrl, model: 'test-model' }),
+    await page.evaluate(baseUrl => window.api.provider.save({ authMode: 'guest', baseUrl, model: 'test-model' }),
       `http://127.0.0.1:${server.address().port}/v1`)
+    await page.getByText('Чат для отложенных задач', { exact: true }).waitFor()
     await send(page, 'Запланируй первое напоминание')
     for (let i = 0; i < 40 && !busyResponse; i++) await delay(50)
     assert.equal(typeof busyResponse, 'function', JSON.stringify(requestTails))

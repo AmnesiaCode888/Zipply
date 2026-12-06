@@ -56,7 +56,6 @@ function mergeChunks(chunks: readonly Float32Array[]): Float32Array {
 export function initComposerVoice(options: ComposerVoiceOptions): void {
   const { composer, field, input, micButton, adapter } = options
   const voiceApi = typeof window !== 'undefined' ? window.api?.voice : undefined
-  const providerApi = typeof window !== 'undefined' ? window.api?.provider : undefined
   const agentApi = typeof window !== 'undefined' ? window.api?.agent : undefined
   const dune = createComposerDune({ field })
   const readInputValue = (): string => adapter

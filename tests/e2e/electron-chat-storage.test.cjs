@@ -114,6 +114,7 @@ test('Electron restores completed subagent cards and marks interrupted subagents
   let app = await launchElectron(profile)
   try {
     let page = await app.firstWindow()
+    await page.evaluate(() => window.api.auth.enterGuestMode())
     assert.deepEqual(await page.evaluate(s => window.api.workspace.saveSession(s), teamSession), { success: true })
     await app.close()
 

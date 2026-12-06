@@ -85,7 +85,9 @@ const api = {
     setActiveModel: (model: string, reasoningEffort?: string): Promise<ProviderStatus> =>
       ipcRenderer.invoke('provider:setActiveModel', { model, reasoningEffort }),
     setVoiceModel: (voiceModel: string): Promise<ProviderStatus> =>
-      ipcRenderer.invoke('provider:setVoiceModel', { voiceModel })
+      ipcRenderer.invoke('provider:setVoiceModel', { voiceModel }),
+    importModels: (baseUrl?: string, apiKey?: string): Promise<ProviderStatus> =>
+      ipcRenderer.invoke('provider:importModels', { baseUrl, apiKey })
   },
   userPrompt: {
     get: (): Promise<UserPromptState> => ipcRenderer.invoke('userPrompt:get'),

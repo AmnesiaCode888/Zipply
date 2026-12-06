@@ -134,7 +134,9 @@ export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot 
 }
 
 function normalizeModelCategory(raw: unknown): ZipplyModelCategory {
-  if (raw === 'classifier' || raw === 'embeddings') return raw
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (clean === 'classifier' || clean === 'classifiers' || clean === 'decisions') return 'classifier'
+  if (clean === 'embeddings' || clean === 'embedding') return 'embeddings'
   return 'chat'
 }
 
@@ -148,9 +150,17 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
     const id = asNonEmptyString(rec?.id)
     if (!id || seen.has(id)) continue
     seen.add(id)
-    const levels = Array.isArray(rec?.reasoning_levels)
-      ? rec.reasoning_levels.filter((lv): lv is string => typeof lv === 'string' && lv.trim().length > 0).map(lv => lv.trim())
-      : undefined
+    const rawLevels = Array.isArray(rec?.reasoning_levels)
+      ? rec.reasoning_levels
+      : Array.isArray(rec?.reasoning_efforts)
+        ? rec.reasoning_efforts
+        : null
+    const caps = asRecord(rec?.capabilities)
+    const levels = rawLevels
+      ? rawLevels.filter((lv): lv is string => typeof lv === 'string' && lv.trim().length > 0).map(lv => lv.trim())
+      : caps?.reasoning === true
+        ? ['low', 'medium', 'high']
+        : undefined
     const contextLen = typeof rec?.context_length === 'number' && Number.isFinite(rec.context_length) && rec.context_length > 0
       ? Math.floor(rec.context_length)
       : 65536
@@ -160,11 +170,11 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
       description: asNonEmptyString(rec?.description),
       category: normalizeModelCategory(rec?.category),
       context_length: contextLen,
-      is_cybersecurity: rec?.is_cybersecurity === true,
+      is_cybersecurity: rec?.is_cybersecurity === true || rec?.is_cybersecurity === 'true',
       icon_key: asNonEmptyString(rec?.icon_key),
       icon_url: asNonEmptyString(rec?.icon_url),
       is_default: rec?.is_default === true,
-      ...(levels ? { reasoning_levels: levels } : {}),
+      ...(levels && levels.length > 0 ? { reasoning_levels: levels } : {}),
       default_reasoning_effort: asNonEmptyString(rec?.default_reasoning_effort)
     })
   }

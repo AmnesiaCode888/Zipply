@@ -102,6 +102,25 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
   assert.deepEqual(models[0].reasoning_levels, ['off', 'low', 'high'])
   assert.equal(models[1].category, 'classifier')
   assert.equal(models[2].category, 'embeddings')
+
+  const importedFromRouter = normalizeCodeModelsResponse({
+    object: 'list',
+    data: [
+      {
+        id: 'deepseek-v4-1-flash-1017-uncensored',
+        display_name: 'DeepSeek V4.1 Flash 1017 Uncensored',
+        description: 'Abliterated cybersecurity model',
+        category: 'chat',
+        is_cybersecurity: true,
+        context_length: 1000000,
+        reasoning_efforts: ['off', 'low', 'high', 'max'],
+        default_reasoning_effort: 'low'
+      }
+    ]
+  })
+  assert.equal(importedFromRouter[0].is_cybersecurity, true)
+  assert.deepEqual(importedFromRouter[0].reasoning_levels, ['off', 'low', 'high', 'max'])
+  assert.equal(importedFromRouter[0].description, 'Abliterated cybersecurity model')
 })
 
 test('model brand resolution, local-only STT protocol, and Zipply update endpoint constants', () => {
@@ -115,6 +134,21 @@ test('model brand resolution, local-only STT protocol, and Zipply update endpoin
   assert.equal(formatReasoningLabel('off'), 'Выкл')
   assert.equal(formatReasoningLabel('high'), 'High')
   assert.equal(DEFAULT_GUEST_MODELS.voiceModel, 'faster-whisper-large-v3-turbo')
+  const {
+    GUEST_CLASSIFIER_MODEL_PRESETS,
+    DEFAULT_ZIPPLY_MODELS,
+    REAL_ZIPPLY_FALLBACK_MODELS,
+    formatModelContextCompact
+  } = load('src/shared/models.ts')
+  assert.equal(DEFAULT_GUEST_MODELS.classifierModel, 'typesafe/jev-1.14')
+  assert.equal(DEFAULT_ZIPPLY_MODELS.classifierModel, 'liquid/d1.3-ultra')
+  assert.deepEqual(GUEST_CLASSIFIER_MODEL_PRESETS, ['typesafe/jev-1.14', 'liquid/d1.3-ultra'])
+  assert.equal(formatReasoningLabel('xhigh'), 'XHigh')
+  assert.equal(formatModelContextCompact(1048576), '1M ctx')
+  assert.equal(formatModelContextCompact(65536), '64K ctx')
+  assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'glm-5-3-flash-uncensored' && m.is_cybersecurity === true))
+  assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'liquid/d1.3-ultra' && m.category === 'classifier'))
+  assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => /^zipply-1-|^hy-4$/.test(m.id)))
   assert.equal(ZIPPLY_UPDATE_API_URL, 'https://api.zipply.my/api/oauth/apps/zipply-code/update')
   assert.ok(wakeWord.VOICE_TRANSCRIBE_CHANNEL)
 })

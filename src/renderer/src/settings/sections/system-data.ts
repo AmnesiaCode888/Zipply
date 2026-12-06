@@ -38,6 +38,9 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   const vectorClearButton = root.querySelector<HTMLButtonElement>('#settings-vector-clear')
   const resetButton = root.querySelector<HTMLButtonElement>('#settings-reset')
   const updateButton = root.querySelector<HTMLButtonElement>('#settings-update-check')
+  const updateDetailsEl = root.querySelector<HTMLElement>('#settings-update-details')
+  const updateNotesEl = root.querySelector<HTMLElement>('#settings-update-notes')
+  const updateDownloadBtn = root.querySelector<HTMLButtonElement>('#settings-update-download')
 
   const developerModeSwitch = root.querySelector<HTMLButtonElement>('[data-setting="developerMode"]')
   const debugInfo = root.querySelector<HTMLElement>('#settings-debug-info')
@@ -159,6 +162,44 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     showStatus('Параметры интерфейса и агента сброшены по умолчанию', 'neutral')
   })
 
+  const applyUpdateState = (state: {
+    status: string
+    currentVersion?: string
+    latestVersion?: string | null
+    releaseNotes?: string | null
+    releaseUrl?: string
+  }): void => {
+    if (state.status === 'available') {
+      const notes = state.releaseNotes?.trim() || ''
+      if (updateDetailsEl) updateDetailsEl.hidden = false
+      if (updateNotesEl) {
+        updateNotesEl.textContent = notes || `Доступна новая сборка ${state.latestVersion || ''}`.trim()
+      }
+      if (updateDownloadBtn) {
+        let validHttps = false
+        try {
+          validHttps = Boolean(state.releaseUrl && new URL(state.releaseUrl).protocol === 'https:')
+        } catch {
+          validHttps = false
+        }
+        updateDownloadBtn.hidden = !validHttps
+      }
+      return
+    }
+    if (updateDetailsEl) updateDetailsEl.hidden = true
+    if (updateNotesEl) updateNotesEl.textContent = ''
+    if (updateDownloadBtn) updateDownloadBtn.hidden = true
+  }
+
+  updateDownloadBtn?.addEventListener('click', () => {
+    void window.api?.updates?.openDownload?.()
+  })
+
+  if (window.api?.updates?.getState) {
+    void window.api.updates.getState().then(applyUpdateState).catch(() => {})
+  }
+  window.api?.updates?.onStateChanged?.(applyUpdateState)
+
   updateButton?.addEventListener('click', async () => {
     const updater = window.api?.updates
     if (!updater?.check) {
@@ -169,6 +210,7 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     showStatus('Проверка обновлений...', 'neutral')
     try {
       const state = await updater.check()
+      applyUpdateState(state)
       if (state.status === 'available') {
         showStatus(`Доступна версия ${state.latestVersion || 'новая'}`, 'success')
       } else if (state.status === 'error') {

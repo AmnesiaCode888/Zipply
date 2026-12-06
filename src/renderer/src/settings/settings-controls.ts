@@ -143,24 +143,62 @@ export function bindCustomSelect(
   }
 }
 
-export function bindModelCombobox(root: HTMLElement | null, presets: readonly string[]): void {
-  if (!root) return
+export interface ModelComboboxOption {
+  value: string
+  label?: string
+  badge?: string
+  title?: string
+}
+
+export type ModelComboboxPreset = string | ModelComboboxOption
+
+export interface ModelComboboxHandle {
+  setPresets(nextPresets: readonly ModelComboboxPreset[]): void
+}
+
+export function bindModelCombobox(root: HTMLElement | null, presets: readonly ModelComboboxPreset[]): ModelComboboxHandle {
+  let currentPresets = [...presets]
+  if (!root) {
+    return {
+      setPresets(nextPresets: readonly ModelComboboxPreset[]) {
+        currentPresets = [...nextPresets]
+      }
+    }
+  }
   const input = root.querySelector<HTMLInputElement>('input')
   const toggle = root.querySelector<HTMLButtonElement>('.zipply-combobox-toggle')
   const menu = root.querySelector<HTMLElement>('.zipply-dropdown-menu')
-  if (!input || !toggle || !menu) return
+  if (!input || !toggle || !menu) {
+    return {
+      setPresets(nextPresets: readonly ModelComboboxPreset[]) {
+        currentPresets = [...nextPresets]
+      }
+    }
+  }
 
   const renderMenu = (): void => {
     const current = input.value.trim()
     menu.replaceChildren(
-      ...presets.map(preset => {
+      ...currentPresets.map(rawPreset => {
+        const opt: ModelComboboxOption = typeof rawPreset === 'string' ? { value: rawPreset } : rawPreset
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.className = 'zipply-dropdown-option'
         btn.setAttribute('role', 'option')
-        btn.dataset.value = preset
-        btn.setAttribute('aria-selected', String(preset === current))
-        btn.textContent = preset
+        btn.dataset.value = opt.value
+        btn.setAttribute('aria-selected', String(opt.value === current))
+        if (opt.title) btn.title = opt.title
+        if (opt.badge) {
+          const textSpan = document.createElement('span')
+          textSpan.className = 'zipply-dropdown-option-label'
+          textSpan.textContent = opt.label || opt.value
+          const badgeSpan = document.createElement('span')
+          badgeSpan.className = 'zipply-dropdown-badge'
+          badgeSpan.textContent = opt.badge
+          btn.append(textSpan, badgeSpan)
+        } else {
+          btn.textContent = opt.label || opt.value
+        }
         return btn
       })
     )
@@ -225,6 +263,13 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly st
       input.focus()
     }
   })
+
+  return {
+    setPresets(nextPresets: readonly ModelComboboxPreset[]) {
+      currentPresets = [...nextPresets]
+      if (!menu.hidden) renderMenu()
+    }
+  }
 }
 
 export function bindSecretToggles(root: HTMLElement): void {

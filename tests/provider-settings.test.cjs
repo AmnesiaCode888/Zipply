@@ -163,3 +163,95 @@ test('ProviderSettings resolves zipply models from /api/code/models cache and pr
   assert.equal(savedGuest.baseUrl, 'http://localhost:11434/v1')
   assert.equal(store.getChatConfig().apiMode, 'responses')
 })
+
+test('ProviderSettings never falls back classifierModel to a chat/fast model when classifier catalog is empty', () => {
+  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
+  const values = new Map()
+  const store = new ProviderSettings(
+    { get: k => values.get(k) || '', set: (k, v) => values.set(k, v) },
+    {
+      hasTokens: () => true,
+      createAuthorizedFetch: () => fetch,
+      getState: () => ({
+        authMode: 'zipply',
+        sessionStatus: 'authenticated',
+        models: [
+          {
+            id: 'glm-5-3-flash-uncensored',
+            display_name: 'Zipply Lite',
+            category: 'chat',
+            context_length: 65536,
+            is_default: true
+          }
+        ]
+      })
+    }
+  )
+
+  const status = store.getStatus()
+  assert.equal(status.fastModel, 'glm-5-3-flash-uncensored')
+  assert.equal(status.classifierModel, 'liquid/d1.3-ultra')
+  assert.notEqual(status.classifierModel, status.fastModel)
+})
+
+test('ProviderSettings imports models from guest OpenAI-compatible /models endpoint with cybersec and categories', async () => {
+  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
+  const values = new Map()
+  const authCalls = []
+  const store = new ProviderSettings(
+    { get: k => values.get(k) || '', set: (k, v) => values.set(k, v) },
+    undefined,
+    async (url, init) => {
+      authCalls.push({ url: String(url), auth: new Headers(init?.headers).get('Authorization') })
+      return Response.json({
+        object: 'list',
+        data: [
+          {
+            id: 'glm-5-3-flash-uncensored',
+            display_name: 'GLM 5.3 Flash Uncensored',
+            description: 'Abliterated cybersecurity coding model',
+            category: 'chat',
+            is_cybersecurity: true,
+            is_default: true,
+            context_length: 1048576,
+            reasoning_efforts: ['low', 'high', 'max'],
+            default_reasoning_effort: 'high'
+          },
+          {
+            id: 'liquid/d1.3-ultra',
+            display_name: 'LiquidAI: d1.3-ultra',
+            category: 'classifier',
+            context_length: 65536
+          },
+          {
+            id: 'mongodb/voyage-code-4',
+            display_name: 'VoyageAI: voyage-code-4',
+            category: 'embeddings',
+            context_length: 32000
+          }
+        ]
+      })
+    }
+  )
+
+  store.save({
+    authMode: 'guest',
+    baseUrl: 'https://router.zipply.my/v1',
+    model: 'gpt-4.1',
+    apiKey: 'sk-guest-test'
+  })
+
+  const imported = await store.importGuestModels()
+  assert.equal(authCalls[0].url, 'https://router.zipply.my/v1/models')
+  assert.equal(authCalls[0].auth, 'Bearer sk-guest-test')
+  assert.equal(imported.models?.length, 3)
+  assert.equal(imported.model, 'glm-5-3-flash-uncensored')
+  assert.equal(imported.classifierModel, 'liquid/d1.3-ultra')
+  assert.equal(imported.embeddingModel, 'mongodb/voyage-code-4')
+  const cyber = imported.models?.find(m => m.id === 'glm-5-3-flash-uncensored')
+  assert.equal(cyber?.is_cybersecurity, true)
+  assert.deepEqual(cyber?.reasoning_levels, ['low', 'high', 'max'])
+  const chatCfg = store.getChatConfig()
+  assert.equal(chatCfg.contextLength, 1048576)
+  assert.equal(chatCfg.reasoningEffort, 'high')
+})

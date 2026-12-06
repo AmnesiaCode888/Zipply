@@ -175,6 +175,17 @@ app.whenReady().then(async () => {
     requireMainFrame(event)
     return provider.setVoiceModel(typeof payload.voiceModel === 'string' ? payload.voiceModel : '')
   })
+  ipcMain.handle('provider:importModels', async (event, payload: { baseUrl?: unknown; apiKey?: unknown } = {}) => {
+    requireMainFrame(event)
+    if (authService.getState().authMode === 'zipply') {
+      await authService.refreshModels()
+      return provider.getStatus()
+    }
+    return provider.importGuestModels(
+      typeof payload.baseUrl === 'string' ? payload.baseUrl : undefined,
+      typeof payload.apiKey === 'string' ? payload.apiKey : undefined
+    )
+  })
   const updateService = new UpdateService({
     currentVersion: app.getVersion(),
     isPackaged: app.isPackaged,

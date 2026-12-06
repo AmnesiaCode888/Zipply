@@ -6,11 +6,13 @@ import {
   type SettingsStatusState
 } from './settings/settings-controls'
 import { bindSettingsSearch } from './settings/settings-search'
+import { mountAccountSection } from './settings/sections/account'
 import { mountAgentTerminalSection } from './settings/sections/agent-terminal'
 import { mountProvidersModelsSection } from './settings/sections/providers-models'
 import { mountSystemDataSection } from './settings/sections/system-data'
 
 const PANEL_META: Record<string, { title: string; subtitle: string }> = {
+  account: { title: 'Аккаунт', subtitle: 'Профиль Zipply, лимиты использования и режим подключения' },
   general: { title: 'Основные', subtitle: 'Оформление интерфейса и поведение диалогов' },
   providers: { title: 'Провайдер и модели', subtitle: 'Подключение к API, роли моделей и веб-поиск' },
   voice: { title: 'Голос', subtitle: 'Распознавание речи с микрофона и озвучка ответов' },
@@ -131,6 +133,15 @@ if (workspace && trigger) {
     }
   })
 
+  const accountSection = mountAccountSection({
+    root: workspace,
+    showStatus,
+    onModeChanged: () => {
+      void providersModels.refresh()
+      systemData.refreshStorageSize()
+    }
+  })
+
   const syncGeneralControls = (): void => {
     autoTitleSwitch?.setAttribute('aria-checked', String(appSettings.autoTitle))
   }
@@ -143,6 +154,7 @@ if (workspace && trigger) {
     void systemData.refreshDebugStatus()
     void agentTerminal.syncCodeContext()
     void providersModels.refresh()
+    void accountSection.refresh()
     showStatus('')
     search.clear()
     selectTab(initialPanel || pendingPanel || 'general')

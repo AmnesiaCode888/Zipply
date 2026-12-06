@@ -451,6 +451,14 @@ export async function saveVoiceModel(voiceModel: string): Promise<ProviderStatus
   return saveRouterSettings({ ...prev, voiceModel })
 }
 
+export async function importRouterModels(baseUrl?: string, apiKey?: string): Promise<ProviderStatus> {
+  const api = typeof window !== 'undefined' ? window.api?.provider : undefined
+  if (api?.importModels) {
+    return emitProviderChanged(await api.importModels(baseUrl, apiKey))
+  }
+  return loadLocalRouterStatus()
+}
+
 export function calculateAppStorageBytes(): number {
   try {
     let totalBytes = 0

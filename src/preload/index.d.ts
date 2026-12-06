@@ -62,6 +62,7 @@ export interface WindowApi {
     save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>
     setActiveModel?: (model: string, reasoningEffort?: string) => Promise<ProviderStatus>
     setVoiceModel?: (voiceModel: string) => Promise<ProviderStatus>
+    importModels?: (baseUrl?: string, apiKey?: string) => Promise<ProviderStatus>
   }
   userPrompt?: {
     get: () => Promise<UserPromptState>
