@@ -3,9 +3,11 @@ import type { AgentTaskState } from '../../core/Blackboard'
 import type { ResponsesOutputItem } from '../../core/ContextCompactor'
 import type { JournalToolStart, JournalToolResult, RunJournalCheckpoint } from '../../core/RunJournal'
 import type { AgentSteerPayload, QuestionAnswer, QuestionRequest } from '../../../../shared/agentEvents'
+import type { AuthMode } from '../../../../shared/auth'
 import type { TerminalShellPreference } from '../../../../shared/terminal'
 
 export interface ChatConfig {
+  authMode?: AuthMode
   baseUrl?: string
   apiKey?: string
   model?: string

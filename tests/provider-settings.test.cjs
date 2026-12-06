@@ -1,0 +1,165 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { buildSync } = require('esbuild')
+const Module = require('node:module')
+const path = require('node:path')
+
+function load(file) {
+  const built = buildSync({
+    entryPoints: [file],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    packages: 'external',
+    loader: { '.svg': 'dataurl' }
+  })
+  const mod = new Module(path.resolve(file), module)
+  mod.filename = path.resolve(file)
+  mod.paths = module.paths
+  mod._compile(built.outputFiles[0].text, mod.filename)
+  return mod.exports
+}
+
+test('ProviderSettings migrates legacy openrouter_settings_v1 into guest custom mode and syncs unselected auth bridge', () => {
+  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
+  const emptyValues = new Map()
+  const emptyStore = new ProviderSettings({
+    get: key => emptyValues.get(key) || '',
+    set: (key, value) => emptyValues.set(key, value)
+  })
+  assert.equal(emptyStore.getStatus().authMode, 'unselected')
+  assert.throws(() => emptyStore.getChatConfig(), /Войдите|Свой API/i)
+
+  const legacyValues = new Map()
+  legacyValues.set('openrouter_settings_v1', JSON.stringify({
+    router: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiMode: 'chat_completions',
+    model: 'openai/gpt-4o',
+    fastModel: 'openai/gpt-4o-mini',
+    classifierModel: 'typesafe/jev-1.14',
+    embeddingModel: 'openai/text-embedding-3-small',
+    voiceProvider: 'router',
+    voiceModel: 'gigaam-v3',
+    apiKey: 'legacy-secret'
+  }))
+  let syncedMode = 'unselected'
+  const migrated = new ProviderSettings(
+    {
+      get: key => legacyValues.get(key) || '',
+      set: (key, value) => legacyValues.set(key, value)
+    },
+    {
+      hasTokens: () => false,
+      createAuthorizedFetch: () => fetch,
+      getState: () => ({ authMode: syncedMode, models: [] }),
+      setAuthMode: mode => { syncedMode = mode }
+    }
+  )
+  const status = migrated.getStatus()
+  assert.equal(syncedMode, 'guest')
+  assert.equal(status.authMode, 'guest')
+  assert.equal(status.baseUrl, 'https://openrouter.ai/api/v1')
+  assert.equal(status.model, 'openai/gpt-4o')
+  assert.equal(status.hasKey, true)
+  assert.equal(migrated.getSpeechConfig().voiceModel, 'gigaam-v3')
+})
+
+test('ProviderSettings resolves zipply models from /api/code/models cache and preserves guest config separately', async () => {
+  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const values = new Map()
+  const chatCalls = []
+  const fakeTransport = async (url, init) => {
+    chatCalls.push({ url: String(url), auth: new Headers(init.headers).get('Authorization'), body: JSON.parse(init.body) })
+    return Response.json({ choices: [{ message: { content: 'zipply ok' }, finish_reason: 'stop' }] })
+  }
+  let currentAuthMode = 'zipply'
+  const authMock = {
+    hasTokens: () => true,
+    createAuthorizedFetch: () => async (url, init) => {
+      const headers = new Headers(init?.headers)
+      headers.set('Authorization', 'Bearer oauth-token-1')
+      return fakeTransport(url, { ...init, headers })
+    },
+    setAuthMode: mode => { currentAuthMode = mode },
+    getState: () => ({
+      authMode: currentAuthMode,
+      sessionStatus: 'authenticated',
+      models: [
+        {
+          id: 'glm-5-3-flash-uncensored',
+          display_name: 'Zipply Lite',
+          category: 'chat',
+          context_length: 65536,
+          is_default: true,
+          reasoning_levels: ['off', 'low', 'high'],
+          default_reasoning_effort: 'low'
+        },
+        {
+          id: 'deepseek-v4-1-flash-1017-uncensored',
+          display_name: 'Zipply Pro',
+          category: 'chat',
+          context_length: 131072,
+          reasoning_levels: ['low', 'high', 'max'],
+          default_reasoning_effort: 'high'
+        },
+        {
+          id: 'liquid/d1.3-ultra',
+          display_name: 'Liquid Classifier',
+          category: 'classifier',
+          context_length: 65536,
+          is_default: true
+        },
+        {
+          id: 'mongodb/voyage-code-4',
+          display_name: 'Voyage Code 4',
+          category: 'embeddings',
+          context_length: 32000,
+          is_default: true
+        }
+      ]
+    })
+  }
+
+  const store = new ProviderSettings(
+    { get: k => values.get(k) || '', set: (k, v) => values.set(k, v) },
+    authMock
+  )
+
+  const initialZipply = store.getChatConfig()
+  assert.equal(initialZipply.authMode, 'zipply')
+  assert.equal(initialZipply.baseUrl, 'https://api.zipply.my/api/code')
+  assert.equal(initialZipply.model, 'glm-5-3-flash-uncensored')
+  assert.equal(initialZipply.classifierModel, 'liquid/d1.3-ultra')
+  assert.equal(initialZipply.embeddingModel, 'mongodb/voyage-code-4')
+  assert.equal(initialZipply.contextLength, 65536)
+  assert.equal(initialZipply.reasoningEffort, 'low')
+
+  store.setActiveModel('deepseek-v4-1-flash-1017-uncensored', 'max')
+  const updatedZipply = store.getChatConfig()
+  assert.equal(updatedZipply.model, 'deepseek-v4-1-flash-1017-uncensored')
+  assert.equal(updatedZipply.contextLength, 131072)
+  assert.equal(updatedZipply.reasoningEffort, 'max')
+
+  const chatResult = await ChatService.chat({ ...updatedZipply, stream: false }, [{ role: 'user', content: 'hi' }])
+  assert.equal(chatResult.content, 'zipply ok')
+  assert.equal(chatCalls[0].url, 'https://api.zipply.my/api/code/chat/completions')
+  assert.equal(chatCalls[0].auth, 'Bearer oauth-token-1')
+  assert.equal(chatCalls[0].body.reasoning_effort, 'max')
+
+  const savedGuest = store.save({
+    authMode: 'guest',
+    baseUrl: 'http://localhost:11434/v1/',
+    apiMode: 'responses',
+    model: 'qwen2.5-coder:32b',
+    fastModel: 'qwen2.5:3b',
+    classifierModel: 'qwen2.5:3b',
+    embeddingModel: 'nomic-embed-text',
+    apiKey: ''
+  })
+  assert.equal(savedGuest.authMode, 'guest')
+  assert.equal(savedGuest.baseUrl, 'http://localhost:11434/v1')
+  assert.equal(store.getChatConfig().apiMode, 'responses')
+})

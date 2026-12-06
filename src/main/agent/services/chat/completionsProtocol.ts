@@ -34,7 +34,7 @@ export function buildCompletionsBody(options: CompletionsBodyOptions): Record<st
     stream: isStreaming
   }
 
-  if (isStreaming && (isOpenAI || isOpenRouter)) {
+  if (isStreaming && (isOpenAI || isOpenRouter || config.authMode === 'zipply')) {
     body.stream_options = { include_usage: true }
   }
   if (supportsPromptCacheKey || config.promptCacheKey) {
@@ -52,10 +52,10 @@ export function buildCompletionsBody(options: CompletionsBodyOptions): Record<st
   }
   if (config.reasoningEffort && config.reasoningEffort !== 'default') {
     if (isOpenRouter) {
-      body.reasoning = config.reasoningEffort === 'none'
+      body.reasoning = config.reasoningEffort === 'none' || config.reasoningEffort === 'off'
         ? { enabled: false }
         : { effort: config.reasoningEffort }
-    } else if (isOpenAI) {
+    } else if (isOpenAI || config.authMode === 'zipply') {
       body.reasoning_effort = config.reasoningEffort
     }
   }

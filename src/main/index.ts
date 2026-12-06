@@ -20,7 +20,7 @@ import { VoiceScreenService } from './services/voice/VoiceScreenService'
 import { VoiceTerminalService } from './services/voice/VoiceTerminalService'
 import { VoiceTurnOrchestrator } from './services/voice/VoiceTurnOrchestrator'
 import { VoiceOverlayWindow } from './services/VoiceOverlayWindow'
-import { RouterSettings } from './services/OpenRouterSettings'
+import { ProviderSettings } from './services/ProviderSettings'
 import { requireMainFrame } from './ipc/agentIpcTypes'
 import { UpdateService } from './services/UpdateService'
 import { SecretStore } from './services/SecretStore'
@@ -93,7 +93,7 @@ app.whenReady().then(async () => {
   })
 
   windowIpcHandler.register(scale => windowManager.setInterfaceScale(scale))
-  const provider = new RouterSettings(secrets)
+  const provider = new ProviderSettings(secrets)
   ipcMain.handle('provider:getStatus', event => {
     requireMainFrame(event)
     return provider.getStatus()

@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
 import type { OpenAiMessage } from '../core/ContextCompactor'
 import { debugLogger } from '../../services/DebugLogger'
 import { resolveMessageAttachments, sanitizeMessages as sanitizeChatMessages } from './chat/messageSanitizer'
@@ -137,13 +138,13 @@ export class ChatService {
     if (!model) {
       throw new Error('Укажите модель векторизации в настройках роутера.')
     }
-    const baseUrl = (config.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/+$/, '')
+    const defaultBaseUrl = config.authMode === 'zipply' ? ZIPPLY_CODE_API_BASE_URL : 'https://openrouter.ai/api/v1'
+    const baseUrl = (config.baseUrl || defaultBaseUrl).replace(/\/+$/, '')
     const url = baseUrl.endsWith('/embeddings') ? baseUrl : `${baseUrl}/embeddings`
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'HTTP-Referer': 'https://zipply.my',
       'X-Title': 'Zipply',
-      'X-OpenRouter-Title': 'Zipply',
       'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
     }
     if (config.apiKey && config.apiKey.trim()) {
@@ -182,7 +183,8 @@ export class ChatService {
     onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
     abortSignal?: AbortSignal
   ): Promise<ChatResponse> {
-    const baseUrl = (config.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/+$/, '')
+    const defaultBaseUrl = config.authMode === 'zipply' ? ZIPPLY_CODE_API_BASE_URL : 'https://openrouter.ai/api/v1'
+    const baseUrl = (config.baseUrl || defaultBaseUrl).replace(/\/+$/, '')
     const useResponsesApi = usesResponsesApi(config)
     const url = useResponsesApi
       ? (baseUrl.endsWith('/responses') ? baseUrl : `${baseUrl}/responses`)
@@ -215,7 +217,6 @@ export class ChatService {
       'Content-Type': 'application/json',
       'HTTP-Referer': 'https://zipply.my',
       'X-Title': 'Zipply',
-      'X-OpenRouter-Title': 'Zipply',
       'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
     }
 
@@ -228,7 +229,7 @@ export class ChatService {
       url,
       useResponsesApi,
       model: cleanModel,
-      router: config.router,
+      authMode: config.authMode,
       isStreaming,
       messageCount: sanitizedMessages.length,
       toolCount: tools?.length ?? 0,

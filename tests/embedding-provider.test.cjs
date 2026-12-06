@@ -26,7 +26,8 @@ test('EmbeddingProvider requires embeddingModel (no chat model fallback), expose
   const { ChatService } = loadBundled('src/main/agent/services/ChatService.ts')
 
   const missingModel = new EmbeddingProvider(() => ({
-    router: 'openrouter',
+    authMode: 'guest',
+    baseUrl: 'http://localhost:11434/v1',
     apiKey: 'sk-test',
     model: 'zipply-1-pro',
     embeddingModel: ''
@@ -34,14 +35,25 @@ test('EmbeddingProvider requires embeddingModel (no chat model fallback), expose
   assert.equal(missingModel.isAvailable('api'), false)
   assert.match(missingModel.getUnavailableReason('api') || '', /векторизац/i)
 
-  const missingKey = new EmbeddingProvider(() => ({
-    router: 'openrouter',
+  const missingBaseUrl = new EmbeddingProvider(() => ({
+    authMode: 'guest',
+    baseUrl: '',
     apiKey: '',
     model: 'zipply-1-pro',
     embeddingModel: 'text-embedding-3-small'
   }))
-  assert.equal(missingKey.isAvailable('api'), false)
-  assert.match(missingKey.getUnavailableReason('api') || '', /ключ/i)
+  assert.equal(missingBaseUrl.isAvailable('api'), false)
+  assert.match(missingBaseUrl.getUnavailableReason('api') || '', /Base URL/i)
+
+  const zipplyOAuth = new EmbeddingProvider(() => ({
+    authMode: 'zipply',
+    baseUrl: 'https://api.zipply.my/api/code',
+    apiKey: '',
+    model: 'glm-5-3-flash-uncensored',
+    embeddingModel: 'mongodb/voyage-code-4'
+  }))
+  assert.equal(zipplyOAuth.isAvailable('api'), true)
+  assert.equal(zipplyOAuth.getUnavailableReason('api'), null)
 
   await assert.rejects(
     ChatService.embed({ model: 'zipply-1-pro', embeddingModel: '' }, 'hello'),

@@ -61,13 +61,13 @@ export class EmbeddingProvider implements EmbeddingClient {
   getUnavailableReason(mode: EmbeddingMode): string | null {
     if (mode === 'bm25-only') return null
     const config = this.safeGetConfig()
-    if (!config) return 'Настройки роутера недоступны.'
+    if (!config) return 'Подключите аккаунт Zipply или настройте свой API.'
     if (!config.embeddingModel?.trim()) {
-      return 'Укажите модель векторизации в настройках роутера.'
+      return 'Укажите модель векторизации в настройках.'
     }
-    const isCustom = config.router === 'custom' && Boolean(config.baseUrl?.trim())
-    if (!config.apiKey?.trim() && !isCustom) {
-      return 'Укажите API-ключ роутера в настройках для API-векторизации.'
+    if (config.authMode === 'zipply') return null
+    if (!config.baseUrl?.trim()) {
+      return 'Укажите Base URL сервера в настройках для API-векторизации.'
     }
     return null
   }

@@ -6,7 +6,7 @@ import type { AgentEvent, AgentHistoryMessage, AgentRunSummary, AgentSteerPayloa
 import { scheduledTaskMessage } from '../../shared/scheduledTasks'
 import { processManager } from '../agent/services/ProcessManager'
 import { terminalSessionManager } from '../agent/services/TerminalSessionManager'
-import type { RouterSettings } from './OpenRouterSettings'
+import type { ProviderSettings } from './ProviderSettings'
 import { resolveSessionWorkspaceDir } from './PlatformPaths'
 import type { ChatConfig } from '../agent/services/chat/types'
 import { isAgentProfileId } from '../../shared/agentProfiles'
@@ -22,7 +22,7 @@ import type { UserPromptStore } from './UserPromptStore'
 export class AgentRunService {
   constructor(
     private readonly interactions: AgentInteractionBroker,
-    private readonly provider?: RouterSettings,
+    private readonly provider?: ProviderSettings,
     private readonly journal?: RunJournalStore,
     private readonly changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,

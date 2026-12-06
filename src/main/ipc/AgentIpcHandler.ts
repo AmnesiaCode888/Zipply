@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { ChatService } from '../agent/services/ChatService'
 import { cleanGeneratedTitle } from '../../shared/chatTitle'
-import type { RouterSettings } from '../services/OpenRouterSettings'
+import type { ProviderSettings } from '../services/ProviderSettings'
 import type { ChatConfig } from '../agent/services/chat/types'
 import type { RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from '../services/changes/WorkspaceChangesService'
@@ -25,7 +25,7 @@ export class AgentIpcHandler {
   private readonly visibleSessions = new WeakMap<Electron.WebContents, string>()
 
   constructor(
-    private readonly provider?: RouterSettings,
+    private readonly provider?: ProviderSettings,
     private readonly journal?: RunJournalStore,
     changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,
