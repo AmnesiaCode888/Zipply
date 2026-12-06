@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
+import type { ZipplyAuthState, ZipplyAvatarPayload } from '../shared/auth'
 import type { UserPromptState } from '../shared/userPrompt'
 import type { UpdateState } from '../shared/updates'
 import type {
@@ -62,9 +63,29 @@ import {
 
 const api = {
   platform: process.platform,
+  auth: {
+    getState: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:getState'),
+    getAvatar: (): Promise<ZipplyAvatarPayload | null> => ipcRenderer.invoke('auth:getAvatar'),
+    signIn: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:signIn'),
+    cancelSignIn: (): void => ipcRenderer.send('auth:cancelSignIn'),
+    signOut: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:signOut'),
+    refreshProfileAndLimits: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:refreshProfileAndLimits'),
+    refreshModels: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:refreshModels'),
+    enterGuestMode: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:enterGuestMode'),
+    openSessionsWeb: (): Promise<void> => ipcRenderer.invoke('auth:openSessionsWeb'),
+    onStateChanged: (callback: (state: ZipplyAuthState) => void): (() => void) => {
+      const listener = (_: unknown, state: ZipplyAuthState) => callback(state)
+      ipcRenderer.on('auth:stateChanged', listener)
+      return () => ipcRenderer.removeListener('auth:stateChanged', listener)
+    }
+  },
   provider: {
     getStatus: (): Promise<ProviderStatus> => ipcRenderer.invoke('provider:getStatus'),
-    save: (settings: ProviderSettingsInput): Promise<ProviderStatus> => ipcRenderer.invoke('provider:save', settings)
+    save: (settings: ProviderSettingsInput): Promise<ProviderStatus> => ipcRenderer.invoke('provider:save', settings),
+    setActiveModel: (model: string, reasoningEffort?: string): Promise<ProviderStatus> =>
+      ipcRenderer.invoke('provider:setActiveModel', { model, reasoningEffort }),
+    setVoiceModel: (voiceModel: string): Promise<ProviderStatus> =>
+      ipcRenderer.invoke('provider:setVoiceModel', { voiceModel })
   },
   userPrompt: {
     get: (): Promise<UserPromptState> => ipcRenderer.invoke('userPrompt:get'),

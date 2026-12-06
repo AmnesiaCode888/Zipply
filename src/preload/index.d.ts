@@ -2,6 +2,7 @@ import type { PersistedChatSession } from '../shared/chatSession'
 import type { AgentEvent, AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
+import type { ZipplyAuthState, ZipplyAvatarPayload } from '../shared/auth'
 import type { UserPromptState } from '../shared/userPrompt'
 import type { UpdateState } from '../shared/updates'
 import type {
@@ -44,9 +45,23 @@ import type {
 
 export interface WindowApi {
   platform?: NodeJS.Platform
+  auth?: {
+    getState: () => Promise<ZipplyAuthState>
+    getAvatar: () => Promise<ZipplyAvatarPayload | null>
+    signIn: () => Promise<ZipplyAuthState>
+    cancelSignIn: () => void
+    signOut: () => Promise<ZipplyAuthState>
+    refreshProfileAndLimits: () => Promise<ZipplyAuthState>
+    refreshModels: () => Promise<ZipplyAuthState>
+    enterGuestMode: () => Promise<ZipplyAuthState>
+    openSessionsWeb: () => Promise<void>
+    onStateChanged: (callback: (state: ZipplyAuthState) => void) => () => void
+  }
   provider: {
     getStatus: () => Promise<ProviderStatus>
     save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>
+    setActiveModel?: (model: string, reasoningEffort?: string) => Promise<ProviderStatus>
+    setVoiceModel?: (voiceModel: string) => Promise<ProviderStatus>
   }
   userPrompt?: {
     get: () => Promise<UserPromptState>

@@ -81,6 +81,18 @@ export class AgentRunService {
       processOwner: _ignoredProcessOwner,
       userPromptPath: _ignoredUserPromptPath,
       onUserPromptUpdated: _ignoredOnUserPromptUpdated,
+      authMode: _ignoredAuthMode,
+      baseUrl: _ignoredBaseUrl,
+      apiKey: _ignoredApiKey,
+      apiMode: _ignoredApiMode,
+      model: _ignoredModel,
+      fastModel: _ignoredFastModel,
+      classifierModel: _ignoredClassifierModel,
+      embeddingModel: _ignoredEmbeddingModel,
+      voiceModel: _ignoredVoiceModel,
+      reasoningEffort: _ignoredReasoningEffort,
+      requestTransport: _ignoredTransport,
+      tavilyKey: _ignoredTavilyKey,
       ...safeRendererSettings
     } = (settings && typeof settings === 'object' ? settings : {}) as Record<string, unknown>
     const explicitWorkspace = resume?.record.workspacePath?.trim()

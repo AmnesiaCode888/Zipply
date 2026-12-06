@@ -21,6 +21,8 @@ import { VoiceTerminalService } from './services/voice/VoiceTerminalService'
 import { VoiceTurnOrchestrator } from './services/voice/VoiceTurnOrchestrator'
 import { VoiceOverlayWindow } from './services/VoiceOverlayWindow'
 import { ProviderSettings } from './services/ProviderSettings'
+import { ZipplyAuthService } from './services/ZipplyAuthService'
+import { AuthIpcHandler } from './ipc/AuthIpcHandler'
 import { requireMainFrame } from './ipc/agentIpcTypes'
 import { UpdateService } from './services/UpdateService'
 import { SecretStore } from './services/SecretStore'
@@ -52,7 +54,46 @@ if (app?.commandLine?.appendSwitch) {
 const windowManager = new WindowManager()
 const windowIpcHandler = new WindowIpcHandler()
 
+const extractDeepLink = (argv: readonly string[]): string | undefined =>
+  argv.find(arg => typeof arg === 'string' && arg.startsWith('zipplycode://'))
+
+if (!process.env.ZIPPLY_E2E_ROOT && typeof app?.requestSingleInstanceLock === 'function') {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit()
+  }
+}
+
+let pendingDeepLinkUrl = extractDeepLink(process.argv)
+let activeAuthService: ZipplyAuthService | undefined
+
+app.on('second-instance', (_event, argv) => {
+  const url = extractDeepLink(argv)
+  const main = windowManager.getMainWindow()
+  if (main && !main.isDestroyed()) {
+    if (main.isMinimized()) main.restore()
+    main.focus()
+  }
+  if (url) {
+    if (activeAuthService) void activeAuthService.handleCallbackUrl(url)
+    else pendingDeepLinkUrl = url
+  }
+})
+
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  if (!url.startsWith('zipplycode://')) return
+  if (activeAuthService) void activeAuthService.handleCallbackUrl(url)
+  else pendingDeepLinkUrl = url
+})
+
 app.whenReady().then(async () => {
+  if (!process.env.ZIPPLY_E2E_ROOT && typeof app.setAsDefaultProtocolClient === 'function') {
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient('zipplycode', process.execPath, [path.resolve(process.argv[1])])
+    } else {
+      app.setAsDefaultProtocolClient('zipplycode')
+    }
+  }
   await migrateLegacyLinuxFolders()
 
   const storage = new AppStorage(app.getPath('userData'))
@@ -93,7 +134,28 @@ app.whenReady().then(async () => {
   })
 
   windowIpcHandler.register(scale => windowManager.setInterfaceScale(scale))
-  const provider = new ProviderSettings(secrets)
+  const authService = new ZipplyAuthService({
+    userDataDir: app.getPath('userData'),
+    secrets,
+    storage,
+    openExternal: url => shell.openExternal(url),
+    focusWindow: () => {
+      const main = windowManager.getMainWindow()
+      if (!main || main.isDestroyed()) return
+      if (main.isMinimized()) main.restore()
+      main.focus()
+    }
+  })
+  activeAuthService = authService
+  if (pendingDeepLinkUrl) {
+    const url = pendingDeepLinkUrl
+    pendingDeepLinkUrl = undefined
+    void authService.handleCallbackUrl(url)
+  }
+  new AuthIpcHandler(authService, url => shell.openExternal(url)).register()
+  app.on('before-quit', () => authService.dispose())
+
+  const provider = new ProviderSettings(secrets, authService)
   ipcMain.handle('provider:getStatus', event => {
     requireMainFrame(event)
     return provider.getStatus()
@@ -101,6 +163,17 @@ app.whenReady().then(async () => {
   ipcMain.handle('provider:save', (event, settings: unknown) => {
     requireMainFrame(event)
     return provider.save(settings)
+  })
+  ipcMain.handle('provider:setActiveModel', (event, payload: { model?: unknown; reasoningEffort?: unknown } = {}) => {
+    requireMainFrame(event)
+    return provider.setActiveModel(
+      typeof payload.model === 'string' ? payload.model : '',
+      typeof payload.reasoningEffort === 'string' ? payload.reasoningEffort : undefined
+    )
+  })
+  ipcMain.handle('provider:setVoiceModel', (event, payload: { voiceModel?: unknown } = {}) => {
+    requireMainFrame(event)
+    return provider.setVoiceModel(typeof payload.voiceModel === 'string' ? payload.voiceModel : '')
   })
   const updateService = new UpdateService({
     currentVersion: app.getVersion(),
@@ -169,6 +242,7 @@ app.whenReady().then(async () => {
     callback(allowedPermissions.has(permission))
   })
   const mainWindow = windowManager.createMainWindow()
+  void authService.syncInBackground().catch(() => {})
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (!debugLogger.isEnabled() || input.type !== 'keyDown') return
     const isF12 = input.key === 'F12'

@@ -2,6 +2,11 @@ appId: com.zipply.app
 productName: Zipply
 copyright: Copyright © 2026 Zipply (support@zipply.my)
 
+protocols:
+  - name: Zipply
+    schemes:
+      - zipplycode
+
 directories:
   buildResources: resources
   output: dist
