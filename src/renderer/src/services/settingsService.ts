@@ -16,14 +16,13 @@ import {
 } from '../../../shared/terminal'
 import { ChatSession } from '../types/chat'
 
+import type { AuthMode } from '../../../shared/auth'
 import type {
   ApiMode,
   ProviderSettingsInput,
-  ProviderStatus,
-  RouterKind,
-  VoiceProviderKind
+  ProviderStatus
 } from '../../../shared/provider'
-import { DEFAULT_ROUTER_MODELS } from '../../../shared/models'
+import { DEFAULT_GUEST_MODELS } from '../../../shared/models'
 import {
   LEGACY_DEFAULT_SYSTEM_PROMPTS,
   MAX_USER_PROMPT_BYTES,
@@ -56,8 +55,8 @@ export interface AppSettings {
 }
 
 export const SETTINGS_CHANGED_EVENT = 'zipply:settings-changed'
-export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1'
-const ROUTER_FALLBACK_KEY = 'zipply_router_settings_v1'
+export const PROVIDER_CHANGED_EVENT = 'zipply:provider-changed'
+const ROUTER_FALLBACK_KEY = 'zipply_router_settings_v2'
 const LOCAL_SECRET_PREFIX = 'zipply_router_local_key_'
 
 const SETTINGS_KEY = 'zipply_app_settings_v1'
@@ -279,15 +278,16 @@ export async function saveUserPromptState(content: string): Promise<UserPromptSt
 
 function defaultRouterStatus(): ProviderStatus {
   return {
-    router: 'openrouter',
-    baseUrl: OPENROUTER_DEFAULT_BASE_URL,
+    authMode: 'guest',
+    baseUrl: '',
     apiMode: 'chat_completions',
-    model: DEFAULT_ROUTER_MODELS.model,
-    fastModel: DEFAULT_ROUTER_MODELS.fastModel,
-    classifierModel: DEFAULT_ROUTER_MODELS.classifierModel,
-    embeddingModel: DEFAULT_ROUTER_MODELS.embeddingModel,
-    voiceProvider: 'local',
-    voiceModel: DEFAULT_ROUTER_MODELS.voiceModel,
+    model: DEFAULT_GUEST_MODELS.model,
+    reasoningEffort: 'medium',
+    reasoningByModel: {},
+    fastModel: DEFAULT_GUEST_MODELS.fastModel,
+    classifierModel: DEFAULT_GUEST_MODELS.classifierModel,
+    embeddingModel: DEFAULT_GUEST_MODELS.embeddingModel,
+    voiceModel: DEFAULT_GUEST_MODELS.voiceModel,
     hasKey: false,
     hasTavilyKey: false,
     hasFishAudioKey: false,
@@ -296,8 +296,8 @@ function defaultRouterStatus(): ProviderStatus {
   }
 }
 
-function normalizeRouterKind(value: unknown): RouterKind {
-  return value === 'custom' ? 'custom' : 'openrouter'
+function normalizeAuthMode(value: unknown): AuthMode {
+  return value === 'zipply' || value === 'unselected' ? value : 'guest'
 }
 
 function normalizeApiMode(value: unknown): ApiMode {
@@ -309,15 +309,14 @@ function normalizeModelField(value: unknown, fallback: string): string {
   return trimmed || fallback
 }
 
-export function normalizeBaseUrl(router: RouterKind, rawUrl: unknown): string {
-  if (router === 'openrouter') return OPENROUTER_DEFAULT_BASE_URL
+export function normalizeBaseUrl(rawUrl: unknown): string {
   const candidate = typeof rawUrl === 'string' ? rawUrl.trim().replace(/\/+$/, '') : ''
-  if (!candidate) throw new Error('Укажите Base URL для OpenAI-совместимого роутера.')
+  if (!candidate) throw new Error('Укажите Base URL для OpenAI-совместимого сервера.')
   let parsed: URL
   try {
     parsed = new URL(candidate)
   } catch {
-    throw new Error('Некорректный Base URL роутера.')
+    throw new Error('Некорректный Base URL сервера.')
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Base URL должен начинаться с http:// или https://.')
@@ -330,22 +329,23 @@ export function loadLocalRouterStatus(): ProviderStatus {
   try {
     const raw = appStorage.getItem(ROUTER_FALLBACK_KEY)
     const parsed = raw ? (JSON.parse(raw) as Partial<ProviderStatus>) : {}
-    const router = normalizeRouterKind(parsed.router)
-    const baseUrl = router === 'openrouter'
-      ? OPENROUTER_DEFAULT_BASE_URL
-      : (typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl.trim().replace(/\/+$/, '') : '')
-    const hasStoredSecret = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}${router}`))
+    const authMode = normalizeAuthMode(parsed.authMode)
+    const baseUrl = typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl.trim().replace(/\/+$/, '') : ''
+    const hasStoredSecret = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}guest`))
     const hasTavily = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`))
     const hasFishAudio = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}fish_audio`))
+    const model = normalizeModelField(parsed.model, defaults.model)
+    const reasoningByModel = parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {}
     return {
-      router,
+      authMode,
       baseUrl,
       apiMode: normalizeApiMode(parsed.apiMode),
-      model: normalizeModelField(parsed.model, defaults.model),
+      model,
+      reasoningEffort: reasoningByModel[model] || parsed.reasoningEffort || 'medium',
+      reasoningByModel,
       fastModel: normalizeModelField(parsed.fastModel, defaults.fastModel),
       classifierModel: normalizeModelField(parsed.classifierModel, defaults.classifierModel),
       embeddingModel: normalizeModelField(parsed.embeddingModel, defaults.embeddingModel),
-      voiceProvider: parsed.voiceProvider === 'router' ? 'router' : 'local',
       voiceModel: normalizeModelField(parsed.voiceModel, defaults.voiceModel),
       hasKey: hasStoredSecret || Boolean(parsed.hasKey),
       hasTavilyKey: hasTavily || Boolean(parsed.hasTavilyKey),
@@ -364,12 +364,21 @@ export async function loadRouterStatus(): Promise<ProviderStatus> {
   return loadLocalRouterStatus()
 }
 
+function emitProviderChanged(status: ProviderStatus): ProviderStatus {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(PROVIDER_CHANGED_EVENT, { detail: status }))
+  }
+  return status
+}
+
 export async function saveRouterSettings(input: ProviderSettingsInput): Promise<ProviderStatus> {
   const api = typeof window !== 'undefined' ? window.api?.provider : undefined
-  if (api?.save) return api.save(input)
+  if (api?.save) {
+    return emitProviderChanged(await api.save(input))
+  }
 
-  const router = normalizeRouterKind(input.router)
-  const baseUrl = normalizeBaseUrl(router, input.baseUrl)
+  const authMode = normalizeAuthMode(input.authMode)
+  const baseUrl = input.baseUrl?.trim() ? normalizeBaseUrl(input.baseUrl) : ''
   const apiMode = normalizeApiMode(input.apiMode)
   const defaults = defaultRouterStatus()
   const prevLocal = loadLocalRouterStatus()
@@ -377,7 +386,6 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
   const fastModel = normalizeModelField(input.fastModel, defaults.fastModel)
   const classifierModel = normalizeModelField(input.classifierModel, defaults.classifierModel)
   const embeddingModel = normalizeModelField(input.embeddingModel, defaults.embeddingModel)
-  const voiceProvider: VoiceProviderKind = input.voiceProvider === 'router' ? 'router' : 'local'
   const voiceModel = normalizeModelField(input.voiceModel, defaults.voiceModel)
 
   if (!model) throw new Error('Укажите ID основной текстовой модели.')
@@ -388,42 +396,59 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
   }
 
   const trimmedKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : ''
-  if (trimmedKey) appStorage.setItem(`${LOCAL_SECRET_PREFIX}${router}`, 'configured')
+  if (trimmedKey) appStorage.setItem(`${LOCAL_SECRET_PREFIX}guest`, 'configured')
   const trimmedTavily = typeof input.tavilyApiKey === 'string' ? input.tavilyApiKey.trim() : ''
   if (trimmedTavily) appStorage.setItem(`${LOCAL_SECRET_PREFIX}tavily`, 'configured')
   const trimmedFishAudio = typeof input.fishAudioApiKey === 'string' ? input.fishAudioApiKey.trim() : ''
   if (trimmedFishAudio) appStorage.setItem(`${LOCAL_SECRET_PREFIX}fish_audio`, 'configured')
 
-  const hasStoredSecret = Boolean(trimmedKey || appStorage.getItem(`${LOCAL_SECRET_PREFIX}${router}`))
-  const hasTavily = Boolean(trimmedTavily || appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`))
-  const hasFishAudio = Boolean(trimmedFishAudio || appStorage.getItem(`${LOCAL_SECRET_PREFIX}fish_audio`))
-  const fishAudioVoiceId =
-    typeof input.fishAudioVoiceId === 'string'
-      ? input.fishAudioVoiceId.trim()
-      : (prevLocal.fishAudioVoiceId ?? '')
-  const fishAudioEnabled =
-    typeof input.fishAudioEnabled === 'boolean'
-      ? input.fishAudioEnabled
-      : (prevLocal.fishAudioEnabled !== false)
+  const reasoningByModel = { ...prevLocal.reasoningByModel }
+  const nextEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
+    ? input.reasoningEffort.trim()
+    : (reasoningByModel[model] || 'medium')
+  reasoningByModel[model] = nextEffort
 
   const next: ProviderStatus = {
-    router,
+    authMode,
     baseUrl,
     apiMode,
     model,
+    reasoningEffort: nextEffort,
+    reasoningByModel,
     fastModel,
     classifierModel,
     embeddingModel,
-    voiceProvider,
     voiceModel,
-    hasKey: hasStoredSecret,
-    hasTavilyKey: hasTavily,
-    hasFishAudioKey: hasFishAudio,
-    fishAudioVoiceId,
-    fishAudioEnabled
+    hasKey: Boolean(trimmedKey || appStorage.getItem(`${LOCAL_SECRET_PREFIX}guest`)),
+    hasTavilyKey: Boolean(trimmedTavily || appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`)),
+    hasFishAudioKey: Boolean(trimmedFishAudio || appStorage.getItem(`${LOCAL_SECRET_PREFIX}fish_audio`)),
+    fishAudioVoiceId: typeof input.fishAudioVoiceId === 'string' ? input.fishAudioVoiceId.trim() : (prevLocal.fishAudioVoiceId ?? ''),
+    fishAudioEnabled: typeof input.fishAudioEnabled === 'boolean' ? input.fishAudioEnabled : (prevLocal.fishAudioEnabled !== false)
   }
   appStorage.setItem(ROUTER_FALLBACK_KEY, JSON.stringify(next))
-  return next
+  return emitProviderChanged(next)
+}
+
+export async function saveActiveModel(model: string, reasoningEffort?: string): Promise<ProviderStatus> {
+  const api = typeof window !== 'undefined' ? window.api?.provider : undefined
+  if (api?.setActiveModel) {
+    return emitProviderChanged(await api.setActiveModel(model, reasoningEffort))
+  }
+  const prev = loadLocalRouterStatus()
+  return saveRouterSettings({
+    ...prev,
+    model,
+    ...(reasoningEffort ? { reasoningEffort } : {})
+  })
+}
+
+export async function saveVoiceModel(voiceModel: string): Promise<ProviderStatus> {
+  const api = typeof window !== 'undefined' ? window.api?.provider : undefined
+  if (api?.setVoiceModel) {
+    return emitProviderChanged(await api.setVoiceModel(voiceModel))
+  }
+  const prev = loadLocalRouterStatus()
+  return saveRouterSettings({ ...prev, voiceModel })
 }
 
 export function calculateAppStorageBytes(): number {

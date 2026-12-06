@@ -119,13 +119,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     LOCAL_STT_MODEL_CATALOG.find(m => m.id === RECOMMENDED_MODEL_ID) ?? LOCAL_STT_MODEL_CATALOG[0]
 
   const isLocalVoiceProvider = async (): Promise<boolean> => {
-    if (!providerApi?.getStatus) return true
-    try {
-      const settings = await providerApi.getStatus()
-      return settings.voiceProvider !== 'router'
-    } catch {
-      return true
-    }
+    return true
   }
 
   const getInstalledLocalModels = async (): Promise<{ supported: boolean; models: LocalSttModelStatus[] }> => {

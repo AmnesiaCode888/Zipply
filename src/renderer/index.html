@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="./src/assets/chat.css" />
     <link rel="stylesheet" href="./src/assets/voice-workspace.css" />
     <link rel="stylesheet" href="./src/assets/icons.css" />
+    <link rel="stylesheet" href="./src/assets/auth-gate.css" />
   </head>
   <body>
     <div class="startup-loader" id="startup-loader" role="status" aria-live="polite" aria-label="Загрузка приложения">
@@ -83,7 +84,7 @@
             aria-pressed="false"
           >
             <img src="./src/assets/sidebar-avatar.png" width="40" height="40" alt="" draggable="false" />
-            <span class="sidebar-profile-name">Amnesia</span>
+            <span class="sidebar-profile-name">Гость</span>
           </button>
         </div>
         <div
@@ -283,6 +284,89 @@
           </div>
         </div>
       </header>
+      <section class="auth-gate" id="auth-gate" role="dialog" aria-label="Вход в Zipply" hidden>
+        <div class="auth-gate-card">
+          <div class="auth-gate-header">
+            <span class="auth-gate-badge">
+              <span class="auth-gate-badge-dot" aria-hidden="true"></span>
+              <span>Zipply Desktop</span>
+            </span>
+            <h1 class="auth-gate-title" id="auth-gate-title">Добро пожаловать в Zipply</h1>
+            <p class="auth-gate-subtitle" id="auth-gate-subtitle">
+              Войдите в аккаунт Zipply для доступа к моделям и лимитам или подключите свой OpenAI-совместимый API.
+            </p>
+          </div>
+
+          <div class="auth-gate-error" id="auth-gate-error" role="alert" hidden></div>
+
+          <div class="auth-gate-actions" id="auth-gate-choices">
+            <button class="auth-gate-btn is-primary" id="auth-gate-zipply" type="button">
+              Войти через Zipply
+            </button>
+            <button class="auth-gate-btn" id="auth-gate-guest" type="button">
+              Войти как гость со своим API
+            </button>
+          </div>
+
+          <div class="auth-gate-authorizing" id="auth-gate-authorizing" hidden>
+            <div class="auth-gate-wait-row">
+              <span class="auth-gate-spinner" aria-hidden="true"></span>
+              <span>Завершите вход в открывшемся окне браузера…</span>
+            </div>
+            <button class="auth-gate-btn" id="auth-gate-cancel" type="button">
+              Отмена
+            </button>
+            <button class="auth-gate-btn is-ghost" id="auth-gate-authorizing-guest" type="button">
+              Использовать свой API как гость
+            </button>
+          </div>
+
+          <form class="auth-gate-guest-form" id="auth-gate-guest-form" hidden>
+            <label class="auth-gate-field">
+              <span class="auth-gate-label">Base URL (OpenAI-совместимый)</span>
+              <input
+                class="auth-gate-input"
+                id="auth-guest-base-url"
+                type="url"
+                placeholder="https://api.openai.com/v1"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <label class="auth-gate-field">
+              <span class="auth-gate-label">API-ключ</span>
+              <input
+                class="auth-gate-input"
+                id="auth-guest-api-key"
+                type="password"
+                placeholder="sk-... (необязательно для локального API)"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <label class="auth-gate-field">
+              <span class="auth-gate-label">Основная модель</span>
+              <input
+                class="auth-gate-input"
+                id="auth-guest-model"
+                type="text"
+                value="gpt-4.1"
+                placeholder="gpt-4.1"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <p class="auth-gate-hint">Чаты, проекты и база знаний остаются доступны в обоих режимах.</p>
+            <div class="auth-gate-form-actions">
+              <button class="auth-gate-btn" id="auth-guest-back" type="button">Назад</button>
+              <button class="auth-gate-btn is-primary" id="auth-guest-submit" type="submit">Продолжить</button>
+            </div>
+            <button class="auth-gate-btn is-ghost" id="auth-guest-skip" type="button">
+              Настроить позже в параметрах
+            </button>
+          </form>
+        </div>
+      </section>
       <section class="chat-feed zipply-scroll" id="chat-feed" role="log" aria-label="Переписка">
         <div class="chat-welcome">
           <div class="chat-welcome-content">
@@ -1182,5 +1266,6 @@
     <script type="module" src="./src/composer.ts"></script>
     <script type="module" src="./src/composer-actions.ts"></script>
     <script type="module" src="./src/model-picker.ts"></script>
+    <script type="module" src="./src/auth-gate.ts"></script>
   </body>
 </html>

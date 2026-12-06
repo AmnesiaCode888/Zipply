@@ -61,6 +61,15 @@
   max-block-size: var(--model-catalog-height);
 }
 
+.model-picker[data-no-reasoning='true']:not(:has(.model-catalog:not([inert]))) {
+  --model-picker-height: 44px;
+}
+
+.model-picker[data-no-reasoning='true'] .model-current-level,
+.model-picker[data-no-reasoning='true'] .model-slider {
+  display: none;
+}
+
 @starting-style {
   .model-picker:popover-open {
     --model-picker-offset: 28px;
@@ -347,6 +356,60 @@
   content: '';
   inline-size: 16px;
   block-size: 16px;
+}
+
+.model-options button[data-custom-icon='true']::before {
+  display: none;
+}
+
+.model-option-icon {
+  display: block;
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.model-option-label {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-cyber-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(16 185 129 / 14%);
+  color: #6ee7b7;
+  font: 500 10.5px/15px Inter, system-ui, sans-serif;
+}
+
+.model-guest-note {
+  padding: 8px 12px 10px;
+  color: var(--text-muted);
+  font: 400 12px/17px Inter, system-ui, sans-serif;
+}
+
+.model-picker .model-catalog-settings-btn {
+  display: block;
+  inline-size: 100%;
+  margin-block-start: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--selected-fill);
+  color: #e4e4e4;
+  font: 500 12px/16px Inter, system-ui, sans-serif;
+  text-align: center;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.model-picker .model-catalog-settings-btn:hover {
+  background: var(--hover-fill);
+  color: #fff;
 }
 
 .model-company:last-child button:last-child {

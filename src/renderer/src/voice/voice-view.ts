@@ -54,7 +54,7 @@ function createToolkitIconSvg(kind: VoiceToolkitKind, size = 14): SVGSVGElement 
 }
 import { lineWipe } from '../line-wipe'
 import { rollText } from '../text-reel'
-import { loadRouterStatus, saveRouterSettings } from '../services/settingsService'
+import { loadRouterStatus, saveVoiceModel } from '../services/settingsService'
 import { getShortModelLabel } from './local-stt-picker'
 import { createVoiceAudioWakeWord, unwrapIpcErrorMessage, type WakeWordAdapterStatus } from './voice-audio-wakeword'
 import { createVoiceCalibrationModal } from './voice-calibration-modal'
@@ -1699,18 +1699,7 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
 
   const applySelectedVoiceModel = async (modelId: string, downloaded = false): Promise<void> => {
     try {
-      const cur = await loadRouterStatus()
-      await saveRouterSettings({
-        router: cur.router,
-        baseUrl: cur.baseUrl,
-        apiMode: cur.apiMode,
-        model: cur.model,
-        fastModel: cur.fastModel,
-        classifierModel: cur.classifierModel,
-        embeddingModel: cur.embeddingModel,
-        voiceProvider: 'local',
-        voiceModel: modelId
-      })
+      await saveVoiceModel(modelId)
       showTransientBanner(
         downloaded ? `Модель ${getShortModelLabel(modelId)} готова` : `Выбрана ${getShortModelLabel(modelId)}`,
         'detected',
@@ -1821,7 +1810,7 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
       ])
       const safeVoiceModel = status.voiceModel || ''
       miniSettings.setActiveModelLabel(safeVoiceModel)
-      if (status.voiceProvider === 'local' && models.length > 0 && !models.some((m) => m.installed)) {
+      if (models.length > 0 && !models.some((m) => m.installed)) {
         modelsBtn.setAttribute('aria-expanded', 'true')
         await miniSettings.open(
           safeVoiceModel,
