@@ -99,23 +99,25 @@ export function mountWorkspaceAgentsView(body: HTMLElement) {
       const state = document.createElement('span')
       state.className = 'workspace-agent-status'
       state.textContent = STATUS_LABELS[status] || status
-      head.append(title, roleSep, role, state)
 
-      const task = document.createElement('span')
-      task.className = 'workspace-agent-task'
-      task.textContent = snap?.task || card.querySelector('.subagent-task-preview')?.textContent || ''
+      const taskText = snap?.task || card.querySelector('.subagent-task-preview')?.textContent || ''
+      const activityText = snap?.currentActivity || snap?.activities.at(-1)?.text || ''
+      const lineText = activityText || taskText
+      if (taskText) mainBtn.title = taskText
+
+      const usage = document.createElement('span')
+      usage.className = 'workspace-agent-usage'
+      usage.textContent = snap?.usage ? formatTokens(snap.usage.totalTokens, Boolean(snap.usage.estimated || snap.usage.complete === false)) : ''
+      head.append(title, roleSep, role, state, usage)
 
       const foot = document.createElement('span')
       foot.className = 'workspace-agent-foot'
       const activity = document.createElement('span')
       activity.className = 'workspace-agent-activity'
-      activity.textContent = snap?.currentActivity || snap?.activities.at(-1)?.text || ''
-      const usage = document.createElement('span')
-      usage.className = 'workspace-agent-usage'
-      usage.textContent = snap?.usage ? formatTokens(snap.usage.totalTokens, Boolean(snap.usage.estimated || snap.usage.complete === false)) : ''
-      foot.append(activity, usage)
+      activity.textContent = lineText
+      foot.append(activity)
 
-      copy.append(head, task, foot)
+      copy.append(head, foot)
       mainBtn.append(avatar, copy)
       mainBtn.addEventListener('click', () => {
         card.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' })
@@ -141,7 +143,7 @@ export function mountWorkspaceAgentsView(body: HTMLElement) {
     }
 
     const tokenSummary = formatTokens(totalTokens, anyEstimated)
-    const parts = [`Участников: ${cards.length}`]
+    const parts = [`Агентов: ${cards.length}`]
     if (activeCount > 0) parts.push(`В работе: ${activeCount}`)
     if (tokenSummary) parts.push(tokenSummary)
     summary.textContent = parts.join(' · ')

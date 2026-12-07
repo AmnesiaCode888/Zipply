@@ -2,6 +2,11 @@ import { appStorage } from './appStorage'
 import { isValidChatSessions } from '../../../shared/chatValidation'
 import { formatByteSize } from '../../../shared/codeContext'
 import {
+  DEFAULT_TRAY_SETTINGS,
+  normalizeTraySettings,
+  type TrayBehaviorSettings
+} from '../../../shared/tray'
+import {
   normalizeTerminalCursorStyle,
   normalizeTerminalCwdMode,
   normalizeTerminalFontPreset,
@@ -34,7 +39,7 @@ import {
 export type AccessMode = 'read-only' | 'confirm' | 'automatic' | 'unrestricted'
 export type { TerminalShellPreference }
 
-export interface AppSettings {
+export interface AppSettings extends TrayBehaviorSettings {
   systemPrompt: string
   accessMode: AccessMode
   trustedFolders: string[]
@@ -97,7 +102,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   terminalScrollback: 3000,
   terminalCopyOnSelect: false,
   autoTitle: true,
-  developerMode: false
+  developerMode: false,
+  ...DEFAULT_TRAY_SETTINGS
 }
 
 export function loadSettings(): AppSettings {
@@ -122,7 +128,8 @@ export function loadSettings(): AppSettings {
       terminalScrollback: normalizeTerminalScrollback(parsed.terminalScrollback),
       terminalCopyOnSelect: parsed.terminalCopyOnSelect === true,
       autoTitle: typeof parsed.autoTitle === 'boolean' ? parsed.autoTitle : DEFAULT_SETTINGS.autoTitle,
-      developerMode: parsed.developerMode === true
+      developerMode: parsed.developerMode === true,
+      ...normalizeTraySettings(parsed)
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
@@ -176,11 +183,20 @@ export function saveSettings(settings: AppSettings): boolean {
       terminalScrollback: normalizeTerminalScrollback(settings.terminalScrollback),
       terminalCopyOnSelect: settings.terminalCopyOnSelect === true,
       autoTitle: settings.autoTitle !== false,
-      developerMode: settings.developerMode === true
+      developerMode: settings.developerMode === true,
+      ...normalizeTraySettings(settings)
     }
     appStorage.setItem(SETTINGS_KEY, JSON.stringify(cleanSettings))
     if (typeof window !== 'undefined') {
+      window.api?.agent?.setAccessMode?.(cleanSettings.accessMode)
       void window.api?.debug?.setEnabled?.(cleanSettings.developerMode).catch(() => {})
+      window.api?.tray?.syncSettings?.({
+        closeToTray: cleanSettings.closeToTray,
+        minimizeToTray: cleanSettings.minimizeToTray,
+        backgroundVoiceEnabled: cleanSettings.backgroundVoiceEnabled,
+        agentTrayNotifications: cleanSettings.agentTrayNotifications,
+        launchAtStartup: cleanSettings.launchAtStartup
+      })
     }
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       window.dispatchEvent(new CustomEvent(SETTINGS_CHANGED_EVENT, { detail: cleanSettings }))

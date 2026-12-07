@@ -1,4 +1,4 @@
-import type { CodeContextIndexStatus, CompressionLevel, EmbeddingMode } from '../../../../shared/codeContext'
+import { normalizeCompressionLevel, normalizeEmbeddingMode, type CodeContextIndexStatus, type CompressionLevel, type EmbeddingMode } from '../../../../shared/codeContext'
 import {
   normalizeTerminalCursorStyle,
   normalizeTerminalCwdMode,
@@ -11,7 +11,7 @@ import {
   type DetectedShellInfo
 } from '../../../../shared/terminal'
 import { countUtf8Bytes, MAX_USER_PROMPT_BYTES, type UserPromptState } from '../../../../shared/userPrompt'
-import { formatVectorStatusSummary } from '../../services/codeContextStore'
+import { activateWorkspaceVectorization, formatVectorStatusSummary } from '../../services/codeContextStore'
 import {
   cacheUserPromptPath,
   loadUserPromptState,
@@ -31,6 +31,18 @@ import {
 } from '../settings-controls'
 
 const ACCESS_MODES = new Set<AccessMode>(['read-only', 'confirm', 'automatic', 'unrestricted'])
+
+const COMPRESSION_LABELS: Record<CompressionLevel, string> = {
+  off: 'Нет',
+  lite: 'Лёгкое',
+  standard: 'Среднее',
+  max: 'Сильное'
+}
+
+const EMBEDDING_LABELS: Record<EmbeddingMode, string> = {
+  auto: 'Авто',
+  disabled: 'Выкл'
+}
 
 const ACCESS_MODE_HINTS: Record<AccessMode, string> = {
   'read-only': 'Агент может только читать файлы и анализировать проект, без изменений и команд.',
@@ -452,25 +464,37 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     const next = codeContextEnabledSwitch.getAttribute('aria-checked') !== 'true'
     codeContextEnabledSwitch.setAttribute('aria-checked', String(next))
     await api.updateSettings({ enabled: next })
+    if (next) {
+      const ctx = getActiveWorkspaceContext()
+      if (ctx.folderPath && ctx.isProject !== false) {
+        void activateWorkspaceVectorization(ctx.folderPath)
+      }
+    }
     showStatus(next ? 'Движок контекста кода включён' : 'Движок контекста кода выключен', 'success')
   })
 
   bindSegmentGroup(codeContextCompressionGroup, async value => {
     const api = window.api?.codeContext
     if (!api) return
-    const level = value as CompressionLevel
+    const level = normalizeCompressionLevel(value)
     selectSegment(codeContextCompressionGroup, level)
     await api.updateSettings({ compression: level })
-    showStatus(`Сжатие контекста: ${level}`, 'success')
+    showStatus(`Сжатие контекста: ${COMPRESSION_LABELS[level]}`, 'success')
   })
 
   bindSegmentGroup(codeContextEmbeddingGroup, async value => {
     const api = window.api?.codeContext
     if (!api) return
-    const mode = value as EmbeddingMode
+    const mode = normalizeEmbeddingMode(value)
     selectSegment(codeContextEmbeddingGroup, mode)
     await api.updateSettings({ embeddingMode: mode })
-    showStatus(`Режим эмбеддингов: ${mode}`, 'success')
+    if (mode === 'auto') {
+      const ctx = getActiveWorkspaceContext()
+      if (ctx.folderPath && ctx.isProject !== false) {
+        void activateWorkspaceVectorization(ctx.folderPath)
+      }
+    }
+    showStatus(`Семантический поиск: ${EMBEDDING_LABELS[mode]}`, 'success')
   })
 
   codeContextReindexBtn?.addEventListener('click', async () => {

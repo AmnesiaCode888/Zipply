@@ -9,6 +9,7 @@ import { terminalSessionManager } from '../agent/services/TerminalSessionManager
 import type { ProviderSettings } from './ProviderSettings'
 import { resolveSessionWorkspaceDir } from './PlatformPaths'
 import type { ChatConfig } from '../agent/services/chat/types'
+import type { SandboxAccessMode } from '../../shared/sandbox'
 import { isAgentProfileId } from '../../shared/agentProfiles'
 import type { JournalReconciliation, RunJournalRecord, RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from './changes/WorkspaceChangesService'
@@ -19,6 +20,18 @@ import type { ToolBase } from '../agent/core/ToolBase'
 import type { CodeContextService } from './context/CodeContextService'
 import type { UserPromptStore } from './UserPromptStore'
 
+export interface AgentRunObserver {
+  onRunStarted?: (params: { sessionId?: string; requestId: string; folderPath?: string }) => void
+  onRunStage?: (params: { sessionId?: string; requestId: string; label: string }) => void
+  onRunFinished?: (params: {
+    sessionId?: string
+    requestId: string
+    status: 'completed' | 'error' | 'cancelled' | 'incomplete'
+    summaryText?: string
+    errorMessage?: string
+  }) => void
+}
+
 export class AgentRunService {
   constructor(
     private readonly interactions: AgentInteractionBroker,
@@ -28,10 +41,12 @@ export class AgentRunService {
     private readonly tasks?: ScheduledTaskStore,
     private readonly onReplyCompleted?: (sender: Electron.WebContents, sessionId?: string) => void,
     private readonly codeContext?: CodeContextService,
-    private readonly userPrompt?: UserPromptStore
+    private readonly userPrompt?: UserPromptStore,
+    private readonly observer?: AgentRunObserver
   ) {}
 
   private activeControllers: Map<string, AbortController> = new Map()
+  private activeRunConfigs = new Map<string, { senderId: number; config: ChatConfig; scheduled: boolean }>()
   private activeSessionSteers = new Map<string, {
     sessionId: string
     requestId: string
@@ -182,8 +197,10 @@ export class AgentRunService {
     }
     let lastSummary: AgentRunSummary | undefined
     let hadError = false
+    let lastErrorMessage = ''
     let terminalEvent: AgentEvent | undefined
     let replyCompleted = false
+    this.observer?.onRunStarted?.({ sessionId, requestId, folderPath: workspacePath })
     const send = (agentEvent: AgentEvent): void => {
       try {
         if (isCurrent() && !sender.isDestroyed()) {
@@ -288,77 +305,95 @@ export class AgentRunService {
         })
         steerQueue.unshift(...record.pendingSteers.map(steer => steer.content))
       }
+      const liveConfig: ChatConfig = {
+        ...runSettings,
+        resumeContext: resume
+          ? resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>'
+          : undefined,
+        resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
+        workspacePath,
+        codeContextSummary,
+        consumeAgentMessages: () => team.consumeParentMessages(),
+        beforeTeamFinal: async () => {
+          let messages = team.consumeParentMessages()
+          if (!team.hasRunning() && !messages.length) return undefined
+          const waitController = new AbortController()
+          const onAbort = (): void => waitController.abort()
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+          const onSteer = (): void => waitController.abort()
+          steerListeners.add(onSteer)
+          let outcome
+          try {
+            outcome = team.hasRunning() && !steerQueue.length
+              ? await team.waitForCompletion(undefined, 30000, waitController.signal)
+              : { timedOut: false, deadlock: false, message: 'готово', agents: team.list(), recentMessages: team.listRecentMessages(20) }
+          } finally {
+            controller.signal.removeEventListener('abort', onAbort)
+            steerListeners.delete(onSteer)
+          }
+          messages = [...messages, ...team.consumeParentMessages()]
+          return `Команда ещё работает или только что завершилась (${outcome.message}). Учти результаты и при необходимости дождись остальных через manage_agents.\n${messages.join('\n')}\nСостояние: ${JSON.stringify(outcome.agents.map(({ id, name, role, status, result }) => ({ id, name, role, status, result })))}`
+        },
+        consumeSteers: () => steerQueue.splice(0),
+        subscribeSteer: (listener: () => void) => {
+          steerListeners.add(listener)
+          return () => steerListeners.delete(listener)
+        },
+        onRunCheckpoint: journal && sessionId
+          ? checkpoint => journal.updateProgress(sessionId, checkpoint, runId)
+          : undefined,
+        onMutationStart: journal && sessionId
+          ? (call, checkpoint) => journal.recordToolStart(sessionId, call, runId, checkpoint)
+          : undefined,
+        onMutationResult: journal && sessionId
+          ? async (result, checkpoint) => {
+              await journal.recordToolResult(sessionId, result, runId, checkpoint)
+              if (!result.notStarted && (!result.error || result.interrupted)) {
+                this.changes?.notifyChanged(workspacePath)
+                this.codeContext?.notifyChanged(workspacePath)
+              }
+            }
+          : undefined,
+        processOwner: typeof sessionId === 'string' && sessionId ? { senderId: sender.id, sessionId, workspace: workspacePath } : undefined,
+        requestId,
+        onBeforeMutate: typeof sessionId === 'string' && sessionId && this.changes
+          ? async (targets: string[]) => {
+              for (const absTarget of targets) {
+                await this.changes!.capturePreEdit(sessionId, workspacePath, absTarget, 'agent', requestId)
+              }
+            }
+          : undefined,
+        askUser: this.interactions.createAskUser(interactionCtx),
+        confirmAction: this.interactions.createConfirmAction(interactionCtx)
+      }
+      this.activeRunConfigs.set(requestKey, { senderId: sender.id, config: liveConfig, scheduled })
       await runAgent(
         selectedAgent,
         history || [],
-        {
-          ...runSettings,
-          resumeContext: resume
-            ? resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>'
-            : undefined,
-          resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
-          workspacePath,
-          codeContextSummary,
-          consumeAgentMessages: () => team.consumeParentMessages(),
-          beforeTeamFinal: async () => {
-            let messages = team.consumeParentMessages()
-            if (!team.hasRunning() && !messages.length) return undefined
-            const waitController = new AbortController()
-            const onAbort = (): void => waitController.abort()
-            controller.signal.addEventListener('abort', onAbort, { once: true })
-            const onSteer = (): void => waitController.abort()
-            steerListeners.add(onSteer)
-            let outcome
-            try {
-              outcome = team.hasRunning() && !steerQueue.length
-                ? await team.waitForCompletion(undefined, 30000, waitController.signal)
-                : { timedOut: false, deadlock: false, message: 'готово', agents: team.list(), recentMessages: team.listRecentMessages(20) }
-            } finally {
-              controller.signal.removeEventListener('abort', onAbort)
-              steerListeners.delete(onSteer)
-            }
-            messages = [...messages, ...team.consumeParentMessages()]
-            return `Команда ещё работает или только что завершилась (${outcome.message}). Учти результаты и при необходимости дождись остальных через manage_agents.\n${messages.join('\n')}\nСостояние: ${JSON.stringify(outcome.agents.map(({ id, name, role, status, result }) => ({ id, name, role, status, result })))}`
-          },
-          consumeSteers: () => steerQueue.splice(0),
-          subscribeSteer: (listener: () => void) => {
-            steerListeners.add(listener)
-            return () => steerListeners.delete(listener)
-          },
-          onRunCheckpoint: journal && sessionId
-            ? checkpoint => journal.updateProgress(sessionId, checkpoint, runId)
-            : undefined,
-          onMutationStart: journal && sessionId
-            ? (call, checkpoint) => journal.recordToolStart(sessionId, call, runId, checkpoint)
-            : undefined,
-          onMutationResult: journal && sessionId
-            ? async (result, checkpoint) => {
-                await journal.recordToolResult(sessionId, result, runId, checkpoint)
-                if (!result.notStarted && (!result.error || result.interrupted)) {
-                  this.changes?.notifyChanged(workspacePath)
-                  this.codeContext?.notifyChanged(workspacePath)
-                }
-              }
-            : undefined,
-          processOwner: typeof sessionId === 'string' && sessionId ? { senderId: sender.id, sessionId, workspace: workspacePath } : undefined,
-          requestId,
-          onBeforeMutate: typeof sessionId === 'string' && sessionId && this.changes
-            ? async (targets: string[]) => {
-                for (const absTarget of targets) {
-                  await this.changes!.capturePreEdit(sessionId, workspacePath, absTarget, 'agent', requestId)
-                }
-              }
-            : undefined,
-          askUser: this.interactions.createAskUser(interactionCtx),
-          confirmAction: this.interactions.createConfirmAction(interactionCtx)
-        },
+        liveConfig,
         (agentEvent: AgentEvent) => {
           if (scheduledInput && agentEvent.type === 'history') {
             send({ ...agentEvent, messages: [scheduledInput, ...agentEvent.messages] })
             return
           }
+          if (agentEvent.type === 'stage_start' || agentEvent.type === 'stage_rewrite') {
+            if (agentEvent.message?.trim()) {
+              this.observer?.onRunStage?.({ sessionId, requestId, label: agentEvent.message.trim() })
+            }
+          } else if (agentEvent.type === 'assistant_message') {
+            const label = agentEvent.message?.trim()
+              || (agentEvent.attachments?.length ? `Отправлено вложений: ${agentEvent.attachments.length}` : '')
+            if (label) {
+              this.observer?.onRunStage?.({ sessionId, requestId, label })
+            }
+          } else if (agentEvent.type === 'tool_start' && agentEvent.toolName) {
+            this.observer?.onRunStage?.({ sessionId, requestId, label: agentEvent.toolName })
+          }
           if (agentEvent.type === 'run_summary') lastSummary = agentEvent.summary
-          if (agentEvent.type === 'error') hadError = true
+          if (agentEvent.type === 'error') {
+            hadError = true
+            lastErrorMessage = agentEvent.message || ''
+          }
           if (journal && (agentEvent.type === 'done' || agentEvent.type === 'error')) terminalEvent = agentEvent
           else send(agentEvent)
         },
@@ -368,24 +403,37 @@ export class AgentRunService {
     } catch (err: unknown) {
       hadError = true
       const msg = err instanceof Error ? err.message : String(err)
+      lastErrorMessage = msg
       terminalEvent = { type: 'error', message: msg }
     } finally {
       await team.close()
       if (this.teams.get(requestKey) === team) this.teams.delete(requestKey)
+      const finalStatus = lastSummary?.reason === 'cancelled' || controller.signal.aborted
+        ? 'cancelled'
+        : lastSummary?.reason === 'incomplete'
+          ? 'incomplete'
+          : lastSummary?.reason === 'completed'
+            ? 'completed'
+            : hadError || lastSummary?.reason === 'error'
+              ? 'error'
+              : 'completed'
       if (journal && sessionId) {
-        const finalStatus = lastSummary?.reason === 'cancelled' || controller.signal.aborted
-          ? 'cancelled'
-          : lastSummary?.reason === 'incomplete'
-            ? 'incomplete'
-            : lastSummary?.reason === 'completed'
-              ? 'completed'
-              : hadError || lastSummary?.reason === 'error'
-                ? 'error'
-                : 'completed'
         await journal.finishRun(sessionId, finalStatus, lastSummary, undefined, runId).catch(() => {})
       }
-      if (terminalEvent) send(terminalEvent)
       sender.removeListener('destroyed', onSenderDestroyed)
+      try {
+        this.observer?.onRunFinished?.({
+          sessionId,
+          requestId,
+          status: finalStatus,
+          summaryText: lastSummary?.message?.trim(),
+          errorMessage: lastErrorMessage || (terminalEvent?.type === 'error' ? terminalEvent.message : undefined)
+        })
+      } catch {
+        /* ignore observer errors */
+      }
+      if (terminalEvent) send(terminalEvent)
+      this.activeRunConfigs.delete(requestKey)
       if (this.activeControllers.get(requestKey) === controller) this.activeControllers.delete(requestKey)
       if (sessionKey && this.activeSessionSteers.get(sessionKey)?.runId === runId) {
         this.activeSessionSteers.delete(sessionKey)
@@ -400,6 +448,14 @@ export class AgentRunService {
         void this.codeContext.recordSessionEvent(workspacePath, sessionId, lastSummary.rounds || 1, summaryText, []).catch(() => {})
       }
       this.tasks?.refresh()
+    }
+  }
+
+  setAccessMode(senderId: number, accessMode: SandboxAccessMode): void {
+    for (const entry of this.activeRunConfigs.values()) {
+      if (entry.senderId === senderId && !entry.scheduled) {
+        entry.config.accessMode = accessMode
+      }
     }
   }
 

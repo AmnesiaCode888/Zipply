@@ -1,3 +1,5 @@
+import { formatModelDisplayName } from './models'
+
 export type AuthMode = 'unselected' | 'zipply' | 'guest'
 export type ZipplySessionStatus = 'signed_out' | 'authorizing' | 'authenticated' | 'expired'
 export type ZipplyModelCategory = 'chat' | 'classifier' | 'embeddings'
@@ -21,6 +23,11 @@ export interface ZipplyCodeModel {
   is_default?: boolean
   reasoning_levels?: string[]
   default_reasoning_effort?: string | null
+  is_allowed?: boolean
+  is_locked?: boolean
+  required_plan_id?: string | null
+  required_plan_name?: string | null
+  lock_reason?: string | null
 }
 
 export interface ZipplyUserProfile {
@@ -140,6 +147,20 @@ function normalizeModelCategory(raw: unknown): ZipplyModelCategory {
   return 'chat'
 }
 
+export function isModelLocked(model?: Pick<ZipplyCodeModel, 'is_locked' | 'is_allowed'> | null): boolean {
+  return Boolean(model && (model.is_locked === true || model.is_allowed === false))
+}
+
+export function formatModelLockMessage(
+  model?: Pick<ZipplyCodeModel, 'is_locked' | 'is_allowed' | 'lock_reason' | 'required_plan_name'> | null
+): string {
+  if (!isModelLocked(model)) return ''
+  const reason = typeof model?.lock_reason === 'string' ? model.lock_reason.trim() : ''
+  if (reason) return reason
+  const planName = typeof model?.required_plan_name === 'string' ? model.required_plan_name.trim() : ''
+  return planName ? `Доступно на тарифе ${planName} и выше` : 'Недоступно на текущем тарифе'
+}
+
 export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
   const obj = asRecord(raw)
   const list = Array.isArray(raw) ? raw : Array.isArray(obj?.data) ? obj.data : []
@@ -163,10 +184,20 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
         : undefined
     const contextLen = typeof rec?.context_length === 'number' && Number.isFinite(rec.context_length) && rec.context_length > 0
       ? Math.floor(rec.context_length)
-      : 65536
+      : 0
+    const explicitLocked = rec?.is_locked === true || rec?.is_locked === 'true'
+    const explicitAllowed = rec?.is_allowed !== undefined
+      ? rec.is_allowed === true || rec.is_allowed === 'true'
+      : undefined
+    const isLocked = explicitLocked || explicitAllowed === false
+    const isAllowed = explicitAllowed !== undefined ? explicitAllowed : !isLocked
+    const requiredPlanId = asNonEmptyString(rec?.required_plan_id)
+    const requiredPlanName = asNonEmptyString(rec?.required_plan_name)
+    const lockReason = asNonEmptyString(rec?.lock_reason)
+
     models.push({
       id,
-      display_name: asNonEmptyString(rec?.display_name) || id,
+      display_name: formatModelDisplayName(id, asNonEmptyString(rec?.display_name)),
       description: asNonEmptyString(rec?.description),
       category: normalizeModelCategory(rec?.category),
       context_length: contextLen,
@@ -175,7 +206,11 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
       icon_url: asNonEmptyString(rec?.icon_url),
       is_default: rec?.is_default === true,
       ...(levels && levels.length > 0 ? { reasoning_levels: levels } : {}),
-      default_reasoning_effort: asNonEmptyString(rec?.default_reasoning_effort)
+      default_reasoning_effort: asNonEmptyString(rec?.default_reasoning_effort),
+      ...(isLocked || explicitAllowed !== undefined ? { is_locked: isLocked, is_allowed: isAllowed } : {}),
+      ...(requiredPlanId ? { required_plan_id: requiredPlanId } : {}),
+      ...(requiredPlanName ? { required_plan_name: requiredPlanName } : {}),
+      ...(lockReason ? { lock_reason: lockReason } : {})
     })
   }
   return models

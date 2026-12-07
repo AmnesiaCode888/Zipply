@@ -417,7 +417,8 @@ const OVERLAY_HTML = `<!doctype html>
       web_search: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L13.6 13.6"/></svg>',
       see_screen: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4z"/><circle cx="8" cy="8" r="1.8"/></svg>',
       screenshot: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5V4a1.5 1.5 0 0 1 1.5-1.5h1.5m5 0H12A1.5 1.5 0 0 1 13.5 4v1.5m0 5V12a1.5 1.5 0 0 1-1.5 1.5h-1.5m-5 0H4A1.5 1.5 0 0 1 2.5 12v-1.5"/><circle cx="8" cy="8" r="2.1"/></svg>',
-      terminal: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 11.5h4"/></svg>'
+      terminal: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 11.5h4"/></svg>',
+      coding_agents: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="8.5" rx="2"/><path d="M6 14h4M5.8 7.2h.01M10.2 7.2h.01"/></svg>'
     };
 
     const pill = document.getElementById('pill');
@@ -559,6 +560,13 @@ export function shouldShowVoiceOverlay(
   return backgrounded && payload.phase !== 'hidden' && !dismissed
 }
 
+export function shouldExposeVoiceOverlay(
+  mainWindow: BrowserWindow | null,
+  mainSection: 'workspace' | 'voice' | 'settings' = 'voice'
+): boolean {
+  return isMainWindowBackgrounded(mainWindow) || mainSection !== 'voice'
+}
+
 export function shouldResetOverlayDismissal(phase: VoiceOverlayStatePayload['phase']): boolean {
   return phase === 'hidden' || phase === 'capturing' || phase === 'transcribing'
 }
@@ -592,21 +600,37 @@ export class VoiceOverlayWindow {
   private dismissed = false
   private interactive = false
 
-  constructor(private readonly getMainWindow: () => BrowserWindow | null) {}
+  constructor(
+    private readonly getMainWindow: () => BrowserWindow | null,
+    private readonly options: {
+      getMainSection?: () => 'workspace' | 'voice' | 'settings'
+      onOpenApp?: (wasBackgrounded: boolean) => void
+    } = {}
+  ) {}
 
   public attachMainWindow(mainWindow: BrowserWindow): void {
-    const hideIfFocused = (): void => {
-      if (!isMainWindowBackgrounded(mainWindow)) {
+    const hideIfVoiceFocused = (): void => {
+      const section = this.options.getMainSection?.() ?? 'voice'
+      if (!isMainWindowBackgrounded(mainWindow) && section === 'voice') {
         this.dismissed = false
         this.hideImmediately()
       }
     }
-    mainWindow.on('focus', hideIfFocused)
-    mainWindow.on('restore', hideIfFocused)
-    mainWindow.on('show', hideIfFocused)
+    mainWindow.on('focus', hideIfVoiceFocused)
+    mainWindow.on('restore', hideIfVoiceFocused)
+    mainWindow.on('show', hideIfVoiceFocused)
     mainWindow.on('closed', () => {
       this.dispose()
     })
+  }
+
+  public syncSectionVisibility(): void {
+    const mainWindow = this.getMainWindow()
+    const section = this.options.getMainSection?.() ?? 'voice'
+    if (!isMainWindowBackgrounded(mainWindow) && section === 'voice') {
+      this.dismissed = false
+      this.hideImmediately()
+    }
   }
 
   public update(payload: VoiceOverlayStatePayload): void {
@@ -617,8 +641,9 @@ export class VoiceOverlayWindow {
     if (shouldResetOverlayDismissal(payload.phase)) {
       this.dismissed = false
     }
-    const backgrounded = isMainWindowBackgrounded(this.getMainWindow())
-    if (!shouldShowVoiceOverlay(payload, backgrounded, this.dismissed)) {
+    const section = this.options.getMainSection?.() ?? 'voice'
+    const exposed = shouldExposeVoiceOverlay(this.getMainWindow(), section)
+    if (!shouldShowVoiceOverlay(payload, exposed, this.dismissed)) {
       this.hideSmoothly()
       return
     }
@@ -692,9 +717,11 @@ export class VoiceOverlayWindow {
       return
     }
     if (event.action === 'open-app') {
+      const wasBackgrounded = isMainWindowBackgrounded(this.getMainWindow())
       this.dismissed = false
       this.hideImmediately()
       this.focusMainWindow()
+      this.options.onOpenApp?.(wasBackgrounded)
       return
     }
     if (event.action === 'close') {
@@ -731,6 +758,10 @@ export class VoiceOverlayWindow {
     win.setAlwaysOnTop(true, 'screen-saver')
     this.interactive = false
     win.setIgnoreMouseEvents(true, { forward: true })
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (event, url) => {
+      if (!url.startsWith('data:text/html')) event.preventDefault()
+    })
     win.on('closed', () => {
       this.overlayWindow = null
       this.ready = false

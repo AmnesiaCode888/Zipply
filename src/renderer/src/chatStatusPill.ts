@@ -1,27 +1,31 @@
 import { getChatLiveStatus, subscribeChatStatus } from './services/chatStatusStore'
 import {
-  cancelWorkspaceVectorization,
-  formatVectorStatusSummary,
+  formatHeaderVectorizationText,
   getWorkspaceVectorStatus,
-  pauseWorkspaceVectorization,
-  shouldSurfaceVectorStatus,
-  skipWorkspaceVectorization,
-  startWorkspaceVectorization,
+  shouldShowHeaderVectorization,
   subscribeCodeContextStatus
 } from './services/codeContextStore'
 import { getActiveWorkspaceContext, subscribeWorkspaceContext } from './services/workspaceContext'
 import { rollText } from './text-reel'
 
-function createVectorActionButton(label: string, primary: boolean, onClick: () => void): HTMLButtonElement {
-  const btn = document.createElement('button')
-  btn.type = 'button'
-  btn.className = primary ? 'chat-status-vector-btn is-primary' : 'chat-status-vector-btn'
-  btn.textContent = label
-  btn.addEventListener('click', event => {
-    event.stopPropagation()
-    onClick()
-  })
-  return btn
+type AuthGateView = 'choices' | 'authorizing' | 'guest' | 'expired'
+
+interface AuthGateEventDetail {
+  locked?: boolean
+  view?: AuthGateView
+}
+
+function getAuthGateStatusLabel(view: AuthGateView): { busy: boolean; text: string } {
+  switch (view) {
+    case 'authorizing':
+      return { busy: true, text: 'Подтверди в браузере' }
+    case 'guest':
+      return { busy: false, text: 'Своя API' }
+    case 'expired':
+      return { busy: false, text: 'Сессия истекла' }
+    default:
+      return { busy: false, text: 'Новый вход' }
+  }
 }
 
 export function initChatStatusPill(): void {
@@ -33,22 +37,20 @@ export function initChatStatusPill(): void {
   const cardTitle = details?.querySelector<HTMLElement>('.chat-status-card-title')
   const cardState = details?.querySelector<HTMLElement>('.chat-status-card-state')
   const path = details?.querySelector<HTMLElement>('.chat-status-path')
-  const vectorRow = details?.querySelector<HTMLElement>('#chat-status-vector')
-  const vectorValue = details?.querySelector<HTMLElement>('#chat-status-vector-value')
-  const vectorProgress = details?.querySelector<HTMLElement>('#chat-status-vector-progress')
-  const vectorProgressFill = details?.querySelector<HTMLElement>('#chat-status-vector-progress-fill')
-  const vectorNote = details?.querySelector<HTMLElement>('#chat-status-vector-note')
-  const vectorActions = details?.querySelector<HTMLElement>('#chat-status-vector-actions')
   const open = details?.querySelector<HTMLButtonElement>('#chat-status-open')
   const copy = details?.querySelector<HTMLButtonElement>('#chat-status-copy')
   const feedback = details?.querySelector<HTMLElement>('.chat-status-feedback')
   if (!pill || !root || !titleEl || !stateEl || !details || !cardTitle || !cardState ||
       !path || !open || !copy || !feedback) return
 
+  let authGateLocked = document.body.dataset.authGate === 'true'
+  let authGateView: AuthGateView =
+    (document.querySelector<HTMLElement>('#auth-gate .auth-gate-card')?.dataset.view as AuthGateView | undefined) ?? 'choices'
   let pinned = false
   let closeTimer: number | undefined
   const showDetails = (shown: boolean): void => {
     window.clearTimeout(closeTimer)
+    if (shown && authGateLocked) shown = false
     pill.ariaExpanded = String(shown)
     details.inert = !shown
     if (!shown) {
@@ -58,6 +60,7 @@ export function initChatStatusPill(): void {
   }
 
   root.addEventListener('pointerenter', event => {
+    if (authGateLocked) return
     if (event.pointerType !== 'touch') showDetails(true)
   })
   root.addEventListener('pointerleave', () => {
@@ -65,6 +68,7 @@ export function initChatStatusPill(): void {
     closeTimer = window.setTimeout(() => showDetails(false), 400)
   })
   pill.addEventListener('click', () => {
+    if (authGateLocked) return
     pinned = !pinned
     showDetails(pinned)
   })
@@ -128,138 +132,62 @@ export function initChatStatusPill(): void {
   }
 
   const render = (): void => {
+    if (authGateLocked) {
+      const gateStatus = getAuthGateStatusLabel(authGateView)
+      const currentStatus = stateEl.dataset.reelValue ?? stateEl.textContent?.trim() ?? ''
+      const titleChanged = titleEl.textContent !== 'Вход'
+      const statusChanged = currentStatus !== gateStatus.text
+      if (titleChanged || statusChanged) {
+        titleEl.textContent = 'Вход'
+        if (statusChanged) rollText(stateEl, gateStatus.text, currentStatus)
+        cardTitle.textContent = 'Вход'
+        cardState.textContent = gateStatus.text
+        measure()
+      }
+      const state = gateStatus.busy ? 'working' : 'idle'
+      pill.dataset.state = state
+      stateEl.dataset.state = state
+      root.toggleAttribute('data-working', gateStatus.busy)
+      return
+    }
+
     const ctx = getActiveWorkspaceContext()
     const title = ctx.title?.trim() || 'Новый чат'
     const status = getChatLiveStatus(ctx.sessionId)
+    const vecStatus = ctx.folderPath ? getWorkspaceVectorStatus(ctx.folderPath) : undefined
+    const showVectorization = !status.busy && shouldShowHeaderVectorization(vecStatus, ctx.isProject)
+    const displayBusy = status.busy || showVectorization
+    const displayText = showVectorization && vecStatus
+      ? formatHeaderVectorizationText(vecStatus)
+      : status.text
+
     const currentStatus = stateEl.dataset.reelValue ?? stateEl.textContent?.trim() ?? ''
     const titleChanged = titleEl.textContent !== title
-    const statusChanged = currentStatus !== status.text
+    const statusChanged = currentStatus !== displayText
     if (titleChanged || statusChanged) {
       titleEl.textContent = title
-      if (statusChanged) rollText(stateEl, status.text, currentStatus)
+      if (statusChanged) rollText(stateEl, displayText, currentStatus)
       cardTitle.textContent = title
-      cardState.textContent = status.text
+      cardState.textContent = displayText
       measure()
     }
-    const state = status.busy ? 'working' : 'idle'
+    const state = displayBusy ? 'working' : 'idle'
     pill.dataset.state = state
     stateEl.dataset.state = state
-    root.toggleAttribute('data-working', status.busy)
+    root.toggleAttribute('data-working', displayBusy)
     const folderPath = ctx.folderPath || 'Папка ещё не выбрана'
     if (path.textContent !== folderPath) path.textContent = folderPath
-    if (vectorRow && vectorValue) {
-      const folder = ctx.folderPath
-      const vecStatus = folder ? getWorkspaceVectorStatus(folder) : undefined
-      const needsAttention = shouldSurfaceVectorStatus(vecStatus)
-      pill.dataset.vectorAttention = needsAttention ? 'true' : 'false'
-      if (folder && vecStatus) {
-        vectorValue.textContent = formatVectorStatusSummary(vecStatus)
-        vectorRow.hidden = false
-
-        let showProgress = false
-        let progressPct = 0
-        let noteText = ''
-        const buttons: HTMLButtonElement[] = []
-
-        switch (vecStatus.vectorState) {
-          case 'scanning':
-          case 'chunking': {
-            if (needsAttention) {
-              const totalFiles = vecStatus.totalFiles ?? 0
-              const doneFiles = vecStatus.processedFiles ?? 0
-              progressPct = totalFiles > 0 ? Math.min(100, Math.round((doneFiles / totalFiles) * 100)) : 8
-              showProgress = true
-              buttons.push(createVectorActionButton('Отмена', false, () => {
-                void cancelWorkspaceVectorization(folder)
-              }))
-            }
-            break
-          }
-          case 'vectorizing': {
-            const total = vecStatus.chunkCount
-            const done = vecStatus.embeddedChunkCount
-            progressPct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
-            showProgress = needsAttention
-            if (needsAttention) {
-              buttons.push(
-                createVectorActionButton('Пауза', false, () => {
-                  void pauseWorkspaceVectorization(folder)
-                }),
-                createVectorActionButton('Отмена', false, () => {
-                  void cancelWorkspaceVectorization(folder)
-                })
-              )
-            }
-            break
-          }
-          case 'awaiting_confirmation': {
-            buttons.push(
-              createVectorActionButton('Векторизовать', true, () => {
-                void startWorkspaceVectorization(folder)
-              }),
-              createVectorActionButton('Только BM25', false, () => {
-                void skipWorkspaceVectorization(folder)
-              })
-            )
-            break
-          }
-          case 'paused': {
-            const total = vecStatus.chunkCount
-            const done = vecStatus.embeddedChunkCount
-            progressPct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
-            showProgress = true
-            buttons.push(
-              createVectorActionButton('Продолжить', true, () => {
-                void startWorkspaceVectorization(folder)
-              }),
-              createVectorActionButton('Только BM25', false, () => {
-                void skipWorkspaceVectorization(folder)
-              })
-            )
-            break
-          }
-          case 'error': {
-            noteText = vecStatus.lastError || 'Проверьте настройки модели векторизации и API-ключ.'
-            buttons.push(
-              createVectorActionButton('Повторить', true, () => {
-                void startWorkspaceVectorization(folder)
-              }),
-              createVectorActionButton('Настройки', false, () => {
-                window.dispatchEvent(new CustomEvent('zipply:open-settings', { detail: { panel: 'router' } }))
-              }),
-              createVectorActionButton('Только BM25', false, () => {
-                void skipWorkspaceVectorization(folder)
-              })
-            )
-            break
-          }
-        }
-
-        if (vectorProgress && vectorProgressFill) {
-          vectorProgress.hidden = !showProgress
-          vectorProgressFill.style.inlineSize = `${progressPct}%`
-        }
-        if (vectorNote) {
-          vectorNote.hidden = !noteText
-          vectorNote.textContent = noteText
-        }
-        if (vectorActions) {
-          vectorActions.hidden = buttons.length === 0
-          vectorActions.replaceChildren(...buttons)
-        }
-      } else {
-        vectorRow.hidden = true
-        if (vectorProgress) vectorProgress.hidden = true
-        if (vectorNote) vectorNote.hidden = true
-        if (vectorActions) {
-          vectorActions.hidden = true
-          vectorActions.replaceChildren()
-        }
-      }
-    }
     open.hidden = !ctx.folderPath || typeof window.api?.workspace?.openFolder !== 'function'
     copy.hidden = !ctx.folderPath
   }
+
+  window.addEventListener('zipply:auth-gate-changed', event => {
+    const detail = (event as CustomEvent<AuthGateEventDetail>).detail
+    authGateLocked = Boolean(detail?.locked)
+    if (detail?.view) authGateView = detail.view
+    if (authGateLocked) showDetails(false)
+    render()
+  })
 
   subscribeWorkspaceContext(() => {
     feedback.textContent = ''

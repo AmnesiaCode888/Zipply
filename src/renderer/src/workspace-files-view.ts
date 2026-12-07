@@ -9,7 +9,8 @@ import {
   normalizeToWorkspaceRelative,
   subscribeOpenWorkspaceFile,
   subscribeOpenWorkspaceSmartSearch,
-  subscribeWorkspaceContext
+  subscribeWorkspaceContext,
+  type WorkspaceOpenFileRequest
 } from './services/workspaceContext'
 import { getLiveFileStream, listLiveFileStreams, subscribeLiveFileStreams } from './services/liveFileStreams'
 import {
@@ -67,6 +68,8 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   let smartSearchSeq = 0
   let smartSearchTimer: number | undefined
   let openFilePath: string | null = null
+  let openFileDisplayName: string | undefined
+  let openFileExternalToken: string | undefined
   let openFileEditMode = false
   let renderedViewerKey: string | null = null
   let changesCount = 0
@@ -292,6 +295,17 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   refreshBtn.ariaLabel = 'Обновить'
   refreshBtn.textContent = '↻'
 
+  const openExternalBtn = document.createElement('button')
+  openExternalBtn.type = 'button'
+  openExternalBtn.className = 'ws-icon-btn'
+  openExternalBtn.title = 'Открыть файл…'
+  openExternalBtn.ariaLabel = 'Открыть файл…'
+  const openExternalIcon = document.createElement('span')
+  openExternalIcon.className = 'ui-icon pack-icon icon-preview'
+  openExternalIcon.ariaHidden = 'true'
+  openExternalBtn.append(openExternalIcon)
+  openExternalBtn.hidden = !window.api?.workspace?.pickAndOpenExternalFile
+
   const openFolderBtn = document.createElement('button')
   openFolderBtn.type = 'button'
   openFolderBtn.className = 'ws-icon-btn'
@@ -302,7 +316,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   openFolderIcon.ariaHidden = 'true'
   openFolderBtn.append(openFolderIcon)
 
-  headerTools.append(refreshBtn, openFolderBtn)
+  headerTools.append(openExternalBtn, refreshBtn, openFolderBtn)
   subHeader.append(switcher, headerTools)
 
   const contentHost = document.createElement('div')
@@ -481,29 +495,36 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     contentHost.dataset.hasOpenFile = String(inTree && Boolean(openFilePath))
   }
 
-  const openFile = (rawPath: string, startInEditMode = false): void => {
-    const relPath = normalizeToWorkspaceRelative(rawPath, context.folderPath)
+  const openFile = (target: string | WorkspaceOpenFileRequest, startInEditMode = false): void => {
+    const req = typeof target === 'string' ? { filePath: target } : target
+    const relPath = req.externalToken ? req.filePath.trim() : normalizeToWorkspaceRelative(req.filePath, context.folderPath)
     if (!relPath) return
     openFilePath = relPath
+    openFileDisplayName = req.displayName?.trim() || undefined
+    openFileExternalToken = req.externalToken?.trim() || undefined
     openFileEditMode = startInEditMode
     activeSubTab = 'tree'
-    if (!isAbsoluteFilePath(relPath)) {
-      const newlyExpanded = expandAncestors(relPath)
-      if (newlyExpanded.length > 0 && context.folderPath) {
-        void Promise.all(newlyExpanded.map(d => loadDirectory(d))).then(() => {
-          if (!destroyed && activeSubTab === 'tree') renderTreePane()
+    if (!openFileExternalToken) {
+      if (!isAbsoluteFilePath(relPath)) {
+        const newlyExpanded = expandAncestors(relPath)
+        if (newlyExpanded.length > 0 && context.folderPath) {
+          void Promise.all(newlyExpanded.map(d => loadDirectory(d))).then(() => {
+            if (!destroyed && activeSubTab === 'tree') renderTreePane()
+          })
+        }
+      } else if (looksLikeUserPromptFilePath(relPath) && !isUserPromptFilePath(relPath)) {
+        void ensureUserPromptPathLoaded().then(() => {
+          if (!destroyed && activeSubTab === 'tree') renderBody()
         })
       }
-    } else if (looksLikeUserPromptFilePath(relPath) && !isUserPromptFilePath(relPath)) {
-      void ensureUserPromptPathLoaded().then(() => {
-        if (!destroyed && activeSubTab === 'tree') renderBody()
-      })
     }
     renderBody()
   }
 
   const closeFile = (): void => {
     openFilePath = null
+    openFileDisplayName = undefined
+    openFileExternalToken = undefined
     openFileEditMode = false
     teardownViewer()
     renderBody()
@@ -770,9 +791,23 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       return
     }
 
+    const attachToChat = async (relPath: string): Promise<void> => {
+      if (!context.folderPath) return
+      const readBytes = ws?.readAttachmentBytes
+      if (!readBytes) return
+      const res = await readBytes(context.folderPath, relPath).catch(() => null)
+      if (!res?.bytes) return
+      const name = relPath.split('/').pop() || 'file'
+      const file = new File([new Uint8Array(res.bytes)], name, res.mime ? { type: res.mime } : undefined)
+      document.dispatchEvent(new CustomEvent('zipply:composer-add-files', { detail: { files: [file] } }))
+    }
+
     const norm = normalizeRel(entry.path)
     if (entry.kind === 'file') {
       items.push({ label: 'Открыть', icon: 'icon-document', action: () => openFile(norm) })
+      if (ws?.readAttachmentBytes) {
+        items.push({ label: 'Добавить в чат', icon: 'icon-attach', action: () => void attachToChat(norm) })
+      }
     } else {
       if (ws?.createFile) items.push({ label: 'Новый файл здесь', icon: 'icon-edit', action: () => { expandedDirs.add(norm); startPrompt({ kind: 'create_file', parentDir: norm }) } })
       if (ws?.createDir) items.push({ label: 'Новая папка здесь', icon: 'icon-folder', action: () => { expandedDirs.add(norm); startPrompt({ kind: 'create_dir', parentDir: norm }) } })
@@ -868,8 +903,21 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       row.type = 'button'
       row.className = 'ws-tree-row'
       row.style.setProperty('--ws-tree-depth', String(depth))
+      row.dataset.path = normPath
       row.dataset.active = String(!isDir && openFilePath === normPath)
       row.title = normPath
+      if (!isDir) {
+        row.draggable = true
+        row.addEventListener('dragstart', event => {
+          if (!event.dataTransfer || !context.folderPath) return
+          event.dataTransfer.effectAllowed = 'copy'
+          event.dataTransfer.setData(
+            'application/x-zipply-workspace-file',
+            JSON.stringify({ folderPath: context.folderPath, relativePath: normPath, name: entry.name })
+          )
+          event.dataTransfer.setData('text/plain', normPath)
+        })
+      }
 
       if (isDir) {
         const chev = document.createElement('span')
@@ -944,9 +992,13 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     }
     deferredTreeRender = false
     const existingTree = treeScrollHost.querySelector<HTMLElement>('.ws-tree')
-    if (existingTree) {
+    if (existingTree && !treePane.hidden && existingTree.scrollHeight > 0) {
       savedTreeScrollTop = existingTree.scrollTop
     }
+    const focusedRowPath =
+      existingTree && document.activeElement instanceof HTMLElement && existingTree.contains(document.activeElement)
+        ? document.activeElement.closest<HTMLElement>('.ws-tree-row')?.dataset.path
+        : undefined
     renderPromptBar()
     if (!context.folderPath) {
       const empty = document.createElement('div')
@@ -982,8 +1034,14 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       list.className = 'ws-tree ws-smart-list zipply-scroll'
       const hint = document.createElement('div')
       hint.className = 'ws-smart-hint'
-      hint.textContent = `${smartSearchHits.length} рез. · ${smartSearchUsedVectors ? 'гибрид BM25 + векторы' : 'BM25 + граф'}`
+      hint.textContent = `${smartSearchHits.length} рез. · ${smartSearchUsedVectors ? 'по смыслу и тексту' : 'по тексту и связям'}`
       list.append(hint)
+      const sourceLabels: Record<string, string> = {
+        hybrid: 'смысл + текст',
+        vector: 'смысл',
+        bm25: 'текст',
+        graph: 'связь'
+      }
       for (const hit of smartSearchHits) {
         const item = document.createElement('button')
         item.type = 'button'
@@ -998,7 +1056,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
         sym.textContent = hit.parentSymbol ? `${hit.parentSymbol}.${hit.symbolName}` : hit.symbolName
         const tag = document.createElement('span')
         tag.className = 'ws-smart-hit-tag'
-        tag.textContent = hit.viaEdge ? 'граф' : hit.source.toUpperCase()
+        tag.textContent = hit.viaEdge ? 'связь' : (sourceLabels[hit.source] ?? hit.source)
         head.append(icon, sym, tag)
 
         const pathLine = document.createElement('div')
@@ -1057,7 +1115,13 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     treeWrap.replaceChildren(contents)
     if (!existingTree) {
       treeScrollHost.replaceChildren(treeWrap)
-      treeWrap.scrollTop = savedTreeScrollTop
+    }
+    treeWrap.scrollTop = savedTreeScrollTop
+    if (focusedRowPath) {
+      const nextFocusedRow = treeWrap.querySelector<HTMLElement>(
+        `.ws-tree-row[data-path="${CSS.escape(focusedRowPath)}"]`
+      )
+      nextFocusedRow?.focus({ preventScroll: true })
     }
   }
 
@@ -1088,11 +1152,11 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     }
     treePane.hidden = false
 
-    const isPersonalPromptOpen = Boolean(openFilePath && isUserPromptFilePath(openFilePath))
+    const isPersonalPromptOpen = Boolean(!openFileExternalToken && openFilePath && isUserPromptFilePath(openFilePath))
     const viewerFolder = context.folderPath || ''
     if (openFilePath) {
       viewerPane.hidden = false
-      const desiredKey = `${viewerFolder}::${openFilePath}::${isPersonalPromptOpen ? 'prompt' : 'ws'}::${openFileEditMode ? 'edit' : 'view'}`
+      const desiredKey = `${viewerFolder}::${openFileExternalToken || ''}::${openFilePath}::${openFileDisplayName || ''}::${isPersonalPromptOpen ? 'prompt' : 'ws'}::${openFileEditMode ? 'edit' : 'view'}`
       if (renderedViewerKey !== desiredKey) {
         teardownViewer()
         renderedViewerKey = desiredKey
@@ -1100,6 +1164,8 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
           getSessionId: () => context.sessionId,
           folderPath: viewerFolder,
           filePath: openFilePath,
+          ...(openFileDisplayName ? { displayName: openFileDisplayName } : {}),
+          ...(openFileExternalToken ? { externalToken: openFileExternalToken } : {}),
           isPersonalPrompt: isPersonalPromptOpen,
           startInEditMode: openFileEditMode,
           onBack: closeFile,
@@ -1159,6 +1225,18 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       void refreshChangesOverlay()
     }
   })
+  openExternalBtn.addEventListener('click', () => {
+    const pick = window.api?.workspace?.pickAndOpenExternalFile
+    if (!pick) return
+    void pick().then(res => {
+      if (destroyed || res.canceled || !res.data) return
+      openFile({
+        filePath: res.data.name,
+        displayName: res.data.name,
+        externalToken: res.data.token
+      })
+    }).catch(() => {})
+  })
   openFolderBtn.addEventListener('click', () => {
     if (context.folderPath) void window.api?.workspace?.openFolder?.(context.folderPath)
   })
@@ -1169,6 +1247,8 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     context = next
     if (folderChanged) {
       openFilePath = null
+      openFileDisplayName = undefined
+      openFileExternalToken = undefined
       openFileEditMode = false
       inlinePrompt = null
       activePromptId = 0
@@ -1193,8 +1273,8 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     renderBody()
   })
 
-  const unsubOpenRequest = subscribeOpenWorkspaceFile(filePath => {
-    openFile(filePath)
+  const unsubOpenRequest = subscribeOpenWorkspaceFile(req => {
+    openFile(req)
   })
 
   const activateSmartSearch = (): void => {
@@ -1242,13 +1322,19 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
 
   const pending = consumePendingOpenWorkspaceFile()
   if (pending) {
-    openFilePath = normalizeToWorkspaceRelative(pending, context.folderPath)
-    if (!isAbsoluteFilePath(openFilePath)) {
-      expandAncestors(openFilePath)
-    } else if (looksLikeUserPromptFilePath(openFilePath) && !isUserPromptFilePath(openFilePath)) {
-      void ensureUserPromptPathLoaded().then(() => {
-        if (!destroyed && activeSubTab === 'tree') renderBody()
-      })
+    openFilePath = pending.externalToken
+      ? pending.filePath.trim()
+      : normalizeToWorkspaceRelative(pending.filePath, context.folderPath)
+    openFileDisplayName = pending.displayName?.trim() || undefined
+    openFileExternalToken = pending.externalToken?.trim() || undefined
+    if (!openFileExternalToken) {
+      if (!isAbsoluteFilePath(openFilePath)) {
+        expandAncestors(openFilePath)
+      } else if (looksLikeUserPromptFilePath(openFilePath) && !isUserPromptFilePath(openFilePath)) {
+        void ensureUserPromptPathLoaded().then(() => {
+          if (!destroyed && activeSubTab === 'tree') renderBody()
+        })
+      }
     }
   }
 

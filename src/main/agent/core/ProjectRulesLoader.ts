@@ -83,7 +83,7 @@ async function readDirRuleFile(
     }
     if (!stat.isFile()) continue
 
-    if (inspected.external) {
+    if (inspected.external && config.accessMode !== 'unrestricted') {
       const confirm = config.confirmAction as ((action: {
         kind: 'file'
         command: string

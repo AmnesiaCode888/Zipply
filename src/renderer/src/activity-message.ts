@@ -10,12 +10,14 @@ function size(bounds: DOMRect): Keyframe {
 
 export function createActivityMessage(
   initialText: string,
-  renderContent: (text: string) => Node = renderInlineMarkdown
+  renderContent: (text: string) => Node = renderInlineMarkdown,
+  options: { animateResize?: boolean } = {}
 ): {
   element: HTMLSpanElement
   setIcon: (iconClass: string) => void
   rewrite: (text: string, updateLayout?: () => void) => Promise<void>
 } {
+  const animateResize = options.animateResize !== false
   const element = document.createElement('span')
   element.className = 'activity-message'
   const icon = document.createElement('span')
@@ -60,7 +62,7 @@ export function createActivityMessage(
       copy.replaceChildren(renderContent(nextText))
     }
 
-    if (!element.isConnected || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!element.isConnected || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       clear()
       replace()
       return
@@ -86,24 +88,33 @@ export function createActivityMessage(
     previous.style.inlineSize = `${oldCopy.width}px`
     element.append(previous)
 
-    const resize = element.animate(
-      [
-        { ...size(before), paddingInlineStart: oldInset },
-        { ...size(after), paddingInlineStart: newInset }
-      ],
-      { duration: resizeDuration, easing: style.getPropertyValue('--chat-motion-ease').trim() || 'ease-out' }
-    )
+    const animations: Animation[] = []
+    if (animateResize) {
+      animations.push(
+        element.animate(
+          [
+            { ...size(before), paddingInlineStart: oldInset },
+            { ...size(after), paddingInlineStart: newInset }
+          ],
+          { duration: resizeDuration, easing: style.getPropertyValue('--chat-motion-ease').trim() || 'ease-out' }
+        )
+      )
+    }
     const erase = previous.animate(lineWipe(oldCopy.height, lineHeight), {
       direction: 'reverse',
       duration: revealDelay,
       easing: 'ease-in-out',
       fill: 'forwards'
     })
+    const revealFrames = lineWipe(newCopy.height, lineHeight).map(frame =>
+      animateResize ? { ...frame, inlineSize: `${newCopy.width}px` } : frame
+    )
     const reveal = copy.animate(
-      lineWipe(newCopy.height, lineHeight).map(frame => ({ ...frame, inlineSize: `${newCopy.width}px` })),
+      revealFrames,
       { delay: revealDelay, duration: resizeDuration - revealDelay, fill: 'backwards' }
     )
-    const update = { previous, animations: [resize, erase, reveal] }
+    animations.push(erase, reveal)
+    const update = { previous, animations }
     active = update
 
     await Promise.allSettled(update.animations.map(animation => animation.finished))

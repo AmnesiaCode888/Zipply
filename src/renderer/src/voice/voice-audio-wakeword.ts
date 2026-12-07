@@ -303,6 +303,9 @@ export function createVoiceAudioWakeWord(
   let sourceNode: MediaStreamAudioSourceNode | null = null
   let workletNode: AudioWorkletNode | null = null
   let sinkGain: GainNode | null = null
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+  let deviceChangeTimer: ReturnType<typeof setTimeout> | undefined
+  let deviceChangeAttached = false
 
   const setStatus = (status: WakeWordAdapterStatus, detail?: string): void => {
     const capturing = status === 'capturing'
@@ -1771,6 +1774,13 @@ export function createVoiceAudioWakeWord(
           if (epoch !== captureEpoch || !shouldCapture()) return
           teardownAudio()
           setStatus('error', 'Микрофон отключён. Включите его снова.')
+          if (recoveryTimer) clearTimeout(recoveryTimer)
+          recoveryTimer = setTimeout(() => {
+            recoveryTimer = undefined
+            if (shouldCapture()) {
+              void startCapture()
+            }
+          }, 800)
         }
       }
       nextWorklet.onprocessorerror = () => {
@@ -1804,10 +1814,66 @@ export function createVoiceAudioWakeWord(
     }
   }
 
+  const ensureHealthy = (): void => {
+    if (!shouldCapture()) return
+    const trackEnded = !stream || stream.getAudioTracks().some((t) => t.readyState === 'ended')
+    if (trackEnded || !audioCtx) {
+      if (startingEpoch !== captureEpoch) {
+        teardownAudio()
+        void startCapture()
+      }
+      return
+    }
+    if (audioCtx.state === 'suspended') {
+      void audioCtx.resume().catch(() => {
+        if (shouldCapture()) {
+          teardownAudio()
+          void startCapture()
+        }
+      })
+    }
+  }
+
+  const onDeviceChange = (): void => {
+    if (!shouldCapture()) return
+    if (deviceChangeTimer) clearTimeout(deviceChangeTimer)
+    deviceChangeTimer = setTimeout(() => {
+      deviceChangeTimer = undefined
+      ensureHealthy()
+    }, 500)
+  }
+
+  const attachDeviceChange = (): void => {
+    if (deviceChangeAttached || useCustomRunnerOnly) return
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
+    if (md && typeof md.addEventListener === 'function') {
+      md.addEventListener('devicechange', onDeviceChange)
+      deviceChangeAttached = true
+    }
+  }
+
+  const detachDeviceChange = (): void => {
+    if (!deviceChangeAttached) return
+    deviceChangeAttached = false
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
+    if (md && typeof md.removeEventListener === 'function') {
+      md.removeEventListener('devicechange', onDeviceChange)
+    }
+  }
+
   const syncCaptureState = (): void => {
     if (shouldCapture()) {
+      attachDeviceChange()
       void startCapture()
     } else {
+      if (recoveryTimer) {
+        clearTimeout(recoveryTimer)
+        recoveryTimer = undefined
+      }
+      if (deviceChangeTimer) {
+        clearTimeout(deviceChangeTimer)
+        deviceChangeTimer = undefined
+      }
       teardownAudio()
       setStatus('idle')
     }
@@ -1967,6 +2033,9 @@ export function createVoiceAudioWakeWord(
         recorder.finishNow()
       }
     },
+    ensureHealthy() {
+      ensureHealthy()
+    },
     setPttPressed(pressed: boolean) {
       if (!shouldCapture() || inputMode !== 'ptt') return
       clearFollowUp()
@@ -1985,6 +2054,15 @@ export function createVoiceAudioWakeWord(
     dispose() {
       disposed = true
       active = false
+      if (recoveryTimer) {
+        clearTimeout(recoveryTimer)
+        recoveryTimer = undefined
+      }
+      if (deviceChangeTimer) {
+        clearTimeout(deviceChangeTimer)
+        deviceChangeTimer = undefined
+      }
+      detachDeviceChange()
       teardownAudio()
       void engine.dispose()
       void sileroVad?.dispose()

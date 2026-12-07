@@ -44,10 +44,6 @@ export class CodeContextIpcHandler {
 
     handleWorkspaceAction('codeContext:getStatus', wp => this.codeContext.getStatus(wp))
     handleWorkspaceAction('codeContext:activateWorkspace', wp => this.codeContext.activateWorkspace(wp))
-    handleWorkspaceAction('codeContext:startVectorization', wp => this.codeContext.startVectorization(wp))
-    handleWorkspaceAction('codeContext:pauseVectorization', wp => this.codeContext.pauseVectorization(wp))
-    handleWorkspaceAction('codeContext:cancelVectorization', wp => this.codeContext.cancelVectorization(wp))
-    handleWorkspaceAction('codeContext:skipVectorization', wp => this.codeContext.skipVectorization(wp))
 
     ipcMain.handle('codeContext:getStorageStats', async event => {
       requireMainFrame(event)
@@ -55,7 +51,7 @@ export class CodeContextIpcHandler {
     })
 
     ipcMain.handle('codeContext:reindex', async (event, workspacePath: unknown, force?: unknown) => {
-      return this.codeContext.reindex(requireWorkspacePath(event, workspacePath), { force: force === true })
+      return this.codeContext.reindex(requireWorkspacePath(event, workspacePath), { force: force === true, silent: false })
     })
 
     ipcMain.handle('codeContext:getSavings', async (event, workspacePath: unknown, sessionId?: unknown) => {

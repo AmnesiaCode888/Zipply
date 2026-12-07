@@ -59,7 +59,7 @@ export class EmbeddingProvider implements EmbeddingClient {
   }
 
   getUnavailableReason(mode: EmbeddingMode): string | null {
-    if (mode === 'bm25-only') return null
+    if (mode === 'disabled') return null
     const config = this.safeGetConfig()
     if (!config) return 'Подключите аккаунт Zipply или настройте свой API.'
     if (!config.embeddingModel?.trim()) {
@@ -73,7 +73,7 @@ export class EmbeddingProvider implements EmbeddingClient {
   }
 
   isAvailable(mode: EmbeddingMode): boolean {
-    if (mode === 'bm25-only') return false
+    if (mode === 'disabled') return false
     return this.getUnavailableReason(mode) === null
   }
 
@@ -92,7 +92,7 @@ export class EmbeddingProvider implements EmbeddingClient {
   ): Promise<EmbeddingProgressResult> {
     if (texts.length === 0) return { completedCount: 0, dimension: 0 }
     const unavailable = this.getUnavailableReason(mode)
-    if (mode === 'bm25-only' || unavailable) {
+    if (mode === 'disabled' || unavailable) {
       return { completedCount: 0, dimension: 0, error: unavailable ?? undefined }
     }
     const config = this.safeGetConfig()

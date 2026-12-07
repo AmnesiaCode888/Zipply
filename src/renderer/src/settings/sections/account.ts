@@ -12,6 +12,8 @@ import {
 } from '../../services/authService'
 import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
 
+import defaultAvatarUrl from '../../assets/sidebar-avatar.png'
+
 export interface AccountSectionContext {
   root: HTMLElement
   showStatus: (message: string, state?: SettingsStatusState) => void
@@ -22,7 +24,7 @@ export interface AccountSectionHandle {
   refresh(): Promise<void>
 }
 
-const DEFAULT_AVATAR_SRC = './src/assets/sidebar-avatar.png'
+const DEFAULT_AVATAR_SRC = defaultAvatarUrl
 
 function formatAmount(value: number): string {
   if (!Number.isFinite(value)) return '0'
@@ -81,6 +83,11 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
   }
 
   const avatarImg = panel.querySelector<HTMLImageElement>('#settings-account-avatar')
+  avatarImg?.addEventListener('error', () => {
+    if (avatarImg.src !== DEFAULT_AVATAR_SRC && !avatarImg.src.endsWith(DEFAULT_AVATAR_SRC)) {
+      avatarImg.src = DEFAULT_AVATAR_SRC
+    }
+  })
   const nameEl = panel.querySelector<HTMLElement>('#settings-account-name')
   const metaEl = panel.querySelector<HTMLElement>('#settings-account-meta')
   const modeBadgeEl = panel.querySelector<HTMLElement>('#settings-account-mode-badge')

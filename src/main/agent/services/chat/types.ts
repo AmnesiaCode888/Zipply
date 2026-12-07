@@ -27,6 +27,8 @@ export interface ChatConfig {
   stream?: boolean
   reasoningEffort?: string
   requestTransport?: typeof fetch
+  maxAttempts?: number
+  retryBaseDelayMs?: number
   tavilyKey?: string
   systemPrompt?: string
   userPromptPath?: string
@@ -50,6 +52,7 @@ export interface ChatConfig {
   apiMode?: 'chat_completions' | 'responses'
   promptCacheKey?: string
   codeContextSummary?: string
+  onModelError?: () => void
   [key: string]: unknown
 }
 

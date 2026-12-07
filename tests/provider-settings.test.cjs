@@ -255,3 +255,47 @@ test('ProviderSettings imports models from guest OpenAI-compatible /models endpo
   assert.equal(chatCfg.contextLength, 1048576)
   assert.equal(chatCfg.reasoningEffort, 'high')
 })
+
+test('ProviderSettings skips locked models when resolving default or saved Zipply model', () => {
+  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
+  const values = new Map()
+  const store = new ProviderSettings(
+    { get: k => values.get(k) || '', set: (k, v) => values.set(k, v) },
+    {
+      hasTokens: () => true,
+      createAuthorizedFetch: () => fetch,
+      getState: () => ({
+        authMode: 'zipply',
+        sessionStatus: 'authenticated',
+        models: [
+          {
+            id: 'openai-gpt-62-astra',
+            display_name: 'GPT-6.2 Astra',
+            category: 'chat',
+            context_length: 1050000,
+            is_default: true,
+            is_allowed: false,
+            is_locked: true,
+            required_plan_id: 'pro',
+            required_plan_name: 'Pro',
+            lock_reason: 'Доступно на тарифе Pro и выше'
+          },
+          {
+            id: 'glm-5-3-flash-uncensored',
+            display_name: 'GLM 5.3 Flash Uncensored',
+            category: 'chat',
+            context_length: 1048576,
+            is_allowed: true,
+            is_locked: false
+          }
+        ]
+      })
+    }
+  )
+
+  store.setActiveModel('openai-gpt-62-astra', 'high')
+  const status = store.getStatus()
+  assert.equal(status.model, 'glm-5-3-flash-uncensored')
+  const cfg = store.getChatConfig()
+  assert.equal(cfg.model, 'glm-5-3-flash-uncensored')
+})

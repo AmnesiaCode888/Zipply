@@ -114,6 +114,23 @@
   }
 }
 
+@media (max-width: 420px) {
+  .startup-loader-content {
+    padding-inline: 14px;
+    gap: 12px;
+  }
+
+  .startup-loader-mark {
+    inline-size: 64px;
+  }
+
+  .startup-loader-text {
+    min-block-size: 52px;
+    font-size: 21px;
+    line-height: 26px;
+  }
+}
+
 @media (max-height: 360px) {
   .startup-loader-content {
     gap: 10px;

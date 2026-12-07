@@ -21,6 +21,7 @@ interface ToolExecutionHooks {
   onBeforeExecution?: (callId: string, toolName: string, args: Record<string, unknown>) => Promise<void>
   onMutationStart?: (call: JournalToolStart) => Promise<string | undefined>
   onMutationResult?: (result: JournalToolResult) => Promise<void>
+  getPreExecutedResult?: (callId: string) => ToolResult | undefined
 }
 
 export interface FileVersionStamp {
@@ -77,6 +78,80 @@ function createScopedBlackboard(board: Blackboard, configOverride: Record<string
     board.setArtifact(key, value, notify)
   }
   return scoped
+}
+
+const FILE_APPROVAL_TITLES: Record<string, string> = {
+  write_file: 'Запись файла',
+  edit_file: 'Правка файла',
+  delete_file: 'Удаление файла',
+  move_file: 'Перенос файла',
+  read_file: 'Чтение файла',
+  list_dir: 'Просмотр папки',
+  find_files: 'Поиск файлов',
+  grep_files: 'Поиск по файлам'
+}
+
+function countTextLines(text: string): number {
+  return text ? text.split(/\r\n|\r|\n/).length : 0
+}
+
+function formatCompactFilePath(actualTarget: string, workspaceRoot: string, external: boolean): string {
+  if (external || !actualTarget || !path.isAbsolute(actualTarget)) return actualTarget
+  const rel = path.relative(workspaceRoot, actualTarget)
+  if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) return actualTarget
+  return rel
+}
+
+function buildCompactToolApprovalDetails(
+  toolName: string,
+  parsedArgs: Record<string, unknown>,
+  external: boolean
+): string | undefined {
+  const parts: string[] = []
+  if (external) parts.push('За пределами рабочей папки')
+
+  if (toolName === 'write_file' && typeof parsedArgs.content === 'string') {
+    parts.push(`${countTextLines(parsedArgs.content)} стр. · ${parsedArgs.content.length} симв.`)
+  } else if (toolName === 'edit_file') {
+    if (Array.isArray(parsedArgs.edits)) {
+      parts.push(`Пакет правок: ${parsedArgs.edits.length}`)
+    } else if (Array.isArray(parsedArgs.anchor_edits)) {
+      parts.push(`Якорных правок: ${parsedArgs.anchor_edits.length}`)
+    } else if (typeof parsedArgs.old_string === 'string' || typeof parsedArgs.new_string === 'string') {
+      const removed = typeof parsedArgs.old_string === 'string' ? countTextLines(parsedArgs.old_string) : 0
+      const added = typeof parsedArgs.new_string === 'string' ? countTextLines(parsedArgs.new_string) : 0
+      parts.push(`Замена фрагмента: −${removed} / +${added} стр.`)
+    }
+  } else if (toolName === 'move_file') {
+    const dest = typeof parsedArgs.destination === 'string' ? parsedArgs.destination.trim() : ''
+    if (dest) parts.push(`Назначение: ${dest}`)
+    if (parsedArgs.overwrite === true) parts.push('С перезаписью')
+  } else if (toolName === 'read_file') {
+    const offset = typeof parsedArgs.offset === 'number' ? parsedArgs.offset : undefined
+    const limit = typeof parsedArgs.limit === 'number' ? parsedArgs.limit : undefined
+    if (offset !== undefined || limit !== undefined) {
+      parts.push(`Строки: от ${offset ?? 1}${limit !== undefined ? `, лимит ${limit}` : ''}`)
+    }
+  } else {
+    const skippedKeys = new Set([
+      'path', 'filePath', 'file_path', 'filepath', 'filename',
+      'content', 'old_string', 'new_string', 'edits', 'anchor_edits', 'activity'
+    ])
+    const scalarPairs: string[] = []
+    for (const [key, value] of Object.entries(parsedArgs)) {
+      if (skippedKeys.has(key) || value === undefined || value === null || value === '') continue
+      const formatted = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : JSON.stringify(value)
+      if (!formatted) continue
+      const clipped = formatted.length > 80 ? `${formatted.slice(0, 77)}…` : formatted
+      scalarPairs.push(`${key}: ${clipped}`)
+      if (scalarPairs.length >= 3) break
+    }
+    if (scalarPairs.length > 0) parts.push(scalarPairs.join(' · '))
+  }
+
+  if (parts.length === 0) return undefined
+  const summary = parts.join(' · ')
+  return summary.length > 220 ? `${summary.slice(0, 217)}…` : summary
 }
 
 export interface AgentToolCall {
@@ -487,7 +562,7 @@ export class ToolExecutor {
           : typeof parsedArgs.workdir === 'string' && parsedArgs.workdir.trim()
             ? parsedArgs.workdir
             : '')
-      if (isCommand && rawCwd) {
+      if (config?.accessMode !== 'unrestricted' && isCommand && rawCwd) {
         try {
           const inspectedCwd = await inspectWorkspacePath(blackboard, rawCwd)
           external = inspectedCwd.external && !isTrustedExternalPath(trustedFolders, inspectedCwd.actualPath)
@@ -497,7 +572,7 @@ export class ToolExecutor {
           this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true }); continue
         }
       }
-      if (isCommand && commandAssessment?.externalPaths?.length) {
+      if (config?.accessMode !== 'unrestricted' && isCommand && commandAssessment?.externalPaths?.length) {
         external = true
         actualTarget = commandAssessment.externalPaths[0]
       }
@@ -509,7 +584,14 @@ export class ToolExecutor {
             const inspected = await inspectWorkspacePath(blackboard, entry.path)
             if (inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isAllowedPersonalPromptTool(blackboard, inspected.actualPath, tool.name)) {
               const trustFolder = await resolveTrustFolder(inspected.actualPath, workspaceRoot)
-              const action = { kind: 'file' as const, command: '', target: inspected.actualPath, cwd: workspaceRoot, details: 'Чтение файла в пакетном запросе', ...(trustFolder ? { trustFolder } : {}) }
+              const action = {
+                kind: 'file' as const,
+                command: FILE_APPROVAL_TITLES[tool.name] || 'Чтение внешнего файла',
+                target: inspected.actualPath,
+                cwd: workspaceRoot,
+                details: 'За пределами рабочей папки в пакетном запросе',
+                ...(trustFolder ? { trustFolder } : {})
+              }
               if (!config?.confirmAction || !await config.confirmAction(action) || abortSignal?.aborted) { denied = true; break }
             }
             resolvedBatchTargets.push(inspected.actualPath)
@@ -555,15 +637,20 @@ export class ToolExecutor {
           ? 'Инструмент анализа может запускать фоновые процессы проекта.'
           : isCommand
             ? [commandAssessment?.reason, networkRequired ? commandAssessment?.networkReason : undefined].filter(Boolean).join(' ')
-            : JSON.stringify(parsedArgs, null, 2)
-        const target = isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name)
-        const trustFolder = !explicitApproval && external ? await resolveTrustFolder(target, workspaceRoot) : undefined
+            : buildCompactToolApprovalDetails(tool.name, parsedArgs, external)
+        const rawTarget = isFileTool ? actualTarget : isCommand && commandAssessment?.externalPaths?.length ? commandAssessment.externalPaths[0] : String(parsedArgs.path || tool.name)
+        const target = isFileTool ? formatCompactFilePath(rawTarget, workspaceRoot, external) : rawTarget
+        const trustFolder = !explicitApproval && external ? await resolveTrustFolder(rawTarget, workspaceRoot) : undefined
         const action: ToolApprovalRequest = explicitApproval ?? {
           kind,
-          command: isAnalysisMutate ? `Анализ кода: ${String(parsedArgs.path || '')}` : commandText,
+          command: isAnalysisMutate
+            ? `Анализ кода: ${String(parsedArgs.path || '')}`
+            : isCommand
+              ? commandText
+              : FILE_APPROVAL_TITLES[tool.name] || tool.getDisplayInfo?.(parsedArgs)?.label || tool.name,
           target,
           cwd: resolveWorkspacePath(blackboard, isCommand ? String(rawCwd || '.') : '.').absPath,
-          details,
+          ...(details ? { details } : {}),
           ...(trustFolder ? { trustFolder } : {})
         }
         const approved = config?.confirmAction ? await config.confirmAction(action) : isCommand && config?.confirmCommand ? await config.confirmCommand(commandText) : false
@@ -644,7 +731,10 @@ export class ToolExecutor {
       }
 
       let toolRes: ToolResult
-      try {
+      const preExecuted = hooks?.getPreExecutedResult?.(call.id)
+      if (preExecuted) {
+        toolRes = preExecuted
+      } else try {
         if (isCommand) {
           this.safeEmit(onEvent, { type: 'tool_progress', callId: call.id, executionStarted: true })
         }

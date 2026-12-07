@@ -1,10 +1,13 @@
 import type {
   SqliteCellValue,
+  SqliteQueryRequest,
   SqliteQueryResult,
   SqliteTableInfo,
-  WorkspaceFilePreview
+  WorkspaceFilePreview,
+  WorkspaceFilesResult
 } from '../../shared/workspaceFiles'
 import { formatByteSize } from './services/workspaceContext'
+import { renderDataTable } from './viewers/data-table-widget'
 
 type SqlitePreviewData = Extract<WorkspaceFilePreview, { kind: 'sqlite' }>
 
@@ -23,7 +26,13 @@ function formatCellDisplay(value: SqliteCellValue): { text: string; isNull: bool
 
 export function renderWorkspaceSqliteViewer(
   body: HTMLElement,
-  opts: { folderPath: string; filePath: string; data: SqlitePreviewData; isDestroyed: () => boolean }
+  opts: {
+    folderPath: string
+    filePath: string
+    data: SqlitePreviewData
+    isDestroyed: () => boolean
+    querySqlite?: (req: SqliteQueryRequest) => Promise<WorkspaceFilesResult<SqliteQueryResult>>
+  }
 ): void {
   const { tables, size } = opts.data
   let selectedTable = opts.data.initialTable ?? tables[0]?.name ?? ''
@@ -181,40 +190,25 @@ export function renderWorkspaceSqliteViewer(
       pagerGroup.hidden = true
       const info = getTableInfo(selectedTable)
       if (!info || info.columns.length === 0) {
-        const empty = document.createElement('div')
-        empty.className = 'ws-empty-state'
-        empty.textContent = 'Нет описания столбцов.'
-        contentHost.replaceChildren(empty)
+        renderDataTable(contentHost, {
+          columns: [],
+          rows: [],
+          emptyText: 'Нет описания столбцов.'
+        })
         return
       }
-      const tableEl = document.createElement('table')
-      tableEl.className = 'ws-sql-table'
-      const thead = document.createElement('thead')
-      const headRow = document.createElement('tr')
-      for (const label of ['Столбец', 'Тип', 'Ключ', 'NULL']) {
-        const th = document.createElement('th')
-        th.textContent = label
-        headRow.append(th)
-      }
-      thead.append(headRow)
-      const tbody = document.createElement('tbody')
-      for (const col of info.columns) {
-        const tr = document.createElement('tr')
-        const cells = [
-          col.name,
-          col.type || 'ANY',
-          col.pk ? 'PK' : '—',
-          col.notnull ? 'NOT NULL' : 'NULL'
-        ]
-        for (const text of cells) {
-          const td = document.createElement('td')
-          td.textContent = text
-          tr.append(td)
-        }
-        tbody.append(tr)
-      }
-      tableEl.append(thead, tbody)
-      contentHost.replaceChildren(tableEl)
+      renderDataTable(contentHost, {
+        columns: ['Столбец', 'Тип', 'Ключ', 'NULL'].map((label, i) => ({
+          key: String(i),
+          label
+        })),
+        rows: info.columns.map(col => [
+          { text: col.name },
+          { text: col.type || 'ANY' },
+          { text: col.pk ? 'PK' : '—' },
+          { text: col.notnull ? 'NOT NULL' : 'NULL' }
+        ])
+      })
       return
     }
 
@@ -246,45 +240,30 @@ export function renderWorkspaceSqliteViewer(
     nextBtn.disabled = offset + result.rows.length >= total
 
     if (result.columns.length === 0) {
-      const empty = document.createElement('div')
-      empty.className = 'ws-empty-state'
-      empty.textContent = 'Запрос выполнен, строк нет.'
-      contentHost.replaceChildren(empty)
+      renderDataTable(contentHost, {
+        columns: [],
+        rows: [],
+        emptyText: 'Запрос выполнен, строк нет.'
+      })
       return
     }
 
-    const tableEl = document.createElement('table')
-    tableEl.className = 'ws-sql-table'
-    const thead = document.createElement('thead')
-    const headRow = document.createElement('tr')
-    for (const colName of result.columns) {
-      const th = document.createElement('th')
-      th.textContent = colName
-      th.title = colName
-      headRow.append(th)
-    }
-    thead.append(headRow)
-
-    const tbody = document.createElement('tbody')
-    for (const row of result.rows) {
-      const tr = document.createElement('tr')
-      for (const cell of row) {
-        const td = document.createElement('td')
-        const fmt = formatCellDisplay(cell)
-        td.textContent = fmt.text
-        td.title = fmt.text
-        if (fmt.isNull) td.classList.add('ws-sql-null')
-        else if (fmt.isNum) td.classList.add('ws-sql-num')
-        tr.append(td)
-      }
-      tbody.append(tr)
-    }
-    tableEl.append(thead, tbody)
-    contentHost.replaceChildren(tableEl)
+    renderDataTable(contentHost, {
+      columns: result.columns.map((colName, i) => ({
+        key: `${i}:${colName}`,
+        label: colName,
+        title: colName
+      })),
+      rows: result.rows.map(row => row.map(cell => formatCellDisplay(cell)))
+    })
   }
 
-  const runSqliteQuery = async (payload: { table?: string; sql?: string; limit?: number; offset?: number }): Promise<void> => {
-    const queryFn = window.api?.workspace?.querySqlite
+  const runSqliteQuery = async (payload: SqliteQueryRequest): Promise<void> => {
+    const queryFn = opts.querySqlite
+      ? (req: SqliteQueryRequest) => opts.querySqlite!(req)
+      : window.api?.workspace?.querySqlite
+        ? (req: SqliteQueryRequest) => window.api!.workspace!.querySqlite!(opts.folderPath, opts.filePath, req)
+        : null
     if (!queryFn) {
       queryError = 'SQL-запросы недоступны в этом режиме.'
       renderGrid()
@@ -295,7 +274,7 @@ export function renderWorkspaceSqliteViewer(
     renderTables()
     renderGrid()
     try {
-      const res = await queryFn(opts.folderPath, opts.filePath, payload)
+      const res = await queryFn(payload)
       if (opts.isDestroyed()) return
       loading = false
       if (res.error || !res.data) {

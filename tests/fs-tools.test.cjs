@@ -562,3 +562,59 @@ test('ReadFileTool hints last read file on missing path, EditFileTool ignores em
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('ReadFileTool supports odt/rtf/pptx/ods/audio, CSV structure hint, and PromptProviders routing hint', async () => {
+  const { ReadFileTool } = load('src/main/agent/tools/ReadFileTool.ts')
+  const { ToolStrategyProvider } = load('src/main/agent/core/PromptProviders.ts')
+  const { zipSync, strToU8 } = require('fflate')
+
+  const tool = new ReadFileTool()
+  assert.match(tool.description, /PPTX/)
+  assert.match(tool.description, /ODT/)
+  assert.match(tool.description, /ODS/)
+
+  const promptHint = ToolStrategyProvider.render({ isSubagent: false })
+  assert.match(promptHint, /PDF.*DOCX.*PPTX.*CSV/i)
+  const subPromptHint = ToolStrategyProvider.render({ isSubagent: true })
+  assert.match(subPromptHint, /read_file/)
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-read-office-'))
+  try {
+    const board = makeBoard(dir)
+
+    await fs.writeFile(path.join(dir, 'data.csv'), 'id;name;score\n1;Alice;10\n2;Bob;20\n', 'utf8')
+    const csvRes = await tool.execute(JSON.stringify({ path: 'data.csv', offset: 1, limit: 10 }), board)
+    assert.equal(csvRes.success, true)
+    assert.match(csvRes.formattedContent, /CSV\/TSV: разделитель «;», колонок: 3, строк: 4/)
+
+    await fs.writeFile(path.join(dir, 'note.rtf'), '{\\rtf1\\ansi RTF Body\\par}', 'latin1')
+    const rtfRes = await tool.execute(JSON.stringify({ path: 'note.rtf' }), board)
+    assert.equal(rtfRes.success, true)
+    assert.match(rtfRes.formattedContent, /RTF Body/)
+
+    await fs.writeFile(path.join(dir, 'audio.mp3'), Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00]))
+    const audRes = await tool.execute(JSON.stringify({ path: 'audio.mp3' }), board)
+    assert.equal(audRes.success, true)
+    assert.match(audRes.formattedContent, /audio\/mpeg/i)
+
+    const odsXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+      xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+      xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+      <office:body><office:spreadsheet>
+        <table:table table:name="Data">
+          <table:table-row>
+            <table:table-cell office:value-type="string"><text:p>Key</text:p></table:table-cell>
+            <table:table-cell office:value-type="string"><text:p>Val</text:p></table:table-cell>
+          </table:table-row>
+        </table:table>
+      </office:spreadsheet></office:body>
+    </office:document-content>`
+    await fs.writeFile(path.join(dir, 'sheet.ods'), Buffer.from(zipSync({ 'content.xml': strToU8(odsXml) })))
+    const odsRes = await tool.execute(JSON.stringify({ path: 'sheet.ods' }), board)
+    assert.equal(odsRes.success, true)
+    assert.match(odsRes.formattedContent, /Key\tVal/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

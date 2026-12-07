@@ -27,6 +27,7 @@ import {
 import { VoiceQaPipeline } from './VoiceQaPipeline'
 import { VoiceScreenService } from './VoiceScreenService'
 import { normalizeForSpeech, SentenceChunker } from './VoiceTextNormalizer'
+import type { VoiceCodingBridge } from './VoiceCodingBridge'
 
 export interface VoiceTurnCallbacks {
   onTurnEvent: (event: VoiceTurnEvent) => void
@@ -46,6 +47,7 @@ export interface VoiceTurnOrchestratorDeps {
   actionExecutor?: VoiceActionExecutor
   qaPipeline?: VoiceQaPipeline
   ttsService?: FishAudioTtsService
+  codingBridge?: VoiceCodingBridge
 }
 
 interface ActiveTurn {
@@ -245,6 +247,7 @@ export class VoiceTurnOrchestrator {
   private readonly actionExecutor: VoiceActionExecutor
   private readonly qaPipeline: VoiceQaPipeline
   private readonly ttsService: FishAudioTtsService
+  private readonly codingBridge?: VoiceCodingBridge
   private readonly activeTurns = new Map<string, ActiveTurn>()
 
   constructor(deps: VoiceTurnOrchestratorDeps) {
@@ -261,6 +264,7 @@ export class VoiceTurnOrchestrator {
     this.actionExecutor = deps.actionExecutor ?? new VoiceActionExecutor()
     this.qaPipeline = deps.qaPipeline ?? new VoiceQaPipeline()
     this.ttsService = deps.ttsService ?? new FishAudioTtsService()
+    this.codingBridge = deps.codingBridge
   }
 
   cancel(senderKey: string, turnId?: string): boolean {
@@ -419,7 +423,75 @@ export class VoiceTurnOrchestrator {
         let webContext: string | undefined
         let imageDataUrl: string | undefined
 
-        if (toolkitDecision.toolkit === 'terminal') {
+        if (toolkitDecision.toolkit === 'coding_agents') {
+          effectiveRoute = 'agent_task'
+          emitPhase('acting', 'agent_task', 'Работаю с агентами')
+          emitToolkit({
+            kind: 'coding_agents',
+            state: 'running',
+            label: 'Обращаюсь к агентам',
+            ...(toolkitDecision.codingAction?.targetQuery ? { detail: toolkitDecision.codingAction.targetQuery } : {})
+          })
+
+          if (!this.codingBridge) {
+            const msg = 'Мост к кодинг-агентам сейчас недоступен.'
+            emitToolkit({ kind: 'coding_agents', state: 'error', label: msg })
+            webContext = msg
+          } else {
+            const bridgeRes = await this.codingBridge.execute(
+              toolkitDecision.codingAction ?? { op: 'status' },
+              {
+                transcript,
+                workspacePath: request.workspacePath,
+                sessionId: request.sessionId
+              }
+            )
+            if (controller.signal.aborted) {
+              emitPhase('cancelled')
+              return
+            }
+            emitToolkit({
+              kind: 'coding_agents',
+              state: bridgeRes.ok ? 'done' : 'error',
+              label: bridgeRes.toolkitLabel,
+              ...(bridgeRes.toolkitDetail ? { detail: bridgeRes.toolkitDetail } : {})
+            })
+            if (bridgeRes.actionCard) {
+              callbacks.onTurnEvent({
+                turnId: request.turnId,
+                type: 'action',
+                title: bridgeRes.actionCard.title,
+                ...(bridgeRes.actionCard.detail ? { detail: bridgeRes.actionCard.detail } : {}),
+                ok: bridgeRes.actionCard.ok
+              })
+            }
+            if (bridgeRes.mode === 'direct_reply') {
+              const replyText = (bridgeRes.spokenReply || bridgeRes.toolkitLabel).trim()
+              const spoken = normalizeForSpeech(replyText)
+              if (replyText) {
+                callbacks.onTurnEvent({ turnId: request.turnId, type: 'token', content: replyText })
+              }
+              if (spoken) {
+                this.enqueueTextChunks(spoken, ttsQueue.enqueue)
+              }
+              await ttsQueue.finish()
+              if (controller.signal.aborted) {
+                emitPhase('cancelled')
+                return
+              }
+              callbacks.onTurnEvent({
+                turnId: request.turnId,
+                type: 'final',
+                text: replyText,
+                route: 'agent_task',
+                ...(spoken ? { spokenText: spoken } : {})
+              })
+              emitPhase('done', 'agent_task')
+              return
+            }
+            webContext = bridgeRes.contextText
+          }
+        } else if (toolkitDecision.toolkit === 'terminal') {
           const cmd = (toolkitDecision.command || qaTranscript).trim()
           effectiveRoute = 'os_action'
           emitPhase('acting', 'os_action', 'Выполняю команду')

@@ -41,6 +41,16 @@ function createToolkitIconSvg(kind: VoiceToolkitKind, size = 14): SVGSVGElement 
     const prompt = document.createElementNS(ns, 'path')
     prompt.setAttribute('d', 'M3.5 4.5L7 8l-3.5 3.5M8.5 11.5h4')
     svg.append(prompt)
+  } else if (kind === 'coding_agents') {
+    const box = document.createElementNS(ns, 'rect')
+    box.setAttribute('x', '2.5')
+    box.setAttribute('y', '3')
+    box.setAttribute('width', '11')
+    box.setAttribute('height', '8.5')
+    box.setAttribute('rx', '2')
+    const base = document.createElementNS(ns, 'path')
+    base.setAttribute('d', 'M6 14h4M5.8 7.2h.01M10.2 7.2h.01')
+    svg.append(box, base)
   } else {
     const frame = document.createElementNS(ns, 'path')
     frame.setAttribute('d', 'M2.5 5.5V4a1.5 1.5 0 0 1 1.5-1.5h1.5m5 0H12A1.5 1.5 0 0 1 13.5 4v1.5m0 5V12a1.5 1.5 0 0 1-1.5 1.5h-1.5m-5 0H4A1.5 1.5 0 0 1 2.5 12v-1.5')
@@ -54,7 +64,10 @@ function createToolkitIconSvg(kind: VoiceToolkitKind, size = 14): SVGSVGElement 
 }
 import { lineWipe } from '../line-wipe'
 import { rollText } from '../text-reel'
-import { loadRouterStatus, saveVoiceModel } from '../services/settingsService'
+import { loadRouterStatus, loadSettings, saveVoiceModel } from '../services/settingsService'
+import { getActiveWorkspaceContext } from '../services/workspaceContext'
+import { registerTrayVoiceHandler, updateTrayVoiceSnapshot } from '../tray-bridge'
+import type { TrayVoiceRuntimeStatus } from '../../../shared/tray'
 import { getShortModelLabel } from './local-stt-picker'
 import { createVoiceAudioWakeWord, unwrapIpcErrorMessage, type WakeWordAdapterStatus } from './voice-audio-wakeword'
 import { createVoiceCalibrationModal } from './voice-calibration-modal'
@@ -72,8 +85,8 @@ import {
 } from './wakeword-preferences'
 
 export interface VoiceWorkspaceHandle {
-  activate(): void
-  deactivate(): void
+  activate(options?: { background?: boolean }): void
+  deactivate(options?: { keepListening?: boolean }): void
   dispose(): void
 }
 
@@ -299,6 +312,9 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
   let statusBannerTimer: number | undefined
   let actionCardTimer: number | undefined
   let audioAnimRafId: number | undefined
+  let uiVisible = false
+  let missingLocalModel = false
+  let backgroundActivateSeq = 0
   let smoothedLevel = 0
   let smoothedBands = new Array<number>(9).fill(0)
   let latestAudioLevel = 0
@@ -653,6 +669,7 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
         syncHeadlineFromCurrentState(state)
         syncHeroVoiceState()
         syncBackgroundOverlay()
+        syncTrayVoiceStatus()
         break
       }
       case 'toolkit': {
@@ -750,6 +767,7 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
   }
 
   const ensureAudioAnimLoop = (): void => {
+    if (!uiVisible || document.hidden || host.hidden) return
     if (audioAnimRafId !== undefined) return
     const tick = (): void => {
       const state = store?.getState()
@@ -934,6 +952,7 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
         syncHeadlineFromCurrentState(state)
         syncHeroVoiceState()
         syncBackgroundOverlay()
+        syncTrayVoiceStatus()
       }
     },
     onWakeWord: (event) => {
@@ -1060,10 +1079,13 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
       armThinkingCueTimer()
       restoreHeadlineFromState()
 
+      const wsCtx = getActiveWorkspaceContext()
       void startTurn({
         turnId,
         transcript: spoken,
         history: historySnapshot,
+        ...(wsCtx.folderPath ? { workspacePath: wsCtx.folderPath } : {}),
+        ...(wsCtx.sessionId ? { sessionId: wsCtx.sessionId } : {}),
         speakResponse: !store.getState().speakerMuted,
         isFollowUp: Boolean(meta.isFollowUp),
         concise: meta.concise
@@ -2127,12 +2149,52 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
     }
   }
 
+  const syncTrayVoiceStatus = (): void => {
+    if (!store) return
+    const state = store.getState()
+    const backgroundEnabled = loadSettings().backgroundVoiceEnabled
+    let status: TrayVoiceRuntimeStatus
+    let detail: string | undefined
+
+    if (missingLocalModel && !state.active) {
+      status = 'needs_model'
+    } else if (!state.active) {
+      status = 'disabled'
+    } else if (state.micMuted) {
+      status = 'paused_mic'
+    } else if (adapterStatus === 'error' || adapterStatus === 'denied' || adapterStatus === 'unsupported') {
+      status = 'error'
+      detail = adapterErrorDetail || undefined
+    } else if (ttsPlaying || activeTurnPhase === 'speaking') {
+      status = 'speaking'
+    } else if (activeTurnId) {
+      status = 'thinking'
+    } else if (adapterStatus === 'transcribing') {
+      status = 'transcribing'
+    } else if (adapterStatus === 'capturing') {
+      status = 'capturing'
+    } else {
+      status = 'listening'
+    }
+
+    updateTrayVoiceSnapshot({
+      status,
+      micMuted: state.micMuted,
+      speakerMuted: state.speakerMuted,
+      backgroundEnabled,
+      wakePhrase: getPrimaryWakeWord(),
+      ...(detail ? { detail } : {})
+    })
+  }
+
   const render = (state: VoiceState): void => {
     const wasHidden = host.hidden
     host.dataset.active = String(state.active)
+    host.dataset.uiVisible = String(uiVisible)
     host.dataset.status = state.status
-    host.hidden = !state.active
-    host.inert = !state.active
+    host.hidden = !uiVisible
+    host.inert = !uiVisible
+    syncTrayVoiceStatus()
 
     if (captionsCard.hidden !== !state.captionsOpen) {
       withSmoothStageLayout(() => {
@@ -2263,7 +2325,11 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
     const state = store.getState()
     if (!state.active) return
     if (document.hidden) {
+      stopAudioAnimLoop()
       setImmediateText(displayedPhrase || deriveHeadlineText(state))
+    } else {
+      if (!state.micMuted) adapter.ensureHealthy?.()
+      if (uiVisible) ensureAudioAnimLoop()
     }
   }
 
@@ -2311,57 +2377,143 @@ export function mountVoiceWorkspace(host: HTMLElement): VoiceWorkspaceHandle {
   window.addEventListener('keyup', onKeyUp)
   window.addEventListener('blur', onWindowBlur)
 
-  return {
-    activate() {
-      ensureVoiceBridge()
-      adapter.setPreferences?.(miniSettings.getPreferences())
-      syncEarconsEnabled()
-      store.activate()
-      void refreshVoiceMiniSetup()
+  const activateForeground = (): void => {
+    backgroundActivateSeq++
+    uiVisible = true
+    missingLocalModel = false
+    ensureVoiceBridge()
+    adapter.setPreferences?.(miniSettings.getPreferences())
+    syncEarconsEnabled()
+    const wasActive = store.getState().active
+    store.activate()
+    if (wasActive) render(store.getState())
+    ensureAudioAnimLoop()
+    void refreshVoiceMiniSetup()
+  }
+
+  const activateBackground = async (): Promise<void> => {
+    const seq = ++backgroundActivateSeq
+    if (uiVisible) return
+    const listModels = window.api?.voice?.listSttModels
+    if (listModels) {
+      try {
+        const models = await listModels()
+        if (seq !== backgroundActivateSeq || uiVisible) return
+        if (models.length > 0 && !models.some((m) => m.installed)) {
+          missingLocalModel = true
+          syncTrayVoiceStatus()
+          return
+        }
+      } catch {
+        /* ignore model list probe failure */
+      }
+    }
+    if (seq !== backgroundActivateSeq || uiVisible) return
+    missingLocalModel = false
+    ensureVoiceBridge()
+    adapter.setPreferences?.(miniSettings.getPreferences())
+    syncEarconsEnabled()
+    const wasActive = store.getState().active
+    store.activate()
+    if (wasActive) render(store.getState())
+  }
+
+  const deactivateUiOnly = (): void => {
+    uiVisible = false
+    calibrationModal?.close()
+    miniSettings.close()
+    modelsBtn.setAttribute('aria-expanded', 'false')
+    stopAudioAnimLoop()
+    coreFlipAnim?.cancel()
+    coreFlipAnim = undefined
+    captionsFlipAnim?.cancel()
+    captionsFlipAnim = undefined
+    wakeStatusAnim?.cancel()
+    wakeStatusAnim = undefined
+    clearRewrite()
+    render(store.getState())
+    syncBackgroundOverlay()
+  }
+
+  const deactivateFull = (): void => {
+    backgroundActivateSeq++
+    uiVisible = false
+    teardownVoiceBridge()
+    clearOverlayLinger()
+    pushOverlayPayload({ phase: 'hidden' })
+    clearUserDraftCaption()
+    calibrationModal?.close()
+    miniSettings.close()
+    modelsBtn.setAttribute('aria-expanded', 'false')
+    clearWakeTimer()
+    clearStatusBanner()
+    stopAudioAnimLoop()
+    coreFlipAnim?.cancel()
+    coreFlipAnim = undefined
+    captionsFlipAnim?.cancel()
+    captionsFlipAnim = undefined
+    wakeStatusAnim?.cancel()
+    wakeStatusAnim = undefined
+    hero.style.removeProperty('--voice-mic-level')
+    hero.style.removeProperty('--voice-tts-level')
+    hero.style.removeProperty('--voice-followup-progress')
+    hero.classList.remove('is-hearing-speech', 'is-wake-hit')
+    hero.dataset.voiceState = 'idle'
+    wakeHitText = null
+    clearRewrite()
+    store.deactivate()
+  }
+
+  const onSttModelsChanged = (): void => {
+    if (!uiVisible && missingLocalModel && loadSettings().backgroundVoiceEnabled) {
+      void activateBackground()
+    }
+  }
+  window.addEventListener('zipply:stt-models-changed', onSttModelsChanged)
+
+  registerTrayVoiceHandler({
+    toggleMic: (muted) => {
+      if (typeof muted === 'boolean') store.setMicMuted(muted)
+      else store.toggleMic()
     },
-    deactivate() {
-      teardownVoiceBridge()
-      clearOverlayLinger()
-      pushOverlayPayload({ phase: 'hidden' })
-      clearUserDraftCaption()
-      calibrationModal?.close()
-      miniSettings.close()
-      modelsBtn.setAttribute('aria-expanded', 'false')
-      clearWakeTimer()
-      clearStatusBanner()
-      stopAudioAnimLoop()
-      coreFlipAnim?.cancel()
-      coreFlipAnim = undefined
-      captionsFlipAnim?.cancel()
-      captionsFlipAnim = undefined
-      wakeStatusAnim?.cancel()
-      wakeStatusAnim = undefined
-      hero.style.removeProperty('--voice-mic-level')
-      hero.style.removeProperty('--voice-tts-level')
-      hero.style.removeProperty('--voice-followup-progress')
-      hero.classList.remove('is-hearing-speech', 'is-wake-hit')
-      hero.dataset.voiceState = 'idle'
-      wakeHitText = null
-      clearRewrite()
-      store.deactivate()
+    setBackgroundEnabled: (enabled) => {
+      if (enabled) {
+        if (!store.getState().active && !uiVisible) {
+          void activateBackground()
+        }
+      } else if (!uiVisible && store.getState().active) {
+        deactivateFull()
+      }
+      syncTrayVoiceStatus()
+    },
+    ensureHealthy: () => {
+      if (store.getState().active && !store.getState().micMuted) {
+        adapter.ensureHealthy?.()
+      }
+    }
+  })
+
+  return {
+    activate(options) {
+      if (options?.background) {
+        void activateBackground()
+      } else {
+        activateForeground()
+      }
+    },
+    deactivate(options) {
+      if (options?.keepListening && store.getState().active) {
+        deactivateUiOnly()
+      } else {
+        deactivateFull()
+      }
     },
     dispose() {
-      teardownVoiceBridge()
-      clearOverlayLinger()
-      pushOverlayPayload({ phase: 'hidden' })
-      clearWakeTimer()
-      clearStatusBanner()
-      stopAudioAnimLoop()
-      coreFlipAnim?.cancel()
-      coreFlipAnim = undefined
-      captionsFlipAnim?.cancel()
-      captionsFlipAnim = undefined
-      wakeStatusAnim?.cancel()
-      wakeStatusAnim = undefined
+      window.removeEventListener('zipply:stt-models-changed', onSttModelsChanged)
+      deactivateFull()
       earcons.dispose()
       calibrationModal?.dispose()
       miniSettings.dispose()
-      clearRewrite()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       document.removeEventListener('pointerdown', onDocumentPointerDown)
       window.removeEventListener('keydown', onKeyDown)

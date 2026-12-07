@@ -1,8 +1,16 @@
-import type { AuthMode, ZipplyAuthState, ZipplyCodeModel } from '../../shared/auth'
+import {
+  formatModelLockMessage,
+  isModelLocked,
+  type AuthMode,
+  type ZipplyAuthState,
+  type ZipplyCodeModel
+} from '../../shared/auth'
 import {
   REAL_ZIPPLY_FALLBACK_MODELS,
   formatModelContextCompact,
+  formatModelDisplayName,
   formatReasoningLabel,
+  getModelContextLength,
   resolveModelBrand,
   type ModelBrandKey
 } from '../../shared/models'
@@ -20,14 +28,16 @@ import {
   PROVIDER_CHANGED_EVENT,
   saveActiveModel
 } from './services/settingsService'
+import { clearHoverMarquee, syncHoverMarquee } from './hover-marquee'
 import { registerStartupTask } from './startup-loader'
 import { rollText } from './text-reel'
 
 const GUEST_REASONING_LEVELS: readonly string[] = ['low', 'medium', 'max']
 const DEFAULT_REASONING_LABELS: readonly string[] = ['Low', 'Pro', 'Max']
 
-const BRAND_ORDER: readonly ModelBrandKey[] = [
-  'zipply',
+type CatalogBrandKey = Exclude<ModelBrandKey, 'zipply'>
+
+const BRAND_ORDER: readonly CatalogBrandKey[] = [
   'openai',
   'claude',
   'gemini',
@@ -35,19 +45,20 @@ const BRAND_ORDER: readonly ModelBrandKey[] = [
   'zai',
   'hunyuan',
   'minimax',
-  'kimi'
+  'kimi',
+  'other'
 ]
 
-const BRAND_GROUP_LABELS: Record<ModelBrandKey, string> = {
-  zipply: 'Zipply',
+const BRAND_GROUP_LABELS: Record<CatalogBrandKey, string> = {
   openai: 'OpenAI',
   claude: 'Anthropic',
   gemini: 'Google',
   deepseek: 'DeepSeek',
-  zai: 'Z.AI',
+  zai: 'Z.ai',
   hunyuan: 'Tencent Hunyuan',
   minimax: 'MiniMax',
-  kimi: 'Moonshot Kimi'
+  kimi: 'Moonshot AI',
+  other: 'Другие'
 }
 
 function toSafeHttpsIconUrl(raw: string | null | undefined): string | null {
@@ -64,14 +75,19 @@ const picker = document.querySelector<HTMLElement>('#model-picker')
 const reasoning = picker?.querySelector<HTMLElement>('.model-reasoning')
 const catalog = picker?.querySelector<HTMLElement>('#model-catalog')
 const options = catalog?.querySelector<HTMLElement>('.model-options')
-const catalogInfo = catalog?.querySelector<HTMLElement>('#model-catalog-info')
+const refreshBtn = catalog?.querySelector<HTMLButtonElement>('#model-catalog-refresh')
+const hoverCard = document.querySelector<HTMLElement>('#model-hover-card')
+const hoverTitle = hoverCard?.querySelector<HTMLElement>('#model-hover-title')
+const hoverCyber = hoverCard?.querySelector<HTMLElement>('#model-hover-cyber')
+const hoverMeta = hoverCard?.querySelector<HTMLElement>('#model-hover-meta')
+const hoverLock = hoverCard?.querySelector<HTMLElement>('#model-hover-lock')
+const hoverDesc = hoverCard?.querySelector<HTMLElement>('#model-hover-desc')
 const track = picker?.querySelector<HTMLElement>('.model-slider')
 const sliderTrack = track?.querySelector<HTMLElement>('.model-slider-track')
 const thumb = track?.querySelector<HTMLElement>('.model-slider-thumb')
 const slider = track?.querySelector<HTMLInputElement>('#model-effort')
 const select = picker?.querySelector<HTMLButtonElement>('.model-picker-select')
 const activeCyberBadge = picker?.querySelector<HTMLElement>('#model-active-cyber')
-const activeInfoEl = picker?.querySelector<HTMLElement>('#model-active-info')
 const back = catalog?.querySelector<HTMLButtonElement>('.model-picker-back')
 const currentModel = document.querySelector<HTMLElement>('#composer-model')
 const modelTrigger = currentModel?.closest<HTMLButtonElement>('.composer-model-trigger')
@@ -98,7 +114,6 @@ if (
   let selectedModelName = ''
   let currentAuthMode: AuthMode = isElectronAuthAvailable() ? 'unselected' : 'guest'
   let catalogModels: ZipplyCodeModel[] = [...REAL_ZIPPLY_FALLBACK_MODELS]
-  let isFallbackCatalog = false
   let providerStatus: ProviderStatus | null = null
   const levelsByModel = new Map<string, number>()
 
@@ -135,68 +150,169 @@ if (
   const formatLevelDisplay = (raw: string): string =>
     isElectronAuthAvailable() ? formatReasoningLabel(raw) : raw
 
-  const renderActiveCyberInfo = (meta: ZipplyCodeModel | undefined, domCyber = false): void => {
-    const isCyber = Boolean(meta?.is_cybersecurity || domCyber)
-    if (activeCyberBadge) activeCyberBadge.hidden = !isCyber
-    if (!activeInfoEl) return
-    if (!isCyber) {
-      activeInfoEl.hidden = true
-      activeInfoEl.textContent = ''
-      delete picker.dataset.cyberInfo
-      return
-    }
-    const ctxText = formatModelContextCompact(meta?.context_length)
-    const desc = meta?.description?.trim() || 'Модель для задач кибербезопасности и без фильтр-ограничений'
-    activeInfoEl.textContent = ctxText ? `${ctxText} · ${desc}` : desc
-    activeInfoEl.title = activeInfoEl.textContent
-    activeInfoEl.hidden = false
-    picker.dataset.cyberInfo = 'true'
+  const toCatalogBrand = (modelId: string, iconKey?: string | null): CatalogBrandKey => {
+    const resolved = resolveModelBrand(modelId, iconKey)
+    return resolved === 'zipply' ? 'other' : resolved
   }
 
-  const renderCatalogInfoFor = (modelId: string, domCyber = false): void => {
-    if (!catalogInfo) return
-    const meta = findModelMeta(modelId)
+  const renderActiveCyberBadge = (meta: ZipplyCodeModel | undefined, domCyber = false): void => {
     const isCyber = Boolean(meta?.is_cybersecurity || domCyber)
-    const ctxText = formatModelContextCompact(meta?.context_length)
-    const desc = meta?.description?.trim() || (isCyber ? 'Модель для задач кибербезопасности' : '')
+    if (activeCyberBadge) {
+      activeCyberBadge.hidden = !isCyber
+    }
+    select.removeAttribute('title')
+  }
 
-    if (!isCyber && !desc && !ctxText) {
-      catalogInfo.hidden = true
-      catalogInfo.replaceChildren()
-      return
+  const ensureOptionLabelText = (btn: HTMLButtonElement): { label: HTMLElement; text: HTMLElement } => {
+    let label = btn.querySelector<HTMLElement>('.model-option-label')
+    if (!label) {
+      label = document.createElement('span')
+      label.className = 'model-option-label'
+      const rawNodes = [...btn.childNodes].filter(node => node.nodeType === Node.TEXT_NODE)
+      const rawText = rawNodes.map(n => n.textContent || '').join('').trim()
+      for (const n of rawNodes) n.remove()
+      const textSpan = document.createElement('span')
+      textSpan.className = 'model-option-text'
+      textSpan.textContent = rawText
+      label.appendChild(textSpan)
+      const cyber = btn.querySelector('.model-cyber-badge')
+      if (cyber) btn.insertBefore(label, cyber)
+      else btn.appendChild(label)
+      return { label, text: textSpan }
+    }
+    let text = label.querySelector<HTMLElement>('.model-option-text')
+    if (!text) {
+      const rawText = label.textContent?.trim() || ''
+      label.textContent = ''
+      text = document.createElement('span')
+      text.className = 'model-option-text'
+      text.textContent = rawText
+      label.appendChild(text)
+    }
+    return { label, text }
+  }
+
+  const syncButtonOverflow = (btn: HTMLButtonElement): void => {
+    const { label, text } = ensureOptionLabelText(btn)
+    syncHoverMarquee(btn, label, text)
+  }
+
+  const hideHoverCard = (): void => {
+    if (!hoverCard) return
+    try {
+      if (hoverCard.matches(':popover-open')) hoverCard.hidePopover?.()
+    } catch { /* ignore browsers without popover API */ }
+  }
+
+  hoverCard?.addEventListener('toggle', event => {
+    if ((event as ToggleEvent).newState !== 'closed') return
+    if (hoverCard.matches(':popover-open')) return
+    hoverCard.style.inlineSize = ''
+    hoverCard.style.blockSize = ''
+    delete hoverCard.dataset.cybersecurity
+    delete hoverCard.dataset.locked
+    if (hoverTitle) {
+      delete hoverTitle.dataset.reelValue
+    }
+  })
+
+  const showHoverCard = (anchorEl: HTMLElement, modelId: string, fallbackName: string, domCyber = false): void => {
+    if (!hoverCard || !hoverTitle || !hoverCyber || !hoverMeta || !hoverDesc) return
+    const meta = findModelMeta(modelId)
+    const displayName = formatModelDisplayName(modelId, meta?.display_name || fallbackName) || modelId
+    const isCyber = Boolean(meta?.is_cybersecurity || domCyber)
+    const isLocked = isModelLocked(meta)
+
+    const wasOpen = hoverCard.matches(':popover-open')
+    const prevRect = wasOpen ? hoverCard.getBoundingClientRect() : null
+    const prevWidth = prevRect ? Math.round(prevRect.width) : 0
+    const prevHeight = prevRect ? Math.round(prevRect.height) : 0
+    const prevTitle = wasOpen ? (hoverTitle.dataset.reelValue || hoverTitle.textContent?.trim() || '') : ''
+
+    hoverCard.style.transition = 'none'
+    hoverCard.style.inlineSize = 'max-content'
+    hoverCard.style.blockSize = 'auto'
+
+    delete hoverTitle.dataset.reelValue
+    rollText(hoverTitle, displayName, '')
+    hoverCyber.hidden = !isCyber
+    if (isCyber) hoverCard.dataset.cybersecurity = 'true'
+    else delete hoverCard.dataset.cybersecurity
+    if (isLocked) hoverCard.dataset.locked = 'true'
+    else delete hoverCard.dataset.locked
+
+    const metaParts: string[] = []
+    const ctxText = formatModelContextCompact(getModelContextLength(modelId, meta?.context_length))
+    if (ctxText) metaParts.push(ctxText)
+    if (meta?.category === 'classifier') metaParts.push('Classifier')
+    else if (meta?.category === 'embeddings') metaParts.push('Embeddings')
+    if (meta?.is_default) metaParts.push('По умолчанию')
+
+    const levels = Array.isArray(meta?.reasoning_levels)
+      ? meta.reasoning_levels.map(lv => formatReasoningLabel(lv)).filter(Boolean)
+      : []
+    if (levels.length > 0) metaParts.push(levels.join(' / '))
+
+    hoverMeta.textContent = metaParts.join(' · ')
+    hoverMeta.hidden = metaParts.length === 0
+
+    if (hoverLock) {
+      const lockMsg = formatModelLockMessage(meta)
+      hoverLock.textContent = lockMsg
+      hoverLock.hidden = !lockMsg
     }
 
-    catalogInfo.replaceChildren()
-    const head = document.createElement('div')
-    head.className = 'model-catalog-info-head'
+    const desc = meta?.description?.trim() || ''
+    hoverDesc.textContent = desc
+    hoverDesc.hidden = !desc
 
-    if (isCyber) {
-      const cyberBadge = document.createElement('span')
-      cyberBadge.className = 'model-cyber-badge'
-      cyberBadge.textContent = 'Cybersecurity'
-      head.appendChild(cyberBadge)
+    try {
+      if (!hoverCard.matches(':popover-open')) hoverCard.showPopover?.()
+    } catch { /* ignore browsers without popover API */ }
+
+    const nextRect = hoverCard.getBoundingClientRect()
+    const nextWidth = Math.min(236, Math.ceil(nextRect.width))
+    const nextHeight = Math.ceil(nextRect.height)
+
+    const pickerRect = picker.getBoundingClientRect()
+    const anchorRect = anchorEl.getBoundingClientRect()
+
+    let nextLeft = Math.round(pickerRect.left - nextWidth - 10)
+    if (nextLeft < 12) {
+      const rightSide = Math.round(pickerRect.right + 10)
+      if (rightSide + nextWidth <= window.innerWidth - 12) {
+        nextLeft = rightSide
+      } else {
+        nextLeft = Math.max(12, Math.min(Math.round(pickerRect.left), window.innerWidth - nextWidth - 12))
+      }
     }
+    const nextTop = Math.max(12, Math.min(Math.round(anchorRect.top - 4), window.innerHeight - nextHeight - 12))
 
-    if (ctxText) {
-      const ctxBadge = document.createElement('span')
-      ctxBadge.className = 'model-catalog-ctx'
-      ctxBadge.textContent = ctxText
-      head.appendChild(ctxBadge)
+    if (wasOpen && prevWidth > 0 && prevHeight > 0) {
+      hoverCard.style.inlineSize = `${prevWidth}px`
+      hoverCard.style.blockSize = `${prevHeight}px`
+      if (prevTitle && prevTitle !== displayName) {
+        delete hoverTitle.dataset.reelValue
+        rollText(hoverTitle, prevTitle, '')
+      }
+      void hoverCard.offsetWidth
+      hoverCard.style.transition = ''
+
+      if (prevTitle && prevTitle !== displayName) {
+        rollText(hoverTitle, displayName, prevTitle)
+      }
+      hoverCard.style.inlineSize = `${nextWidth}px`
+      hoverCard.style.blockSize = `${nextHeight}px`
+      hoverCard.style.left = `${nextLeft}px`
+      hoverCard.style.top = `${nextTop}px`
+    } else {
+      hoverCard.style.inlineSize = `${nextWidth}px`
+      hoverCard.style.blockSize = `${nextHeight}px`
+      hoverCard.style.left = `${nextLeft}px`
+      hoverCard.style.top = `${nextTop}px`
+      void hoverCard.offsetWidth
+      hoverCard.style.transition = ''
     }
-
-    if (head.childElementCount > 0) {
-      catalogInfo.appendChild(head)
-    }
-
-    if (desc) {
-      const descEl = document.createElement('p')
-      descEl.className = 'model-catalog-desc'
-      descEl.textContent = desc
-      descEl.title = desc
-      catalogInfo.appendChild(descEl)
-    }
-
-    catalogInfo.hidden = false
   }
 
   const renderLevel = (position = slider.valueAsNumber): void => {
@@ -272,14 +388,10 @@ if (
   }
 
   const showCatalog = (visible: boolean): void => {
+    hideHoverCard()
     reasoning.inert = visible
     catalog.inert = !visible
     picker.ariaLabel = visible ? 'Выбор модели' : 'Настройки модели'
-    if (visible) {
-      const selectedBtn = getSelectedButton()
-      const targetId = selectedBtn?.value || selectedModelId
-      renderCatalogInfoFor(targetId, selectedBtn?.dataset.cybersecurity === 'true')
-    }
   }
 
   const goBack = (): void => {
@@ -295,8 +407,7 @@ if (
     rollText(currentModel, displayName)
     rollText(modelLabel, displayName)
     const meta = findModelMeta(id)
-    renderActiveCyberInfo(meta, domCyber)
-    renderCatalogInfoFor(id, domCyber)
+    renderActiveCyberBadge(meta, domCyber)
   }
 
   const applySelectionToDom = (btn: HTMLButtonElement, persist: boolean): void => {
@@ -308,9 +419,8 @@ if (
     const nextName =
       btn.dataset.displayName ||
       btn.querySelector('.model-option-label')?.textContent?.trim() ||
-      btn.textContent?.trim() ||
-      nextId
-    const nextBrand = btn.dataset.modelBrand || resolveModelBrand(nextId)
+      formatModelDisplayName(nextId, btn.textContent?.trim())
+    const nextBrand = btn.dataset.modelBrand || toCatalogBrand(nextId)
     const domCyber = btn.dataset.cybersecurity === 'true'
 
     if (isElectronAuthAvailable()) {
@@ -339,11 +449,11 @@ if (
   }
 
   const renderGroupedCatalog = (chatList: readonly ZipplyCodeModel[]): void => {
-    const grouped = new Map<ModelBrandKey, ZipplyCodeModel[]>()
+    const grouped = new Map<CatalogBrandKey, ZipplyCodeModel[]>()
     for (const brand of BRAND_ORDER) grouped.set(brand, [])
 
     for (const m of chatList) {
-      const brand = resolveModelBrand(m.id, m.icon_key)
+      const brand = toCatalogBrand(m.id, m.icon_key)
       grouped.get(brand)?.push(m)
     }
 
@@ -360,21 +470,21 @@ if (
       group.appendChild(heading)
 
       for (const m of list) {
+        const displayName = formatModelDisplayName(m.id, m.display_name)
+        const itemBrand = toCatalogBrand(m.id, m.icon_key)
+        const locked = isModelLocked(m)
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.value = m.id
         btn.dataset.modelId = m.id
-        btn.dataset.displayName = m.display_name || m.id
-        btn.dataset.modelBrand = resolveModelBrand(m.id, m.icon_key)
+        btn.dataset.displayName = displayName
+        btn.dataset.modelBrand = itemBrand
         if (m.is_cybersecurity) btn.dataset.cybersecurity = 'true'
-        btn.ariaPressed = m.id === selectedModelId ? 'true' : 'false'
-
-        const descParts: string[] = []
-        if (m.is_cybersecurity) descParts.push('Cybersecurity')
-        const ctx = formatModelContextCompact(m.context_length)
-        if (ctx) descParts.push(ctx)
-        if (m.description) descParts.push(m.description)
-        if (descParts.length > 0) btn.title = descParts.join(' · ')
+        if (locked) {
+          btn.dataset.locked = 'true'
+          btn.setAttribute('aria-disabled', 'true')
+        }
+        btn.ariaPressed = !locked && m.id === selectedModelId ? 'true' : 'false'
 
         const safeIcon = toSafeHttpsIconUrl(m.icon_url)
         if (safeIcon) {
@@ -394,7 +504,10 @@ if (
 
         const labelSpan = document.createElement('span')
         labelSpan.className = 'model-option-label'
-        labelSpan.textContent = m.display_name || m.id
+        const textSpan = document.createElement('span')
+        textSpan.className = 'model-option-text'
+        textSpan.textContent = displayName
+        labelSpan.appendChild(textSpan)
         btn.appendChild(labelSpan)
 
         if (m.is_cybersecurity) {
@@ -411,56 +524,34 @@ if (
     }
   }
 
+  const syncCatalogRefreshButton = (): void => {
+    if (!refreshBtn) return
+    if (!isElectronAuthAvailable()) {
+      refreshBtn.hidden = true
+      return
+    }
+    if (currentAuthMode === 'zipply') {
+      refreshBtn.hidden = false
+      refreshBtn.title = 'Обновить список моделей'
+      refreshBtn.ariaLabel = 'Обновить список моделей'
+      return
+    }
+    if (currentAuthMode === 'guest' && Boolean(providerStatus?.baseUrl)) {
+      refreshBtn.hidden = false
+      refreshBtn.title = 'Импортировать модели из API'
+      refreshBtn.ariaLabel = 'Импортировать модели из API'
+      return
+    }
+    refreshBtn.hidden = true
+  }
+
   const renderElectronCatalog = (): void => {
     options.replaceChildren()
+    syncCatalogRefreshButton()
 
     const chatList = catalogModels.filter(m => m.category === 'chat')
     if (chatList.length > 0) {
       renderGroupedCatalog(chatList)
-      if (currentAuthMode === 'zipply') {
-        const footer = document.createElement('div')
-        footer.className = 'model-guest-note'
-        if (isFallbackCatalog) {
-          footer.textContent = 'Показан базовый каталог Zipply. Нажмите для синхронизации с сервером:'
-        }
-        const refreshBtn = document.createElement('button')
-        refreshBtn.type = 'button'
-        refreshBtn.className = 'model-catalog-settings-btn'
-        refreshBtn.textContent = 'Обновить список моделей'
-        refreshBtn.addEventListener('click', () => {
-          refreshBtn.disabled = true
-          refreshBtn.textContent = 'Обновляем…'
-          void refreshZipplyModels()
-            .catch(() => {})
-            .finally(() => {
-              refreshBtn.disabled = false
-              refreshBtn.textContent = 'Обновить список моделей'
-            })
-        })
-        footer.appendChild(refreshBtn)
-        options.appendChild(footer)
-        return
-      }
-
-      const footer = document.createElement('div')
-      footer.className = 'model-guest-note'
-      footer.textContent = 'Список импортирован из вашего API.'
-      const reimportBtn = document.createElement('button')
-      reimportBtn.type = 'button'
-      reimportBtn.className = 'model-catalog-settings-btn'
-      reimportBtn.textContent = 'Обновить из API'
-      reimportBtn.addEventListener('click', () => {
-        reimportBtn.disabled = true
-        reimportBtn.textContent = 'Импорт…'
-        void importRouterModels()
-          .catch(() => {})
-          .finally(() => {
-            reimportBtn.disabled = false
-            reimportBtn.textContent = 'Обновить из API'
-          })
-      })
-      footer.appendChild(reimportBtn)
-      options.appendChild(footer)
       return
     }
 
@@ -469,47 +560,11 @@ if (
     renderGroupedCatalog([
       fallbackMeta ?? {
         id: activeId,
-        display_name: activeId,
+        display_name: formatModelDisplayName(activeId),
         category: 'chat',
-        context_length: 0
+        context_length: getModelContextLength(activeId)
       }
     ])
-
-    const note = document.createElement('div')
-    note.className = 'model-guest-note'
-    note.textContent = providerStatus?.baseUrl
-      ? 'Модели ещё не импортированы с этого сервера.'
-      : 'Укажите Base URL в Настройках для импорта моделей.'
-
-    if (providerStatus?.baseUrl) {
-      const importBtn = document.createElement('button')
-      importBtn.type = 'button'
-      importBtn.className = 'model-catalog-settings-btn'
-      importBtn.textContent = 'Импортировать из API'
-      importBtn.addEventListener('click', () => {
-        importBtn.disabled = true
-        importBtn.textContent = 'Импорт…'
-        void importRouterModels()
-          .catch(() => {})
-          .finally(() => {
-            importBtn.disabled = false
-            importBtn.textContent = 'Импортировать из API'
-          })
-      })
-      note.appendChild(importBtn)
-    }
-
-    const openSettingsBtn = document.createElement('button')
-    openSettingsBtn.type = 'button'
-    openSettingsBtn.className = 'model-catalog-settings-btn'
-    openSettingsBtn.textContent = 'Изменить в Настройках'
-    openSettingsBtn.addEventListener('click', () => {
-      picker.hidePopover?.()
-      document.getElementById('sidebar-profile')?.click()
-      document.getElementById('settings-tab-providers')?.click()
-    })
-    note.appendChild(openSettingsBtn)
-    options.appendChild(note)
   }
 
   const syncElectronState = (authState: ZipplyAuthState, status: ProviderStatus): void => {
@@ -518,17 +573,15 @@ if (
 
     if (authState.authMode === 'zipply') {
       const serverModels = Array.isArray(authState.models) ? authState.models : []
-      isFallbackCatalog = serverModels.length === 0
       catalogModels = serverModels.length > 0 ? serverModels : [...REAL_ZIPPLY_FALLBACK_MODELS]
     } else {
-      isFallbackCatalog = false
       catalogModels = Array.isArray(status.models) ? status.models : []
     }
 
     selectedModelId = status.model
     const byModel = status.reasoningByModel || {}
     const matched = findModelMeta(status.model)
-    selectedModelName = matched?.display_name || status.model
+    selectedModelName = formatModelDisplayName(status.model, matched?.display_name)
 
     for (const m of catalogModels.filter(entry => entry.category === 'chat')) {
       const levels = Array.isArray(m.reasoning_levels)
@@ -562,7 +615,7 @@ if (
     setActiveModelDisplay(
       selectedModelId,
       selectedModelName,
-      resolveModelBrand(selectedModelId, matched?.icon_key),
+      toCatalogBrand(selectedModelId, matched?.icon_key),
       Boolean(matched?.is_cybersecurity)
     )
 
@@ -572,6 +625,7 @@ if (
 
   picker.addEventListener('beforetoggle', event => {
     endDrag()
+    hideHoverCard()
     if (event.newState === 'open') showCatalog(false)
     restoreLevel()
   })
@@ -646,24 +700,89 @@ if (
 
   back.addEventListener('click', goBack)
 
-  const previewCatalogOption = (target: EventTarget | null): void => {
+  select.addEventListener('mouseenter', () => {
+    if (!selectedModelId) return
+    showHoverCard(select, selectedModelId, selectedModelName, Boolean(activeCyberBadge && !activeCyberBadge.hidden))
+  })
+  select.addEventListener('focusin', () => {
+    if (!selectedModelId) return
+    showHoverCard(select, selectedModelId, selectedModelName, Boolean(activeCyberBadge && !activeCyberBadge.hidden))
+  })
+  select.addEventListener('mouseleave', hideHoverCard)
+  select.addEventListener('blur', hideHoverCard)
+
+  let activeHoverBtn: HTMLButtonElement | null = null
+
+  const handleCatalogHover = (target: EventTarget | null): void => {
     const el = target instanceof Element ? target : null
     const btn = el?.closest<HTMLButtonElement>('.model-company button')
     if (!btn || !options.contains(btn)) return
+    if (btn === activeHoverBtn) return
+    if (activeHoverBtn) {
+      clearHoverMarquee(activeHoverBtn, activeHoverBtn.querySelector<HTMLElement>('.model-option-text'))
+    }
+    activeHoverBtn = btn
+    syncButtonOverflow(btn)
     const modelId = btn.value || btn.dataset.modelId || ''
-    if (modelId) renderCatalogInfoFor(modelId, btn.dataset.cybersecurity === 'true')
+    const fallbackName =
+      btn.dataset.displayName ||
+      btn.querySelector('.model-option-text')?.textContent?.trim() ||
+      btn.querySelector('.model-option-label')?.textContent?.trim() ||
+      modelId
+    if (modelId) {
+      showHoverCard(btn, modelId, fallbackName, btn.dataset.cybersecurity === 'true')
+    }
   }
 
-  options.addEventListener('mouseover', event => previewCatalogOption(event.target))
-  options.addEventListener('focusin', event => previewCatalogOption(event.target))
+  const handleCatalogLeaveItem = (event: MouseEvent | FocusEvent): void => {
+    const target = event.target instanceof Element ? event.target : null
+    const btn = target?.closest<HTMLButtonElement>('.model-company button')
+    if (!btn || btn !== activeHoverBtn) return
+    const related = event.relatedTarget instanceof Node ? event.relatedTarget : null
+    if (related && btn.contains(related)) return
+    clearHoverMarquee(btn, btn.querySelector<HTMLElement>('.model-option-text'))
+    activeHoverBtn = null
+  }
+
+  options.addEventListener('mouseover', event => handleCatalogHover(event.target))
+  options.addEventListener('focusin', event => handleCatalogHover(event.target))
+  options.addEventListener('mouseout', handleCatalogLeaveItem)
+  options.addEventListener('focusout', handleCatalogLeaveItem)
   options.addEventListener('mouseleave', () => {
-    renderCatalogInfoFor(selectedModelId, findModelMeta(selectedModelId)?.is_cybersecurity === true)
+    if (activeHoverBtn) {
+      clearHoverMarquee(activeHoverBtn, activeHoverBtn.querySelector<HTMLElement>('.model-option-text'))
+      activeHoverBtn = null
+    }
+    hideHoverCard()
+  })
+  options.addEventListener('scroll', () => {
+    activeHoverBtn = null
+    hideHoverCard()
+  })
+
+  refreshBtn?.addEventListener('click', () => {
+    if (!isElectronAuthAvailable() || refreshBtn.disabled) return
+    const action = currentAuthMode === 'zipply'
+      ? refreshZipplyModels()
+      : currentAuthMode === 'guest' && providerStatus?.baseUrl
+        ? importRouterModels()
+        : null
+    if (!action) return
+    refreshBtn.disabled = true
+    refreshBtn.setAttribute('aria-busy', 'true')
+    void action
+      .catch(() => {})
+      .finally(() => {
+        refreshBtn.disabled = false
+        refreshBtn.removeAttribute('aria-busy')
+      })
   })
 
   options.addEventListener('click', event => {
     const target = event.target instanceof Element ? event.target : null
     const btn = target?.closest<HTMLButtonElement>('.model-company button')
     if (!btn || !options.contains(btn)) return
+    if (btn.dataset.locked === 'true' || btn.getAttribute('aria-disabled') === 'true') return
     applySelectionToDom(btn, true)
     showCatalog(false)
     if (activeLevels.length > 1) {
@@ -679,9 +798,8 @@ if (
       selectedModelId = initialModelBtn.value || initialModelBtn.textContent?.trim() || ''
       selectedModelName =
         initialModelBtn.querySelector('.model-option-label')?.textContent?.trim() ||
-        initialModelBtn.textContent?.trim() ||
-        selectedModelId
-      renderActiveCyberInfo(findModelMeta(selectedModelId), initialModelBtn.dataset.cybersecurity === 'true')
+        formatModelDisplayName(selectedModelId, initialModelBtn.textContent?.trim())
+      renderActiveCyberBadge(findModelMeta(selectedModelId), initialModelBtn.dataset.cybersecurity === 'true')
     }
     renderedLevel = slider.valueAsNumber
     syncSliderTicks()

@@ -48,10 +48,20 @@ test('attachment path validation accepts arbitrary safe extensions and blocks tr
   assert.match(
     summarizeAttachmentsForTitle([
       { name: 'cat.png', kind: 'image' },
-      { name: 'app.ts', kind: 'text' }
+      { name: 'app.ts', kind: 'text' },
+      { name: 'voice.mp3', kind: 'audio' }
     ]),
-    /cat\.png/
+    /cat\.png.*Аудио: voice\.mp3/
   )
+
+  assert.equal(isChatAttachment({
+    id: 'att-audio',
+    name: 'voice.mp3',
+    path: '.zipply/uploads/12345678-1234-1234-1234-123456789012.mp3',
+    kind: 'audio',
+    mime: 'audio/mpeg',
+    size: 512
+  }), true)
 })
 
 test('chatValidation accepts messages with arbitrary attachments, segments, and empty text', () => {
@@ -96,4 +106,50 @@ test('chatValidation accepts messages with arbitrary attachments, segments, and 
     }]
   }])
   assert.equal(legacyValid, true)
+
+  const multiAssistantValid = isValidChatSessions([{
+    id: 'chat-3',
+    title: 'Multi messages',
+    createdAt: 1,
+    updatedAt: 2,
+    messages: [
+      { id: 'u1', role: 'user', content: 'Сделай по шагам' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'Промежуточный итог\n\nФинал',
+        blocks: [
+          {
+            type: 'text',
+            id: 'b1',
+            content: 'Этап 1',
+            isActivity: true,
+            roundId: 'stage_1',
+            attachments: [{ id: 'f1', name: 'stage.log', path: 'logs/stage.log', kind: 'text', size: 10 }]
+          },
+          {
+            type: 'text',
+            id: 'b2',
+            content: 'Промежуточный итог',
+            isActivity: false,
+            attachments: [{ id: 'f2', name: 'voice.wav', path: '.zipply/uploads/12345678-1234-1234-1234-123456789012.wav', kind: 'audio', mime: 'audio/wav', size: 100 }]
+          },
+          {
+            type: 'text',
+            id: 'b3',
+            content: '',
+            isActivity: false,
+            attachments: [{ id: 'f3', name: 'only-media.png', path: 'out/only-media.png', kind: 'image', size: 200 }]
+          },
+          {
+            type: 'text',
+            id: 'b4',
+            content: 'Финал',
+            isActivity: false
+          }
+        ]
+      }
+    ]
+  }])
+  assert.equal(multiAssistantValid, true)
 })

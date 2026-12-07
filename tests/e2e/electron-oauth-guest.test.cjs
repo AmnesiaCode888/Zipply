@@ -51,6 +51,33 @@ async function startMockOpenAiServer() {
               default_reasoning_effort: 'high'
             },
             {
+              id: 'deepseek-v4-1-flash-1017-uncensored',
+              display_name: 'DeepSeek V4.1 Flash 1017 Uncensored',
+              description: 'Long name uncensored cybersecurity MoE model',
+              category: 'chat',
+              is_cybersecurity: true,
+              context_length: 1000000,
+              reasoning_efforts: ['off', 'low', 'high', 'max'],
+              default_reasoning_effort: 'low'
+            },
+            {
+              id: 'anthropic-claude-haiku-5.5',
+              display_name: 'Anthropic: Claude Haiku 5.5',
+              description: 'Fast coding model without explicit context length',
+              category: 'chat'
+            },
+            {
+              id: 'openai-gpt-62-astra',
+              display_name: 'GPT-6.2 Astra',
+              description: 'Flagship model gated by plan',
+              category: 'chat',
+              is_allowed: false,
+              is_locked: true,
+              required_plan_id: 'pro',
+              required_plan_name: 'Pro',
+              lock_reason: 'Доступно на тарифе Pro и выше'
+            },
+            {
               id: 'liquid/d1.3-ultra',
               display_name: 'LiquidAI: d1.3-ultra',
               category: 'classifier',
@@ -116,11 +143,13 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     const authGate = page.locator('#auth-gate')
     await authGate.waitFor({ state: 'visible' })
     assert.equal(await page.evaluate(() => document.body.dataset.authGate), 'true')
+    assert.equal(await page.locator('#chat-status-pill .chat-status-title').textContent(), 'Вход')
     assert.equal(await page.locator('#auth-gate-zipply').isVisible(), true)
     assert.equal(await page.locator('#auth-gate-guest').isVisible(), true)
     assert.equal(await page.locator('.sidebar').isVisible(), false)
 
     await page.locator('#auth-gate-guest').click()
+    assert.match(await page.locator('#chat-status-pill .chat-status-state').textContent(), /Своя API/)
     await page.locator('#auth-guest-base-url').fill(mock.baseUrl)
     await page.locator('#auth-guest-api-key').fill('sk-e2e-guest')
     await page.locator('#auth-guest-model').fill('custom-e2e-model')
@@ -128,6 +157,7 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
 
     await authGate.waitFor({ state: 'hidden' })
     assert.equal(await page.evaluate(() => document.body.dataset.authGate), undefined)
+    assert.equal(await page.locator('#chat-status-pill .chat-status-title').textContent(), 'Новый чат')
     await page.locator('#sidebar-profile').waitFor({ state: 'visible' })
     assert.equal(await page.locator('#sidebar-profile .sidebar-profile-name').textContent(), 'Гость')
     assert.match(await page.locator('#composer-model').textContent(), /custom-e2e-model/)
@@ -137,6 +167,19 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     await composer.press('Enter')
     await page.getByText('Гостевой ответ OK!', { exact: true }).waitFor({ state: 'visible' })
     assert.ok(mock.requests.some(r => r.url === '/v1/chat/completions' && r.auth === 'Bearer sk-e2e-guest' && r.body?.model === 'custom-e2e-model'))
+    await page.locator('.sidebar-chat-item[data-working]').waitFor({ state: 'detached' })
+    if (!(await page.locator('#sidebar-chats').isVisible())) {
+      await page.locator('.sidebar-expand').click()
+      await page.locator('#sidebar-chats').waitFor({ state: 'visible' })
+    }
+    const firstChatBtn = page.locator('.sidebar-chat-list .sidebar-chat-button').first()
+    await firstChatBtn.click({ button: 'right' })
+    await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Переименовать' }).click()
+    const renameInput = page.locator('.sidebar-chat-list .sidebar-chat-rename').first()
+    await renameInput.fill('Очень длинное тестовое название чата для проверки плавного скролла')
+    await renameInput.press('Enter')
+    await firstChatBtn.hover()
+    assert.equal(await page.locator('.sidebar-chat-list .sidebar-chat-item').first().getAttribute('data-overflow'), 'true')
 
     await page.locator('#sidebar-profile').click()
     const settingsView = page.locator('#settings-workspace')
@@ -178,9 +221,65 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     await page.locator('#settings-back').click()
     await page.locator('.composer-model-trigger').click()
     await page.locator('#model-picker').waitFor({ state: 'visible' })
+    const pickerBox = await page.locator('#model-picker').boundingBox()
+    assert.ok(pickerBox && Math.round(pickerBox.width) === 260, `expected 260px picker width, got ${pickerBox?.width}`)
     assert.equal(await page.locator('#model-active-cyber').isVisible(), true)
-    assert.match(await page.locator('#model-active-info').textContent(), /1M ctx/)
-    assert.match(await page.locator('#model-active-info').textContent(), /Abliterated cybersecurity coding model/)
+    await page.locator('.model-picker-select').hover()
+    await page.locator('#model-hover-card').waitFor({ state: 'visible' })
+    assert.equal(await page.locator('#model-hover-cyber').isVisible(), true)
+    assert.match(await page.locator('#model-hover-card').textContent(), /1M ctx/)
+    assert.match(await page.locator('#model-hover-card').textContent(), /Abliterated cybersecurity coding model/)
+    assert.equal(await page.locator('#model-active-info').count(), 0)
+    assert.equal(await page.locator('#model-catalog-info').count(), 0)
+    assert.equal(await page.locator('.model-guest-note').count(), 0)
+
+    await page.locator('.model-picker-select').click()
+    assert.equal(await page.locator('#model-company-zipply').count(), 0)
+    const companyHeaders = await page.locator('#model-catalog .model-company-name').allTextContents()
+    assert.ok(!companyHeaders.some(h => /zipply/i.test(h)))
+    assert.equal(await page.locator('#model-catalog-refresh').isVisible(), true)
+
+    const longCyberBtn = page.locator('.model-options button[value="deepseek-v4-1-flash-1017-uncensored"]')
+    await longCyberBtn.hover()
+    await page.locator('#model-hover-card').waitFor({ state: 'visible' })
+    assert.equal(await longCyberBtn.getAttribute('data-overflow'), 'true')
+    const btnBox = await longCyberBtn.boundingBox()
+    assert.ok(btnBox && pickerBox && btnBox.x + btnBox.width <= pickerBox.x + pickerBox.width + 1, 'button overflows 260px picker')
+    assert.equal(await longCyberBtn.locator('.model-cyber-badge').isVisible(), true)
+    const badgeStyle = await longCyberBtn.locator('.model-cyber-badge').evaluate(el => ({
+      color: getComputedStyle(el).color,
+      borderWidth: getComputedStyle(el).borderTopWidth,
+      beforeContent: getComputedStyle(el, '::before').content
+    }))
+    assert.equal(badgeStyle.color, 'rgb(74, 222, 128)')
+    assert.equal(badgeStyle.borderWidth, '0px')
+    assert.equal(badgeStyle.beforeContent, 'none')
+    const hoverBoxShadow = await page.locator('#model-hover-card').evaluate(el => getComputedStyle(el).boxShadow)
+    assert.ok(!/inset/.test(hoverBoxShadow), `hover card must have no inset border, got ${hoverBoxShadow}`)
+    assert.equal(await page.locator('#model-hover-cyber').isVisible(), true)
+    assert.match(await page.locator('#model-hover-card').textContent(), /Long name uncensored cybersecurity MoE model/)
+
+    const haikuBtn = page.locator('.model-options button[value="anthropic-claude-haiku-5.5"]')
+    assert.equal(await haikuBtn.textContent(), 'Claude Haiku 5.5')
+    await haikuBtn.hover()
+    await page.locator('#model-hover-card').waitFor({ state: 'visible' })
+    assert.equal(await page.locator('#model-hover-title').getAttribute('data-reel-value'), 'Claude Haiku 5.5')
+    assert.equal(await page.locator('#model-hover-cyber').isVisible(), false)
+    assert.equal(await page.locator('#model-hover-lock').isVisible(), false)
+    assert.match(await page.locator('#model-hover-meta').textContent(), /1M ctx/)
+
+    const lockedBtn = page.locator('.model-options button[value="openai-gpt-62-astra"]')
+    assert.equal(await lockedBtn.getAttribute('data-locked'), 'true')
+    assert.equal(await lockedBtn.getAttribute('aria-disabled'), 'true')
+    await lockedBtn.hover()
+    await page.locator('#model-hover-card').waitFor({ state: 'visible' })
+    assert.equal(await page.locator('#model-hover-lock').isVisible(), true)
+    assert.equal(await page.locator('#model-hover-lock').textContent(), 'Доступно на тарифе Pro и выше')
+    await lockedBtn.click({ force: true })
+    assert.match(await page.locator('#composer-model').textContent(), /GLM 5\.3 Flash Uncensored/)
+
+    await page.locator('.model-picker-back').hover()
+    await page.locator('#model-hover-card').waitFor({ state: 'hidden' })
 
     await app.close()
 

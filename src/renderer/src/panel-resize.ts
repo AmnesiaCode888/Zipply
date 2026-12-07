@@ -120,11 +120,15 @@ function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeO
   }
 
   const sync = (): void => {
-    minWidth = parseFloat(style.getPropertyValue('--panel-min-width'))
-    defaultWidth = parseFloat(style.getPropertyValue('--panel-default-width'))
-    maxWidth = Math.floor(parseFloat(getComputedStyle(panel).maxInlineSize))
-    handle.setAttribute('aria-valuemin', String(minWidth))
-    handle.setAttribute('aria-valuemax', String(maxWidth))
+    const parsedMin = parseFloat(style.getPropertyValue('--panel-min-width'))
+    const parsedDefault = parseFloat(style.getPropertyValue('--panel-default-width'))
+    const parsedMax = parseFloat(getComputedStyle(panel).maxInlineSize)
+    minWidth = Number.isFinite(parsedMin) ? parsedMin : minStoredWidth
+    defaultWidth = Number.isFinite(parsedDefault) ? parsedDefault : minWidth
+    maxWidth = Number.isFinite(parsedMax) ? Math.floor(parsedMax) : Math.max(minWidth, Math.floor(window.innerWidth))
+    if (maxWidth < minWidth) minWidth = maxWidth
+    handle.setAttribute('aria-valuemin', String(Math.round(minWidth)))
+    handle.setAttribute('aria-valuemax', String(Math.round(maxWidth)))
     handle.setAttribute('aria-valuenow', String(currentWidth()))
   }
 
@@ -146,7 +150,7 @@ function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeO
   sync()
 
   const gesture = bindResizeDrag(handle, event => {
-    if (!isOpen()) return
+    if (!isOpen() || getComputedStyle(handle).display === 'none') return
     sync()
     const startX = event.clientX
     const startWidth = clampWidth(panel.getBoundingClientRect().width)
@@ -167,7 +171,7 @@ function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeO
     }
   })
   handle.addEventListener('keydown', event => {
-    if (!isOpen() || gesture.active) return
+    if (!isOpen() || gesture.active || getComputedStyle(handle).display === 'none') return
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
     sync()

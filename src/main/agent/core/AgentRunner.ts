@@ -982,18 +982,39 @@ export class AgentRunner {
         })
       }
       const preAppliedStageCalls = new Set<string>()
-      const firstStageStart = response.toolCalls.find(call => call.name === 'stage_message')
-      if (firstStageStart) {
+      const preExecutedResults = new Map<string, import('./ToolBase').ToolResult>()
+      let seenPrecedingToolEffect = false
+      const stageHandler = agent.getHandler('stage_message')
+      for (const call of response.toolCalls) {
+        let parsedArgs: Record<string, unknown> | null = null
         try {
-          const stageArgs = JSON.parse(firstStageStart.argumentsJson || '{}') as Record<string, unknown>
-          const action = stageArgs.action
-          const message = typeof stageArgs.message === 'string' ? stageArgs.message.replace(/\s+/gu, ' ').trim() : ''
-          const prev = typeof stageArgs.previous_result === 'string' ? stageArgs.previous_result.replace(/\s+/gu, ' ').trim() : ''
-          if (action === 'start' && message && message.length <= 500 && prev.length <= 500) {
-            stages.apply({ action: 'start', message, ...(prev ? { previousResult: prev } : {}) }, roundId)
-            preAppliedStageCalls.add(firstStageStart.id)
+          const parsed: unknown = JSON.parse(call.argumentsJson || '{}')
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            parsedArgs = parsed as Record<string, unknown>
           }
         } catch { /* validate() handles malformed args during execution */ }
+        if (call.name !== 'stage_message') {
+          const policy = ToolExecutor.getPolicy(agent, call.name, parsedArgs ?? {})
+          if (policy.mutates || policy.domain === 'shell') {
+            seenPrecedingToolEffect = true
+          }
+          continue
+        }
+        if (!parsedArgs || !stageHandler) continue
+        const action = parsedArgs.action
+        if (action !== 'start' && action !== 'message') continue
+        const hasAttachments = parsedArgs.attachments !== undefined
+        if (hasAttachments && seenPrecedingToolEffect) continue
+        if (stageHandler.validate(call.argumentsJson || '{}') !== null) continue
+        const preResult = await stageHandler.execute(call.argumentsJson || '{}', blackboard, abortSignal)
+        preExecutedResults.set(call.id, preResult)
+        if (!preResult.error && preResult.success) {
+          const stageControl = (preResult.data as { stageControl?: StageControlPayload } | undefined)?.stageControl
+          if (stageControl) {
+            stages.apply(stageControl, roundId)
+            preAppliedStageCalls.add(call.id)
+          }
+        }
       }
       const trackFileChanges = (event: Extract<AgentEvent, { type: 'tool_result' }>): void => {
         const call = callsById.get(event.callId)
@@ -1043,6 +1064,7 @@ export class AgentRunner {
         {
           shouldYield: hasPendingSteers,
           onBeforeExecution: beforeExecution,
+          getPreExecutedResult: (callId) => preExecutedResults.get(callId),
           onMutationStart: config.onMutationStart ? (call) => config.onMutationStart!(
             { ...call, callId: streamIds.get(call.callId) ?? uiCallId(call.callId) },
             parentBlackboard ? undefined : checkpoint(undefined, batchStart)

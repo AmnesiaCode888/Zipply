@@ -15,6 +15,7 @@ import { resolveTerminalShell } from '../services/TerminalShell'
 import {
   ToolBase,
   type ProgressCallback,
+  type ToolApprovalRequest,
   type ToolDisplayInfo,
   type ToolExecutionPolicy,
   type ToolParameterDef,
@@ -309,6 +310,40 @@ export class TerminalTool extends ToolBase {
     if (action === 'stop') {
       const id = typeof args.id === 'string' ? args.id.trim() : ''
       return { command: `stop terminal ${id}`.trim(), ...(cwd ? { cwd } : {}) }
+    }
+    return undefined
+  }
+
+  getApprovalRequest(args: Record<string, unknown>): ToolApprovalRequest | undefined {
+    const action = resolveAction(args)
+    const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined
+    if (action === 'open') {
+      const cmd = typeof args.command === 'string' ? args.command.trim() : ''
+      const title = typeof args.title === 'string' ? args.title.trim() : ''
+      return {
+        kind: 'command',
+        approvalPolicy: 'respect_access_mode',
+        command: cmd || 'interactive shell',
+        target: title || 'interactive shell',
+        ...(cwd ? { cwd } : {}),
+        details: 'Открытие интерактивной сессии терминала.'
+      }
+    }
+    if (action === 'write') {
+      const input = typeof args.input === 'string' ? args.input : ''
+      const id = typeof args.id === 'string' ? args.id.trim() : ''
+      // Allow single-token prompt replies (Ctrl+C, Enter, y/n, index) without friction; require approval for arbitrary shell input.
+      const isSimplePromptReply = /^(?:\u0003|\x03|\r?\n|[a-zA-Z0-9_-]{1,16}(?:\r?\n)?)$/.test(input)
+      if (!isSimplePromptReply) {
+        return {
+          kind: 'command',
+          approvalPolicy: 'respect_access_mode',
+          command: input,
+          target: id || 'terminal',
+          ...(cwd ? { cwd } : {}),
+          details: 'Отправка произвольного ввода или команды в интерактивный терминал.'
+        }
+      }
     }
     return undefined
   }

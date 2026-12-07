@@ -45,7 +45,7 @@ export class AuthIpcHandler {
 
     ipcMain.handle('auth:refreshModels', event => {
       requireMainFrame(event)
-      return this.auth.refreshModels()
+      return this.auth.refreshModels({ force: true })
     })
 
     ipcMain.handle('auth:enterGuestMode', event => {

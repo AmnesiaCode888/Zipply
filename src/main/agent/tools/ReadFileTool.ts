@@ -13,6 +13,7 @@ import {
 import {
   MAX_ATTACHMENT_BYTES,
   extractDocumentBytes,
+  formatAudioMetadata,
   formatSqliteSummary,
   formatZipSummary,
   isSqliteBuffer
@@ -47,8 +48,36 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.ico': 'image/x-icon'
 }
 
-const DOC_EXTENSIONS = new Set(['.pdf', '.docx', '.xlsx'])
+const DOC_EXTENSIONS = new Set(['.pdf', '.docx', '.odt', '.rtf', '.doc', '.xlsx', '.xlsm', '.ods', '.pptx'])
+const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.weba': 'audio/webm'
+}
 const SQLITE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db', '.s3db', '.db3'])
+
+function probeCsvStructure(ext: string, lines: readonly string[]): string | null {
+  const firstLine = lines.find(l => l.trim().length > 0)
+  if (!firstLine) return null
+  let delimiter = ext === '.tsv' ? '\t' : ','
+  if (ext === '.csv') {
+    const candidates: Array<{ ch: string; count: number }> = [
+      { ch: ';', count: firstLine.split(';').length },
+      { ch: ',', count: firstLine.split(',').length },
+      { ch: '\t', count: firstLine.split('\t').length }
+    ]
+    candidates.sort((a, b) => b.count - a.count)
+    if (candidates[0].count > 1) delimiter = candidates[0].ch
+  }
+  const cols = firstLine.split(delimiter).length
+  const sepLabel = delimiter === '\t' ? 'TAB' : delimiter
+  return `CSV/TSV: разделитель «${sepLabel}», колонок: ${cols}, строк: ${lines.length}`
+}
 
 function truncateLongLine(line: string): string {
   if (line.length <= MAX_LINE_CHARS) return line
@@ -95,7 +124,7 @@ export class ReadFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Read files (LINE#HASH|content), <=6 paths[], images, PDF/DOCX/XLSX/IPYNB. Always pass path/paths[]. Never copy LINE#HASH| into edit_file.'
+    return 'Read files (LINE#HASH|content), <=6 paths[], images, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP. Always pass path/paths[] and offset/limit for long documents. Never copy LINE#HASH| into edit_file.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -392,6 +421,19 @@ export class ReadFileTool extends ToolBase {
       }
     }
 
+    const audioMime = AUDIO_MIME_BY_EXT[ext]
+    if (audioMime) {
+      if (stat.size > MAX_ATTACHMENT_BYTES) {
+        return { formattedContent: `Ошибка: аудиофайл '${target.displayPath}' превышает лимит 50 МБ.`, error: true }
+      }
+      return {
+        formattedContent: formatAudioMetadata(target.displayPath, stat.size, audioMime, target.relPath),
+        success: true,
+        noTruncate: true,
+        data: { toolIcon: 'document', filePath: target.displayPath, size: stat.size, mime: audioMime }
+      }
+    }
+
     if (stat.size > MAX_TEXT_FILE_BYTES) {
       return {
         formattedContent: `Ошибка: файл '${target.displayPath}' слишком велик (${Math.round(stat.size / 1024)} КБ, лимит 10 МБ).`,
@@ -401,7 +443,7 @@ export class ReadFileTool extends ToolBase {
 
     if (await isBinaryFile(target.actualPath)) {
       return {
-        formattedContent: `Ошибка: '${target.displayPath}' является бинарным файлом (${stat.size} байт) и не может быть прочитан как текст.`,
+        formattedContent: `Ошибка: '${target.displayPath}' является бинарным файлом (${stat.size} байт) и не может быть прочитан как текст. Поддерживаемые форматы: изображения, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, IPYNB, SQLite и ZIP.`,
         error: true
       }
     }
@@ -445,6 +487,8 @@ export class ReadFileTool extends ToolBase {
       ...(decoded.bom ? ['BOM'] : [])
     ].join(', ')
     const header = `Файл: ${target.displayPath} (${metaTags})`
+    const csvHint = (ext === '.csv' || ext === '.tsv') && offset === 1 ? probeCsvStructure(ext, lines) : null
+    const headerWithHint = csvHint ? `${header}\n${csvHint}` : header
     const minifiedHint = lines.length <= 3 && lines.some(l => l.length > MAX_LINE_CHARS)
       ? '\n\n[Похоже на минифицированный/длиннострочный файл; используйте grep_files для точного поиска.]'
       : ''
@@ -453,7 +497,7 @@ export class ReadFileTool extends ToolBase {
       : ''
 
     return {
-      formattedContent: `${header}\n${page.rendered.join('\n')}${minifiedHint}${footer}`,
+      formattedContent: `${headerWithHint}\n${page.rendered.join('\n')}${minifiedHint}${footer}`,
       success: true,
       noTruncate: true,
       data: {

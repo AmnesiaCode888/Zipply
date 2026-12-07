@@ -43,9 +43,14 @@ export async function createChatArchive(sessions: ArchiveSession[]): Promise<Uin
   let size = 0
   for (const [index, session] of sessions.entries()) {
     for (const relPath of attachmentPaths(session)) {
-      const bytes = WEB_IMAGE_EXT.test(relPath)
-        ? Buffer.from((await readImage(session.folderPath || '', relPath)).split(',')[1], 'base64')
-        : (await readUploadedFileBytes(session.folderPath || '', relPath)).bytes
+      let bytes: Buffer | Uint8Array
+      try {
+        bytes = WEB_IMAGE_EXT.test(relPath)
+          ? Buffer.from((await readImage(session.folderPath || '', relPath)).split(',')[1], 'base64')
+          : (await readUploadedFileBytes(session.folderPath || '', relPath)).bytes
+      } catch {
+        continue
+      }
       size += bytes.length
       if (size > MAX_CONTENT || Object.keys(files).length >= MAX_ENTRIES) throw new Error('История слишком велика для экспорта.')
       const key = `images/${index}/${path.posix.basename(relPath)}`
@@ -111,10 +116,12 @@ export async function restoreChatArchive(data: Uint8Array, root: string): Promis
       await fs.mkdir(folderPath)
       for (const relPath of attachmentPaths(session)) {
         const key = `images/${index}/${path.posix.basename(relPath)}`
+        const fileBytes = files[key]
+        if (!fileBytes) continue
         const isImage = WEB_IMAGE_EXT.test(relPath)
         const saved = isImage
-          ? await saveImage(folderPath, path.posix.basename(relPath), files[key])
-          : await saveAttachment(folderPath, path.posix.basename(relPath), files[key])
+          ? await saveImage(folderPath, path.posix.basename(relPath), fileBytes)
+          : await saveAttachment(folderPath, path.posix.basename(relPath), fileBytes)
         if (saved.path !== relPath) {
           await fs.rename(path.join(folderPath, saved.path), path.join(folderPath, relPath))
         }

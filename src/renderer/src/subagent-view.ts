@@ -8,6 +8,7 @@ import {
   type SubagentStatus
 } from '../../shared/subagents'
 import {
+  anchorChatFeedScroll,
   createStageView,
   setTime,
   syncAdjacentTimes,
@@ -208,12 +209,12 @@ export function createSubagentView(
 
   const isCardExpanded = (): boolean => element.dataset.cardExpanded === 'true'
 
-  const resizeBody = (from: number, to: number, disclosure = false): void => {
-    if (!disclosure && Math.abs(to - bodyTargetHeight) < 0.5) return
+  const resizeBody = (from: number, to: number, disclosure = false): Animation | undefined => {
+    if (!disclosure && Math.abs(to - bodyTargetHeight) < 0.5) return bodyAnimation
     bodyAnimation?.cancel()
     bodyAnimation = undefined
     bodyTargetHeight = to
-    if (reducedMotion.matches || Math.abs(to - from) < 0.5) return
+    if (reducedMotion.matches || Math.abs(to - from) < 0.5) return undefined
 
     const animation = bodyWrap.animate([{ blockSize: `${from}px` }, { blockSize: `${to}px` }], {
       duration: disclosure ? 170 : 220,
@@ -223,6 +224,7 @@ export function createSubagentView(
     animation.addEventListener('finish', () => {
       if (bodyAnimation === animation) bodyAnimation = undefined
     }, { once: true })
+    return animation
   }
 
   const animateBodyChange = (mutate: () => void): void => {
@@ -235,15 +237,15 @@ export function createSubagentView(
     resizeBody(from, bodyInner.getBoundingClientRect().height)
   }
 
-  const setCardExpanded = (expanded: boolean, from = bodyWrap.getBoundingClientRect().height): void => {
+  const setCardExpanded = (expanded: boolean, from = bodyWrap.getBoundingClientRect().height): Animation | undefined => {
     element.dataset.cardExpanded = String(expanded)
     toggleHeaderBtn.setAttribute('aria-expanded', String(expanded))
     bodyWrap.inert = !expanded
-    resizeBody(from, expanded ? bodyInner.getBoundingClientRect().height : 0, true)
+    return resizeBody(from, expanded ? bodyInner.getBoundingClientRect().height : 0, true)
   }
 
   toggleHeaderBtn.addEventListener('click', () => {
-    setCardExpanded(!isCardExpanded())
+    anchorChatFeedScroll(header, () => setCardExpanded(!isCardExpanded()))
   })
 
   header.addEventListener('click', event => {

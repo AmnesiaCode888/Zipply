@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import type { QuestionAnswer, QuestionRequest } from '../../shared/agentEvents'
 import type { ToolApprovalRequest } from '../agent/core/ToolBase'
+import { isMainFrame } from './agentIpcTypes'
 
 interface PendingApproval {
   senderId: number
@@ -26,12 +27,32 @@ export interface InteractionContext {
   onTrustFolder?: (folder: string) => void
 }
 
+export interface InteractionObserver {
+  onApprovalRequested?: (params: {
+    sessionId?: string
+    requestId: string
+    approvalId: string
+    command: string
+    reason?: string
+  }) => void
+  onApprovalResolved?: (approvalId: string) => void
+  onQuestionRequested?: (params: {
+    sessionId?: string
+    requestId: string
+    questionId: string
+    title: string
+  }) => void
+  onQuestionResolved?: (questionId: string) => void
+}
+
 /**
  * Coordinates interactive renderer prompts (approvals and clarifying questions).
  */
 export class AgentInteractionBroker {
   private approvals = new Map<string, PendingApproval>()
   private questions = new Map<string, PendingQuestion>()
+
+  constructor(private readonly observer?: InteractionObserver) {}
 
   rejectApprovalsForRequest(senderId: number, requestId: string): void {
     for (const pending of this.approvals.values()) {
@@ -55,6 +76,7 @@ export class AgentInteractionBroker {
         if (done) return
         done = true
         this.questions.delete(questionId)
+        this.observer?.onQuestionResolved?.(questionId)
         signal.removeEventListener('abort', onAbort)
         sender.removeListener('destroyed', onAbort)
         resolve(signal.aborted ? null : answer)
@@ -68,8 +90,18 @@ export class AgentInteractionBroker {
       })
       signal.addEventListener('abort', onAbort, { once: true })
       sender.once('destroyed', onAbort)
-      try { sender.send('agent:event', { type: 'question_request', questionId, ...question, requestId }) }
-      catch { finish(null) }
+      try {
+        sender.send('agent:event', { type: 'question_request', questionId, ...question, requestId })
+        const questionTitle = 'questions' in question
+          ? (question.questions[0]?.question || 'Уточняющий вопрос')
+          : question.question
+        this.observer?.onQuestionRequested?.({
+          sessionId: ctx.sessionId,
+          requestId,
+          questionId,
+          title: questionTitle
+        })
+      } catch { finish(null) }
     })
   }
 
@@ -80,6 +112,7 @@ export class AgentInteractionBroker {
       const approvalId = `approval_${Date.now()}_${Math.random().toString(36).slice(2)}`
       const finish = (approved: boolean): void => {
         this.approvals.delete(approvalId)
+        this.observer?.onApprovalResolved?.(approvalId)
         signal.removeEventListener('abort', onAbort)
         sender.removeListener('destroyed', onDestroyed)
         resolve(approved && !signal.aborted)
@@ -95,14 +128,22 @@ export class AgentInteractionBroker {
       })
       signal.addEventListener('abort', onAbort, { once: true })
       sender.once('destroyed', onDestroyed)
-      try { sender.send('agent:event', { type: 'approval_request', approvalId, ...action, requestId }) }
-      catch { finish(false) }
+      try {
+        sender.send('agent:event', { type: 'approval_request', approvalId, ...action, requestId })
+        this.observer?.onApprovalRequested?.({
+          sessionId: ctx.sessionId,
+          requestId,
+          approvalId,
+          command: action.command,
+          reason: action.details || action.target
+        })
+      } catch { finish(false) }
     })
   }
 
   register(): void {
     ipcMain.on('agent:approval', (event, { requestId, approvalId, approved, trustFolder }) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
+      if (!isMainFrame(event)) return
       const pending = this.approvals.get(approvalId)
       if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
       if (approved === true && typeof trustFolder === 'string' && trustFolder.trim()) {
@@ -112,6 +153,7 @@ export class AgentInteractionBroker {
     })
 
     ipcMain.on('agent:answer', (event, { requestId, questionId, answer }) => {
+      if (!isMainFrame(event)) return
       const pending = this.questions.get(questionId)
       if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
       const validText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 4000

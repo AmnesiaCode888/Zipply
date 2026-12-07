@@ -1,4 +1,9 @@
-import type { AuthMode, ZipplyCodeModel } from '../../../../shared/auth'
+import {
+  formatModelLockMessage,
+  isModelLocked,
+  type AuthMode,
+  type ZipplyCodeModel
+} from '../../../../shared/auth'
 import {
   DEFAULT_GUEST_MODELS,
   DEFAULT_ZIPPLY_MODELS,
@@ -6,7 +11,9 @@ import {
   GUEST_EMBEDDING_MODEL_PRESETS,
   GUEST_TEXT_MODEL_PRESETS,
   REAL_ZIPPLY_FALLBACK_MODELS,
-  formatModelContextCompact
+  formatModelContextCompact,
+  formatModelDisplayName,
+  getModelContextLength
 } from '../../../../shared/models'
 import type { ApiMode, ProviderStatus } from '../../../../shared/provider'
 import {
@@ -58,15 +65,19 @@ function uniqueModels(items: readonly ModelComboboxOption[]): ModelComboboxOptio
 }
 
 function toComboboxOption(model: ZipplyCodeModel): ModelComboboxOption {
-  const ctx = formatModelContextCompact(model.context_length)
+  const displayName = formatModelDisplayName(model.id, model.display_name)
+  const ctx = formatModelContextCompact(getModelContextLength(model.id, model.context_length))
+  const lockMsg = formatModelLockMessage(model)
   const parts: string[] = []
-  if (model.display_name && model.display_name !== model.id) parts.push(model.display_name)
+  if (lockMsg) parts.push(lockMsg)
+  if (displayName !== model.id) parts.push(model.id)
   if (model.is_cybersecurity) parts.push('Cybersecurity')
   if (ctx) parts.push(ctx)
   if (model.description) parts.push(model.description)
   return {
     value: model.id,
-    label: model.id,
+    label: model.category === 'chat' ? displayName : model.id,
+    ...(isModelLocked(model) ? { disabled: true } : {}),
     ...(model.is_cybersecurity ? { badge: 'Cybersec' } : {}),
     ...(parts.length > 0 ? { title: parts.join(' · ') } : {})
   }
@@ -166,7 +177,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   const renderModelMeta = (el: HTMLElement | null, modelId: string): void => {
     if (!el) return
     const meta = findModelMetadata(modelId)
-    if (!meta || (!meta.is_cybersecurity && !meta.description && !meta.context_length)) {
+    if (!meta || (!meta.is_cybersecurity && !meta.description && !meta.context_length && meta.category !== 'chat')) {
       el.hidden = true
       el.replaceChildren()
       return
@@ -184,7 +195,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       tags.appendChild(cyber)
     }
 
-    const ctx = formatModelContextCompact(meta.context_length)
+    const ctx = formatModelContextCompact(getModelContextLength(meta.id, meta.context_length))
     if (ctx) {
       const ctxEl = document.createElement('span')
       ctxEl.className = 'settings-ctx-badge'
@@ -202,6 +213,14 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       catEl.className = 'settings-ctx-badge'
       catEl.textContent = 'Embeddings'
       tags.appendChild(catEl)
+    }
+
+    const lockMsg = formatModelLockMessage(meta)
+    if (lockMsg) {
+      const lockEl = document.createElement('span')
+      lockEl.className = 'settings-ctx-badge'
+      lockEl.textContent = lockMsg
+      tags.appendChild(lockEl)
     }
 
     if (tags.childElementCount > 0) el.appendChild(tags)
@@ -444,9 +463,9 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       )
       syncRouterForm(saved)
       onStorageChanged()
-      const activeFolder = getActiveWorkspaceContext().folderPath
-      if (activeFolder) {
-        void activateWorkspaceVectorization(activeFolder).then(() => onCodeContextChanged())
+      const activeCtx = getActiveWorkspaceContext()
+      if (activeCtx.folderPath && activeCtx.isProject !== false) {
+        void activateWorkspaceVectorization(activeCtx.folderPath).then(() => onCodeContextChanged())
       }
       showStatus('Подключения и модели сохранены', 'success')
     } catch (error) {

@@ -97,7 +97,9 @@ function isBlock(value: unknown): boolean {
   }
   if (value.type === 'tool') return isTool(value.tool)
   return (value.type === 'text' || value.type === 'thinking') && typeof value.content === 'string' &&
-    optionalType(value.isStreaming, 'boolean') && optionalType(value.durationSec, 'number') && optionalType(value.startedAt, 'number')
+    optionalType(value.isStreaming, 'boolean') && optionalType(value.durationSec, 'number') && optionalType(value.startedAt, 'number') &&
+    (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every((item: unknown) =>
+      isChatAttachment(item) || isLegacyChatAttachment(item))))
 }
 
 function isHistoryMessage(value: unknown): boolean {

@@ -1,3 +1,4 @@
+import { formatDisplayErrorMessage } from '../../shared/apiError'
 import { isSubagentActiveStatus } from '../../shared/subagents'
 import type { AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentSteerPayload } from '../../shared/agentEvents'
 import type { AgentContentPart, ChatAttachment, UserMessageSegment } from '../../shared/attachments'
@@ -16,12 +17,15 @@ import {
   appendReplyFooter,
   bubble,
   createApprovalCard,
+  createAssistantAttachmentsReply,
+  createAssistantMessageReply,
   createPendingPlaceholder,
   createQuestionCard,
   createReplyStream,
   createStageView,
   createTime,
   createUserMessageView,
+  setReplyAttachments,
   type ApprovalCardController,
   type PendingPlaceholderController,
   type QuestionCardController,
@@ -219,6 +223,7 @@ export function startLiveTurn({
   const commentaryStreams = new Map<string, { stream: StageCommentaryStream; stageRecord: StageRecord }>()
   const pendingCommentary = new Map<string, string[]>()
   const commentaryFoldedRounds = new Set<string>()
+  let pendingReplyAttachments: ChatAttachment[] = []
   let lastStageId: string | undefined
   let phaseStartedAt = performance.now()
   let progressClock: { at: number; elapsed: number } | undefined
@@ -376,7 +381,8 @@ export function startLiveTurn({
     const content = entry.stream.getText()
     entry.stream.discard()
     if (!content.trim()) return true
-    const reply = createReplyStream(turn, content)
+    const attachments = pendingReplyAttachments.length ? pendingReplyAttachments.splice(0) : undefined
+    const reply = createReplyStream(turn, content, undefined, attachments ? { attachments, folderPath: workspacePath } : undefined)
     reply.finish(completedAt)
     return true
   }
@@ -452,7 +458,7 @@ export function startLiveTurn({
   }
 
   const appendErrorNotice = (message: string): void => {
-    const clean = message.trim()
+    const clean = formatDisplayErrorMessage(message)
     if (!clean) return
     const reply = document.createElement('div')
     reply.className = 'chat-reply'
@@ -478,6 +484,10 @@ export function startLiveTurn({
     }
     if (subagentSaveTimer !== undefined) window.clearTimeout(subagentSaveTimer)
     onSubagentChange?.()
+    if (pendingReplyAttachments.length > 0) {
+      createAssistantAttachmentsReply(turn, pendingReplyAttachments.splice(0), workspacePath, pending)
+      pending = undefined
+    }
     clearPending()
     if (reminders.size) {
       const sortedTimes = [...new Set(reminders.values())].sort((a, b) => a - b)
@@ -505,7 +515,14 @@ export function startLiveTurn({
     if (started) clearWorkspaceLiveFileStreams(workspacePath)
     syncHeaderStatus()
     unsubscribe()
-    void Promise.allSettled(animations).then(() => resolveFinished())
+    if (document.hidden || animations.length === 0) {
+      resolveFinished()
+      return
+    }
+    void Promise.race([
+      Promise.allSettled(animations),
+      new Promise<void>(resolve => window.setTimeout(resolve, 1000))
+    ]).then(() => resolveFinished())
   }
 
   const handleEvent = (event: AgentEvent): void => {
@@ -539,12 +556,14 @@ export function startLiveTurn({
           stages.set(event.stageId, fallback)
           lastStageId = event.stageId
           flushPendingCommentaryTo(fallback, roundKey)
+          if (event.attachments?.length) fallback.view.addAttachments(event.attachments, workspacePath)
           enqueueStageRewrite(event.stageId, event.message, 'working')
           syncHeaderStatus()
           break
         }
         resetStageWorkingStatus()
         const view = createStageView(event.message, 'working')
+        if (event.attachments?.length) view.addAttachments(event.attachments, workspacePath)
         view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
         const record: StageRecord = { view, queue: Promise.resolve(), state: 'working' }
         stages.set(event.stageId, record)
@@ -556,6 +575,37 @@ export function startLiveTurn({
       case 'stage_rewrite': {
         lastStageId = event.stageId
         enqueueStageRewrite(event.stageId, event.message, event.state)
+        if (event.attachments?.length) {
+          stages.get(event.stageId)?.view.addAttachments(event.attachments, workspacePath)
+        }
+        break
+      }
+      case 'assistant_message': {
+        const roundKey = event.roundId || '__default__'
+        foldRoundStream(roundKey)
+        finishStreams(new Date())
+        const cleanText = typeof event.message === 'string' ? event.message.trim() : ''
+        const msgAttachments = event.attachments?.length ? event.attachments : undefined
+        if (!cleanText && !msgAttachments) break
+        createAssistantMessageReply(turn, {
+          text: cleanText || undefined,
+          attachments: msgAttachments,
+          folderPath: workspacePath,
+          pending,
+          completedAt: new Date()
+        })
+        pending = undefined
+        break
+      }
+      case 'assistant_attachments': {
+        if (!event.attachments.length) break
+        const roundKey = event.roundId || '__default__'
+        const activeReply = streams.get(roundKey)
+        if (activeReply) {
+          setReplyAttachments(activeReply.reply, event.attachments, workspacePath)
+        } else {
+          pendingReplyAttachments.push(...event.attachments)
+        }
         break
       }
       case 'tool_call_stream': {
@@ -829,7 +879,13 @@ export function startLiveTurn({
         }
         let stream = streams.get(roundKey)
         if (!stream) {
-          stream = createReplyStream(turn, event.content, pending)
+          const attachments = pendingReplyAttachments.length ? pendingReplyAttachments.splice(0) : undefined
+          stream = createReplyStream(
+            turn,
+            event.content,
+            pending,
+            attachments ? { attachments, folderPath: workspacePath } : undefined
+          )
           pending = undefined
           streams.set(roundKey, stream)
           if (livePhaseHint !== 'Отвечает…') {

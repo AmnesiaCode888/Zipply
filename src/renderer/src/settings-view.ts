@@ -1,4 +1,5 @@
-import { loadSettings, saveSettings, type AppSettings } from './services/settingsService'
+import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AppSettings } from './services/settingsService'
+import { rollText } from './text-reel'
 import {
   bindSecretToggles,
   closeAllSettingsDropdowns,
@@ -27,20 +28,23 @@ const PANEL_ALIASES: Record<string, string> = {
 }
 
 const workspace = document.querySelector<HTMLElement>('#settings-workspace')
+const settingsNav = document.querySelector<HTMLElement>('#sidebar-settings-nav')
 const trigger = document.querySelector<HTMLButtonElement>('#sidebar-profile')
 
 if (workspace && trigger) {
+  const topbar = workspace.querySelector<HTMLElement>('.settings-topbar')
   const backButton = workspace.querySelector<HTMLButtonElement>('#settings-back')
+  const topbarLabel = workspace.querySelector<HTMLElement>('#settings-topbar-label')
+  const sidebarBackButton = settingsNav?.querySelector<HTMLButtonElement>('#settings-back-sidebar')
   const heading = workspace.querySelector<HTMLElement>('.settings-panel-heading')
   const subtitle = workspace.querySelector<HTMLElement>('#settings-panel-subtitle')
   const content = workspace.querySelector<HTMLElement>('.settings-content')
   const status = workspace.querySelector<HTMLElement>('.settings-status')
-  const tabs = [...workspace.querySelectorAll<HTMLButtonElement>('.settings-tab')]
+  const tabs = [...(settingsNav ?? document).querySelectorAll<HTMLButtonElement>('.settings-tab')]
   const panels = [...workspace.querySelectorAll<HTMLElement>('.settings-panel')]
   const routerSaveButton = workspace.querySelector<HTMLButtonElement>('#settings-router-save')
-  const autoTitleSwitch = workspace.querySelector<HTMLButtonElement>('[data-setting="autoTitle"]')
-  const searchInput = workspace.querySelector<HTMLInputElement>('#settings-search')
-  const searchClear = workspace.querySelector<HTMLButtonElement>('#settings-search-clear')
+  const searchInput = (settingsNav ?? document).querySelector<HTMLInputElement>('#settings-search')
+  const searchClear = (settingsNav ?? document).querySelector<HTMLButtonElement>('#settings-search-clear')
   const searchEmpty = workspace.querySelector<HTMLElement>('#settings-search-empty')
 
   let appSettings: AppSettings = loadSettings()
@@ -58,6 +62,32 @@ if (workspace && trigger) {
   bindSecretToggles(workspace)
   initDropdownGlobalDismiss(workspace)
 
+  const measureTopbarPill = (): void => {
+    if (!topbar || !topbarLabel) return
+    const target = topbarLabel.querySelector<HTMLElement>('.text-reel-value:last-child') ?? topbarLabel
+    const range = document.createRange()
+    range.selectNodeContents(target)
+    const textWidth = range.getBoundingClientRect().width
+    const style = getComputedStyle(topbar)
+    const padding = parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd)
+    const closeWidth = backButton ? backButton.getBoundingClientRect().width || 34 : 0
+    const gap = parseFloat(style.columnGap || style.gap || '0') || 0
+    const labelStyle = getComputedStyle(topbarLabel)
+    const labelPad = parseFloat(labelStyle.paddingInlineEnd) || 0
+    topbar.style.setProperty('--settings-topbar-width', `${Math.ceil(textWidth + labelPad + closeWidth + gap + padding)}px`)
+  }
+
+  const setTopbarLabel = (nextText: string): void => {
+    if (!topbarLabel) return
+    const current = topbarLabel.dataset.reelValue ?? topbarLabel.textContent?.trim() ?? ''
+    if (current === nextText) {
+      measureTopbarPill()
+      return
+    }
+    rollText(topbarLabel, nextText, current)
+    measureTopbarPill()
+  }
+
   const selectTab = (rawPanelId: string, moveFocus = false): void => {
     const panelId = PANEL_ALIASES[rawPanelId] ?? rawPanelId
     const meta = PANEL_META[panelId]
@@ -73,6 +103,7 @@ if (workspace && trigger) {
       panel.hidden = panel.id !== `settings-panel-${panelId}`
     }
     if (heading) heading.textContent = meta.title
+    setTopbarLabel(meta.title)
     if (subtitle) subtitle.textContent = meta.subtitle
     if (routerSaveButton) {
       routerSaveButton.hidden = panelId !== 'providers' && panelId !== 'voice'
@@ -86,6 +117,7 @@ if (workspace && trigger) {
     panels,
     emptyState: searchEmpty,
     heading,
+    onSearchLabel: label => setTopbarLabel(label),
     subtitle,
     onRestoreTab: () => selectTab(activePanel)
   })
@@ -142,8 +174,28 @@ if (workspace && trigger) {
     }
   })
 
+  const GENERAL_SWITCHES: ReadonlyArray<{
+    key: 'autoTitle' | 'closeToTray' | 'minimizeToTray' | 'backgroundVoiceEnabled' | 'agentTrayNotifications' | 'launchAtStartup'
+    onMessage: string
+    offMessage: string
+  }> = [
+    { key: 'autoTitle', onMessage: 'Автоназвания чатов включены', offMessage: 'Автоназвания чатов отключены' },
+    { key: 'closeToTray', onMessage: 'Сворачивание в трей при закрытии включено', offMessage: 'Закрытие окна будет завершать приложение' },
+    { key: 'minimizeToTray', onMessage: 'Скрытие в трей при сворачивании включено', offMessage: 'Сворачивание оставляет окно на панели задач' },
+    { key: 'backgroundVoiceEnabled', onMessage: 'Фоновый Джарвис включён', offMessage: 'Фоновый Джарвис отключён' },
+    { key: 'agentTrayNotifications', onMessage: 'Уведомления о задачах агентов включены', offMessage: 'Уведомления о задачах агентов отключены' },
+    { key: 'launchAtStartup', onMessage: 'Автозапуск Zipply в трее включён', offMessage: 'Автозапуск Zipply отключён' }
+  ]
+
+  const generalSwitchEls = GENERAL_SWITCHES.map(item => ({
+    ...item,
+    el: workspace.querySelector<HTMLButtonElement>(`[data-setting="${item.key}"]`)
+  }))
+
   const syncGeneralControls = (): void => {
-    autoTitleSwitch?.setAttribute('aria-checked', String(appSettings.autoTitle))
+    for (const item of generalSwitchEls) {
+      item.el?.setAttribute('aria-checked', String(Boolean(appSettings[item.key])))
+    }
   }
 
   const syncAllOnOpen = (initialPanel?: string): void => {
@@ -184,6 +236,7 @@ if (workspace && trigger) {
   })
 
   backButton?.addEventListener('click', closeSettings)
+  sidebarBackButton?.addEventListener('click', closeSettings)
 
   window.addEventListener('zipply:open-settings', event => {
     const detail = (event as CustomEvent<{ panel?: string }>).detail
@@ -194,6 +247,7 @@ if (workspace && trigger) {
     const section = (event as CustomEvent<{ section?: string }>).detail?.section
     if (section === 'settings') {
       syncAllOnOpen(pendingPanel)
+      requestAnimationFrame(() => measureTopbarPill())
     } else {
       closeAllSettingsDropdowns()
       search.clear()
@@ -224,6 +278,7 @@ if (workspace && trigger) {
     tab.addEventListener('click', () => {
       search.clear()
       if (tab.dataset.panel) selectTab(tab.dataset.panel)
+      window.dispatchEvent(new CustomEvent('zipply:settings-tab-selected'))
     })
     tab.addEventListener('keydown', event => {
       const index = tabs.indexOf(tab)
@@ -243,11 +298,20 @@ if (workspace && trigger) {
     })
   }
 
-  autoTitleSwitch?.addEventListener('click', () => {
-    appSettings = { ...appSettings, autoTitle: !appSettings.autoTitle }
-    saveSettings(appSettings)
+  for (const item of generalSwitchEls) {
+    item.el?.addEventListener('click', () => {
+      const nextValue = !appSettings[item.key]
+      appSettings = { ...appSettings, [item.key]: nextValue }
+      saveSettings(appSettings)
+      syncGeneralControls()
+      showStatus(nextValue ? item.onMessage : item.offMessage, 'neutral')
+    })
+  }
+
+  window.addEventListener(SETTINGS_CHANGED_EVENT, () => {
+    appSettings = loadSettings()
     syncGeneralControls()
-    showStatus(appSettings.autoTitle ? 'Автоназвания чатов включены' : 'Автоназвания чатов отключены', 'neutral')
+    agentTerminal.sync()
   })
 
   syncGeneralControls()

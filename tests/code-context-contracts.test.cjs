@@ -20,10 +20,15 @@ function loadShared() {
   return mod.exports
 }
 
-test('DEFAULT_CODE_CONTEXT_SETTINGS defaults embeddingMode to api and formatByteSize supports GB', () => {
+test('DEFAULT_CODE_CONTEXT_SETTINGS defaults embeddingMode to auto, migrates legacy values, and formats byte sizes', () => {
   const shared = loadShared()
-  assert.equal(shared.DEFAULT_CODE_CONTEXT_SETTINGS.embeddingMode, 'api')
-  assert.equal(shared.normalizeCodeContextSettings({}).embeddingMode, 'api')
+  assert.equal(shared.DEFAULT_CODE_CONTEXT_SETTINGS.embeddingMode, 'auto')
+  assert.equal(shared.normalizeCodeContextSettings({}).embeddingMode, 'auto')
+  assert.equal(shared.normalizeEmbeddingMode('api'), 'auto')
+  assert.equal(shared.normalizeEmbeddingMode('bm25-only'), 'disabled')
+  assert.equal(shared.normalizeEmbeddingMode('disabled'), 'disabled')
+  assert.equal(shared.normalizeCompressionLevel('max'), 'max')
+  assert.equal(shared.normalizeCompressionLevel('unknown'), 'standard')
 
   assert.equal(typeof shared.formatByteSize, 'function')
   assert.equal(shared.formatByteSize(0), '0 Б')

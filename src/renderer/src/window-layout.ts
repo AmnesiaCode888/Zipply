@@ -3,18 +3,46 @@ import { bindSectionSwitcher, type PanelHandle } from './section-switcher'
 import { subscribeOpenWorkspaceFile, subscribeOpenWorkspaceSmartSearch, subscribeOpenWorkspaceTerminal } from './services/workspaceContext'
 import { bindWorkspaceTabs } from './workspace-tabs'
 
+const mobileLayoutQuery = window.matchMedia('(max-width: 629px)')
+
 const sidebar = document.querySelector<HTMLElement>('.sidebar')
+const sidebarBackdrop = sidebar?.querySelector<HTMLElement>('#sidebar-backdrop')
 const sidebarToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-workspace')
 const voiceToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-voice')
 const settingsTrigger = sidebar?.querySelector<HTMLButtonElement>('#sidebar-profile')
 const chats = sidebar?.querySelector<HTMLElement>('#sidebar-chats')
+const settingsNav = sidebar?.querySelector<HTMLElement>('#sidebar-settings-nav')
 const sidebarBody = sidebar?.querySelector<HTMLElement>('.sidebar-body')
 const sidebarHandle = sidebarBody?.querySelector<HTMLElement>('.sidebar-resizer')
 const collapsedActions = sidebar?.querySelector<HTMLElement>('.sidebar-collapsed-actions')
 const sidebarExpand = collapsedActions?.querySelector<HTMLButtonElement>('.sidebar-expand')
 
+const workspace = document.querySelector<HTMLElement>('.chat-workspace')
+const workspaceBackdrop = workspace?.querySelector<HTMLElement>('#workspace-backdrop')
+const frame = workspace?.querySelector<HTMLElement>('.workspace-frame')
+const workspaceToggle = frame?.querySelector<HTMLButtonElement>('#window-workspace')
+const panel = frame?.querySelector<HTMLElement>('#workspace-panel')
+const tools = frame?.querySelector<HTMLElement>('#workspace-tools')
+const workspaceHandle = frame?.querySelector<HTMLElement>('.workspace-resizer')
+const voiceHost = workspace?.querySelector<HTMLElement>('#voice-workspace')
+const settingsHost = workspace?.querySelector<HTMLElement>('#settings-workspace')
+const voiceSoonHost = workspace?.querySelector<HTMLElement>('#voice-soon')
+const mobileSettingsNavBtn = settingsHost?.querySelector<HTMLButtonElement>('#settings-mobile-nav')
+
 let sidebarPanelHandle: PanelHandle | undefined
+let workspacePanelHandle: PanelHandle | undefined
 let syncCollapsedControlsFn: ((open: boolean) => void) | undefined
+let syncSidebarContentFn: ((open: boolean, section?: string) => void) | undefined
+
+const syncBackdrops = (): void => {
+  const isMobile = mobileLayoutQuery.matches
+  if (sidebarBackdrop) {
+    sidebarBackdrop.hidden = !(isMobile && Boolean(sidebarPanelHandle?.isOpen()))
+  }
+  if (workspaceBackdrop) {
+    workspaceBackdrop.hidden = !(isMobile && Boolean(workspacePanelHandle?.isOpen()))
+  }
+}
 
 if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
   const syncCollapsedControls = (open: boolean): void => {
@@ -23,24 +51,55 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
       collapsedActions.hidden = hideCollapsed
       collapsedActions.inert = hideCollapsed
     }
+    sidebarBody.inert = mobileLayoutQuery.matches && !open
     if (hideCollapsed) sidebarExpand?.style.removeProperty('--expand-label-y')
   }
   syncCollapsedControlsFn = syncCollapsedControls
 
+  const syncSidebarContent = (open: boolean, section = document.body.dataset.section || 'workspace'): void => {
+    const isSettings = section === 'settings'
+    const showChats = open && !isSettings
+    const showSettings = open && isSettings
+    if (!open) {
+      sidebarBody.querySelectorAll<HTMLElement>(':popover-open').forEach(popover => popover.hidePopover())
+    }
+    chats.hidden = !showChats
+    chats.inert = !showChats
+    if (settingsNav) {
+      settingsNav.hidden = !showSettings
+      settingsNav.inert = !showSettings
+    }
+  }
+  syncSidebarContentFn = syncSidebarContent
+
   const sidebarPanel = bindResizablePanel({
     host: sidebar,
     toggle: sidebarToggle,
-    content: [chats],
+    content: [],
     panel: sidebarBody,
     handle: sidebarHandle,
     side: 'left',
     storageKey: 'zipply_sidebar_width_v1',
     canToggle: () => document.body.dataset.section !== 'voice',
-    onOpenChange: syncCollapsedControls
+    onOpenChange: open => {
+      if (open && mobileLayoutQuery.matches && workspacePanelHandle?.isOpen()) {
+        workspacePanelHandle.setOpen(false)
+      }
+      syncSidebarContent(open)
+      syncCollapsedControls(open)
+      syncBackdrops()
+    }
   })
   sidebarPanelHandle = sidebarPanel
 
+  syncSidebarContent(sidebarPanel.isOpen())
   syncCollapsedControls(sidebarPanel.isOpen())
+  mobileSettingsNavBtn?.addEventListener('click', () => {
+    sidebarPanel.setOpen(true)
+  })
+  sidebarBackdrop?.addEventListener('click', () => {
+    sidebarPanel.setOpen(false)
+  })
   sidebarExpand?.addEventListener('click', event => {
     sidebarPanel.setOpen(true)
     if (event.detail === 0) sidebarToggle.focus({ preventScroll: true })
@@ -60,17 +119,6 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
   })
 }
 
-const workspace = document.querySelector<HTMLElement>('.chat-workspace')
-const frame = workspace?.querySelector<HTMLElement>('.workspace-frame')
-const workspaceToggle = frame?.querySelector<HTMLButtonElement>('#window-workspace')
-const panel = frame?.querySelector<HTMLElement>('#workspace-panel')
-const tools = frame?.querySelector<HTMLElement>('#workspace-tools')
-const workspaceHandle = frame?.querySelector<HTMLElement>('.workspace-resizer')
-const voiceHost = workspace?.querySelector<HTMLElement>('#voice-workspace')
-const settingsHost = workspace?.querySelector<HTMLElement>('#settings-workspace')
-
-let workspacePanelHandle: PanelHandle | undefined
-
 if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) {
   let closePanel = (_fromPointer: boolean): void => {}
   const tabs = bindWorkspaceTabs(panel, tools, {
@@ -85,10 +133,19 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
     side: 'right',
     storageKey: 'zipply_workspace_width_v1',
     onOpenChange: open => {
-      if (open) tabs.ensureDefaultTab()
+      if (open) {
+        tabs.ensureDefaultTab()
+        if (mobileLayoutQuery.matches && sidebarPanelHandle?.isOpen()) {
+          sidebarPanelHandle.setOpen(false)
+        }
+      }
+      syncBackdrops()
     }
   })
   workspacePanelHandle = workspacePanel
+  workspaceBackdrop?.addEventListener('click', () => {
+    workspacePanel.setOpen(false)
+  })
   closePanel = fromPointer => {
     workspacePanel.setOpen(false)
     if (!fromPointer) workspaceToggle.focus({ preventScroll: true })
@@ -108,15 +165,38 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
   if (workspacePanel.isOpen()) tabs.ensureDefaultTab()
 }
 
+window.addEventListener('zipply:chat-selected', () => {
+  if (mobileLayoutQuery.matches && sidebarPanelHandle?.isOpen()) {
+    sidebarPanelHandle.setOpen(false)
+  }
+})
+
+window.addEventListener('zipply:settings-tab-selected', () => {
+  if (mobileLayoutQuery.matches && sidebarPanelHandle?.isOpen()) {
+    sidebarPanelHandle.setOpen(false)
+  }
+})
+
+mobileLayoutQuery.addEventListener('change', event => {
+  if (event.matches && sidebarPanelHandle?.isOpen() && workspacePanelHandle?.isOpen()) {
+    sidebarPanelHandle.setOpen(false)
+  }
+  syncCollapsedControlsFn?.(sidebarPanelHandle?.isOpen() ?? false)
+  syncBackdrops()
+})
+syncBackdrops()
+
 if (sidebarToggle && voiceToggle && voiceHost) {
   bindSectionSwitcher({
     workspaceButton: sidebarToggle,
     voiceButton: voiceToggle,
     voiceHost,
+    voiceSoonHost,
     settingsButton: settingsTrigger,
     settingsHost,
     sidebarPanel: sidebarPanelHandle,
     workspacePanel: workspacePanelHandle,
-    syncCollapsedActions: syncCollapsedControlsFn
+    syncCollapsedActions: syncCollapsedControlsFn,
+    syncSidebarContent: syncSidebarContentFn
   })
 }

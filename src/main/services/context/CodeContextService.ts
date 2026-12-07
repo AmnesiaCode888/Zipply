@@ -24,7 +24,12 @@ import { EmbeddingProvider, estimateEmbeddingDimension, type EmbeddingClient } f
 import { buildCodeEdges, type CodeEdgeRecord } from './GraphExtractor'
 import { HybridRetriever, type RankedChunkHit } from './HybridRetriever'
 import { ProjectMemoryStore, type MemoryRecallResult } from './ProjectMemoryStore'
-import { collectIndexableFiles, isDeniedRelativePath, isPathIndexable } from './SecurityFilter'
+import {
+  collectIndexableFiles,
+  isDeniedRelativePath,
+  isPathIndexable,
+  type IndexableFileEntry
+} from './SecurityFilter'
 import { TokenSavingsTracker } from './TokenSavingsTracker'
 import { VectorIndex } from './VectorIndex'
 import {
@@ -37,18 +42,15 @@ import {
   type StoredSessionEventRow
 } from './WorkspaceContextDb'
 
-const DEFAULT_AUTO_VECTORIZE_MAX_CHUNKS = 800
-const DEFAULT_AUTO_VECTORIZE_MAX_BYTES = 50 * 1024 * 1024
 const DEFAULT_EMBEDDING_BATCH_SIZE = 24
 const FLUSH_EVERY_BATCHES = 4
+const MAX_TARGET_WATCH_PATHS = 48
 
 export interface CodeContextServiceOptions {
   userDataDir: string
   storage?: Pick<AppStorage, 'get' | 'set'>
   getChatConfig?: () => ChatConfig
   embeddingClient?: EmbeddingClient
-  autoVectorizeMaxChunks?: number
-  autoVectorizeMaxBytes?: number
   embeddingBatchSize?: number
 }
 
@@ -77,10 +79,13 @@ interface WorkspaceRuntime {
   vectorIndex: VectorIndex
   chunksById: Map<string, StoredChunkRow>
   edges: CodeEdgeRecord[]
+  importsByFile: Map<string, RawImport[]>
+  callsByFile: Map<string, RawCall[]>
   memory: ProjectMemoryStore
   savings: TokenSavingsTracker
   state: CodeContextIndexStatus['state']
   vectorState: VectorizationState
+  surfaceInHeader: boolean
   phaseLabel?: string
   totalFiles: number
   processedFiles: number
@@ -89,7 +94,9 @@ interface WorkspaceRuntime {
   lastError?: string
   indexingPromise: Promise<CodeContextIndexStatus> | null
   activeAbortController: AbortController | null
-  stopIntent: 'pause' | 'cancel' | null
+  disposed: boolean
+  pendingWatchPaths: Set<string>
+  pendingWatchFull: boolean
   unwatch: (() => void) | null
 }
 
@@ -105,14 +112,12 @@ function folderBasename(workspacePath: string): string {
 
 /**
  * Native Code Context Engine service managing per-workspace AST indexes,
- * hybrid BM25+Vector retrieval, dependency graphs, compression, incremental API vectorization, and cross-session memory.
+ * hybrid retrieval, dependency graphs, compression, incremental API vectorization, and cross-session memory.
  */
 export class CodeContextService {
   private readonly userDataDir: string
   private readonly storage?: Pick<AppStorage, 'get' | 'set'>
   private readonly embedder: EmbeddingClient
-  private readonly autoVectorizeMaxChunks: number
-  private readonly autoVectorizeMaxBytes: number
   private readonly embeddingBatchSize: number
   private readonly watcher = new FolderWatcher({ debounceMs: 500 })
   private readonly runtimes = new Map<string, WorkspaceRuntime>()
@@ -123,8 +128,6 @@ export class CodeContextService {
     this.userDataDir = options.userDataDir
     this.storage = options.storage
     this.embedder = options.embeddingClient ?? new EmbeddingProvider(options.getChatConfig)
-    this.autoVectorizeMaxChunks = options.autoVectorizeMaxChunks ?? DEFAULT_AUTO_VECTORIZE_MAX_CHUNKS
-    this.autoVectorizeMaxBytes = options.autoVectorizeMaxBytes ?? DEFAULT_AUTO_VECTORIZE_MAX_BYTES
     this.embeddingBatchSize = Math.max(1, options.embeddingBatchSize ?? DEFAULT_EMBEDDING_BATCH_SIZE)
     this.settings = this.loadSettings()
   }
@@ -212,7 +215,7 @@ export class CodeContextService {
   private buildStatus(runtime: WorkspaceRuntime): CodeContextIndexStatus {
     const pendingCount = this.countPendingEmbeddings(runtime)
     const storedModel = runtime.db.getMeta('embedding_model') || undefined
-    const activeModel = this.settings.embeddingMode === 'bm25-only'
+    const activeModel = this.settings.embeddingMode === 'disabled'
       ? storedModel
       : (storedModel || this.getActiveModelInfo().model)
     const storedDimRaw = runtime.db.getMeta('embedding_dim')
@@ -223,6 +226,7 @@ export class CodeContextService {
       workspacePath: runtime.workspacePath,
       state: runtime.state,
       vectorState: runtime.vectorState,
+      surfaceInHeader: runtime.surfaceInHeader,
       ...(runtime.phaseLabel ? { phaseLabel: runtime.phaseLabel } : {}),
       fileCount: runtime.db.getFiles().size,
       ...(runtime.totalFiles > 0 ? { totalFiles: runtime.totalFiles, processedFiles: runtime.processedFiles } : {}),
@@ -237,13 +241,7 @@ export class CodeContextService {
       compression: this.settings.compression,
       embeddingMode: this.settings.embeddingMode,
       lastIndexedAt: runtime.lastIndexedAt,
-      ...(runtime.lastError ? { lastError: runtime.lastError } : {}),
-      canResume: pendingCount > 0 && (
-        runtime.vectorState === 'paused' ||
-        runtime.vectorState === 'error' ||
-        runtime.vectorState === 'awaiting_confirmation' ||
-        runtime.vectorState === 'bm25_only'
-      )
+      ...(runtime.lastError ? { lastError: runtime.lastError } : {})
     }
   }
 
@@ -284,26 +282,11 @@ export class CodeContextService {
     const lastIndexedAt = lastIndexedRaw ? Number(lastIndexedRaw) : null
     const dbSizeBytes = await db.getDbFileSizeBytes()
 
+    let initialState: CodeContextIndexStatus['state'] = 'idle'
     let initialVectorState: VectorizationState = 'idle'
     let initialPhaseLabel: string | undefined
-    if (storedChunks.length > 0) {
-      if (pendingCount === 0) {
-        initialVectorState = 'ready'
-        initialPhaseLabel = 'Готов'
-      } else if (db.getMeta('vectorization_skipped') === 'true' || this.settings.embeddingMode === 'bm25-only') {
-        initialVectorState = 'bm25_only'
-        initialPhaseLabel = 'Только BM25'
-      } else if (db.getMeta('vectorization_paused') === 'true') {
-        initialVectorState = 'paused'
-        initialPhaseLabel = 'На паузе'
-      } else if (db.getMeta('vectorization_awaiting') === 'true') {
-        initialVectorState = 'awaiting_confirmation'
-        initialPhaseLabel = 'Требуется подтверждение'
-      } else {
-        initialVectorState = 'paused'
-        initialPhaseLabel = 'Не завершена'
-      }
-    } else if (lastIndexedAt !== null) {
+    if (storedChunks.length > 0 || lastIndexedAt !== null) {
+      initialState = 'ready'
       initialVectorState = 'ready'
       initialPhaseLabel = 'Готов'
     }
@@ -315,10 +298,13 @@ export class CodeContextService {
       vectorIndex,
       chunksById,
       edges,
+      importsByFile: new Map(),
+      callsByFile: new Map(),
       memory: new ProjectMemoryStore(db),
       savings: new TokenSavingsTracker(db),
-      state: storedChunks.length > 0 || lastIndexedAt !== null ? 'ready' : 'idle',
+      state: initialState,
       vectorState: initialVectorState,
+      surfaceInHeader: false,
       ...(initialPhaseLabel ? { phaseLabel: initialPhaseLabel } : {}),
       totalFiles: db.getFiles().size,
       processedFiles: db.getFiles().size,
@@ -326,15 +312,20 @@ export class CodeContextService {
       lastIndexedAt: Number.isFinite(lastIndexedAt) ? lastIndexedAt : null,
       indexingPromise: null,
       activeAbortController: null,
-      stopIntent: null,
+      disposed: false,
+      pendingWatchPaths: new Set(),
+      pendingWatchFull: false,
       unwatch: null
     }
 
     runtime.unwatch = this.watcher.watch(
       resolved,
-      () => {
-        if (this.settings.enabled) {
-          void this.reindex(resolved, { respectLargeProjectGuard: true }).catch(() => {})
+      (_folder, changedRelPaths) => {
+        if (!this.settings.enabled) return
+        if (changedRelPaths.length > 0) {
+          void this.queueSilentUpdate(resolved, changedRelPaths).catch(() => {})
+        } else {
+          void this.reindex(resolved, { silent: true }).catch(() => {})
         }
       },
       filename => Boolean(filename && isDeniedRelativePath(filename))
@@ -342,6 +333,23 @@ export class CodeContextService {
 
     this.runtimes.set(resolved, runtime)
     return runtime
+  }
+
+  private async queueSilentUpdate(workspacePath: string, changedRelPaths: string[]): Promise<CodeContextIndexStatus> {
+    const runtime = await this.getOrOpenRuntime(workspacePath)
+    if (runtime.disposed) return this.buildStatus(runtime)
+    if (runtime.indexingPromise) {
+      for (const rel of changedRelPaths) {
+        if (runtime.pendingWatchFull) break
+        runtime.pendingWatchPaths.add(rel)
+        if (runtime.pendingWatchPaths.size > MAX_TARGET_WATCH_PATHS) {
+          runtime.pendingWatchFull = true
+          runtime.pendingWatchPaths.clear()
+        }
+      }
+      return runtime.indexingPromise
+    }
+    return this.reindex(workspacePath, { targetRelPaths: changedRelPaths, silent: true })
   }
 
   async activateWorkspace(workspacePath: string): Promise<CodeContextIndexStatus> {
@@ -352,26 +360,7 @@ export class CodeContextService {
     if (runtime.indexingPromise) {
       return runtime.indexingPromise
     }
-
-    const pendingCount = this.countPendingEmbeddings(runtime)
-    const modelInfo = this.getActiveModelInfo()
-    const storedModel = runtime.db.getMeta('embedding_model')
-    const modelChanged =
-      this.settings.embeddingMode !== 'bm25-only' &&
-      Boolean(storedModel && modelInfo.model && storedModel !== modelInfo.model && runtime.vectorIndex.size > 0)
-    const needsScan = runtime.lastIndexedAt === null
-    const explicitlyPaused = runtime.db.getMeta('vectorization_paused') === 'true'
-    const explicitlySkipped = runtime.db.getMeta('vectorization_skipped') === 'true'
-    const needsVectorize =
-      pendingCount > 0 &&
-      this.settings.embeddingMode !== 'bm25-only' &&
-      !explicitlySkipped &&
-      !explicitlyPaused
-
-    if (needsScan || modelChanged || needsVectorize) {
-      return this.reindex(workspacePath, { respectLargeProjectGuard: true })
-    }
-    return this.buildStatus(runtime)
+    return this.reindex(workspacePath, { silent: false })
   }
 
   async ensureIndexed(workspacePath: string): Promise<CodeContextIndexStatus> {
@@ -381,155 +370,160 @@ export class CodeContextService {
     const pendingCount = this.countPendingEmbeddings(runtime)
     const canAutoBackfill =
       pendingCount > 0 &&
-      this.settings.embeddingMode !== 'bm25-only' &&
-      this.embedder.isAvailable(this.settings.embeddingMode) &&
-      runtime.db.getMeta('vectorization_skipped') !== 'true' &&
-      runtime.db.getMeta('vectorization_paused') !== 'true' &&
-      runtime.db.getMeta('vectorization_awaiting') !== 'true'
+      this.settings.embeddingMode !== 'disabled' &&
+      this.embedder.isAvailable(this.settings.embeddingMode)
 
     if (runtime.state === 'ready' && runtime.chunksById.size > 0 && !canAutoBackfill) {
       return this.buildStatus(runtime)
     }
-    return this.reindex(workspacePath, { respectLargeProjectGuard: true })
+    return this.reindex(workspacePath, { silent: true })
   }
 
-  async startVectorization(workspacePath: string): Promise<CodeContextIndexStatus> {
-    const runtime = await this.getOrOpenRuntime(workspacePath)
-    runtime.db.setMeta('vectorization_skipped', 'false')
-    runtime.db.setMeta('vectorization_paused', 'false')
-    runtime.db.setMeta('vectorization_awaiting', 'false')
-    runtime.db.setMeta('vectorization_confirmed', 'true')
-    if (runtime.indexingPromise) {
-      return runtime.indexingPromise
-    }
-    return this.reindex(workspacePath, { forceVectorize: true })
-  }
-
-  async pauseVectorization(workspacePath: string): Promise<CodeContextIndexStatus> {
-    const runtime = await this.getOrOpenRuntime(workspacePath)
-    if (runtime.indexingPromise && runtime.activeAbortController) {
-      runtime.stopIntent = 'pause'
-      runtime.activeAbortController.abort()
-      return runtime.indexingPromise
-    }
-    if (this.countPendingEmbeddings(runtime) > 0) {
-      runtime.db.setMeta('vectorization_paused', 'true')
-      runtime.vectorState = 'paused'
-      runtime.phaseLabel = 'На паузе'
-      await runtime.db.flush()
-      this.emitStatus(runtime)
-    }
-    return this.buildStatus(runtime)
-  }
-
-  async cancelVectorization(workspacePath: string): Promise<CodeContextIndexStatus> {
-    const runtime = await this.getOrOpenRuntime(workspacePath)
-    if (runtime.indexingPromise && runtime.activeAbortController) {
-      runtime.stopIntent = 'cancel'
-      runtime.activeAbortController.abort()
-      return runtime.indexingPromise
-    }
-    return this.skipVectorization(workspacePath)
-  }
-
-  async skipVectorization(workspacePath: string): Promise<CodeContextIndexStatus> {
-    const runtime = await this.getOrOpenRuntime(workspacePath)
-    if (runtime.indexingPromise && runtime.activeAbortController) {
-      runtime.stopIntent = 'cancel'
-      runtime.activeAbortController.abort()
-      return runtime.indexingPromise
-    }
-    runtime.db.setMeta('vectorization_skipped', 'true')
-    runtime.db.setMeta('vectorization_awaiting', 'false')
-    runtime.db.setMeta('vectorization_paused', 'false')
-    runtime.state = 'ready'
-    runtime.vectorState = 'bm25_only'
-    runtime.phaseLabel = 'Только BM25'
-    runtime.lastError = undefined
-    await runtime.db.flush()
-    runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
-    this.emitStatus(runtime)
-    return this.buildStatus(runtime)
-  }
-
-  notifyChanged(workspacePath: string): void {
+  notifyChanged(workspacePath: string, relPaths?: string[]): void {
     const resolved = path.resolve(workspacePath)
     if (this.runtimes.has(resolved)) {
-      this.watcher.notifyChanged(resolved)
+      this.watcher.notifyChanged(resolved, relPaths)
     }
   }
 
   async reindex(
     workspacePath: string,
-    options: { force?: boolean; targetRelPath?: string; respectLargeProjectGuard?: boolean; forceVectorize?: boolean } = {}
+    options: { force?: boolean; targetRelPaths?: string[]; targetRelPath?: string; silent?: boolean } = {}
   ): Promise<CodeContextIndexStatus> {
     const runtime = await this.getOrOpenRuntime(workspacePath)
     if (runtime.indexingPromise) {
       return runtime.indexingPromise
     }
 
-    const run = this.performReindex(runtime, options).finally(() => {
+    const targetRelPaths = options.targetRelPaths?.length
+      ? options.targetRelPaths
+      : (options.targetRelPath ? [options.targetRelPath] : undefined)
+
+    const run = this.performReindex(runtime, {
+      force: options.force,
+      targetRelPaths,
+      silent: options.silent
+    }).finally(() => {
       runtime.indexingPromise = null
       runtime.activeAbortController = null
-      runtime.stopIntent = null
+      if (!runtime.disposed && this.settings.enabled && (runtime.pendingWatchFull || runtime.pendingWatchPaths.size > 0)) {
+        const queuedFull = runtime.pendingWatchFull
+        const queuedPaths = queuedFull ? undefined : Array.from(runtime.pendingWatchPaths)
+        runtime.pendingWatchFull = false
+        runtime.pendingWatchPaths.clear()
+        void this.reindex(runtime.workspacePath, {
+          ...(queuedPaths ? { targetRelPaths: queuedPaths } : {}),
+          silent: true
+        }).catch(() => {})
+      }
     })
     runtime.indexingPromise = run
     return run
   }
 
-  private async performReindex(
+  private async resolveTargetEntries(
     runtime: WorkspaceRuntime,
-    options: { force?: boolean; targetRelPath?: string; respectLargeProjectGuard?: boolean; forceVectorize?: boolean }
-  ): Promise<CodeContextIndexStatus> {
-    runtime.state = 'indexing'
-    runtime.vectorState = 'scanning'
-    runtime.phaseLabel = 'Сканирование файлов'
-    runtime.lastError = undefined
-    runtime.db.setMeta('workspace_path', runtime.workspacePath)
-    this.emitStatus(runtime)
+    rawRelPaths: readonly string[]
+  ): Promise<{ entries: IndexableFileEntry[]; removedAny: boolean }> {
+    const existingFiles = runtime.db.getFiles()
+    const entries: IndexableFileEntry[] = []
+    const seen = new Set<string>()
+    let removedAny = false
 
-    try {
-      let targetFiles
-      if (options.targetRelPath) {
-        const single = await isPathIndexable(runtime.workspacePath, options.targetRelPath)
-        targetFiles = single ? [single] : []
-      } else {
-        targetFiles = await collectIndexableFiles(runtime.workspacePath)
+    for (const rawRel of rawRelPaths) {
+      const normalized = rawRel.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+$/, '')
+      if (!normalized || isDeniedRelativePath(normalized)) continue
+
+      const absPath = path.resolve(runtime.workspacePath, normalized)
+      let stat
+      try {
+        stat = await fs.lstat(absPath)
+      } catch {
+        if (existingFiles.has(normalized)) {
+          this.removeFileFromRuntime(runtime, normalized)
+          removedAny = true
+        }
+        const prefix = `${normalized}/`
+        for (const oldPath of existingFiles.keys()) {
+          if (oldPath.startsWith(prefix)) {
+            this.removeFileFromRuntime(runtime, oldPath)
+            removedAny = true
+          }
+        }
+        continue
       }
 
+      if (stat.isSymbolicLink()) continue
+      if (stat.isDirectory()) {
+        const subEntries = await collectIndexableFiles(absPath)
+        for (const sub of subEntries) {
+          const fullRel = `${normalized}/${sub.relPath}`.replace(/\\/g, '/')
+          if (seen.has(fullRel)) continue
+          const verified = await isPathIndexable(runtime.workspacePath, fullRel)
+          if (verified) {
+            seen.add(verified.relPath)
+            entries.push(verified)
+          }
+        }
+        continue
+      }
+
+      if (seen.has(normalized)) continue
+      const single = await isPathIndexable(runtime.workspacePath, normalized)
+      if (single) {
+        seen.add(single.relPath)
+        entries.push(single)
+      } else if (existingFiles.has(normalized)) {
+        this.removeFileFromRuntime(runtime, normalized)
+        removedAny = true
+      }
+    }
+
+    return { entries, removedAny }
+  }
+
+  private async performReindex(
+    runtime: WorkspaceRuntime,
+    options: { force?: boolean; targetRelPaths?: string[]; silent?: boolean }
+  ): Promise<CodeContextIndexStatus> {
+    if (runtime.disposed) return this.buildStatus(runtime)
+    const wasFirstIndex = runtime.lastIndexedAt === null
+    const targeted = Boolean(options.targetRelPaths && options.targetRelPaths.length > 0)
+    runtime.state = 'indexing'
+    runtime.surfaceInHeader = false
+    runtime.lastError = undefined
+
+    try {
       const existingFiles = runtime.db.getFiles()
-      const currentRelSet = new Set(targetFiles.map(f => f.relPath))
+      let targetFiles: IndexableFileEntry[]
       let filesChanged = false
 
-      if (!options.targetRelPath) {
+      if (targeted) {
+        const resolved = await this.resolveTargetEntries(runtime, options.targetRelPaths!)
+        targetFiles = resolved.entries
+        filesChanged = resolved.removedAny
+        if (targetFiles.length === 0 && !filesChanged && !wasFirstIndex && !options.force) {
+          runtime.state = 'ready'
+          return this.buildStatus(runtime)
+        }
+      } else {
+        targetFiles = await collectIndexableFiles(runtime.workspacePath)
+        const currentRelSet = new Set(targetFiles.map(f => f.relPath))
         for (const oldPath of existingFiles.keys()) {
           if (!currentRelSet.has(oldPath)) {
             this.removeFileFromRuntime(runtime, oldPath)
             filesChanged = true
           }
         }
-      } else if (targetFiles.length === 0) {
-        const normalizedTarget = options.targetRelPath.replace(/\\/g, '/').replace(/^\.\/+/, '')
-        this.removeFileFromRuntime(runtime, normalizedTarget)
-        filesChanged = true
       }
 
-      runtime.vectorState = 'chunking'
-      runtime.phaseLabel = 'Анализ фрагментов'
-      runtime.totalFiles = targetFiles.length
+      runtime.totalFiles = targeted ? existingFiles.size : targetFiles.length
       runtime.processedFiles = 0
-      this.emitStatus(runtime)
-
-      let lastProgressEmit = Date.now()
 
       for (const entry of targetFiles) {
-        runtime.processedFiles++
+        if (!targeted) runtime.processedFiles++
         const prevMeta = existingFiles.get(entry.relPath)
         if (!options.force && prevMeta && prevMeta.mtimeMs === entry.mtimeMs && prevMeta.sizeBytes === entry.sizeBytes) {
-          if (Date.now() - lastProgressEmit >= 120) {
-            lastProgressEmit = Date.now()
-            this.emitStatus(runtime)
-          }
           continue
         }
 
@@ -546,6 +540,7 @@ export class CodeContextService {
             { ...prevMeta, mtimeMs: entry.mtimeMs, sizeBytes: entry.sizeBytes, indexedAt: Date.now() },
             runtime.db.getChunksByFile(entry.relPath)
           )
+          filesChanged = true
           continue
         }
 
@@ -557,6 +552,8 @@ export class CodeContextService {
         }
 
         const parsed = chunkSourceFile(entry.relPath, content)
+        runtime.importsByFile.set(entry.relPath, parsed.rawImports)
+        runtime.callsByFile.set(entry.relPath, parsed.rawCalls)
         const chunksToStore: Array<ParsedChunk & { summary: string; embedding: Float32Array | null }> = parsed.chunks.map(c => {
           const cached = prevByHash.get(c.contentHash)
           return {
@@ -600,31 +597,28 @@ export class CodeContextService {
             runtime.vectorIndex.upsert(stored.id, stored.embedding)
           }
         }
-
-        if (Date.now() - lastProgressEmit >= 120) {
-          lastProgressEmit = Date.now()
-          this.emitStatus(runtime)
-        }
       }
 
-      if (filesChanged || options.force || runtime.lastIndexedAt === null) {
+      if (filesChanged || options.force || wasFirstIndex) {
         await this.rebuildGraphEdges(runtime)
       }
 
       const now = Date.now()
       runtime.lastIndexedAt = now
-      runtime.db.setMeta('last_indexed_at', String(now))
+      runtime.totalFiles = runtime.db.getFiles().size
+      runtime.processedFiles = runtime.totalFiles
+      if (filesChanged || wasFirstIndex || options.force) {
+        runtime.db.setMeta('workspace_path', runtime.workspacePath)
+        runtime.db.setMeta('last_indexed_at', String(now))
+      }
 
       // Detect embedding model switch and invalidate incompatible cached vectors
       const modelInfo = this.getActiveModelInfo()
       const storedModel = runtime.db.getMeta('embedding_model')
-      if (
-        this.settings.embeddingMode !== 'bm25-only' &&
-        storedModel &&
-        modelInfo.model &&
-        storedModel !== modelInfo.model &&
-        runtime.vectorIndex.size > 0
-      ) {
+      const modelChanged =
+        this.settings.embeddingMode !== 'disabled' &&
+        Boolean(storedModel && modelInfo.model && storedModel !== modelInfo.model && runtime.vectorIndex.size > 0)
+      if (modelChanged) {
         runtime.db.clearAllEmbeddings()
         runtime.vectorIndex.clear()
         for (const chunk of runtime.chunksById.values()) {
@@ -633,89 +627,42 @@ export class CodeContextService {
         runtime.db.setMeta('embedding_model', modelInfo.model)
       }
 
-      await runtime.db.flush()
-      runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
+      if (filesChanged || wasFirstIndex || options.force || modelChanged) {
+        await runtime.db.flush()
+        runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
+      }
 
       const pendingChunks = Array.from(runtime.chunksById.values()).filter(c => !c.embedding)
-      if (pendingChunks.length === 0) {
+      const embedderAvailable =
+        this.settings.embeddingMode !== 'disabled' &&
+        this.embedder.isAvailable(this.settings.embeddingMode)
+
+      if (pendingChunks.length === 0 || !embedderAvailable) {
         if (runtime.vectorIndex.size > 0 && modelInfo.model) {
           runtime.db.setMeta('embedding_model', modelInfo.model)
           if (runtime.vectorIndex.dimension > 0) {
             runtime.db.setMeta('embedding_dim', String(runtime.vectorIndex.dimension))
           }
         }
-        runtime.db.setMeta('vectorization_paused', 'false')
-        runtime.db.setMeta('vectorization_awaiting', 'false')
         runtime.state = 'ready'
         runtime.vectorState = 'ready'
+        runtime.surfaceInHeader = false
         runtime.phaseLabel = 'Готов'
-        await runtime.db.flush()
-        runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
-        this.emitStatus(runtime)
-        return this.buildStatus(runtime)
-      }
-
-      if (this.settings.embeddingMode === 'bm25-only') {
-        runtime.state = 'ready'
-        runtime.vectorState = 'bm25_only'
-        runtime.phaseLabel = 'Только BM25'
-        await runtime.db.flush()
-        runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
-        this.emitStatus(runtime)
-        return this.buildStatus(runtime)
-      }
-
-      if (runtime.db.getMeta('vectorization_skipped') === 'true' && !options.forceVectorize) {
-        runtime.state = 'ready'
-        runtime.vectorState = 'bm25_only'
-        runtime.phaseLabel = 'Только BM25'
-        await runtime.db.flush()
-        runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
-        this.emitStatus(runtime)
-        return this.buildStatus(runtime)
-      }
-
-      if (!this.embedder.isAvailable(this.settings.embeddingMode)) {
-        const reason =
-          this.embedder.getUnavailableReason?.(this.settings.embeddingMode) ??
-          'Настройте API-ключ и модель векторизации в настройках роутера.'
-        runtime.state = 'ready'
-        if (this.settings.embeddingMode === 'api') {
-          runtime.vectorState = 'error'
-          runtime.lastError = reason
-          runtime.phaseLabel = 'Требуется настройка API'
-        } else {
-          runtime.vectorState = 'bm25_only'
-          runtime.phaseLabel = 'Только BM25'
+        if (filesChanged || wasFirstIndex || options.force || modelChanged) {
+          await runtime.db.flush()
+          runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
+          this.emitStatus(runtime)
         }
-        await runtime.db.flush()
-        runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
-        this.emitStatus(runtime)
         return this.buildStatus(runtime)
       }
 
-      const estimatedTotalBytes = this.estimateRuntimeBytes(runtime, pendingChunks.length)
-      const isLargeProject =
-        pendingChunks.length > this.autoVectorizeMaxChunks ||
-        estimatedTotalBytes > this.autoVectorizeMaxBytes
-      const alreadyConfirmed = runtime.db.getMeta('vectorization_confirmed') === 'true'
-
-      if (options.respectLargeProjectGuard && !options.forceVectorize && isLargeProject && !alreadyConfirmed) {
-        runtime.db.setMeta('vectorization_awaiting', 'true')
-        runtime.state = 'ready'
-        runtime.vectorState = 'awaiting_confirmation'
-        runtime.phaseLabel = 'Требуется подтверждение'
-        await runtime.db.flush()
-        runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
-        this.emitStatus(runtime)
-        return this.buildStatus(runtime)
-      }
-
-      await this.vectorizePendingChunks(runtime, pendingChunks, modelInfo.model)
+      await this.vectorizePendingChunks(runtime, pendingChunks, modelInfo.model, !options.silent)
       return this.buildStatus(runtime)
     } catch (error) {
+      if (runtime.disposed) return this.buildStatus(runtime)
       runtime.state = 'error'
       runtime.vectorState = 'error'
+      runtime.surfaceInHeader = false
       runtime.phaseLabel = 'Ошибка индексации'
       runtime.lastError = error instanceof Error ? error.message : String(error)
       this.emitStatus(runtime)
@@ -726,18 +673,17 @@ export class CodeContextService {
   private async vectorizePendingChunks(
     runtime: WorkspaceRuntime,
     pendingChunks: StoredChunkRow[],
-    modelName: string
+    modelName: string,
+    surfaceInHeader: boolean
   ): Promise<void> {
-    runtime.db.setMeta('vectorization_awaiting', 'false')
-    runtime.db.setMeta('vectorization_skipped', 'false')
-    runtime.db.setMeta('vectorization_paused', 'false')
+    if (runtime.disposed) return
     if (modelName) runtime.db.setMeta('embedding_model', modelName)
 
     const controller = new AbortController()
     runtime.activeAbortController = controller
-    runtime.stopIntent = null
     runtime.state = 'indexing'
     runtime.vectorState = 'vectorizing'
+    runtime.surfaceInHeader = surfaceInHeader
     runtime.phaseLabel = 'Векторизация'
     runtime.lastError = undefined
     this.emitStatus(runtime)
@@ -747,6 +693,7 @@ export class CodeContextService {
     let detectedDim = runtime.vectorIndex.dimension
 
     const applyBatch = async (startIndex: number, vectors: Float32Array[]): Promise<void> => {
+      if (runtime.disposed) return
       const dbBatch: Array<{ id: string; embedding: Float32Array }> = []
       for (let j = 0; j < vectors.length; j++) {
         const chunk = pendingChunks[startIndex + j]
@@ -780,13 +727,13 @@ export class CodeContextService {
       aborted = Boolean(res.aborted)
     } else {
       for (let i = 0; i < inputs.length; i += this.embeddingBatchSize) {
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || runtime.disposed) {
           aborted = true
           break
         }
         const slice = inputs.slice(i, i + this.embeddingBatchSize)
         const vectors = await this.embedder.embed(slice, this.settings.embeddingMode, controller.signal)
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || runtime.disposed) {
           aborted = true
           break
         }
@@ -798,23 +745,17 @@ export class CodeContextService {
       }
     }
 
+    if (runtime.disposed) return
+
     if (detectedDim > 0) {
       runtime.db.setMeta('embedding_dim', String(detectedDim))
     }
 
     if (aborted || controller.signal.aborted) {
-      if (runtime.stopIntent === 'cancel') {
-        runtime.db.setMeta('vectorization_skipped', 'true')
-        runtime.db.setMeta('vectorization_paused', 'false')
-        runtime.state = 'ready'
-        runtime.vectorState = 'bm25_only'
-        runtime.phaseLabel = 'Отменено (BM25)'
-      } else {
-        runtime.db.setMeta('vectorization_paused', 'true')
-        runtime.state = 'ready'
-        runtime.vectorState = 'paused'
-        runtime.phaseLabel = 'На паузе'
-      }
+      runtime.state = 'ready'
+      runtime.vectorState = 'ready'
+      runtime.surfaceInHeader = false
+      runtime.phaseLabel = 'Готов'
       await runtime.db.flush()
       runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
       this.emitStatus(runtime)
@@ -823,14 +764,10 @@ export class CodeContextService {
 
     if (embedError) {
       runtime.state = 'ready'
-      if (this.settings.embeddingMode === 'api') {
-        runtime.vectorState = 'error'
-        runtime.lastError = embedError
-        runtime.phaseLabel = 'Ошибка векторизации'
-      } else {
-        runtime.vectorState = 'bm25_only'
-        runtime.phaseLabel = 'Только BM25'
-      }
+      runtime.vectorState = 'error'
+      runtime.surfaceInHeader = false
+      runtime.lastError = embedError
+      runtime.phaseLabel = 'Ошибка векторизации'
       await runtime.db.flush()
       runtime.dbSizeBytes = await runtime.db.getDbFileSizeBytes()
       this.emitStatus(runtime)
@@ -839,6 +776,7 @@ export class CodeContextService {
 
     runtime.state = 'ready'
     runtime.vectorState = 'ready'
+    runtime.surfaceInHeader = false
     runtime.phaseLabel = 'Готов'
     runtime.lastError = undefined
     await runtime.db.flush()
@@ -849,22 +787,28 @@ export class CodeContextService {
   private async rebuildGraphEdges(runtime: WorkspaceRuntime): Promise<void> {
     const files = runtime.db.getFiles()
     const allChunks = Array.from(runtime.chunksById.values())
-    const importsByFile = new Map<string, RawImport[]>()
-    const callsByFile = new Map<string, RawCall[]>()
+
+    for (const filePath of Array.from(runtime.importsByFile.keys())) {
+      if (!files.has(filePath)) {
+        runtime.importsByFile.delete(filePath)
+        runtime.callsByFile.delete(filePath)
+      }
+    }
 
     for (const filePath of files.keys()) {
+      if (runtime.importsByFile.has(filePath) || runtime.callsByFile.has(filePath)) continue
       const absPath = path.resolve(runtime.workspacePath, filePath)
       try {
         const content = await fs.readFile(absPath, 'utf8')
         const parsed = chunkSourceFile(filePath, content)
-        if (parsed.rawImports.length) importsByFile.set(filePath, parsed.rawImports)
-        if (parsed.rawCalls.length) callsByFile.set(filePath, parsed.rawCalls)
+        runtime.importsByFile.set(filePath, parsed.rawImports)
+        runtime.callsByFile.set(filePath, parsed.rawCalls)
       } catch {
         // Ignore transient read errors during edge rebuild
       }
     }
 
-    const edges = buildCodeEdges(allChunks, importsByFile, callsByFile)
+    const edges = buildCodeEdges(allChunks, runtime.importsByFile, runtime.callsByFile)
     runtime.edges = edges
     runtime.db.replaceAllEdges(edges)
   }
@@ -881,6 +825,8 @@ export class CodeContextService {
 
   private removeFileFromRuntime(runtime: WorkspaceRuntime, filePath: string): void {
     this.removeChunksFromMemory(runtime, filePath)
+    runtime.importsByFile.delete(filePath)
+    runtime.callsByFile.delete(filePath)
     runtime.db.removeFile(filePath)
   }
 
@@ -928,7 +874,7 @@ export class CodeContextService {
       return formatCompressedChunk(hit.chunk, idx, compression, note)
     })
 
-    const header = `Найдено ${hits.length} фрагмент(ов) [режим: ${queryVector ? 'BM25+Vector RRF' : 'BM25'}, сжатие: ${compression}]:`
+    const header = `Найдено ${hits.length} фрагмент(ов) [режим: ${queryVector ? 'семантический + ключевой' : 'ключевой'}, сжатие: ${compression}]:`
     const body = `${header}\n\n${blocks.join('\n\n')}`
     const touchedFiles = hits.map(h => h.chunk.filePath)
     const savings = runtime.savings.recordToolOutput(sessionId, 'context_search', touchedFiles, body)
@@ -1075,6 +1021,7 @@ export class CodeContextService {
       workspacePath,
       state: 'idle',
       vectorState: 'idle',
+      surfaceInHeader: false,
       fileCount: 0,
       chunkCount: 0,
       edgeCount: 0,
@@ -1094,6 +1041,8 @@ export class CodeContextService {
       const resolved = path.resolve(workspacePath)
       const runtime = this.runtimes.get(resolved)
       if (runtime) {
+        runtime.disposed = true
+        runtime.pendingWatchPaths.clear()
         runtime.activeAbortController?.abort()
         runtime.unwatch?.()
         await runtime.db.close()
@@ -1112,6 +1061,8 @@ export class CodeContextService {
 
     const clearedPaths = Array.from(this.runtimes.keys())
     for (const runtime of this.runtimes.values()) {
+      runtime.disposed = true
+      runtime.pendingWatchPaths.clear()
       runtime.activeAbortController?.abort()
       runtime.unwatch?.()
       await runtime.db.close()
@@ -1138,6 +1089,8 @@ export class CodeContextService {
 
   async dispose(): Promise<void> {
     for (const runtime of this.runtimes.values()) {
+      runtime.disposed = true
+      runtime.pendingWatchPaths.clear()
       runtime.activeAbortController?.abort()
       runtime.unwatch?.()
       await runtime.db.close()

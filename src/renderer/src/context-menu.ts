@@ -79,8 +79,11 @@ export function showContextMenu(
 
   const clientX = 'clientX' in event ? event.clientX : event.x
   const clientY = 'clientY' in event ? event.clientY : event.y
-  const rect = menu.getBoundingClientRect()
   const margin = 8
+  menu.style.maxWidth = `${Math.max(120, window.innerWidth - margin * 2)}px`
+  menu.style.maxHeight = `${Math.max(80, window.innerHeight - margin * 2)}px`
+  menu.style.overflowY = 'auto'
+  const rect = menu.getBoundingClientRect()
   const left = Math.max(margin, Math.min(clientX, window.innerWidth - rect.width - margin))
   const top = Math.max(margin, Math.min(clientY, window.innerHeight - rect.height - margin))
   menu.style.left = `${Math.round(left)}px`

@@ -1,14 +1,9 @@
+import { normalizeProjectFolderKey } from '../../shared/chatProject'
 import type { DemoChatSession } from './chat-sessions'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { animateListReorder } from './list-reorder'
 import { appStorage } from './services/appStorage'
-import {
-  activateWorkspaceVectorization,
-  formatVectorStatusSummary,
-  getWorkspaceVectorStatus,
-  shouldSurfaceVectorStatus,
-  subscribeCodeContextStatus
-} from './services/codeContextStore'
+import { activateWorkspaceVectorization } from './services/codeContextStore'
 
 const PROJECTS_KEY = 'zipply_projects_v1'
 
@@ -33,7 +28,6 @@ export interface ProjectsSessionsBridge {
 interface ProjectDomNode {
   li: HTMLLIElement
   btn: HTMLButtonElement
-  vectorBadge: HTMLSpanElement
   collapse: HTMLDivElement
   sublist: HTMLUListElement
 }
@@ -91,6 +85,7 @@ export function createProjectsController() {
   const newProjectBtn = document.querySelector<HTMLButtonElement>('.sidebar-new-project')
   const projectList = document.querySelector<HTMLUListElement>('.sidebar-project-list')
   const projectsLabel = document.querySelector<HTMLElement>('#sidebar-projects-label')
+  const chatsHeader = document.querySelector<HTMLElement>('#sidebar-chats-header')
   const chatsLabel = document.querySelector<HTMLElement>('#sidebar-chats-label')
   const chatList = document.querySelector<HTMLElement>('.sidebar-chat-list')
   const creator = document.querySelector<HTMLDialogElement>('#sidebar-project-creator')
@@ -111,26 +106,14 @@ export function createProjectsController() {
   let isSelectingFolder = false
   const projectNodes = new Map<string, ProjectDomNode>()
 
-  const hasFolder = (folderPath: string): boolean =>
-    projects.some(p => p.folderPath.toLowerCase() === folderPath.toLowerCase())
-
-  const applyVectorBadgeState = (badge: HTMLSpanElement, status?: ReturnType<typeof getWorkspaceVectorStatus>): void => {
-    const show = shouldSurfaceVectorStatus(status)
-    badge.hidden = !show
-    if (show && status) {
-      badge.dataset.vectorState = status.vectorState
-      badge.title = formatVectorStatusSummary(status)
-    } else {
-      delete badge.dataset.vectorState
-      badge.removeAttribute('title')
-    }
+  const hasFolder = (folderPath: string): boolean => {
+    const key = normalizeProjectFolderKey(folderPath)
+    return Boolean(key) && projects.some(p => normalizeProjectFolderKey(p.folderPath) === key)
   }
 
-  const syncAllVectorBadges = (): void => {
-    for (const project of projects) {
-      const node = projectNodes.get(project.id)
-      if (node) applyVectorBadgeState(node.vectorBadge, getWorkspaceVectorStatus(project.folderPath))
-    }
+  const getProjectName = (folderPath?: string): string | undefined => {
+    const key = normalizeProjectFolderKey(folderPath)
+    return key ? projects.find(p => normalizeProjectFolderKey(p.folderPath) === key)?.name : undefined
   }
 
   const createActionIconButton = (
@@ -182,13 +165,7 @@ export function createProjectsController() {
     title.className = 'sidebar-chat-title'
     title.textContent = project.name
 
-    const vectorBadge = document.createElement('span')
-    vectorBadge.className = 'sidebar-project-vector-badge'
-    vectorBadge.ariaHidden = 'true'
-    vectorBadge.hidden = true
-
-    btn.append(chevron, folderIcon, title, vectorBadge)
-    applyVectorBadgeState(vectorBadge, getWorkspaceVectorStatus(project.folderPath))
+    btn.append(chevron, folderIcon, title)
 
     const beginRenameProject = (): void => {
       const target = projects.find(p => p.id === project.id)
@@ -290,9 +267,6 @@ export function createProjectsController() {
       target.expanded = target.expanded === false
       saveProjects(projects)
       render()
-      if (target.expanded !== false) {
-        void activateWorkspaceVectorization(target.folderPath)
-      }
     })
     btn.addEventListener('contextmenu', e => {
       e.preventDefault()
@@ -334,7 +308,12 @@ export function createProjectsController() {
     collapse.append(inner)
 
     li.append(row, collapse)
-    const node: ProjectDomNode = { li, btn, vectorBadge, collapse, sublist }
+    const node: ProjectDomNode = {
+      li,
+      btn,
+      collapse,
+      sublist
+    }
     projectNodes.set(project.id, node)
     return node
   }
@@ -344,12 +323,14 @@ export function createProjectsController() {
     if (!cleanPath) return
     const cleanName = name.trim() || extractFolderName(cleanPath)
 
-    const existing = projects.find(p => p.folderPath.toLowerCase() === cleanPath.toLowerCase())
+    const existing = projects.find(
+      p => normalizeProjectFolderKey(p.folderPath) === normalizeProjectFolderKey(cleanPath)
+    )
     if (existing) {
       existing.expanded = true
       saveProjects(projects)
       const projectChat = bridge?.getChats().find(
-        c => c.folderPath?.toLowerCase() === existing.folderPath.toLowerCase()
+        c => normalizeProjectFolderKey(c.folderPath) === normalizeProjectFolderKey(existing.folderPath)
       )
       if (projectChat) bridge?.selectChat(projectChat)
       else bridge?.createChatInFolder(existing.folderPath)
@@ -427,7 +408,8 @@ export function createProjectsController() {
     const hideEmptyStandaloneChats = projects.length > 0 && standaloneChatsCount === 0
 
     if (projectsLabel) projectsLabel.hidden = !hasProjects
-    if (chatsLabel) chatsLabel.hidden = projects.length === 0 || standaloneChatsCount === 0
+    if (chatsHeader) chatsHeader.hidden = projects.length === 0
+    if (chatsLabel) chatsLabel.hidden = projects.length === 0
     if (chatList) chatList.hidden = hideEmptyStandaloneChats
     projectList.hidden = !hasProjects
 
@@ -445,12 +427,13 @@ export function createProjectsController() {
 
     const orderedNodes = projects.map(project => {
       const node = getOrCreateProjectNode(project)
+      const projectKey = normalizeProjectFolderKey(project.folderPath)
       const projectChats = allChats.filter(
-        c => c.folderPath?.toLowerCase() === project.folderPath.toLowerCase()
+        c => normalizeProjectFolderKey(c.folderPath) === projectKey
       )
       const isActive =
         Boolean(activeChat?.folderPath) &&
-        activeChat!.folderPath!.toLowerCase() === project.folderPath.toLowerCase()
+        normalizeProjectFolderKey(activeChat!.folderPath) === projectKey
       const isExpanded = project.expanded !== false
 
       node.li.toggleAttribute('data-active', isActive)
@@ -486,7 +469,6 @@ export function createProjectsController() {
     if (!orderUnchanged) {
       animateListReorder(projectList, desired, () => projectList.replaceChildren(...desired))
     }
-    syncAllVectorBadges()
   }
 
   const defaultProjectsBase = (): string =>
@@ -673,23 +655,19 @@ export function createProjectsController() {
     })
   }
 
-  subscribeCodeContextStatus(() => {
-    syncAllVectorBadges()
-  })
-
-  if (window.api?.codeContext?.getStatus) {
-    for (const proj of projects) {
-      if (!getWorkspaceVectorStatus(proj.folderPath)) {
-        void window.api.codeContext.getStatus(proj.folderPath).then(status => {
-          const node = projectNodes.get(proj.id)
-          if (node) applyVectorBadgeState(node.vectorBadge, status)
-        }).catch(() => {})
-      }
-    }
-  }
-
   return {
     hasFolder,
+    getProjectName,
+    listProjects: () => projects.map(p => ({ name: p.name, folderPath: p.folderPath })),
+    expandFolder(folderPath: string): void {
+      const key = normalizeProjectFolderKey(folderPath)
+      const target = key ? projects.find(p => normalizeProjectFolderKey(p.folderPath) === key) : undefined
+      if (target && target.expanded === false) {
+        target.expanded = true
+        saveProjects(projects)
+        render()
+      }
+    },
     attachSessions(sessionsBridge: ProjectsSessionsBridge): void {
       bridge = sessionsBridge
       bridge.renderList()

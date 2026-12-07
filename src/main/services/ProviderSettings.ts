@@ -1,4 +1,10 @@
-import { normalizeCodeModelsResponse, type AuthMode, type ZipplyAuthState, type ZipplyCodeModel } from '../../shared/auth'
+import {
+  isModelLocked,
+  normalizeCodeModelsResponse,
+  type AuthMode,
+  type ZipplyAuthState,
+  type ZipplyCodeModel
+} from '../../shared/auth'
 import { DEFAULT_GUEST_MODELS, DEFAULT_ZIPPLY_MODELS, getModelContextLength } from '../../shared/models'
 import type { ApiMode, ProviderStatus } from '../../shared/provider'
 import type { ChatConfig } from '../agent/services/chat/types'
@@ -16,6 +22,7 @@ export interface ZipplyAuthBridge {
   createAuthorizedFetch(): typeof fetch
   getState(): ZipplyAuthState
   setAuthMode?(mode: AuthMode): void
+  invalidateModelsCache?(): void
 }
 
 interface StoredProviderSettingsV2 {
@@ -71,9 +78,20 @@ function normalizeGuestBaseUrl(raw: unknown, required: boolean): string {
   return candidate
 }
 
+function hasOriginChanged(prevUrl: string, nextUrl: string): boolean {
+  if (!prevUrl || !nextUrl) return false
+  try {
+    return new URL(prevUrl).origin !== new URL(nextUrl).origin
+  } catch {
+    return prevUrl !== nextUrl
+  }
+}
+
 function pickDefaultCategoryModel(models: readonly ZipplyCodeModel[], category: ZipplyCodeModel['category']): ZipplyCodeModel | undefined {
   const byCategory = models.filter(m => m.category === category)
-  return byCategory.find(m => m.is_default) ?? byCategory[0]
+  const unlocked = byCategory.filter(m => !isModelLocked(m))
+  const pool = unlocked.length > 0 ? unlocked : byCategory
+  return pool.find(m => m.is_default) ?? pool[0]
 }
 
 function defaultState(): StoredProviderSettingsV2 {
@@ -126,6 +144,7 @@ export class ProviderSettings {
         ...parsed,
         authMode,
         guestApiMode: parsed.guestApiMode === 'responses' ? 'responses' : 'chat_completions',
+        guestModels: Array.isArray(parsed.guestModels) ? normalizeCodeModelsResponse({ data: parsed.guestModels }) : [],
         reasoningByModel: parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {},
         voiceModel: parsed.voiceModel?.trim() || DEFAULT_GUEST_MODELS.voiceModel,
         fishAudioVoiceId: typeof parsed.fishAudioVoiceId === 'string' ? parsed.fishAudioVoiceId.trim() : '',
@@ -180,25 +199,28 @@ export class ProviderSettings {
     const models = this.auth?.getState().models ?? []
     const chatModels = models.filter(m => m.category === 'chat')
     const defaultChat = pickDefaultCategoryModel(models, 'chat')
-    const chatModel = chatModels.find(m => m.id === saved.zipplyModel) ?? defaultChat
-    const model = chatModel?.id || saved.zipplyModel || 'glm-5-3-flash-uncensored'
-    const fastModel = (saved.zipplyFastModel && chatModels.some(m => m.id === saved.zipplyFastModel)
+    const savedChat = chatModels.find(m => m.id === saved.zipplyModel)
+    const chatModel = (savedChat && !isModelLocked(savedChat) ? savedChat : undefined) ?? defaultChat
+    const model = chatModel?.id || (!isModelLocked(savedChat) ? saved.zipplyModel : '') || 'glm-5-3-flash-uncensored'
+    const fastModel = (saved.zipplyFastModel && chatModels.some(m => m.id === saved.zipplyFastModel && !isModelLocked(m))
       ? saved.zipplyFastModel
       : defaultChat?.id) || model
     const classifierModels = models.filter(m => m.category === 'classifier')
     const defaultClassifier = pickDefaultCategoryModel(models, 'classifier')
+    const savedClassifier = classifierModels.find(m => m.id === saved.zipplyClassifierModel)
     const classifierModel = classifierModels.length > 0
-      ? ((saved.zipplyClassifierModel && classifierModels.some(m => m.id === saved.zipplyClassifierModel)
-          ? saved.zipplyClassifierModel
+      ? ((savedClassifier && !isModelLocked(savedClassifier)
+          ? savedClassifier.id
           : defaultClassifier?.id) || DEFAULT_ZIPPLY_MODELS.classifierModel)
       : (saved.zipplyClassifierModel && !chatModels.some(m => m.id === saved.zipplyClassifierModel)
           ? saved.zipplyClassifierModel
           : DEFAULT_ZIPPLY_MODELS.classifierModel)
     const embeddingModels = models.filter(m => m.category === 'embeddings')
     const defaultEmbedding = pickDefaultCategoryModel(models, 'embeddings')
+    const savedEmbedding = embeddingModels.find(m => m.id === saved.zipplyEmbeddingModel)
     const embeddingModel = embeddingModels.length > 0
-      ? ((saved.zipplyEmbeddingModel && embeddingModels.some(m => m.id === saved.zipplyEmbeddingModel)
-          ? saved.zipplyEmbeddingModel
+      ? ((savedEmbedding && !isModelLocked(savedEmbedding)
+          ? savedEmbedding.id
           : defaultEmbedding?.id) || DEFAULT_ZIPPLY_MODELS.embeddingModel)
       : (saved.zipplyEmbeddingModel && !chatModels.some(m => m.id === saved.zipplyEmbeddingModel)
           ? saved.zipplyEmbeddingModel
@@ -337,7 +359,8 @@ export class ProviderSettings {
         throw new Error('Некорректный API-ключ.')
       }
       const incomingKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : ''
-      const guestApiKey = incomingKey || previous.guestApiKey
+      const originChanged = hasOriginChanged(previous.guestBaseUrl, guestBaseUrl)
+      const guestApiKey = incomingKey || (originChanged ? '' : previous.guestApiKey)
       if (guestApiKey && (guestApiKey.length > 1024 || /[^!-~]/.test(guestApiKey))) {
         throw new Error('API-ключ содержит недопустимые символы.')
       }
@@ -420,7 +443,8 @@ export class ProviderSettings {
         apiMode: 'chat_completions',
         reasoningEffort: resolved.reasoningEffort,
         contextLength: getModelContextLength(resolved.model, resolved.chatModel?.context_length),
-        requestTransport: this.auth.createAuthorizedFetch()
+        requestTransport: this.auth.createAuthorizedFetch(),
+        onModelError: () => this.auth?.invalidateModelsCache?.()
       }
     }
 
@@ -457,8 +481,9 @@ export class ProviderSettings {
       typeof overrideBaseUrl === 'string' && overrideBaseUrl.trim() ? overrideBaseUrl : previous.guestBaseUrl,
       true
     )
+    const originChanged = hasOriginChanged(previous.guestBaseUrl, targetBaseUrl)
     const incomingKey = typeof overrideApiKey === 'string' ? overrideApiKey.trim() : ''
-    const apiKey = incomingKey || previous.guestApiKey
+    const apiKey = incomingKey || (originChanged ? '' : previous.guestApiKey)
 
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`

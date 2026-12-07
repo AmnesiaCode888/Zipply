@@ -1,4 +1,4 @@
-import type { AgentContentPart } from './attachments'
+import type { AgentContentPart, ChatAttachment } from './attachments'
 import type { SubagentSnapshot } from './subagents'
 
 export type { AgentContentPart } from './attachments'
@@ -145,6 +145,7 @@ export type AgentEvent =
       type: 'stage_start'
       stageId: string
       message: string
+      attachments?: ChatAttachment[]
       roundId?: string
       requestId?: string
     }
@@ -153,6 +154,20 @@ export type AgentEvent =
       stageId: string
       message?: string
       state: 'working' | 'done'
+      attachments?: ChatAttachment[]
+      roundId?: string
+      requestId?: string
+    }
+  | {
+      type: 'assistant_attachments'
+      attachments: ChatAttachment[]
+      roundId?: string
+      requestId?: string
+    }
+  | {
+      type: 'assistant_message'
+      message?: string
+      attachments?: ChatAttachment[]
       roundId?: string
       requestId?: string
     }

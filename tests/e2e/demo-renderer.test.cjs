@@ -43,6 +43,12 @@ function rendererTest(name, run) {
   })
 }
 
+// The voice assistant is temporarily locked behind a "coming soon" placeholder.
+// Keep the full voice scenarios here (skipped) so they can be re-enabled together with the feature.
+rendererTest.voice = (name, _run) => {
+  test(name, { skip: 'Voice assistant is temporarily locked ("coming soon")' }, () => {})
+}
+
 async function sendMessage(page, text) {
   const input = page.locator('.composer-input')
   await input.fill(text)
@@ -378,7 +384,7 @@ rendererTest('a streaming reply reflows when the window narrows between words', 
     text: wrapper.firstElementChild.clientHeight
   }))
   const beforeResize = await heights()
-  await page.setViewportSize({ width: 400, height: 450 })
+  await page.setViewportSize({ width: 320, height: 450 })
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   const afterResize = await heights()
   const measurements = await page.evaluate(() => window.replyMeasurements)
@@ -544,12 +550,16 @@ rendererTest('the workspace resize handle keeps a narrow preference across viewp
   await toggle.click()
   assert.equal(await handle.getAttribute('aria-valuemin'), '280')
 
-  await page.setViewportSize({ width: 400, height: 700 })
+  await page.setViewportSize({ width: 560, height: 700 })
   await handle.press('Home')
   assert.equal(await handle.getAttribute('aria-valuemin'), '180')
-  assert.equal(await handle.getAttribute('aria-valuemax'), '248')
+  assert.equal(await handle.getAttribute('aria-valuemax'), '536')
   assert.equal(await handle.getAttribute('aria-valuenow'), '180')
   assert.equal((await frame.boundingBox()).width, 180)
+
+  await page.setViewportSize({ width: 400, height: 700 })
+  assert.equal((await frame.boundingBox()).width, 384)
+  assert.equal(await handle.isVisible(), false)
 
   await page.setViewportSize({ width: 960, height: 700 })
   await page.reload()
@@ -557,7 +567,7 @@ rendererTest('the workspace resize handle keeps a narrow preference across viewp
   assert.equal(await handle.getAttribute('aria-valuenow'), '280')
   assert.equal((await frame.boundingBox()).width, 280)
 
-  await page.setViewportSize({ width: 400, height: 700 })
+  await page.setViewportSize({ width: 560, height: 700 })
   await page.waitForFunction(() => document.querySelector('.workspace-resizer').ariaValueNow === '180')
   assert.equal((await frame.boundingBox()).width, 180)
 })
@@ -673,7 +683,8 @@ rendererTest('showing a fifth card hides the oldest visible card and keeps its t
   assert.equal(await add.isVisible(), true)
   const lastPanel = await page.getByRole('tabpanel', { name: 'Терминал 3' }).boundingBox()
   assert.ok(lastPanel.height > 30)
-  assert.ok(lastPanel.y + lastPanel.height <= 408.1)
+  assert.ok(lastPanel.width >= 300)
+  assert.ok(lastPanel.y + lastPanel.height <= 412.1)
 })
 
 rendererTest('workspace cards and tabs animate their size without fading', async page => {
@@ -974,9 +985,18 @@ rendererTest('hovering the collapsed left panel shows expand caption and clickin
 
   await page.setViewportSize({ width: 400, height: 700 })
   await sidebarToggle.click()
+  assert.equal(await expand.isHidden(), true)
+  const backdrop = page.locator('#sidebar-backdrop')
+  assert.equal(await backdrop.isHidden(), true)
+  await sidebarToggle.click()
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await backdrop.isVisible(), true)
+  await backdrop.click({ position: { x: 360, y: 300 } })
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await backdrop.isHidden(), true)
+
+  await page.setViewportSize({ width: 960, height: 700 })
   assert.equal(await expand.isVisible(), true)
-  const narrowExpand = await expand.boundingBox()
-  assert.ok(narrowExpand && narrowExpand.y >= 100)
 })
 
 rendererTest('avatar profile opens no-caps settings with real Router, 4 model roles, drag-paste safety, and persistence', async page => {
@@ -1011,8 +1031,9 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
     titles.filter(node => getComputedStyle(node).textTransform !== 'none').length
   )
   assert.equal(uppercaseCount, 0)
-  assert.equal(await settingsView.getByRole('tab').count(), 7)
-  assert.equal(await settingsView.getByRole('tab', { name: 'Аккаунт' }).count(), 1)
+  const settingsNav = page.locator('#sidebar-settings-nav')
+  assert.equal(await settingsNav.getByRole('tab').count(), 7)
+  assert.equal(await settingsNav.getByRole('tab', { name: 'Аккаунт' }).count(), 1)
 
   await settingsView.locator('button[data-accent="#8b6de9"]').click()
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#8b6de9')
@@ -1023,10 +1044,11 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   assert.equal(await autoTitleSwitch.getAttribute('aria-checked'), 'false')
 
   await settingsView.locator('.settings-content').evaluate(node => { node.scrollTop = 120 })
-  const generalTab = settingsView.getByRole('tab', { name: 'Основные' })
+  const generalTab = settingsNav.getByRole('tab', { name: 'Основные' })
   await generalTab.focus()
-  await generalTab.press('ArrowDown')
-  const providersTab = settingsView.getByRole('tab', { name: 'Провайдер и модели' })
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  const providersTab = settingsNav.getByRole('tab', { name: 'Провайдер и модели' })
   assert.equal(await providersTab.getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
   assert.equal(await settingsView.locator('#settings-panel-providers').isVisible(), true)
@@ -1057,12 +1079,12 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   await fastModel.fill('gpt-4.1-mini')
   await classifierModel.fill('liquid/d1.3-ultra')
   await embeddingModel.fill('openai/text-embedding-3-small')
-  await settingsView.getByRole('tab', { name: 'Голос' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Голос' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).count(), 0)
   await settingsView.locator('#settings-router-save').click()
   assert.match(await settingsView.locator('.settings-status').textContent(), /Подключения и модели сохранены/)
 
-  await settingsView.getByRole('tab', { name: 'Агент' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.locator('#settings-panel-agent').isVisible(), true)
   const autoAccess = settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' })
   await autoAccess.click()
@@ -1071,20 +1093,20 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
 
   await page.reload()
   await profileBtn.click()
-  await settingsView.getByRole('tab', { name: 'Провайдер и модели' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Провайдер и модели' }).click()
   assert.equal(await settingsView.locator('#settings-router-base-url').inputValue(), 'http://localhost:11434/v1')
   assert.equal(await settingsView.locator('#settings-model-main').inputValue(), 'openai/gpt-5.4')
   assert.equal(await settingsView.locator('#settings-model-classifier').inputValue(), 'liquid/d1.3-ultra')
-  await settingsView.getByRole('tab', { name: 'Агент' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
   assert.equal(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
 
-  await settingsView.getByRole('tab', { name: 'Система' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
   await settingsView.locator('#settings-reset').click()
   await settingsView.locator('#settings-reset').click()
-  await settingsView.getByRole('tab', { name: 'Основные' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
   assert.equal(await settingsView.getByRole('switch', { name: 'Автоматическое название чатов' }).getAttribute('aria-checked'), 'true')
-  await settingsView.getByRole('tab', { name: 'Агент' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'false')
   assert.notEqual(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
 
@@ -1097,7 +1119,7 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   }
   await profileBtn.click()
   assert.equal(await settingsView.isVisible(), true)
-  await page.locator('.sidebar-chat-button').first().click()
+  await settingsNav.locator('#settings-back-sidebar').click()
   assert.equal(await settingsView.isVisible(), false)
   assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
 
@@ -1446,7 +1468,7 @@ rendererTest('live chat renders tool_start inside active stage and formats strea
 
   // Verify Tavily API key field exists in Settings -> Провайдер и модели
   await page.locator('#sidebar-profile').click()
-  await page.locator('#settings-workspace').getByRole('tab', { name: 'Провайдер и модели' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Провайдер и модели' }).click()
   assert.equal(await page.locator('#settings-tavily-api-key').isVisible(), true)
 })
 
@@ -1972,7 +1994,25 @@ rendererTest('projects organize nested chats, show the active project path in th
   await page.mouse.move(0, 0)
   assert.equal(await details.isVisible(), true)
 
+  // Send a message inside project chat, then click Новый чат -> new chat stays in the same project
+  await statusPill.press('Enter')
+  await sendMessage(page, 'Первый запрос в проекте')
   await page.locator('.sidebar-new-chat').click()
+  await details.waitFor({ state: 'hidden' })
+  assert.equal(await path.textContent(), 'D:\\Projects\\MyApp')
+
+  // Quick new-chat on collapsed rail also keeps the active project
+  await sendMessage(page, 'Второй запрос в проекте')
+  await page.locator('#sidebar-workspace').click()
+  const quickBox = await page.locator('#sidebar-quick-new-chat').boundingBox()
+  assert.ok(quickBox)
+  await page.mouse.move(1, quickBox.y + 12)
+  await page.locator('#sidebar-quick-new-chat').click()
+  assert.equal(await path.textContent(), 'D:\\Projects\\MyApp')
+  await page.locator('#sidebar-workspace').click()
+
+  // Clicking the standalone '+' next to Чаты creates a chat outside projects
+  await page.locator('#sidebar-new-standalone-chat').click()
   await details.waitFor({ state: 'hidden' })
   assert.equal(await path.textContent(), 'Папка ещё не выбрана')
   const standaloneCountBefore = await page.locator('.sidebar-chat-list .sidebar-chat-item').count()
@@ -1990,10 +2030,10 @@ rendererTest('projects organize nested chats, show the active project path in th
   await page.locator('.sidebar-project-action').first().click()
   assert.equal(await path.textContent(), 'D:\\Projects\\MyApp')
   await sendMessage(page, 'Чат внутри проекта')
-  assert.equal(await page.locator('.sidebar-project-sublist .sidebar-chat-item').count(), 1)
+  assert.equal(await page.locator('.sidebar-project-sublist .sidebar-chat-item').count(), 3)
 
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  const projectChat = page.locator('.sidebar-project-sublist .sidebar-chat-button')
+  const projectChat = page.locator('.sidebar-project-sublist .sidebar-chat-button').first()
   for (const [title, grows] of [
     ['Длинное название чата внутри рабочего проекта', true],
     ['Чат', false]
@@ -2258,6 +2298,106 @@ rendererTest('file tool actions render diff badges, expandable inline diff, and 
   const card2 = page.locator('.approval-card').nth(1)
   assert.equal(await card2.getAttribute('data-status'), 'cancelled')
   assert.equal(await card2.locator('.approval-card-status').textContent(), 'Отменено')
+})
+
+rendererTest('compact approval cards deduplicate target path and composer security switcher syncs with settings', async page => {
+  await page.addInitScript(() => {
+    const listeners = new Set()
+    window.__chatCalls = []
+    window.__approvalCalls = []
+    window.__emitAgentEvent = evt => {
+      for (const listener of listeners) listener(evt)
+    }
+    window.api = {
+      agent: {
+        chat: (history, settings, requestId, agentId, sessionId) => {
+          window.__chatCalls.push({ history, settings, requestId, agentId, sessionId })
+        },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        approve: (requestId, approvalId, approved) => {
+          window.__approvalCalls.push({ requestId, approvalId, approved })
+        },
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await sendMessage(page, 'Создай ReminderBot.csproj')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const requestId = await page.evaluate(() => window.__chatCalls[0].requestId)
+
+  // Compact approval card with command+target shows each once; empty command shows only target box once
+  await page.evaluate(id => {
+    window.__emitAgentEvent({
+      type: 'approval_request',
+      approvalId: 'appr-write',
+      kind: 'file',
+      command: 'Запись файла',
+      target: 'ReminderBot\\ReminderBot.csproj',
+      details: '25 стр. · 612 симв.',
+      requestId: id
+    })
+    window.__emitAgentEvent({
+      type: 'approval_request',
+      approvalId: 'appr-dedup',
+      kind: 'file',
+      command: '',
+      target: 'src/unique-target.ts',
+      requestId: id
+    })
+  }, requestId)
+
+  const cardWrite = page.locator('.approval-card').nth(0)
+  assert.equal(await cardWrite.locator('.approval-card-command').textContent(), 'Запись файла')
+  assert.equal(await cardWrite.locator('.approval-card-target').textContent(), 'ReminderBot\\ReminderBot.csproj')
+  assert.equal(await cardWrite.locator('.approval-card-details').textContent(), '25 стр. · 612 симв.')
+  const writeBox = await cardWrite.boundingBox()
+  assert.ok(writeBox && writeBox.height < 220, `expected compact approval card height, got ${writeBox?.height}`)
+
+  const cardDedup = page.locator('.approval-card').nth(1)
+  assert.equal(await cardDedup.locator('.approval-card-command').count(), 0)
+  assert.equal(await cardDedup.locator('.approval-card-target').textContent(), 'src/unique-target.ts')
+
+  await page.evaluate(id => {
+    window.__emitAgentEvent({ type: 'done', requestId: id })
+  }, requestId)
+  assert.equal(await cardWrite.getAttribute('data-status'), 'cancelled')
+
+  // Compact context indicator displays percentage only without text label, and access icon stays monochrome
+  assert.equal((await page.locator('#composer-context-trigger').textContent()).trim(), '0%')
+
+  // Inline composer security switcher updates UI and syncs bidirectionally with settings
+  const accessTrigger = page.locator('#composer-access-trigger')
+  const accessMenu = page.locator('#composer-access-menu')
+  const metaColor = await page.locator('.composer-meta').evaluate(el => getComputedStyle(el).color)
+  assert.equal(await accessTrigger.getAttribute('data-access-mode'), 'confirm')
+  assert.equal(await accessTrigger.locator('.icon-lock').evaluate(el => getComputedStyle(el).color), metaColor)
+  await accessTrigger.click()
+  assert.equal(await accessTrigger.getAttribute('aria-expanded'), 'true')
+  assert.equal(await accessTrigger.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+  assert.equal(await accessMenu.evaluate(el => getComputedStyle(el).opacity), '1')
+  await accessMenu.locator('[data-access-mode="automatic"]').click()
+  assert.equal(await accessTrigger.getAttribute('aria-expanded'), 'false')
+  assert.equal(await accessTrigger.getAttribute('data-access-mode'), 'automatic')
+  assert.equal(await accessTrigger.locator('.icon-lock').evaluate(el => getComputedStyle(el).color), metaColor)
+  assert.equal(await page.locator('#composer-access-label').textContent(), 'Автоматически')
+  assert.equal(
+    await page.locator('[data-setting="accessMode"] [data-value="automatic"]').getAttribute('aria-checked'),
+    'true'
+  )
+
+  // Reverse sync: changing radio in Settings updates composer access trigger immediately
+  await page.locator('[data-setting="accessMode"] [data-value="read-only"]').evaluate(el => el.click())
+  assert.equal(await accessTrigger.getAttribute('data-access-mode'), 'read-only')
+  assert.equal(await page.locator('#composer-access-label').textContent(), 'Только чтение')
 })
 
 rendererTest('standalone live chat auto-creates a dedicated workspace folder without showing project-path header', async page => {
@@ -3465,6 +3605,240 @@ rendererTest('live turn shows interactive question_request options and temporary
   assert.equal(await page.locator('.composer-send').isDisabled(), true)
 })
 
+rendererTest('answered single question_request collapses into compact toggleable pill and expands to Q&A summary', async page => {
+  await page.addInitScript(() => {
+    const listeners = new Set()
+    window.__chatCalls = []
+    window.__answers = []
+    window.__emitAgentEvent = evt => {
+      for (const l of listeners) l(evt)
+    }
+    window.api = {
+      agent: {
+        chat: (_h, _s, requestId) => { window.__chatCalls.push({ requestId }) },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        approve: () => {},
+        answer: (requestId, questionId, answer) => { window.__answers.push({ requestId, questionId, answer }) },
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await sendMessage(page, 'Выбери порт')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const requestId = await page.evaluate(() => window.__chatCalls[0].requestId)
+
+  await page.evaluate(id => {
+    window.__emitAgentEvent({
+      type: 'question_request',
+      questionId: 'q-single',
+      question: 'Какой порт использовать?',
+      options: ['3000', '8080'],
+      requestId: id
+    })
+  }, requestId)
+
+  const qCard = page.locator('.question-card')
+  await qCard.waitFor()
+  const toggleBtn = qCard.locator('.question-card-toggle')
+  assert.equal(await toggleBtn.count(), 1)
+  assert.equal(await toggleBtn.isDisabled(), true)
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), null)
+  assert.equal(await qCard.locator('.question-card-chevron').isVisible(), false)
+  const pendingWidth = await qCard.evaluate(el => el.getBoundingClientRect().width)
+  assert.ok(pendingWidth >= 400)
+
+  await qCard.getByRole('button', { name: '8080' }).click()
+  assert.equal(await qCard.getAttribute('data-status'), 'answered')
+  assert.equal(await qCard.getAttribute('data-expanded'), 'false')
+  assert.equal(await toggleBtn.isDisabled(), false)
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false')
+  assert.equal(await qCard.locator('.question-card-chevron').isVisible(), true)
+  assert.equal(await qCard.locator('.question-card-collapse').evaluate(el => el.inert), true)
+  assert.equal(await qCard.locator('.question-card-collapse').evaluate(el => el.getBoundingClientRect().height), 0)
+  const collapsedWidth = await qCard.evaluate(el => el.getBoundingClientRect().width)
+  assert.ok(collapsedWidth < pendingWidth - 100, `expected compact width < ${pendingWidth - 100}, got ${collapsedWidth}`)
+
+  await toggleBtn.click()
+  assert.equal(await qCard.getAttribute('data-expanded'), 'true')
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true')
+  assert.equal(await qCard.locator('.question-card-collapse').evaluate(el => el.inert), false)
+  assert.equal(await qCard.locator('.question-card-collapse').evaluate(el => getComputedStyle(el).transitionDuration), '0s')
+  assert.equal(await qCard.locator('.question-card-collapse').evaluate(el => getComputedStyle(el).opacity), '1')
+  assert.ok(await qCard.locator('.question-card-collapse').evaluate(el => el.getBoundingClientRect().height) > 20)
+  const expandedWidth = await qCard.evaluate(el => el.getBoundingClientRect().width)
+  assert.equal(Math.round(expandedWidth), Math.round(pendingWidth))
+  assert.equal(await qCard.locator('.question-option-btn').count(), 0)
+  assert.equal(await qCard.locator('.question-custom-input').count(), 0)
+  assert.equal(await qCard.locator('.approval-card-actions').count(), 0)
+  assert.equal(await qCard.locator('.question-summary-prompt').textContent(), 'Какой порт использовать?')
+  assert.equal(await qCard.locator('.question-summary-answer').textContent(), '8080')
+
+  await toggleBtn.click()
+  assert.equal(await qCard.getAttribute('data-expanded'), 'false')
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false')
+  assert.equal(await qCard.locator('.question-card-collapse').evaluate(el => el.inert), true)
+  assert.equal(await qCard.locator('.question-card-collapse').evaluate(el => el.getBoundingClientRect().height), 0)
+})
+
+rendererTest('batch and skipped question_request cards collapse cleanly and expand to Q&A summary', async page => {
+  await page.addInitScript(() => {
+    const listeners = new Set()
+    window.__chatCalls = []
+    window.__answers = []
+    window.__emitAgentEvent = evt => {
+      for (const l of listeners) l(evt)
+    }
+    window.api = {
+      agent: {
+        chat: (_h, _s, requestId) => { window.__chatCalls.push({ requestId }) },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        approve: () => {},
+        answer: (requestId, questionId, answer) => { window.__answers.push({ requestId, questionId, answer }) },
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await sendMessage(page, 'Собери бота')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const requestId = await page.evaluate(() => window.__chatCalls[0].requestId)
+
+  await page.evaluate(id => {
+    window.__emitAgentEvent({
+      type: 'question_request',
+      questionId: 'q-batch',
+      questions: [
+        { question: 'Что бот должен делать?', options: ['Эхо-бот', 'Планировщик'] },
+        { question: 'На каком стеке?', options: ['Python', 'Node.js'] }
+      ],
+      requestId: id
+    })
+  }, requestId)
+
+  const batchCard = page.locator('.question-card[data-question-id="q-batch"]')
+  await batchCard.waitFor()
+  await batchCard.locator('.question-item').nth(1).locator('.question-custom-input').fill('c#')
+  await batchCard.locator('.question-item').nth(0).getByRole('button', { name: 'Планировщик' }).click()
+
+  assert.equal(await batchCard.getAttribute('data-status'), 'answered')
+  assert.equal(await batchCard.getAttribute('data-expanded'), 'false')
+  assert.equal(await batchCard.locator('.approval-card-status').textContent(), 'Отправлено')
+  assert.equal(await batchCard.locator('.question-card-collapse').evaluate(el => el.getBoundingClientRect().height), 0)
+
+  await batchCard.locator('.question-card-toggle').click()
+  assert.equal(await batchCard.getAttribute('data-expanded'), 'true')
+  assert.deepEqual(
+    await batchCard.locator('.question-summary-prompt').allTextContents(),
+    ['Что бот должен делать?', 'На каком стеке?']
+  )
+  assert.deepEqual(
+    await batchCard.locator('.question-summary-answer').allTextContents(),
+    ['Планировщик', 'c#']
+  )
+
+  await page.evaluate(id => {
+    window.__emitAgentEvent({
+      type: 'question_request',
+      questionId: 'q-skip',
+      question: 'Нужен Docker?',
+      options: ['Да', 'Нет'],
+      requestId: id
+    })
+  }, requestId)
+
+  const skipCard = page.locator('.question-card[data-question-id="q-skip"]')
+  await skipCard.waitFor()
+  await skipCard.getByRole('button', { name: 'Пропустить' }).click()
+  assert.equal(await skipCard.getAttribute('data-status'), 'cancelled')
+  assert.equal(await skipCard.getAttribute('data-expanded'), 'false')
+  assert.equal(await skipCard.locator('.approval-card-status').textContent(), 'Пропущено')
+  assert.equal(await skipCard.locator('.question-card-collapse').evaluate(el => el.getBoundingClientRect().height), 0)
+
+  await skipCard.locator('.question-card-toggle').click()
+  assert.equal(await skipCard.locator('.question-summary-prompt').textContent(), 'Нужен Docker?')
+  assert.equal(await skipCard.locator('.question-summary-answer').textContent(), 'Пропущено')
+
+  // Long single-question answer stays compact on one header line, while expanded summary keeps full text
+  const longOption = 'Эхо-бот (повторяет сообщения, минимальный старт для проверки длинных вариантов)'
+  await page.evaluate(({ id, option }) => {
+    window.__emitAgentEvent({
+      type: 'question_request',
+      questionId: 'q-long',
+      question: 'Режим запуска?',
+      options: [option, 'Другой'],
+      requestId: id
+    })
+  }, { id: requestId, option: longOption })
+  const longCard = page.locator('.question-card[data-question-id="q-long"]')
+  await longCard.waitFor()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const pendingLongWidth = await longCard.evaluate(el => el.getBoundingClientRect().width)
+  await longCard.getByRole('button', { name: longOption }).click()
+  await longCard.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
+  const collapsedLongBox = await longCard.evaluate(el => ({
+    width: el.getBoundingClientRect().width,
+    headerHeight: el.querySelector('.question-card-toggle').getBoundingClientRect().height,
+    bodyHeight: el.querySelector('.question-card-collapse').getBoundingClientRect().height
+  }))
+  assert.ok(collapsedLongBox.width < pendingLongWidth - 80, `expected compact width < ${pendingLongWidth - 80}, got ${collapsedLongBox.width}`)
+  assert.ok(collapsedLongBox.headerHeight < 46, `expected single-line header, got ${collapsedLongBox.headerHeight}`)
+  assert.equal(collapsedLongBox.bodyHeight, 0)
+
+  await longCard.locator('.question-card-toggle').click()
+  await longCard.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
+  assert.equal(await longCard.locator('.question-summary-answer').textContent(), longOption)
+
+  // steer_applied cancels and collapses a pending question card
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.evaluate(id => {
+    window.__emitAgentEvent({
+      type: 'question_request',
+      questionId: 'q-steer',
+      question: 'Уточнение перед отменой?',
+      options: ['А', 'Б'],
+      requestId: id
+    })
+    window.__emitAgentEvent({ type: 'steer_applied', requestId: id })
+  }, requestId)
+  const steerCard = page.locator('.question-card[data-question-id="q-steer"]')
+  await steerCard.waitFor()
+  assert.equal(await steerCard.getAttribute('data-status'), 'cancelled')
+  assert.equal(await steerCard.getAttribute('data-expanded'), 'false')
+  assert.equal(await steerCard.locator('.approval-card-status').textContent(), 'Отменено')
+
+  // Narrow 320px viewport keeps both collapsed and expanded cards inside viewport without overflow
+  await page.setViewportSize({ width: 320, height: 568 })
+  const phoneFits = await page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll('.question-card'))
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      allFit: cards.every(card => {
+        const rect = card.getBoundingClientRect()
+        return rect.left >= 0 && rect.right <= 320
+      })
+    }
+  })
+  assert.equal(phoneFits.overflowX, false)
+  assert.equal(phoneFits.allFit, true)
+})
+
 rendererTest('parallel tool streaming renders slot diff stats, live header status pill, and streams into Файлы tab', async page => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.addInitScript(() => {
@@ -3851,6 +4225,64 @@ async function openLiveTimeline(page, text) {
   return events => page.evaluate(value => window.__timelineEvents(value), events)
 }
 
+rendererTest('closing a scrolled 20-tool stage preserves its scroll position during collapse animation', async page => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const emit = await openLiveTimeline(page, 'Запусти 20 тулок')
+  const events = [{ type: 'stage_start', stageId: 's1', message: 'Выполняю шаги' }]
+  for (let i = 1; i <= 20; i++) {
+    events.push(
+      { type: 'tool_start', stageId: 's1', callId: `c${i}`, toolName: 'read_file', displayLabel: 'Читаю', displayTarget: `file${i}.ts` },
+      { type: 'tool_result', stageId: 's1', callId: `c${i}`, result: 'ok' }
+    )
+  }
+  await emit(events)
+
+  const stage = page.locator('.activity-stage').first()
+  await stage.locator('.activity-toggle').click()
+
+  const result = await stage.evaluate(async stageEl => {
+    const toggle = stageEl.querySelector('.activity-toggle')
+    const details = stageEl.querySelector('.activity-details')
+    const actions = stageEl.querySelector('.activity-actions')
+    await Promise.all(details.getAnimations().map(animation => animation.finished))
+
+    details.scrollTop = details.scrollHeight
+    const beforeScrollTop = details.scrollTop
+    const beforeActionsTop = actions.getBoundingClientRect().top
+
+    toggle.click()
+    const closing = details.getAnimations().find(animation =>
+      animation.effect.getKeyframes().some(frame => 'blockSize' in frame)
+    )
+    closing.pause()
+    closing.currentTime = 0
+    const startScrollTop = details.scrollTop
+    const startActionsTop = actions.getBoundingClientRect().top
+
+    closing.currentTime = 85
+    const midScrollTop = details.scrollTop
+    const midActionsTop = actions.getBoundingClientRect().top
+
+    closing.finish()
+    return {
+      beforeScrollTop,
+      beforeActionsTop,
+      startScrollTop,
+      startActionsTop,
+      midScrollTop,
+      midActionsTop,
+      endHeight: details.getBoundingClientRect().height
+    }
+  })
+
+  assert.ok(result.beforeScrollTop > 100, `expected scrollable details, got scrollTop=${result.beforeScrollTop}`)
+  assert.equal(result.startScrollTop, result.beforeScrollTop)
+  assert.equal(result.midScrollTop, result.beforeScrollTop)
+  assert.ok(Math.abs(result.startActionsTop - result.beforeActionsTop) < 1, JSON.stringify(result))
+  assert.ok(Math.abs(result.midActionsTop - result.beforeActionsTop) < 1, JSON.stringify(result))
+  assert.equal(result.endHeight, 0)
+})
+
 rendererTest('a streamed tool moves to its execution stage and cancellation clears live indicators', async page => {
   const emit = await openLiveTimeline(page, 'Проверь последние новости')
   await emit([
@@ -3926,7 +4358,7 @@ rendererTest('replacing the waiting card grows the entry from its previous heigh
   assert.ok(heights.start < heights.middle && heights.middle < heights.end, JSON.stringify(heights))
 })
 
-rendererTest('voice section loads lazily, hides workspace panels, toggles mic/popover stubs, and restores workspace state', async page => {
+rendererTest.voice('voice section loads lazily, hides workspace panels, toggles mic/popover stubs, and restores workspace state', async page => {
   await page.goto(rendererUrl)
 
   const workspaceBtn = page.locator('#sidebar-workspace')
@@ -4010,7 +4442,7 @@ rendererTest('voice section loads lazily, hides workspace panels, toggles mic/po
   assert.equal(await page.locator('.composer').isVisible(), true)
 })
 
-rendererTest('voice settings popover docks inside capsule, anchors above it, expands smoothly, and closes with Escape', async page => {
+rendererTest.voice('voice settings popover docks inside capsule, anchors above it, expands smoothly, and closes with Escape', async page => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(rendererUrl)
   await page.locator('#sidebar-voice').click()
@@ -4060,7 +4492,7 @@ rendererTest('voice settings popover docks inside capsule, anchors above it, exp
   assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
 })
 
-rendererTest('dedicated 5-step voice calibration modal prompts on uncalibrated entry until v2 profile is saved', async page => {
+rendererTest.voice('dedicated 5-step voice calibration modal prompts on uncalibrated entry until v2 profile is saved', async page => {
   await page.addInitScript(() => {
     window.api = {
       ...(window.api || {}),
@@ -4438,7 +4870,7 @@ rendererTest('Субагенты workspace tab shows live team summary, tasks, r
   await agentsPanel.locator('.workspace-agent-item').nth(1).waitFor()
 })
 
-rendererTest('project creator creates project by name and optional path, shows vectorization banner, and accounts vectors in Data settings', async page => {
+rendererTest('project creator creates project by name and optional path, surfaces header status only while vectorizing, and accounts vectors in System settings', async page => {
   await page.addInitScript(() => {
     const statusListeners = []
     window.__createdProjects = []
@@ -4461,12 +4893,13 @@ rendererTest('project creator creates project by name and optional path, shows v
         openFolder: async () => ({ success: true })
       },
       codeContext: {
-        getSettings: async () => ({ enabled: true, compression: 'standard', embeddingMode: 'api' }),
-        updateSettings: async patch => ({ enabled: true, compression: 'standard', embeddingMode: 'api', ...patch }),
+        getSettings: async () => ({ enabled: true, compression: 'standard', embeddingMode: 'auto' }),
+        updateSettings: async patch => ({ enabled: true, compression: 'standard', embeddingMode: 'auto', ...patch }),
         getStatus: async folder => ({
           workspacePath: folder,
           state: 'ready',
           vectorState: 'ready',
+          surfaceInHeader: false,
           fileCount: 10,
           chunkCount: 20,
           edgeCount: 5,
@@ -4475,13 +4908,14 @@ rendererTest('project creator creates project by name and optional path, shows v
           dbSizeBytes: 1024,
           estimatedTotalBytes: 1024,
           compression: 'standard',
-          embeddingMode: 'api',
+          embeddingMode: 'auto',
           lastIndexedAt: Date.now()
         }),
         activateWorkspace: async folder => ({
           workspacePath: folder,
           state: 'indexing',
           vectorState: 'vectorizing',
+          surfaceInHeader: true,
           phaseLabel: 'Векторизация',
           fileCount: 40,
           chunkCount: 100,
@@ -4491,53 +4925,7 @@ rendererTest('project creator creates project by name and optional path, shows v
           dbSizeBytes: 512 * 1024,
           estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
           compression: 'standard',
-          embeddingMode: 'api',
-          lastIndexedAt: Date.now()
-        }),
-        startVectorization: async folder => ({
-          workspacePath: folder,
-          state: 'ready',
-          vectorState: 'ready',
-          fileCount: 40,
-          chunkCount: 100,
-          edgeCount: 12,
-          embeddedChunkCount: 100,
-          pendingEmbeddingCount: 0,
-          dbSizeBytes: 1.5 * 1024 * 1024 * 1024,
-          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
-          compression: 'standard',
-          embeddingMode: 'api',
-          lastIndexedAt: Date.now()
-        }),
-        pauseVectorization: async folder => ({
-          workspacePath: folder,
-          state: 'ready',
-          vectorState: 'paused',
-          fileCount: 40,
-          chunkCount: 100,
-          edgeCount: 12,
-          embeddedChunkCount: 40,
-          pendingEmbeddingCount: 60,
-          dbSizeBytes: 512 * 1024,
-          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
-          compression: 'standard',
-          embeddingMode: 'api',
-          lastIndexedAt: Date.now(),
-          canResume: true
-        }),
-        skipVectorization: async folder => ({
-          workspacePath: folder,
-          state: 'ready',
-          vectorState: 'bm25_only',
-          fileCount: 40,
-          chunkCount: 100,
-          edgeCount: 12,
-          embeddedChunkCount: 0,
-          pendingEmbeddingCount: 100,
-          dbSizeBytes: 512 * 1024,
-          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
-          compression: 'standard',
-          embeddingMode: 'api',
+          embeddingMode: 'auto',
           lastIndexedAt: Date.now()
         }),
         getSavings: async () => ({ totalCalls: 0, baselineTokens: 0, returnedTokens: 0, savedTokens: 0, savingsPercent: 0 }),
@@ -4584,23 +4972,39 @@ rendererTest('project creator creates project by name and optional path, shows v
   assert.equal(createdProjects[0].folderPath, 'C:\\Users\\demo\\Zipply\\projects\\VectorApp')
   assert.equal(await page.locator('.sidebar-project-button .sidebar-chat-title').textContent(), 'VectorApp')
 
-  // 2. Floating bottom-right banner is gone; status, controls and sidebar badge live in #chat-status-details
+  // 2. Old banners, yellow sidebar dots, and footer popout bars are gone; top pill displays vectorization progress cleanly
   assert.equal(await page.locator('#vectorization-banner').count(), 0)
-  const pill = page.locator('#chat-status-pill')
-  await page.waitForFunction(() => document.querySelector('#chat-status-pill')?.dataset.vectorAttention === 'true')
-  await pill.click()
-  const details = page.locator('#chat-status-details')
-  await details.waitFor()
-  assert.match(await page.locator('#chat-status-vector-value').textContent(), /40%/)
-  assert.match(await page.locator('#chat-status-vector-value').textContent(), /1\.5 ГБ/)
-  assert.equal(await page.locator('.sidebar-project-vector-badge').isVisible(), true)
+  assert.equal(await page.locator('#chat-vector-bar').count(), 0)
+  assert.equal(await page.locator('#chat-status-vector').count(), 0)
+  assert.equal(await page.locator('.sidebar-project-vector-badge').count(), 0)
+  assert.equal(await page.locator('.sidebar-project-vector-card').count(), 0)
 
-  // Pause shows Продолжить, clicking Продолжить finishes vectorization and clears attention state
-  await details.getByRole('button', { name: 'Пауза' }).click()
-  assert.match(await page.locator('#chat-status-vector-value').textContent(), /паузе/i)
-  await details.getByRole('button', { name: 'Продолжить' }).click()
-  await page.waitForFunction(() => document.querySelector('#chat-status-pill')?.dataset.vectorAttention === 'false')
-  await pill.click()
+  const pill = page.locator('#chat-status-pill')
+  await page.waitForFunction(() => /Векторизация…\s*40%/.test(document.querySelector('#chat-status-pill .chat-status-state')?.textContent || ''))
+  assert.equal(await pill.getAttribute('data-state'), 'working')
+  assert.equal(await pill.getAttribute('data-vector-attention'), null)
+
+  // Finishing vectorization smoothly returns the pill to idle state
+  await page.evaluate(() => {
+    window.__emitVectorStatus({
+      workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\VectorApp',
+      state: 'ready',
+      vectorState: 'ready',
+      surfaceInHeader: false,
+      fileCount: 40,
+      chunkCount: 100,
+      edgeCount: 12,
+      embeddedChunkCount: 100,
+      pendingEmbeddingCount: 0,
+      dbSizeBytes: 1.5 * 1024 * 1024 * 1024,
+      estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
+      compression: 'standard',
+      embeddingMode: 'auto',
+      lastIndexedAt: Date.now()
+    })
+  })
+  await page.waitForFunction(() => document.querySelector('#chat-status-pill')?.dataset.state === 'idle')
+  assert.match(await pill.locator('.chat-status-state').textContent(), /Зипли отдыхает/)
 
   // 3. Pick existing folder option works cleanly too
   await page.locator('.sidebar-new-project').click()
@@ -4610,13 +5014,150 @@ rendererTest('project creator creates project by name and optional path, shows v
   // 4. Data settings accounts for vector index size in GB and supports clearing
   await page.locator('#sidebar-profile').click()
   const settingsView = page.locator('#settings-workspace')
-  await settingsView.getByRole('tab', { name: 'Система' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
   await page.waitForFunction(() => /ГБ/.test(document.querySelector('#settings-vector-storage-size')?.textContent || ''))
   assert.match(await page.locator('#settings-storage-size').textContent(), /1\.5\d?\s*ГБ/)
   assert.match(await page.locator('#settings-vector-storage-desc').textContent(), /VectorApp/)
   await page.locator('#settings-vector-clear').click()
   await page.locator('#settings-vector-clear').click()
   await page.waitForFunction(() => document.querySelector('#settings-vector-storage-size')?.textContent === '0 Б')
+})
+
+rendererTest('silent file updates never flicker top status, scratch chats skip activation, and Agent settings sync cleanly without BM25 jargon', async page => {
+  await page.addInitScript(() => {
+    window.__activateCalls = []
+    window.__updatedSettings = []
+    window.api = {
+      platform: 'win32',
+      workspace: {
+        defaultProjectsDir: 'C:\\Users\\demo\\Zipply\\projects',
+        create: async id => ({ success: true, folderPath: `C:\\Users\\demo\\Zipply\\workspaces\\${id}` }),
+        createProject: async (name, parentPath) => {
+          const base = parentPath || 'C:\\Users\\demo\\Zipply\\projects'
+          return { success: true, folderPath: `${base}\\${name}`, name }
+        },
+        openFolder: async () => ({ success: true })
+      },
+      codeContext: {
+        getSettings: async () => ({ enabled: true, compression: 'standard', embeddingMode: 'auto' }),
+        updateSettings: async patch => {
+          window.__updatedSettings.push(patch)
+          return { enabled: true, compression: 'standard', embeddingMode: 'auto', ...patch }
+        },
+        getStatus: async folder => ({
+          workspacePath: folder,
+          state: 'ready',
+          vectorState: 'ready',
+          surfaceInHeader: false,
+          fileCount: 64,
+          chunkCount: 1200,
+          edgeCount: 30,
+          embeddedChunkCount: 1200,
+          pendingEmbeddingCount: 0,
+          dbSizeBytes: 1024 * 1024,
+          estimatedTotalBytes: 64 * 1024 * 1024,
+          compression: 'standard',
+          embeddingMode: 'auto',
+          lastIndexedAt: Date.now()
+        }),
+        activateWorkspace: async folder => {
+          window.__activateCalls.push(folder)
+          return {
+            workspacePath: folder,
+            state: 'ready',
+            vectorState: 'ready',
+            surfaceInHeader: false,
+            fileCount: 64,
+            chunkCount: 1200,
+            edgeCount: 30,
+            embeddedChunkCount: 1200,
+            pendingEmbeddingCount: 0,
+            dbSizeBytes: 1024 * 1024,
+            estimatedTotalBytes: 64 * 1024 * 1024,
+            compression: 'standard',
+            embeddingMode: 'auto',
+            lastIndexedAt: Date.now()
+          }
+        },
+        getSavings: async () => ({ totalCalls: 0, baselineTokens: 0, returnedTokens: 0, savedTokens: 0, savingsPercent: 0 }),
+        onStatusChanged: cb => {
+          window.__emitVectorStatus = cb
+          return () => {}
+        }
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await page.locator('#sidebar-workspace').click()
+
+  await page.locator('.sidebar-new-project').click()
+  await page.locator('#project-create-name').fill('CleanApp')
+  await page.locator('#project-create-submit').click()
+
+  const pill = page.locator('#chat-status-pill')
+  await page.waitForFunction(() => window.__activateCalls.length === 1)
+  assert.equal(await pill.getAttribute('data-state'), 'idle')
+  assert.match(await pill.locator('.chat-status-state').textContent(), /Зипли отдыхает/)
+
+  // Silent background vectorization (surfaceInHeader: false, e.g. single file added) must NOT trigger top header status
+  await page.evaluate(() => {
+    window.__emitVectorStatus({
+      workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\CleanApp',
+      state: 'indexing',
+      vectorState: 'vectorizing',
+      surfaceInHeader: false,
+      fileCount: 65,
+      chunkCount: 1204,
+      edgeCount: 30,
+      embeddedChunkCount: 1200,
+      pendingEmbeddingCount: 4,
+      dbSizeBytes: 1024 * 1024,
+      estimatedTotalBytes: 64 * 1024 * 1024,
+      compression: 'standard',
+      embeddingMode: 'auto',
+      lastIndexedAt: Date.now()
+    })
+  })
+  assert.equal(await pill.getAttribute('data-state'), 'idle')
+  assert.match(await pill.locator('.chat-status-state').textContent(), /Зипли отдыхает/)
+
+  // Right-click project context menu must NOT contain Векторизовать / Только BM25 clutter
+  await page.locator('.sidebar-project-button').click({ button: 'right' })
+  await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Новый чат в проекте' }).waitFor({ state: 'visible' })
+  assert.equal(await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: /BM25|Векторизовать/i }).count(), 0)
+  await page.keyboard.press('Escape')
+
+  // Switching/creating chats inside same project does not re-trigger activateWorkspace; standalone scratch chats skip it
+  const activateCountBefore = await page.evaluate(() => window.__activateCalls.length)
+  await sendMessage(page, 'Чат 1 в CleanApp')
+  await page.locator('.sidebar-new-chat').click()
+  assert.equal(await page.evaluate(() => window.__activateCalls.length), activateCountBefore)
+
+  await page.locator('#sidebar-new-standalone-chat').click()
+  await sendMessage(page, 'Обычный чат без проекта')
+  assert.equal(await page.evaluate(() => window.__activateCalls.length), activateCountBefore)
+
+  // Composer context popover shows concise index status without vector action buttons
+  await page.locator('#composer-context-trigger').click()
+  await page.locator('#composer-context-details').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('#composer-context-vectors-row').count(), 0)
+  await page.keyboard.press('Escape')
+
+  // Settings -> Agent has aligned values and zero BM25 jargon
+  await page.locator('#sidebar-profile').click()
+  const settingsView = page.locator('#settings-workspace')
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
+  const agentPanel = page.locator('#settings-panel-agent')
+  await agentPanel.waitFor({ state: 'visible' })
+  assert.equal((await agentPanel.textContent()).includes('BM25'), false)
+  await agentPanel.locator('#settings-code-context-compression button[data-value="max"]').click()
+  await agentPanel.locator('#settings-code-context-embedding button[data-value="disabled"]').click()
+  const savedPatches = await page.evaluate(() => window.__updatedSettings)
+  assert.ok(savedPatches.some(p => p.compression === 'max'))
+  assert.ok(savedPatches.some(p => p.embeddingMode === 'disabled'))
 })
 
 rendererTest('project creator opens as a borderless centered modal dialog and guards text selection drags', async page => {
@@ -4883,8 +5424,1247 @@ rendererTest('startup loader waits for session loading, rotates funny phrases, a
   await loader.waitFor({ state: 'detached' })
 })
 
+rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 across shell, panels, popovers, settings, and voice', async page => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(rendererUrl)
+  await page.evaluate(() => document.fonts.ready)
+
+  // 1. No horizontal overflow, top pills + status keep a single aligned header row, and composer spans full phone width
+  const phoneShell = await page.evaluate(() => {
+    const title = document.querySelector('.chat-status-title')
+    if (title) title.textContent = 'Тестирование субагентов длинное название'
+    const sections = document.querySelector('.sidebar-sections').getBoundingClientRect()
+    const controls = document.querySelector('.window-controls').getBoundingClientRect()
+    const status = document.querySelector('.chat-status-pill').getBoundingClientRect()
+    const composer = document.querySelector('.composer-field').getBoundingClientRect()
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      sections,
+      controls,
+      status,
+      composer
+    }
+  })
+  assert.equal(phoneShell.overflowX, false)
+  assert.ok(phoneShell.sections.right <= phoneShell.status.left + 1, 'status pill stays right of left section pill')
+  assert.ok(phoneShell.status.right <= phoneShell.controls.left + 1, 'status pill does not overlap window controls at 320px')
+  assert.ok(Math.abs(phoneShell.status.top - phoneShell.controls.top) <= 2 && phoneShell.status.bottom <= phoneShell.controls.bottom + 2, 'status pill stays aligned in single top row')
+  assert.ok(phoneShell.composer.left <= 12 && phoneShell.composer.right >= 308, 'composer uses full 320px phone column')
+
+  await page.locator('#chat-status-pill').click()
+  const statusCardBox = await page.locator('.chat-status-card').boundingBox()
+  assert.ok(statusCardBox && statusCardBox.x >= 0 && statusCardBox.x + statusCardBox.width <= 320, 'status details card stays within 320px viewport')
+  await page.keyboard.press('Escape')
+
+  // 2. Left sidebar & right workspace panel are mutually exclusive overlay sheets without overlapping top-left pills
+  const sidebarToggle = page.locator('#sidebar-workspace')
+  const workspaceToggle = page.locator('#window-workspace')
+  const sidebarBackdrop = page.locator('#sidebar-backdrop')
+  const workspaceBackdrop = page.locator('#workspace-backdrop')
+
+  await sidebarToggle.click()
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await sidebarBackdrop.isVisible(), true)
+  const sidebarBackdropBox = await sidebarBackdrop.boundingBox()
+  assert.ok(sidebarBackdropBox && sidebarBackdropBox.y <= 1 && sidebarBackdropBox.height >= 566, 'sidebar backdrop dims full screen above header')
+  await sidebarBackdrop.click({ position: { x: 300, y: 20 } })
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await sidebarBackdrop.isHidden(), true)
+
+  await workspaceToggle.click()
+  assert.equal(await workspaceToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await workspaceBackdrop.isVisible(), true)
+  const rightSheet = await page.evaluate(() => {
+    const sections = document.querySelector('.sidebar-sections').getBoundingClientRect()
+    const tools = document.querySelector('#workspace-tools').getBoundingClientRect()
+    const frame = document.querySelector('.workspace-frame').getBoundingClientRect()
+    return { sections, tools, frame }
+  })
+  assert.ok(rightSheet.frame.width >= 300, 'right panel expands to full phone sheet width')
+  assert.ok(rightSheet.tools.top >= rightSheet.sections.bottom, 'workspace tabs do not cover top-left section pill')
+
+  await sidebarToggle.click()
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await workspaceToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await sidebarBackdrop.isVisible(), true)
+  assert.equal(await workspaceBackdrop.isHidden(), true)
+
+  await sidebarBackdrop.click({ position: { x: 300, y: 200 } })
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await sidebarBackdrop.isHidden(), true)
+
+  // 3. Selecting or creating a chat inside mobile drawer closes the drawer automatically
+  await sidebarToggle.click()
+  await page.locator('.sidebar-new-chat').click()
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await sidebarBackdrop.isHidden(), true)
+
+  // 4. Settings screen gets full width, auto-closes mobile drawer, and has no horizontal overflow at 320px
+  await sidebarToggle.click()
+  await page.locator('#sidebar-profile').click()
+  const settingsView = page.locator('#settings-workspace')
+  await settingsView.waitFor({ state: 'visible' })
+  assert.equal(await sidebarToggle.getAttribute('aria-expanded'), 'false')
+  const settingsLayout = await page.evaluate(() => {
+    const view = document.querySelector('#settings-workspace').getBoundingClientRect()
+    const topbar = document.querySelector('.settings-topbar').getBoundingClientRect()
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      viewLeft: view.left,
+      viewWidth: view.width,
+      topbarWidth: topbar.width
+    }
+  })
+  assert.equal(settingsLayout.overflowX, false)
+  assert.ok(settingsLayout.viewLeft <= 1 && settingsLayout.viewWidth >= 318)
+  assert.ok(settingsLayout.topbarWidth >= 100 && settingsLayout.topbarWidth <= 300)
+
+  // 5. Locked voice section shows the "coming soon" placeholder inside 320x568 without overflow
+  await page.locator('#sidebar-voice').click()
+  await page.locator('#voice-soon').waitFor({ state: 'visible' })
+  const voiceMetrics = await page.evaluate(() => {
+    const title = document.querySelector('.voice-soon-title')?.getBoundingClientRect()
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      titleLeft: title?.left ?? -1,
+      titleRight: title?.right ?? 9999
+    }
+  })
+  assert.equal(voiceMetrics.overflowX, false)
+  assert.ok(voiceMetrics.titleLeft >= 0 && voiceMetrics.titleRight <= 320)
+  await page.locator('#sidebar-workspace').click()
+
+  // 6. Minimum Electron size 320x300 keeps composer, actions popover, and model catalog inside viewport bounds
+  await page.setViewportSize({ width: 320, height: 300 })
+  await page.locator('.composer-add').click()
+  const actionsBox = await page.locator('#composer-actions').boundingBox()
+  assert.ok(actionsBox && actionsBox.y >= 0 && actionsBox.y + actionsBox.height <= 300 && actionsBox.x + actionsBox.width <= 320)
+  await page.keyboard.press('Escape')
+
+  await page.locator('.composer-model-trigger').click()
+  await page.locator('.model-picker-select').click()
+  const catalogBox = await page.locator('.model-picker').boundingBox()
+  assert.ok(catalogBox && catalogBox.y >= 0 && catalogBox.y + catalogBox.height <= 300 && catalogBox.x + catalogBox.width <= 320)
+  await page.keyboard.press('Escape')
+
+  // 7. Short landscape phone 640x360 fits cleanly without vertical or horizontal overflow
+  await page.setViewportSize({ width: 640, height: 360 })
+  const landscapeMetrics = await page.evaluate(() => ({
+    overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    composerBottom: document.querySelector('.composer-field').getBoundingClientRect().bottom
+  }))
+  assert.equal(landscapeMetrics.overflowX, false)
+  assert.ok(landscapeMetrics.composerBottom <= 360)
+
+  // 8. Composer meta stays non-overlapping and auth-gate fits inside 320x300
+  await page.setViewportSize({ width: 320, height: 300 })
+  const metaFit = await page.evaluate(() => {
+    const ctx = document.querySelector('#composer-context-trigger').getBoundingClientRect()
+    const acc = document.querySelector('#composer-access-trigger').getBoundingClientRect()
+    const mod = document.querySelector('.composer-model-trigger').getBoundingClientRect()
+    return { ctxRight: ctx.right, accLeft: acc.left, accRight: acc.right, modLeft: mod.left, modRight: mod.right }
+  })
+  assert.ok(metaFit.ctxRight <= metaFit.accLeft + 0.5 && metaFit.accRight <= metaFit.modLeft + 0.5 && metaFit.modRight <= 320)
+
+  await page.evaluate(() => {
+    document.body.dataset.authGate = 'true'
+    document.querySelector('#auth-gate').hidden = false
+  })
+  const authBox = await page.locator('.auth-gate-card').boundingBox()
+  assert.ok(authBox && authBox.x >= 0 && authBox.x + authBox.width <= 320)
+})
+
+rendererTest('user attachment bubble unifies single/many photos, files, and left-aligned caption cleanly', async page => {
+  const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+
+  await page.addInitScript(() => {
+    const listeners = new Set()
+    let uploadSeq = 0
+    window.__chatCalls = []
+    window.__emitAgentEvent = evt => {
+      for (const listener of listeners) listener(evt)
+    }
+    window.api = {
+      agent: {
+        chat: (history, settings, requestId, agentId, sessionId) => {
+          window.__chatCalls.push({ history, settings, requestId, agentId, sessionId })
+        },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      },
+      workspace: {
+        create: async () => ({ success: true, folderPath: 'C:/tmp/attach-unified-ws' }),
+        saveAttachment: async (_folderPath, name, bytes) => {
+          uploadSeq++
+          const uuid = `${String(uploadSeq).padStart(8, '0')}-2222-2222-2222-222222222222`
+          const ext = name.includes('.') ? `.${name.split('.').pop().toLowerCase()}` : ''
+          const kind = ext === '.png' ? 'image' : ext === '.zip' ? 'archive' : 'text'
+          return {
+            attachment: {
+              id: `uni-${uploadSeq}`,
+              name,
+              path: `.zipply/uploads/${uuid}${ext}`,
+              kind,
+              ...(ext === '.png' ? { mime: 'image/png', width: 574, height: 470 } : {}),
+              size: bytes?.byteLength ?? 10
+            }
+          }
+        },
+        deleteAttachment: async () => ({ deleted: true }),
+        saveSession: async () => ({ success: true }),
+        deleteSession: async () => ({ success: true }),
+        initializeSessions: async () => ({ sessions: [], errors: [] })
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await page.locator('.composer-input').waitFor()
+
+  // 1. Single photo + short text with inline chip -> 3px accent frame, 13px inner corners, static hover, squircle chip
+  await page.locator('#composer-file-input').setInputFiles([
+    { name: 'hero.png', mimeType: 'image/png', buffer: Buffer.from(pngBase64, 'base64') }
+  ])
+  await page.waitForFunction(() => document.querySelectorAll('.composer-attachments > .composer-file[data-status="ready"]').length === 1)
+  await page.locator('.composer-input').fill('Блаблабла ')
+  await page.locator('.composer-attachments > .composer-file').first().click()
+  const composerChipStyle = await page.locator('.composer-input .composer-inline-chip').first().evaluate(el => {
+    const cs = getComputedStyle(el)
+    const lead = el.querySelector('.composer-inline-chip-leading')
+    return {
+      radius: cs.borderRadius,
+      fontSize: cs.fontSize,
+      fontWeight: cs.fontWeight,
+      shadow: cs.boxShadow,
+      leadRadius: lead ? getComputedStyle(lead).borderRadius : ''
+    }
+  })
+  assert.equal(composerChipStyle.radius, '8px')
+  assert.equal(composerChipStyle.leadRadius, '5px')
+  assert.equal(composerChipStyle.fontSize, '13.5px')
+  assert.equal(composerChipStyle.fontWeight, '500')
+  assert.equal(composerChipStyle.shadow, 'none')
+
+  await page.locator('.composer-send').click()
+  await page.mouse.move(0, 0)
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+
+  const singleTile = page.locator('.chat-user-group').first().locator('.chat-media-tile').first()
+  await singleTile.hover()
+
+  const singleMetrics = await page.evaluate(() => {
+    const group = document.querySelector('.chat-user-group')
+    const media = group.querySelector('.chat-user-media')
+    const img = group.querySelector('.chat-media-img')
+    const bubble = group.querySelector('.chat-message-user')
+    const chip = bubble.querySelector('.chat-inline-chip')
+    const chipThumb = chip.querySelector('.chat-inline-chip-thumb')
+    const send = document.querySelector('.composer-send')
+    const groupStyle = getComputedStyle(group)
+    const mediaStyle = getComputedStyle(media)
+    const imgStyle = getComputedStyle(img)
+    const bubbleStyle = getComputedStyle(bubble)
+    const chipStyle = getComputedStyle(chip)
+    return {
+      groupBg: groupStyle.backgroundColor,
+      sendBg: getComputedStyle(send).backgroundColor,
+      groupRadius: groupStyle.borderRadius,
+      groupOverflow: groupStyle.overflow,
+      mediaRadius: mediaStyle.borderRadius,
+      mediaBg: mediaStyle.backgroundColor,
+      imgTransform: imgStyle.transform,
+      imgFilter: imgStyle.filter,
+      bubbleBg: bubbleStyle.backgroundColor,
+      bubbleRadius: bubbleStyle.borderRadius,
+      bubbleAlign: bubbleStyle.textAlign,
+      chipRadius: chipStyle.borderRadius,
+      chipFontSize: chipStyle.fontSize,
+      chipFontWeight: chipStyle.fontWeight,
+      chipShadow: chipStyle.boxShadow,
+      chipThumbRadius: getComputedStyle(chipThumb).borderRadius,
+      groupRect: group.getBoundingClientRect().toJSON(),
+      mediaRect: media.getBoundingClientRect().toJSON(),
+      bubbleRect: bubble.getBoundingClientRect().toJSON()
+    }
+  })
+
+  assert.equal(singleMetrics.groupBg, singleMetrics.sendBg)
+  assert.equal(singleMetrics.groupRadius, '16px')
+  assert.equal(singleMetrics.groupOverflow, 'hidden')
+  assert.equal(singleMetrics.mediaRadius, '13px')
+  assert.equal(singleMetrics.mediaBg, singleMetrics.groupBg)
+  assert.equal(singleMetrics.imgTransform, 'none')
+  assert.equal(singleMetrics.imgFilter, 'none')
+  assert.equal(singleMetrics.bubbleBg, 'rgba(0, 0, 0, 0)')
+  assert.equal(singleMetrics.bubbleRadius, '0px')
+  assert.ok(['left', 'start'].includes(singleMetrics.bubbleAlign), `unexpected text-align: ${singleMetrics.bubbleAlign}`)
+  assert.equal(singleMetrics.chipRadius, '8px')
+  assert.equal(singleMetrics.chipThumbRadius, '5px')
+  assert.equal(singleMetrics.chipFontSize, '13.5px')
+  assert.equal(singleMetrics.chipFontWeight, '500')
+  assert.equal(singleMetrics.chipShadow, 'none')
+  assert.ok(Math.abs((singleMetrics.mediaRect.left - singleMetrics.groupRect.left) - 3) <= 0.5)
+  assert.ok(Math.abs((singleMetrics.mediaRect.top - singleMetrics.groupRect.top) - 3) <= 0.5)
+  assert.ok(Math.abs((singleMetrics.groupRect.width - singleMetrics.mediaRect.width) - 6) <= 0.5)
+  assert.ok(Math.abs((singleMetrics.groupRect.width - singleMetrics.bubbleRect.width) - 6) <= 0.5)
+  assert.ok(Math.abs(singleMetrics.bubbleRect.top - singleMetrics.mediaRect.bottom) <= 0.5)
+
+  const req1 = await page.evaluate(() => window.__chatCalls[0].requestId)
+  await page.evaluate(id => window.__emitAgentEvent({ type: 'done', requestId: id }), req1)
+
+  // 2. Many photos (7) -> 4-tile grid with 2px accent gap and +3 overlay on tile 4, clicking +3 opens Lightbox at 4 / 7
+  const sevenImages = Array.from({ length: 7 }, (_, idx) => ({
+    name: `pic-${idx + 1}.png`,
+    mimeType: 'image/png',
+    buffer: Buffer.from(pngBase64, 'base64')
+  }))
+  await page.locator('#composer-file-input').setInputFiles(sevenImages)
+  await page.waitForFunction(() => document.querySelectorAll('.composer-attachments > .composer-file[data-status="ready"]').length === 7)
+  await page.locator('.composer-input').fill('Серия фото')
+  await page.locator('.composer-send').click()
+  await page.waitForFunction(() => window.__chatCalls.length === 2)
+
+  const secondGroup = page.locator('.chat-user-group').nth(1)
+  assert.equal(await secondGroup.locator('.chat-user-media').getAttribute('data-count'), '4')
+  assert.equal(await secondGroup.locator('.chat-media-tile').count(), 4)
+  assert.equal(await secondGroup.locator('.chat-media-tile').nth(3).locator('.chat-media-more').textContent(), '+3')
+  const gridStyles = await secondGroup.locator('.chat-user-media').evaluate(el => {
+    const cs = getComputedStyle(el)
+    return { gap: cs.gap, bg: cs.backgroundColor, radius: cs.borderRadius }
+  })
+  assert.equal(gridStyles.gap, '2px')
+  assert.equal(gridStyles.bg, singleMetrics.groupBg)
+  assert.equal(gridStyles.radius, '13px')
+
+  await secondGroup.locator('.chat-media-tile').nth(3).click()
+  const lightbox = page.locator('.media-lightbox')
+  await lightbox.waitFor()
+  assert.equal(await lightbox.locator('.media-lightbox-title').textContent(), 'pic-4.png')
+  assert.match(await lightbox.locator('.media-lightbox-meta').textContent(), /4 \/ 7/)
+  await page.keyboard.press('Escape')
+  await lightbox.waitFor({ state: 'hidden' })
+
+  const req2 = await page.evaluate(() => window.__chatCalls[1].requestId)
+  await page.evaluate(id => window.__emitAgentEvent({ type: 'done', requestId: id }), req2)
+
+  // 3. Many files (5) -> 3 visible + collapsible extra drawer inside the same accent bubble
+  const fiveFiles = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.zip'].map(name => ({
+    name,
+    mimeType: name.endsWith('.zip') ? 'application/zip' : 'text/plain',
+    buffer: Buffer.from('test content\n')
+  }))
+  await page.locator('#composer-file-input').setInputFiles(fiveFiles)
+  await page.waitForFunction(() => document.querySelectorAll('.composer-attachments > .composer-file[data-status="ready"]').length === 5)
+  await page.locator('.composer-input').fill('Много файлов')
+  await page.locator('.composer-send').click()
+  await page.waitForFunction(() => window.__chatCalls.length === 3)
+
+  const thirdGroup = page.locator('.chat-user-group').nth(2)
+  const toggleBtn = thirdGroup.locator('.chat-files-toggle')
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false')
+  assert.match(await toggleBtn.textContent(), /Ещё 2 файла/)
+  assert.equal(await thirdGroup.locator('.chat-user-files-extra').evaluate(el => el.inert), true)
+  assert.equal(await thirdGroup.locator('.chat-user-files-extra').evaluate(el => el.getBoundingClientRect().height), 0)
+
+  await toggleBtn.click()
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true')
+  assert.match(await toggleBtn.textContent(), /Свернуть/)
+  assert.equal(await thirdGroup.locator('.chat-user-files-extra').evaluate(el => el.inert), false)
+  assert.ok(await thirdGroup.locator('.chat-user-files-extra').evaluate(el => el.getBoundingClientRect().height) > 20)
+
+  // 4. Phone width 320px keeps unified attachment bubbles inside viewport without horizontal overflow
+  await page.setViewportSize({ width: 320, height: 568 })
+  const phoneOverflow = await page.evaluate(() => {
+    const groups = Array.from(document.querySelectorAll('.chat-user-group'))
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      allFit: groups.every(g => {
+        const rect = g.getBoundingClientRect()
+        return rect.left >= 0 && rect.right <= 320
+      })
+    }
+  })
+  assert.equal(phoneOverflow.overflowX, false)
+  assert.equal(phoneOverflow.allFit, true)
+})
 
 
 
 
 
+
+
+
+rendererTest('assistant can attach stage and reply images/files rendered in unified #202020 surface with lightbox', async page => {
+  const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+
+  await page.addInitScript(b64 => {
+    const listeners = new Set()
+    const bin = atob(b64)
+    const pngBytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) pngBytes[i] = bin.charCodeAt(i)
+    window.__emitAgentEvent = evt => {
+      for (const listener of listeners) listener(evt)
+    }
+    window.api = {
+      agent: {
+        chat: (_history, _settings, requestId) => {
+          setTimeout(() => {
+            window.__emitAgentEvent({
+              type: 'stage_start',
+              requestId,
+              stageId: 'st-1',
+              roundId: 'r1',
+              message: 'Готовлю артефакты',
+              attachments: [{ id: 'st-f1', name: 'stage.log', path: 'logs/stage.log', kind: 'text', size: 120 }]
+            })
+            window.__emitAgentEvent({
+              type: 'stage_rewrite',
+              requestId,
+              stageId: 'st-1',
+              roundId: 'r1',
+              message: 'Артефакты готовы',
+              state: 'done'
+            })
+            window.__emitAgentEvent({
+              type: 'assistant_attachments',
+              requestId,
+              roundId: 'r2',
+              attachments: [
+                { id: 'ai-img-1', name: 'chart.png', path: 'out/chart.png', kind: 'image', mime: 'image/png', width: 574, height: 470, size: pngBytes.byteLength },
+                { id: 'ai-doc-1', name: 'summary.md', path: 'out/summary.md', kind: 'text', size: 42 }
+              ]
+            })
+            window.__emitAgentEvent({ type: 'token', requestId, roundId: 'r2', content: 'Готовый график и отчёт.' })
+            window.__emitAgentEvent({ type: 'round_end', requestId, roundId: 'r2', hasToolCalls: false })
+            window.__emitAgentEvent({ type: 'done', requestId })
+          }, 20)
+        },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      },
+      workspace: {
+        create: async () => ({ success: true, folderPath: 'C:/tmp/ai-attach-ws' }),
+        readAttachmentBytes: async (_folderPath, relativePath) => {
+          if (relativePath === 'out/chart.png') return { bytes: pngBytes, mime: 'image/png' }
+          return { error: 'not found' }
+        },
+        saveSession: async () => ({ success: true }),
+        deleteSession: async () => ({ success: true }),
+        initializeSessions: async () => ({ sessions: [], errors: [] })
+      }
+    }
+  }, pngBase64)
+
+  await page.goto(rendererUrl)
+  await page.locator('.composer-input').waitFor()
+  await page.locator('.composer-input').fill('Сделай график')
+  await page.locator('.composer-send').click()
+
+  await page.locator('.chat-assistant-group').waitFor()
+  assert.equal(await page.locator('.chat-stage-attachments .chat-file-card').count(), 1)
+  assert.equal(await page.locator('.chat-assistant-group .chat-user-media .chat-media-tile').count(), 1)
+  assert.equal(await page.locator('.chat-assistant-group .chat-user-files .chat-file-card').count(), 1)
+  assert.match(await page.locator('.chat-assistant-group .chat-message-assistant').textContent(), /Готовый график и отчёт/)
+
+  const aiMetrics = await page.locator('.chat-assistant-group').evaluate(group => {
+    const cs = getComputedStyle(group)
+    const media = group.querySelector('.chat-user-media')
+    const groupRect = group.getBoundingClientRect().toJSON()
+    const mediaRect = media.getBoundingClientRect().toJSON()
+    return {
+      bg: cs.backgroundColor,
+      radius: cs.borderRadius,
+      mediaRadius: getComputedStyle(media).borderRadius,
+      insetLeft: mediaRect.left - groupRect.left,
+      insetTop: mediaRect.top - groupRect.top
+    }
+  })
+  assert.equal(aiMetrics.bg, 'rgb(32, 32, 32)')
+  assert.equal(aiMetrics.radius, '16px')
+  assert.equal(aiMetrics.mediaRadius, '13px')
+  assert.ok(Math.abs(aiMetrics.insetLeft - 3) <= 0.5)
+  assert.ok(Math.abs(aiMetrics.insetTop - 3) <= 0.5)
+
+  await page.locator('.chat-assistant-group .chat-media-tile').first().click()
+  const lightbox = page.locator('.media-lightbox')
+  await lightbox.waitFor()
+  assert.equal(await lightbox.locator('.media-lightbox-title').textContent(), 'chart.png')
+  await page.keyboard.press('Escape')
+  await lightbox.waitFor({ state: 'hidden' })
+})
+
+rendererTest('video attachments render preview tiles and open the custom Zipply video player in lightbox', async page => {
+  await page.goto(rendererUrl)
+  const webmBytes = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 64
+    canvas.height = 48
+    const ctx = canvas.getContext('2d')
+    const stream = canvas.captureStream(15)
+    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
+    const chunks = []
+    recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data) }
+    recorder.start()
+    let frame = 0
+    const timer = setInterval(() => {
+      ctx.fillStyle = frame++ % 2 === 0 ? '#0088ff' : '#202020'
+      ctx.fillRect(0, 0, 64, 48)
+    }, 30)
+    await new Promise(r => setTimeout(r, 150))
+    clearInterval(timer)
+    const stopped = new Promise(r => { recorder.onstop = r })
+    recorder.stop()
+    await stopped
+    const buf = await new Blob(chunks, { type: 'video/webm' }).arrayBuffer()
+    return Array.from(new Uint8Array(buf))
+  })
+
+  await page.addInitScript(vidArr => {
+    const listeners = new Set()
+    const vidBytes = new Uint8Array(vidArr)
+    window.__emitAgentEvent = event => {
+      for (const listener of listeners) listener(event)
+    }
+    window.api = {
+      agent: {
+        chat: (_history, _settings, requestId) => {
+          setTimeout(() => {
+            window.__emitAgentEvent({
+              type: 'assistant_attachments',
+              requestId,
+              roundId: 'r1',
+              attachments: [
+                { id: 'ai-vid-1', name: 'demo.webm', path: 'out/demo.webm', kind: 'video', mime: 'video/webm', size: vidBytes.byteLength }
+              ]
+            })
+            window.__emitAgentEvent({ type: 'token', requestId, roundId: 'r1', content: 'Вот видео.' })
+            window.__emitAgentEvent({ type: 'round_end', requestId, roundId: 'r1', hasToolCalls: false })
+            window.__emitAgentEvent({ type: 'done', requestId })
+          }, 20)
+        },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      },
+      workspace: {
+        create: async () => ({ success: true, folderPath: 'C:/tmp/ai-video-ws' }),
+        readAttachmentBytes: async (_folderPath, relativePath) => {
+          if (relativePath === 'out/demo.webm') return { bytes: vidBytes, mime: 'video/webm' }
+          return { error: 'not found' }
+        },
+        saveSession: async () => ({ success: true }),
+        deleteSession: async () => ({ success: true }),
+        initializeSessions: async () => ({ sessions: [], errors: [] })
+      }
+    }
+  }, webmBytes)
+
+  await page.goto(rendererUrl)
+  await page.locator('.composer-input').waitFor()
+  await page.locator('.composer-input').fill('Прикрепи видео')
+  await page.locator('.composer-send').click()
+
+  await page.locator('.chat-assistant-group .chat-media-tile.is-video').waitFor()
+  assert.equal(await page.locator('.chat-assistant-group .chat-media-tile.is-video video').count(), 1)
+  assert.equal(await page.locator('.chat-assistant-group .chat-media-play-badge').count(), 1)
+
+  await page.locator('.chat-assistant-group .chat-media-tile.is-video').first().click()
+  const lightbox = page.locator('.media-lightbox')
+  await lightbox.waitFor()
+  assert.equal(await lightbox.locator('.media-lightbox-title').textContent(), 'demo.webm')
+  assert.equal(await lightbox.locator('video.media-lightbox-video').count(), 1)
+  assert.equal(await lightbox.locator('.media-lightbox-player-bar').count(), 1)
+  assert.equal(await lightbox.locator('.media-lightbox-play-btn').count(), 1)
+  assert.equal(await lightbox.locator('.media-lightbox-seek').count(), 1)
+  assert.equal(await lightbox.locator('.media-lightbox-speed-btn').count(), 1)
+  assert.equal(await lightbox.locator('.media-lightbox-zoom-group').isVisible(), false)
+
+  await lightbox.locator('.media-lightbox-speed-btn').click()
+  assert.equal(await lightbox.locator('.media-lightbox-speed-btn').textContent(), '1.25×')
+
+  await page.keyboard.press('Escape')
+  await lightbox.waitFor({ state: 'hidden' })
+})
+
+rendererTest('intermediate assistant_message, stage attachments, inline audio card, and persistence round-trip preserve exact order', async page => {
+  const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQzwAEjDAGggAAW2gD/7f6vQAAAABJRU5ErkJggg=='
+  const wavBytes = (() => {
+    const sampleRate = 8000
+    const samples = 800
+    const buf = new Uint8Array(44 + samples * 2)
+    const view = new DataView(buf.buffer)
+    const writeAscii = (offset, text) => {
+      for (let i = 0; i < text.length; i++) buf[offset + i] = text.charCodeAt(i)
+    }
+    writeAscii(0, 'RIFF')
+    view.setUint32(4, 36 + samples * 2, true)
+    writeAscii(8, 'WAVE')
+    writeAscii(12, 'fmt ')
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true)
+    view.setUint16(22, 1, true)
+    view.setUint32(24, sampleRate, true)
+    view.setUint32(28, sampleRate * 2, true)
+    view.setUint16(32, 2, true)
+    view.setUint16(34, 16, true)
+    writeAscii(36, 'data')
+    view.setUint32(40, samples * 2, true)
+    return Array.from(buf)
+  })()
+
+  await page.addInitScript(({ pngB64, wavArr }) => {
+    const listeners = new Set()
+    const bin = atob(pngB64)
+    const pngBytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) pngBytes[i] = bin.charCodeAt(i)
+    const wavBytesArr = new Uint8Array(wavArr)
+    const SESSION_KEY = '__zipply_e2e_saved_sessions__'
+
+    window.api = {
+      agent: {
+        chat: (_history, _settings, requestId) => {
+          setTimeout(() => {
+            window.__emitAgentEvent = evt => { for (const l of listeners) l(evt) }
+            window.__emitAgentEvent({
+              type: 'stage_start',
+              requestId,
+              stageId: 'st-1',
+              roundId: 'r1',
+              message: 'Собираю логи',
+              attachments: [{ id: 'st1-f', name: 'stage1.log', path: 'logs/stage1.log', kind: 'text', size: 64 }]
+            })
+            window.__emitAgentEvent({
+              type: 'tool_start',
+              requestId,
+              callId: 'c-1',
+              toolName: 'read_file',
+              displayLabel: 'Читаю',
+              displayTarget: 'logs/stage1.log',
+              stageId: 'st-1',
+              roundId: 'r1',
+              args: { path: 'logs/stage1.log' }
+            })
+            window.__emitAgentEvent({
+              type: 'tool_result',
+              requestId,
+              callId: 'c-1',
+              stageId: 'st-1',
+              result: 'ok'
+            })
+            window.__emitAgentEvent({
+              type: 'stage_rewrite',
+              requestId,
+              stageId: 'st-1',
+              roundId: 'r1',
+              message: 'Логи собраны',
+              state: 'done'
+            })
+            window.__emitAgentEvent({
+              type: 'assistant_message',
+              requestId,
+              roundId: 'r2',
+              message: 'Промежуточный отчёт и озвучка.',
+              attachments: [
+                { id: 'mid-img', name: 'mid.png', path: 'out/mid.png', kind: 'image', mime: 'image/png', width: 2, height: 2, size: pngBytes.byteLength },
+                { id: 'mid-aud', name: 'note.wav', path: 'out/note.wav', kind: 'audio', mime: 'audio/wav', size: wavBytesArr.byteLength }
+              ]
+            })
+            window.__emitAgentEvent({
+              type: 'stage_start',
+              requestId,
+              stageId: 'st-2',
+              roundId: 'r2',
+              message: 'Проверяю артефакт',
+              attachments: [{ id: 'st2-f', name: 'check.json', path: 'out/check.json', kind: 'text', size: 32 }]
+            })
+            window.__emitAgentEvent({
+              type: 'tool_start',
+              requestId,
+              callId: 'c-2',
+              toolName: 'read_file',
+              displayLabel: 'Читаю',
+              displayTarget: 'out/check.json',
+              stageId: 'st-2',
+              roundId: 'r2',
+              args: { path: 'out/check.json' }
+            })
+            window.__emitAgentEvent({
+              type: 'tool_result',
+              requestId,
+              callId: 'c-2',
+              stageId: 'st-2',
+              result: 'ok'
+            })
+            window.__emitAgentEvent({
+              type: 'stage_rewrite',
+              requestId,
+              stageId: 'st-2',
+              roundId: 'r2',
+              message: 'Проверка завершена',
+              state: 'done'
+            })
+            window.__emitAgentEvent({
+              type: 'assistant_attachments',
+              requestId,
+              roundId: 'r3',
+              attachments: [{ id: 'fin-doc', name: 'final.md', path: 'out/final.md', kind: 'text', size: 128 }]
+            })
+            window.__emitAgentEvent({ type: 'token', requestId, roundId: 'r3', content: 'Финальный итог готов.' })
+            window.__emitAgentEvent({ type: 'round_end', requestId, roundId: 'r3', hasToolCalls: false })
+            window.__emitAgentEvent({ type: 'done', requestId })
+          }, 20)
+        },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      },
+      workspace: {
+        create: async () => ({ success: true, folderPath: 'C:/tmp/ai-multi-msg-ws' }),
+        readAttachmentBytes: async (_folderPath, relativePath) => {
+          if (relativePath === 'out/mid.png') return { bytes: pngBytes, mime: 'image/png' }
+          if (relativePath === 'out/note.wav') return { bytes: wavBytesArr, mime: 'audio/wav' }
+          return { error: 'not found' }
+        },
+        saveSession: async session => {
+          const prev = JSON.parse(localStorage.getItem(SESSION_KEY) || '[]')
+          const next = prev.filter(s => s.id !== session.id)
+          next.push(session)
+          localStorage.setItem(SESSION_KEY, JSON.stringify(next))
+          return { success: true }
+        },
+        deleteSession: async () => ({ success: true }),
+        initializeSessions: async () => ({
+          sessions: JSON.parse(localStorage.getItem(SESSION_KEY) || '[]'),
+          errors: []
+        })
+      }
+    }
+  }, { pngB64: pngBase64, wavArr: wavBytes })
+
+  await page.goto(rendererUrl)
+  await page.locator('.composer-input').waitFor()
+  await page.locator('.composer-input').fill('Запусти по шагам')
+  await page.locator('.composer-send').click()
+
+  await page.locator('.chat-turn .chat-reply').nth(1).waitFor()
+  const describeTurn = async () => {
+    return page.locator('.chat-turn').first().evaluate(turn => {
+      return Array.from(turn.children)
+        .filter(el => el.classList.contains('chat-entry'))
+        .map(entry => {
+          if (entry.querySelector('.chat-message-user, .chat-user-group')) return 'user'
+          const stage = entry.querySelector('.activity-stage')
+          if (stage) {
+            return `stage:${stage.dataset.stageTitle}:${stage.querySelectorAll('.activity-action').length}:${stage.querySelectorAll('.chat-file-card').length}`
+          }
+          const reply = entry.querySelector('.chat-reply')
+          if (reply) {
+            const text = reply.querySelector('.chat-message-assistant')?.textContent?.trim() || ''
+            const imgs = reply.querySelectorAll('.chat-media-tile').length
+            const audios = reply.querySelectorAll('.chat-audio-card').length
+            const files = reply.querySelectorAll('.chat-file-card').length
+            return `reply:${text}:${imgs}:${audios}:${files}`
+          }
+          return 'other'
+        })
+    })
+  }
+
+  assert.deepEqual(await describeTurn(), [
+    'user',
+    'stage:Логи собраны:1:1',
+    'reply:Промежуточный отчёт и озвучка.:1:1:0',
+    'stage:Проверка завершена:1:1',
+    'reply:Финальный итог готов.:0:0:1'
+  ])
+
+  const audioSrc = await page.locator('.chat-audio-card audio').first().getAttribute('src')
+  assert.match(audioSrc || '', /^blob:/)
+
+  await page.reload()
+  await page.locator('.chat-turn .chat-reply').nth(1).waitFor()
+  assert.deepEqual(await describeTurn(), [
+    'user',
+    'stage:Логи собраны:1:1',
+    'reply:Промежуточный отчёт и озвучка.:1:1:0',
+    'stage:Проверка завершена:1:1',
+    'reply:Финальный итог готов.:0:0:1'
+  ])
+})
+
+rendererTest('Files panel opens pdf, csv, xlsx, docx, pptx, ipynb, zip, audio, svg, and external files in-app', async page => {
+  page.setDefaultTimeout(2500)
+  const SESSION_KEY = 'zipply_sessions_v1'
+  await page.addInitScript(({ sessionKey }) => {
+    const now = Date.now()
+    localStorage.setItem(sessionKey, JSON.stringify([{
+      id: 'rich-files-chat',
+      title: 'RichFiles',
+      folderPath: 'C:/tmp/rich-files-ws',
+      createdAt: now,
+      updatedAt: now,
+      messages: [{ id: 'm1', role: 'user', content: 'hi' }]
+    }]))
+
+    const minimalPdf = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n')
+    const minimalWav = new Uint8Array([82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 68, 172, 0, 0, 136, 88, 1, 0, 2, 0, 16, 0, 100, 97, 116, 97, 0, 0, 0, 0])
+
+    window.api = {
+      workspace: {
+        initializeSessions: async () => ({ sessions: JSON.parse(localStorage.getItem(sessionKey) || '[]'), errors: [] }),
+        saveSession: async () => ({ success: true }),
+        deleteSession: async () => ({ success: true }),
+        listFiles: async () => ({
+          data: [
+            { name: 'report.csv', path: 'report.csv', kind: 'file' },
+            { name: 'sheet.xlsx', path: 'sheet.xlsx', kind: 'file' },
+            { name: 'doc.docx', path: 'doc.docx', kind: 'file' },
+            { name: 'slides.pptx', path: 'slides.pptx', kind: 'file' },
+            { name: 'manual.pdf', path: 'manual.pdf', kind: 'file' },
+            { name: 'notebook.ipynb', path: 'notebook.ipynb', kind: 'file' },
+            { name: 'bundle.zip', path: 'bundle.zip', kind: 'file' },
+            { name: 'track.wav', path: 'track.wav', kind: 'file' },
+            { name: 'logo.svg', path: 'logo.svg', kind: 'file' }
+          ]
+        }),
+        diagnostics: async () => ({ data: { supported: false, items: [] } }),
+        cancelDiagnostics: () => {},
+        readPreview: async (_fp, rel) => {
+          if (rel === 'report.csv') return { data: { kind: 'text', text: 'Name;Score\nAlice;10\nBob;2\n', size: 28 } }
+          if (rel === 'sheet.xlsx') {
+            return {
+              data: {
+                kind: 'spreadsheet',
+                format: 'xlsx',
+                size: 2048,
+                sheets: [{ name: 'Sales', rowCount: 2, colCount: 2 }, { name: 'Summary', rowCount: 1, colCount: 2 }],
+                activeSheet: 'Sales',
+                data: {
+                  sheet: 'Sales',
+                  columns: ['A', 'B'],
+                  rows: [
+                    [{ text: 'Item', kind: 'string' }, { text: 'Qty', kind: 'string' }],
+                    [{ text: 'MergedNote', kind: 'string' }, { text: '42', formula: 'SUM(B1:B1)', kind: 'number' }]
+                  ],
+                  merges: [],
+                  totalRows: 2,
+                  totalCols: 2,
+                  offset: 0,
+                  limit: 200,
+                  truncated: false,
+                  elapsedMs: 1
+                }
+              }
+            }
+          }
+          if (rel === 'doc.docx') {
+            return {
+              data: {
+                kind: 'docx',
+                format: 'docx',
+                size: 1024,
+                html: '<h1 id="doc-h-1">Quarterly</h1><p>Revenue grew 20%.</p>',
+                plainText: 'Quarterly\n\nRevenue grew 20%.',
+                images: [],
+                headings: [{ level: 1, text: 'Quarterly', id: 'doc-h-1' }],
+                stats: { words: 4, chars: 27, paragraphs: 2 }
+              }
+            }
+          }
+          if (rel === 'slides.pptx') {
+            return {
+              data: {
+                kind: 'pptx',
+                size: 4096,
+                slides: [{ index: 1, title: 'Kickoff', texts: ['Agenda item 1'], tables: [], notes: 'Mention roadmap', imageIds: [] }],
+                images: []
+              }
+            }
+          }
+          if (rel === 'manual.pdf') {
+            return { data: { kind: 'pdf', bytes: minimalPdf, size: minimalPdf.byteLength, fallbackText: 'PDF fallback body' } }
+          }
+          if (rel === 'notebook.ipynb') {
+            return {
+              data: {
+                kind: 'text',
+                text: JSON.stringify({
+                  cells: [
+                    { cell_type: 'markdown', source: ['# Notebook Title'] },
+                    { cell_type: 'code', execution_count: 1, source: ['print("hi")'], outputs: [{ output_type: 'stream', name: 'stdout', text: ['hi\n'] }] }
+                  ],
+                  metadata: { kernelspec: { language: 'python' } }
+                }),
+                size: 220
+              }
+            }
+          }
+          if (rel === 'bundle.zip') {
+            return {
+              data: {
+                kind: 'archive',
+                format: 'zip',
+                size: 512,
+                totalEntries: 1,
+                totalUncompressed: 14,
+                truncated: false,
+                entries: [{ path: 'notes.txt', name: 'notes.txt', dir: false, size: 14, compressedSize: 14, ext: 'txt' }]
+              }
+            }
+          }
+          if (rel === 'track.wav') {
+            return { data: { kind: 'audio', mime: 'audio/wav', bytes: minimalWav, size: minimalWav.byteLength } }
+          }
+          if (rel === 'logo.svg') {
+            return { data: { kind: 'text', text: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>', size: 91 } }
+          }
+          return { error: 'not found' }
+        },
+        querySpreadsheet: async (_fp, _rel, req) => ({
+          data: {
+            sheet: req.sheet || 'Summary',
+            columns: ['A', 'B'],
+            rows: [[{ text: 'Total', kind: 'string' }, { text: '99', kind: 'number' }]],
+            merges: [],
+            totalRows: 1,
+            totalCols: 2,
+            offset: 0,
+            limit: 200,
+            truncated: false,
+            elapsedMs: 1
+          }
+        }),
+        readArchiveEntry: async (_fp, _rel, entryPath) => {
+          if (entryPath === 'notes.txt') return { data: { kind: 'text', text: 'inside archive', size: 14 } }
+          return { error: 'missing' }
+        },
+        pickAndOpenExternalFile: async () => ({
+          data: { token: 'ext-tok-1', name: 'external-note.txt', size: 19 }
+        }),
+        readExternalPreview: async token => {
+          if (token === 'ext-tok-1') return { data: { kind: 'text', text: 'opened from disk', size: 16 } }
+          return { error: 'invalid token' }
+        }
+      }
+    }
+  }, { sessionKey: SESSION_KEY })
+
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-workspace').click()
+  await page.locator('.sidebar-chat-button', { hasText: 'RichFiles' }).click()
+  await page.locator('#window-workspace').click()
+  await page.locator('.workspace-card-picker button', { hasText: 'Файлы' }).click()
+
+  const filesPanel = page.getByRole('tabpanel', { name: 'Файлы', exact: true })
+
+  // 1. CSV + Таблица/Raw toggle + Fullscreen modal
+  await filesPanel.locator('.ws-tree-row', { hasText: 'report.csv' }).click()
+  await filesPanel.locator('.ws-sql-table').waitFor()
+  assert.match(await filesPanel.locator('.ws-sql-table').textContent(), /Alice.*10/)
+  await filesPanel.getByRole('button', { name: 'Raw', exact: true }).click()
+  await filesPanel.locator('.ws-code-pre').waitFor()
+  await filesPanel.getByRole('button', { name: 'Таблица', exact: true }).click()
+  await filesPanel.locator('.ws-sql-table').waitFor()
+  await filesPanel.getByRole('button', { name: 'На весь экран' }).click()
+  const docModal = page.locator('.doc-lightbox')
+  await docModal.waitFor()
+  assert.match(await docModal.locator('.ws-sql-table').textContent(), /Alice/)
+  await page.keyboard.press('Escape')
+  await docModal.waitFor({ state: 'hidden' })
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 2. XLSX + sheet switch + formula badge
+  await filesPanel.locator('.ws-tree-row', { hasText: 'sheet.xlsx' }).click()
+  await filesPanel.locator('.ws-sql-table').waitFor()
+  assert.equal(await filesPanel.locator('.ws-dt-fx').count(), 1)
+  await filesPanel.locator('.ws-sql-table-chip', { hasText: 'Summary' }).click()
+  await page.waitForFunction(() => document.querySelector('.ws-sql-table')?.textContent?.includes('Total'))
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 3. DOCX + Документ/Текст toggle
+  await filesPanel.locator('.ws-tree-row', { hasText: 'doc.docx' }).click()
+  await filesPanel.locator('.ws-doc-page').waitFor()
+  assert.match(await filesPanel.locator('.ws-doc-page').textContent(), /Revenue grew 20%/)
+  await filesPanel.getByRole('button', { name: 'Текст', exact: true }).click()
+  await filesPanel.locator('.ws-doc-plain').waitFor()
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 4. PPTX slides + speaker notes
+  await filesPanel.locator('.ws-tree-row', { hasText: 'slides.pptx' }).click()
+  await filesPanel.locator('.ws-pptx-slide').waitFor()
+  assert.match(await filesPanel.locator('.ws-pptx-slide').textContent(), /Kickoff.*Agenda item 1/)
+  await filesPanel.locator('.ws-pptx-notes summary').click()
+  assert.match(await filesPanel.locator('.ws-pptx-notes').textContent(), /Mention roadmap/)
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 5. PDF viewer toolbar
+  await filesPanel.locator('.ws-tree-row', { hasText: 'manual.pdf' }).click()
+  await filesPanel.locator('.ws-pdf-toolbar').waitFor()
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 6. Jupyter Notebook + Блокнот/Raw
+  await filesPanel.locator('.ws-tree-row', { hasText: 'notebook.ipynb' }).click()
+  await filesPanel.locator('.ws-nb-cell').first().waitFor()
+  assert.match(await filesPanel.locator('.ws-nb-cells').textContent(), /Notebook Title/)
+  await filesPanel.locator('.ws-nb-bar').getByRole('button', { name: 'Raw', exact: true }).click()
+  await filesPanel.locator('.ws-nb-raw').waitFor()
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 7. ZIP archive + nested entry preview
+  await filesPanel.locator('.ws-tree-row', { hasText: 'bundle.zip' }).click()
+  await filesPanel.locator('.ws-zip-list').waitFor()
+  await filesPanel.locator('.ws-zip-row', { hasText: 'notes.txt' }).click()
+  await filesPanel.locator('.ws-code-pre').waitFor()
+  assert.match(await filesPanel.locator('.ws-code-pre').textContent(), /inside archive/)
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 8. Audio player
+  await filesPanel.locator('.ws-tree-row', { hasText: 'track.wav' }).click()
+  await filesPanel.locator('.ws-audio-card').waitFor()
+  assert.match((await filesPanel.locator('.ws-audio-player audio').getAttribute('src')) || '', /^blob:/)
+  await filesPanel.locator('.ws-audio-speed-btn').click()
+  assert.equal(await filesPanel.locator('.ws-audio-speed-btn').textContent(), '1.25×')
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 9. SVG preview via safe blob: img + Код toggle
+  await filesPanel.locator('.ws-tree-row', { hasText: 'logo.svg' }).click()
+  const svgImg = filesPanel.locator('.ws-svg-stage img')
+  await svgImg.waitFor()
+  assert.match((await svgImg.getAttribute('src')) || '', /^blob:/)
+  await filesPanel.getByRole('button', { name: 'Код', exact: true }).click()
+  await filesPanel.locator('.ws-code-pre').waitFor()
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 10. External file picker ("Открыть файл…")
+  await filesPanel.getByRole('button', { name: 'Открыть файл…' }).click()
+  await filesPanel.locator('.ws-code-pre').waitFor()
+  assert.equal(await filesPanel.locator('.ws-viewer-path').textContent(), 'external-note.txt')
+  assert.match(await filesPanel.locator('.ws-code-pre').textContent(), /opened from disk/)
+})
+
+rendererTest('chat file cards and composer attachments open inside Zipply by default', async page => {
+  await page.addInitScript(() => {
+    window.__openCalls = []
+    window.__previewCalls = []
+    const pdfRel = '.zipply/uploads/11111111-1111-1111-1111-111111111111.pdf'
+    const csvRel = '.zipply/uploads/22222222-2222-2222-2222-222222222222.csv'
+    const minimalPdf = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n')
+
+    window.api = {
+      workspace: {
+        create: async () => ({ success: true, folderPath: 'C:/tmp/chat-open-ws' }),
+        saveAttachment: async (_fp, name) => ({
+          attachment: {
+            id: name.endsWith('.pdf') ? 'att-pdf' : 'att-csv',
+            name,
+            path: name.endsWith('.pdf') ? pdfRel : csvRel,
+            kind: name.endsWith('.pdf') ? 'document' : 'text',
+            mime: name.endsWith('.pdf') ? 'application/pdf' : 'text/csv',
+            size: 64
+          }
+        }),
+        readPreview: async (_fp, rel) => {
+          window.__previewCalls.push(rel)
+          if (rel === pdfRel) return { data: { kind: 'pdf', bytes: minimalPdf, size: minimalPdf.byteLength, fallbackText: 'PDF text' } }
+          if (rel === csvRel) return { data: { kind: 'text', text: 'ColA,ColB\n1,2\n', size: 14 } }
+          return { error: 'not found' }
+        },
+        openAttachment: async (_fp, rel, mode) => {
+          window.__openCalls.push({ rel, mode })
+          return { opened: true }
+        },
+        listFiles: async () => ({ data: [] }),
+        diagnostics: async () => ({ data: { supported: false, items: [] } }),
+        cancelDiagnostics: () => {},
+        saveSession: async () => ({ success: true }),
+        deleteSession: async () => ({ success: true }),
+        initializeSessions: async () => ({ sessions: [], errors: [] })
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await page.locator('.composer-input').waitFor()
+
+  // 1. Attach CSV in composer and double-click its card before sending -> .doc-lightbox opens in-app
+  await page.locator('#composer-file-input').setInputFiles({
+    name: 'table.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('ColA,ColB\n1,2\n', 'utf8')
+  })
+  const composerCard = page.locator('.composer-file').first()
+  await composerCard.waitFor()
+  await page.waitForFunction(() => document.querySelector('.composer-file')?.dataset.status === 'ready')
+  await composerCard.dblclick()
+  const docModal = page.locator('.doc-lightbox')
+  await docModal.waitFor()
+  assert.match(await docModal.locator('.ws-sql-table').textContent(), /ColA.*ColB/)
+  await page.keyboard.press('Escape')
+  await docModal.waitFor({ state: 'hidden' })
+
+  // 2. Attach PDF, send message, click .chat-file-card -> opens in-app with original displayName, not external openAttachment
+  await page.locator('#composer-file-input').setInputFiles({
+    name: 'AnnualReport.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n%%EOF\n', 'utf8')
+  })
+  await page.waitForFunction(() => document.querySelectorAll('.composer-file[data-status="ready"]').length === 2)
+  await page.locator('.composer-send').click()
+
+  const pdfCard = page.locator('.chat-user-files .chat-file-card', { hasText: 'AnnualReport.pdf' })
+  await pdfCard.waitFor()
+  await pdfCard.click()
+
+  const filesPanel = page.getByRole('tabpanel', { name: 'Файлы', exact: true })
+  await filesPanel.locator('.ws-pdf-toolbar').waitFor()
+  assert.equal(await filesPanel.locator('.ws-viewer-path').textContent(), 'AnnualReport.pdf')
+  assert.deepEqual(await page.evaluate(() => window.__openCalls), [])
+
+  // 3. Right-click .chat-file-card -> "Открыть в программе ОС" triggers openAttachment(..., 'open')
+  await pdfCard.click({ button: 'right' })
+  await page.locator('.zipply-context-menu button', { hasText: 'Открыть в программе ОС' }).click()
+  assert.deepEqual(await page.evaluate(() => window.__openCalls), [
+    { rel: '.zipply/uploads/11111111-1111-1111-1111-111111111111.pdf', mode: 'open' }
+  ])
+})
+
+rendererTest('chunked gigabyte-style CSV paging and inline CSV cell editing with saveFile', async page => {
+  const SESSION_KEY = 'zipply_sessions_v1'
+  await page.addInitScript(({ sessionKey }) => {
+    const now = Date.now()
+    window.__savedCsv = []
+    localStorage.setItem(sessionKey, JSON.stringify([{
+      id: 'csv-edit-chat',
+      title: 'CsvEdit',
+      folderPath: 'C:/tmp/csv-edit-ws',
+      createdAt: now,
+      updatedAt: now,
+      messages: [{ id: 'm1', role: 'user', content: 'hi' }]
+    }]))
+
+    window.api = {
+      workspace: {
+        initializeSessions: async () => ({ sessions: JSON.parse(localStorage.getItem(sessionKey) || '[]'), errors: [] }),
+        saveSession: async () => ({ success: true }),
+        deleteSession: async () => ({ success: true }),
+        listFiles: async () => ({
+          data: [
+            { name: 'small.csv', path: 'small.csv', kind: 'file' },
+            { name: 'gigantic.csv', path: 'gigantic.csv', kind: 'file' }
+          ]
+        }),
+        diagnostics: async () => ({ data: { supported: false, items: [] } }),
+        cancelDiagnostics: () => {},
+        readPreview: async (_fp, rel) => {
+          if (rel === 'small.csv') {
+            return { data: { kind: 'text', text: 'Name,Score\nAlice,10\n', size: 20 } }
+          }
+          if (rel === 'gigantic.csv') {
+            return {
+              data: {
+                kind: 'csv',
+                text: 'id,val\n1,first_chunk\n',
+                size: 1_500_000_000,
+                truncated: true,
+                chunked: true,
+                nextOffsetBytes: 524288
+              }
+            }
+          }
+          return { error: 'not found' }
+        },
+        readTextChunk: async (_fp, _rel, req) => {
+          if (req.search === 'needle') {
+            return {
+              data: {
+                text: 'id,val\n99999,needle_hit\n',
+                offsetBytes: 900_000_000,
+                nextOffsetBytes: 900_524_288,
+                prevOffsetBytes: 900_000_000,
+                totalBytes: 1_500_000_000,
+                hasMore: true,
+                hasPrev: true,
+                matchOffsetBytes: 900_000_010
+              }
+            }
+          }
+          return {
+            data: {
+              text: 'id,val\n2,second_chunk\n',
+              offsetBytes: 524288,
+              nextOffsetBytes: 1048576,
+              prevOffsetBytes: 524288,
+              totalBytes: 1_500_000_000,
+              hasMore: true,
+              hasPrev: true
+            }
+          }
+        },
+        writeText: async (_fp, rel, _expected, content) => {
+          window.__savedCsv.push({ rel, content })
+          return { data: true }
+        }
+      }
+    }
+  }, { sessionKey: SESSION_KEY })
+
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-workspace').click()
+  await page.locator('.sidebar-chat-button', { hasText: 'CsvEdit' }).click()
+  await page.locator('#window-workspace').click()
+  await page.locator('.workspace-card-picker button', { hasText: 'Файлы' }).click()
+
+  const filesPanel = page.getByRole('tabpanel', { name: 'Файлы', exact: true })
+
+  // 1. Chunked gigabyte CSV paging & disk search
+  await filesPanel.locator('.ws-tree-row', { hasText: 'gigantic.csv' }).click()
+  await filesPanel.locator('.ws-chunk-bar').waitFor()
+  assert.match(await filesPanel.locator('.ws-sql-table').textContent(), /first_chunk/)
+  await filesPanel.getByRole('button', { name: 'След. фрагмент ›' }).click()
+  await page.waitForFunction(() => document.querySelector('.ws-sql-table')?.textContent?.includes('second_chunk'))
+  await filesPanel.locator('.ws-chunk-search').fill('needle')
+  await filesPanel.getByRole('button', { name: 'Найти', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('.ws-sql-table')?.textContent?.includes('needle_hit'))
+  await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
+
+  // 2. Inline CSV cell double-click editing + Save
+  await filesPanel.locator('.ws-tree-row', { hasText: 'small.csv' }).click()
+  await filesPanel.locator('.ws-sql-table').waitFor()
+  const scoreCell = filesPanel.locator('.ws-sql-table tbody td.ws-dt-editable', { hasText: '10' })
+  await scoreCell.dblclick()
+  const cellInput = filesPanel.locator('.ws-dt-cell-input')
+  await cellInput.fill('42')
+  await cellInput.press('Enter')
+  await filesPanel.getByRole('button', { name: 'Сохранить*' }).click()
+  await page.waitForFunction(() => (window.__savedCsv || []).length === 1)
+  const saved = await page.evaluate(() => window.__savedCsv[0])
+  assert.equal(saved.rel, 'small.csv')
+  assert.equal(saved.content, 'Name,Score\nAlice,42')
+})

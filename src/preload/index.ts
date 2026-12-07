@@ -15,6 +15,17 @@ import type {
   TerminalShellPreference
 } from '../shared/terminal'
 import type { ChangeScope, ChangeStatus, CheckpointPreview, CheckpointRestoreResult, WorkspaceChangesResult, WorkspaceChangesSummary, WorkspaceFileDiff } from '../shared/workspaceChanges'
+import type {
+  ExternalFileTarget,
+  SpreadsheetPageData,
+  SpreadsheetQueryRequest,
+  SqliteQueryRequest,
+  SqliteQueryResult,
+  TextChunkQueryRequest,
+  TextChunkQueryResult,
+  WorkspaceFilePreview,
+  WorkspaceFilesResult
+} from '../shared/workspaceFiles'
 import type { InterfaceScale } from '../shared/appearanceSettings'
 import type { ScheduledTask, ScheduledTaskCheck } from '../shared/scheduledTasks'
 import type { NotificationSound } from '../shared/notificationSounds'
@@ -60,6 +71,23 @@ import {
   type VoiceTurnEvent,
   type VoiceTurnStartRequest
 } from '../shared/voiceAssistant'
+import {
+  POWER_RESUME_CHANNEL,
+  TRAY_COMMAND_CHANNEL,
+  TRAY_COMMAND_RESULT_CHANNEL,
+  TRAY_GET_SETTINGS_CHANNEL,
+  TRAY_GET_STATE_CHANNEL,
+  TRAY_HIDE_WINDOW_CHANNEL,
+  TRAY_QUIT_APP_CHANNEL,
+  TRAY_SETTINGS_SYNC_CHANNEL,
+  TRAY_SHOW_WINDOW_CHANNEL,
+  TRAY_STATE_SYNC_CHANNEL,
+  type TrayBehaviorSettings,
+  type TrayCodingCommandResult,
+  type TrayCommand,
+  type TrayRendererStatePayload,
+  type TrayStateSnapshot
+} from '../shared/tray'
 
 const api = {
   platform: process.platform,
@@ -166,6 +194,8 @@ const api = {
       ipcRenderer.invoke('agent:getJournal', { sessionId }),
     discardSession: (sessionId: string): void => ipcRenderer.send('agent:discardSession', { sessionId }),
     cancel: (requestId: string): void => ipcRenderer.send('agent:cancel', { requestId }),
+    setAccessMode: (accessMode: 'read-only' | 'confirm' | 'automatic' | 'unrestricted'): void =>
+      ipcRenderer.send('agent:setAccessMode', { accessMode }),
     approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string): void => ipcRenderer.send('agent:approval', { requestId, approvalId, approved, ...(trustFolder ? { trustFolder } : {}) }),
     answer: (requestId: string, questionId: string, answer: QuestionAnswer): void => ipcRenderer.send('agent:answer', { requestId, questionId, answer }),
     generateTitle: (userMessage: string, settings?: any): Promise<string | null> =>
@@ -187,8 +217,30 @@ const api = {
     listFiles: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:listFiles', { folderPath, relativePath }),
     readText: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:readText', { folderPath, relativePath }),
     readPreview: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:readPreview', { folderPath, relativePath }),
-    querySqlite: (folderPath: string, relativePath: string, query: { table?: string; sql?: string; limit?: number; offset?: number }) =>
+    querySqlite: (folderPath: string, relativePath: string, query: SqliteQueryRequest) =>
       ipcRenderer.invoke('workspace:querySqlite', { folderPath, relativePath, query }),
+    querySpreadsheet: (folderPath: string, relativePath: string, query: SpreadsheetQueryRequest): Promise<WorkspaceFilesResult<SpreadsheetPageData>> =>
+      ipcRenderer.invoke('workspace:querySpreadsheet', { folderPath, relativePath, query }),
+    readArchiveEntry: (folderPath: string, relativePath: string, entryPath: string): Promise<WorkspaceFilesResult<WorkspaceFilePreview>> =>
+      ipcRenderer.invoke('workspace:readArchiveEntry', { folderPath, relativePath, entryPath }),
+    readTextChunk: (folderPath: string, relativePath: string, query: TextChunkQueryRequest): Promise<WorkspaceFilesResult<TextChunkQueryResult>> =>
+      ipcRenderer.invoke('workspace:readTextChunk', { folderPath, relativePath, query }),
+    pickAndOpenExternalFile: (): Promise<{ data?: ExternalFileTarget; canceled?: boolean; error?: string }> =>
+      ipcRenderer.invoke('workspace:pickAndOpenExternalFile'),
+    readExternalPreview: (token: string): Promise<WorkspaceFilesResult<WorkspaceFilePreview>> =>
+      ipcRenderer.invoke('workspace:readExternalPreview', { token }),
+    queryExternalSpreadsheet: (token: string, query: SpreadsheetQueryRequest): Promise<WorkspaceFilesResult<SpreadsheetPageData>> =>
+      ipcRenderer.invoke('workspace:queryExternalSpreadsheet', { token, query }),
+    queryExternalSqlite: (token: string, query: SqliteQueryRequest): Promise<WorkspaceFilesResult<SqliteQueryResult>> =>
+      ipcRenderer.invoke('workspace:queryExternalSqlite', { token, query }),
+    readExternalArchiveEntry: (token: string, entryPath: string): Promise<WorkspaceFilesResult<WorkspaceFilePreview>> =>
+      ipcRenderer.invoke('workspace:readExternalArchiveEntry', { token, entryPath }),
+    readExternalTextChunk: (token: string, query: TextChunkQueryRequest): Promise<WorkspaceFilesResult<TextChunkQueryResult>> =>
+      ipcRenderer.invoke('workspace:readExternalTextChunk', { token, query }),
+    openExternalToken: (token: string): Promise<WorkspaceFilesResult<{ opened: boolean; revealed?: boolean }>> =>
+      ipcRenderer.invoke('workspace:openExternalToken', { token }),
+    revealExternalToken: (token: string): Promise<WorkspaceFilesResult<boolean>> =>
+      ipcRenderer.invoke('workspace:revealExternalToken', { token }),
     revealFile: (folderPath: string, relativePath: string) => ipcRenderer.invoke('workspace:revealFile', { folderPath, relativePath }),
     writeText: (folderPath: string, relativePath: string, expected: string, content: string, sessionId?: string) => ipcRenderer.invoke('workspace:writeText', { folderPath, relativePath, expected, content, sessionId }),
     createFile: (folderPath: string, relativePath: string, content = '') => ipcRenderer.invoke('workspace:createFile', { folderPath, relativePath, content }),
@@ -211,8 +263,8 @@ const api = {
       ipcRenderer.invoke('workspace:deleteAttachment', { folderPath, relativePath }),
     readAttachmentBytes: (folderPath: string, relativePath: string): Promise<{ bytes?: Uint8Array; mime?: string; error?: string }> =>
       ipcRenderer.invoke('workspace:readAttachmentBytes', { folderPath, relativePath }),
-    openAttachment: (folderPath: string, relativePath: string): Promise<{ opened?: boolean; error?: string }> =>
-      ipcRenderer.invoke('workspace:openAttachment', { folderPath, relativePath }),
+    openAttachment: (folderPath: string, relativePath: string, mode?: 'open' | 'reveal'): Promise<{ opened?: boolean; revealed?: boolean; error?: string }> =>
+      ipcRenderer.invoke('workspace:openAttachment', { folderPath, relativePath, mode }),
     writeClipboardText: (text: string): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('workspace:writeClipboardText', text),
     readClipboardText: (): Promise<{ text: string; error?: string }> =>
@@ -388,14 +440,6 @@ const api = {
       ipcRenderer.invoke('codeContext:getStatus', workspacePath),
     activateWorkspace: (workspacePath: string): Promise<CodeContextIndexStatus> =>
       ipcRenderer.invoke('codeContext:activateWorkspace', workspacePath),
-    startVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
-      ipcRenderer.invoke('codeContext:startVectorization', workspacePath),
-    pauseVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
-      ipcRenderer.invoke('codeContext:pauseVectorization', workspacePath),
-    cancelVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
-      ipcRenderer.invoke('codeContext:cancelVectorization', workspacePath),
-    skipVectorization: (workspacePath: string): Promise<CodeContextIndexStatus> =>
-      ipcRenderer.invoke('codeContext:skipVectorization', workspacePath),
     getStorageStats: (): Promise<CodeContextStorageStats> =>
       ipcRenderer.invoke('codeContext:getStorageStats'),
     reindex: (workspacePath: string, force?: boolean): Promise<CodeContextIndexStatus> =>
@@ -422,6 +466,31 @@ const api = {
       const listener = (_: unknown, payload: CodeContextIndexStatus) => callback(payload)
       ipcRenderer.on('codeContext:statusChanged', listener)
       return () => ipcRenderer.removeListener('codeContext:statusChanged', listener)
+    }
+  },
+  tray: {
+    getSettings: (): Promise<TrayBehaviorSettings> => ipcRenderer.invoke(TRAY_GET_SETTINGS_CHANNEL),
+    syncSettings: (settings: TrayBehaviorSettings): void => ipcRenderer.send(TRAY_SETTINGS_SYNC_CHANNEL, settings),
+    getState: (): Promise<TrayStateSnapshot> => ipcRenderer.invoke(TRAY_GET_STATE_CHANNEL),
+    syncState: (payload: TrayRendererStatePayload): void => ipcRenderer.send(TRAY_STATE_SYNC_CHANNEL, payload),
+    sendCommandResult: (result: TrayCodingCommandResult): void => ipcRenderer.send(TRAY_COMMAND_RESULT_CHANNEL, result),
+    showWindow: (): void => ipcRenderer.send(TRAY_SHOW_WINDOW_CHANNEL),
+    hideWindow: (): void => ipcRenderer.send(TRAY_HIDE_WINDOW_CHANNEL),
+    quitApp: (): void => ipcRenderer.send(TRAY_QUIT_APP_CHANNEL),
+    onCommand: (callback: (command: TrayCommand) => void): (() => void) => {
+      const listener = (_: unknown, command: TrayCommand) => callback(command)
+      ipcRenderer.on(TRAY_COMMAND_CHANNEL, listener)
+      return () => ipcRenderer.removeListener(TRAY_COMMAND_CHANNEL, listener)
+    },
+    onSettingsChanged: (callback: (settings: TrayBehaviorSettings) => void): (() => void) => {
+      const listener = (_: unknown, settings: TrayBehaviorSettings) => callback(settings)
+      ipcRenderer.on(TRAY_SETTINGS_SYNC_CHANNEL, listener)
+      return () => ipcRenderer.removeListener(TRAY_SETTINGS_SYNC_CHANNEL, listener)
+    },
+    onPowerResume: (callback: () => void): (() => void) => {
+      const listener = () => callback()
+      ipcRenderer.on(POWER_RESUME_CHANNEL, listener)
+      return () => ipcRenderer.removeListener(POWER_RESUME_CHANNEL, listener)
     }
   }
 }

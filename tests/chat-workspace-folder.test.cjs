@@ -73,7 +73,9 @@ test('WorkspaceIpcHandler creates per-chat folder and removes only auto-created 
   try {
     new WorkspaceIpcHandler().register()
 
-    const created = await handlers['workspace:create']({}, { sessionId: 'chat_alpha-1' })
+    const mainFrame = {}
+    const mainEvent = { sender: { mainFrame }, senderFrame: mainFrame }
+    const created = await handlers['workspace:create'](mainEvent, { sessionId: 'chat_alpha-1' })
     assert.equal(created.success, true)
     assert.ok(created.folderPath.endsWith(path.join('workspaces', 'chat_alpha-1')))
     const stat = await fs.stat(created.folderPath)

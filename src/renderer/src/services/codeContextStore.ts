@@ -1,5 +1,9 @@
-import { formatByteSize, type CodeContextIndexStatus } from '../../../shared/codeContext'
-import { getActiveWorkspaceContext, subscribeWorkspaceContext } from './workspaceContext'
+import { type CodeContextIndexStatus } from '../../../shared/codeContext'
+import {
+  getActiveWorkspaceContext,
+  subscribeWorkspaceContext,
+  type ActiveWorkspaceContext
+} from './workspaceContext'
 
 type CodeContextStatusListener = (status?: CodeContextIndexStatus) => void
 
@@ -63,84 +67,63 @@ export async function activateWorkspaceVectorization(folderPath: string): Promis
   return run
 }
 
-async function runVectorControl(
-  folderPath: string,
-  fn?: (workspacePath: string) => Promise<CodeContextIndexStatus>
-): Promise<CodeContextIndexStatus | undefined> {
+export async function fetchWorkspaceVectorStatus(folderPath: string): Promise<CodeContextIndexStatus | undefined> {
   const clean = folderPath.trim()
-  if (!clean || !fn) return undefined
+  const key = normalizeFolderKey(clean)
+  const api = typeof window !== 'undefined' ? window.api?.codeContext : undefined
+  if (!clean || !key || !api?.getStatus) return undefined
+
+  const existing = statusesByFolder.get(key)
+  if (existing) return existing
+
   try {
-    const status = await fn(clean)
-    return storeStatus(status)
+    const status = await api.getStatus(clean)
+    return statusesByFolder.get(key) ?? storeStatus(status)
   } catch {
     return undefined
   }
 }
 
-export function startWorkspaceVectorization(folderPath: string): Promise<CodeContextIndexStatus | undefined> {
-  const api = typeof window !== 'undefined' ? window.api?.codeContext : undefined
-  return runVectorControl(folderPath, api?.startVectorization ?? (p => api!.reindex(p, true)))
+/**
+ * Returns true only while entering a project (or manually reindexing) actively generates vectors.
+ */
+export function shouldShowHeaderVectorization(
+  status?: CodeContextIndexStatus | null,
+  isProject?: boolean
+): boolean {
+  if (!status || isProject === false) return false
+  return Boolean(status.surfaceInHeader && status.vectorState === 'vectorizing')
 }
 
-export function pauseWorkspaceVectorization(folderPath: string): Promise<CodeContextIndexStatus | undefined> {
-  return runVectorControl(folderPath, typeof window !== 'undefined' ? window.api?.codeContext?.pauseVectorization : undefined)
-}
-
-export function cancelWorkspaceVectorization(folderPath: string): Promise<CodeContextIndexStatus | undefined> {
-  return runVectorControl(folderPath, typeof window !== 'undefined' ? window.api?.codeContext?.cancelVectorization : undefined)
-}
-
-export function skipWorkspaceVectorization(folderPath: string): Promise<CodeContextIndexStatus | undefined> {
-  return runVectorControl(folderPath, typeof window !== 'undefined' ? window.api?.codeContext?.skipVectorization : undefined)
-}
-
-export function shouldSurfaceVectorStatus(status?: CodeContextIndexStatus | null): boolean {
-  if (!status) return false
-  switch (status.vectorState) {
-    case 'awaiting_confirmation':
-    case 'paused':
-    case 'error':
-      return true
-    case 'vectorizing': {
-      const remaining = Math.max(status.pendingEmbeddingCount, status.chunkCount - status.embeddedChunkCount)
-      return remaining > 10
-    }
-    case 'scanning':
-    case 'chunking':
-      return !status.lastIndexedAt && (status.totalFiles ?? 0) > 10
-    default:
-      return false
+export function formatHeaderVectorizationText(status: CodeContextIndexStatus): string {
+  const total = status.chunkCount
+  const done = status.embeddedChunkCount
+  if (total > 0 && done > 0 && done < total) {
+    const pct = Math.min(99, Math.round((done / total) * 100))
+    return `Векторизация… ${pct}%`
   }
+  return 'Векторизация…'
 }
 
 export function formatVectorStatusSummary(status?: CodeContextIndexStatus | null): string {
   if (!status) return 'Не проиндексирован'
   const total = status.chunkCount
   const done = status.embeddedChunkCount
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0
-  const sizeText = formatByteSize(status.estimatedTotalBytes || status.dbSizeBytes)
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
 
-  switch (status.vectorState) {
-    case 'scanning':
-    case 'chunking': {
-      const files = status.totalFiles ? ` (${status.processedFiles ?? 0}/${status.totalFiles} файлов)` : ''
-      return `${status.phaseLabel || 'Индексация'}…${files}`
-    }
-    case 'vectorizing':
-      return `Векторизация ${pct}% · ${done}/${total} · ~${sizeText}`
-    case 'awaiting_confirmation':
-      return `Ожидает подтверждения · ${status.pendingEmbeddingCount} фрагм. · ~${sizeText}`
-    case 'paused':
-      return `На паузе ${pct}% · ${done}/${total} · ${formatByteSize(status.dbSizeBytes)}`
-    case 'error':
-      return `Ошибка · ${done}/${total} векторов`
-    case 'bm25_only':
-      return `Поиск по словам · ${total} фрагм.`
-    case 'ready':
-      return `Включён · ${done}/${total} фрагм.`
-    default:
-      return 'Не включён'
+  if (status.vectorState === 'vectorizing') {
+    return `Векторизация ${pct}% · ${done}/${total}`
   }
+  if (status.vectorState === 'error') {
+    return status.lastError ? `Ошибка · ${status.lastError}` : 'Ошибка индексации'
+  }
+  if (status.vectorState === 'ready') {
+    if (status.embeddingMode === 'disabled') {
+      return `Поиск по тексту · ${total} фрагм.`
+    }
+    return `Готов · ${total} фрагм.`
+  }
+  return 'Не проиндексирован'
 }
 
 export function initCodeContextStore(): void {
@@ -152,16 +135,32 @@ export function initCodeContextStore(): void {
     storeStatus(status)
   })
 
-  subscribeWorkspaceContext(ctx => {
-    if (ctx.folderPath) {
-      void activateWorkspaceVectorization(ctx.folderPath)
-    } else {
+  let lastActivatedKey = ''
+  const activateIfNeeded = (ctx: ActiveWorkspaceContext): void => {
+    const folderPath = ctx.folderPath
+    const nextKey = normalizeFolderKey(folderPath)
+    if (!folderPath || !nextKey) {
+      lastActivatedKey = ''
       notify(undefined)
+      return
     }
-  })
+    if (ctx.isProject === false) {
+      lastActivatedKey = nextKey
+      notify(statusesByFolder.get(nextKey))
+      return
+    }
+    if (nextKey === lastActivatedKey && statusesByFolder.has(nextKey)) {
+      notify(statusesByFolder.get(nextKey))
+      return
+    }
+    lastActivatedKey = nextKey
+    void activateWorkspaceVectorization(folderPath)
+  }
+
+  subscribeWorkspaceContext(activateIfNeeded)
 
   const active = getActiveWorkspaceContext()
   if (active.folderPath) {
-    void activateWorkspaceVectorization(active.folderPath)
+    activateIfNeeded(active)
   }
 }

@@ -242,22 +242,34 @@ export type ModelBrandKey =
   | 'hunyuan'
   | 'minimax'
   | 'kimi'
+  | 'other'
 
 export function resolveModelBrand(modelId: string, iconKey?: string | null): ModelBrandKey {
   const key = (iconKey || '').trim().toLowerCase()
-  const target = `${key} ${modelId.trim().toLowerCase()}`
+  const cleanId = modelId.trim().toLowerCase()
+  const target = `${key} ${cleanId}`
   if (/(?:^|[\s/_-])(claude|anthropic|fable)(?:$|[\s/_.-])/.test(target)) return 'claude'
   if (/(?:^|[\s/_-])(openai|gpt-|o[134](?:$|[-._])|codex)/.test(target)) return 'openai'
   if (/(?:^|[\s/_-])(gemini|google)(?:$|[\s/_.-])/.test(target)) return 'gemini'
-  if (/^deepseek-(?:v4-1-flash-1017-uncensored|1)/.test(modelId.trim().toLowerCase()) || /\bzipply\b/.test(target)) {
-    return 'zipply'
-  }
   if (/deepseek/.test(target)) return 'deepseek'
   if (/(?:z-?ai|glm)/.test(target)) return 'zai'
   if (/(?:hunyuan|hy-4)/.test(target)) return 'hunyuan'
   if (/minimax/.test(target)) return 'minimax'
   if (/(?:kimi|moonshot)/.test(target)) return 'kimi'
-  return 'zipply'
+  if (key === 'zipply' || /\bzipply\b/.test(cleanId)) return 'zipply'
+  return 'other'
+}
+
+const VENDOR_DISPLAY_PREFIX_RE =
+  /^(?:anthropic|openai|google|deepseek|z\.?\s*ai|moonshot(?:\s*ai)?|minimax|liquid(?:\s*ai)?|voyage(?:\s*ai)?|tencent(?:\s*hunyuan)?|zipply)\s*:\s*/i
+
+export function formatModelDisplayName(modelId: string, rawDisplayName?: string | null): string {
+  const id = modelId.trim()
+  const raw = typeof rawDisplayName === 'string' ? rawDisplayName.trim() : ''
+  const cleaned = raw
+    .replace(VENDOR_DISPLAY_PREFIX_RE, '')
+    .trim()
+  return cleaned || id
 }
 
 export function formatReasoningLabel(level: string): string {
@@ -273,14 +285,20 @@ export function formatReasoningLabel(level: string): string {
 
 export function formatModelContextCompact(tokens?: number | null): string {
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) return ''
-  if (tokens >= 1_000_000) return `${Math.round(tokens / 1_000_000)}M ctx`
-  if (tokens >= 65536) return `${Math.round(tokens / 1024)}K ctx`
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000
+    const rounded = m >= 10 || Math.abs(m - Math.round(m)) < 0.06
+      ? String(Math.round(m))
+      : m.toFixed(1).replace(/\.0$/, '')
+    return `${rounded}M ctx`
+  }
+  if (tokens >= 65536 && tokens % 1024 === 0 && tokens % 1000 !== 0) {
+    return `${Math.round(tokens / 1024)}K ctx`
+  }
   return `${Math.round(tokens / 1000)}K ctx`
 }
 
 export const MODEL_CONTEXT_LENGTHS: Record<string, number> = {
-  'zipply-pro': 1000000,
-  'zipply-lite': 1048576,
   'deepseek-v4-1-flash-1017-uncensored': 1000000,
   'deepseek-v4-1-flash-uncensored': 1000000,
   'glm-5-3-flash-uncensored': 1048576,
@@ -341,10 +359,10 @@ export function getModelContextLength(model?: string, explicitOverride?: number)
   if (MODEL_CONTEXT_LENGTHS[normalized]) return MODEL_CONTEXT_LENGTHS[normalized]
   if (MODEL_CONTEXT_LENGTHS[bare]) return MODEL_CONTEXT_LENGTHS[bare]
 
-  if (/^(?:deepseek-v4|z-ai-glm-5|glm-5|moonshotai-kimi-k3|minimax-minimax-m4|anthropic-claude-.*-5\.5)/.test(bare)) return 1000000
-  if (/^(?:openai-gpt-6)/.test(bare)) return 1050000
+  if (/^(?:(?:deepseek-)?deepseek-v4|z-ai-glm-5|glm-5|moonshotai-kimi-k3|kimi-k3|minimax-minimax-m4|minimax-m4|(?:anthropic-)?claude-.*5\.5)/.test(bare)) return 1000000
+  if (/^(?:openai-)?gpt-6/.test(bare)) return 1050000
   if (/^(?:gpt-4\.1|gemini-(?:1\.5|2|3|4))/.test(bare)) return 1000000
-  if (/^(?:claude-|o[134](?:$|[-._])|gpt-5|gpt-6|codex)/.test(bare)) return 200000
+  if (/^(?:claude-|o[134](?:$|[-._])|gpt-5|codex)/.test(bare)) return 200000
   if (/^(?:gpt-4o|gpt-4-turbo|deepseek-|qwen)/.test(bare)) return 128000
   if (/^gpt-3\.5/.test(bare)) return 16384
 

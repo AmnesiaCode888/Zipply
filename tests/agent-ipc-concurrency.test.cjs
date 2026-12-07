@@ -102,16 +102,18 @@ function harness(options = {}) {
   const sender = id => {
     const s = new EventEmitter()
     s.id = id
+    s.mainFrame = {}
     s.isDestroyed = () => false
     s.send = () => {}
     return s
   }
-  return { handlers, runs, sender, stopCalls, titleRequests }
+  const mainEvent = s => ({ sender: s, senderFrame: s.mainFrame })
+  return { handlers, runs, sender, mainEvent, stopCalls, titleRequests }
 }
 
 test('replacing an id retains the new controller after the old request finishes', async () => {
-  const { handlers, runs, sender } = harness()
-  const event = { sender: sender(1) }
+  const { handlers, runs, sender, mainEvent } = harness()
+  const event = mainEvent(sender(1))
   const first = handlers['agent:chat'](event, { requestId: 'same' })
   const second = handlers['agent:chat'](event, { requestId: 'same' })
   assert.equal(runs[0].signal.aborted, true)
@@ -124,10 +126,10 @@ test('replacing an id retains the new controller after the old request finishes'
 })
 
 test('process owner is assigned by IPC and scoped to the sender and chat', async () => {
-  const { handlers, runs, sender } = harness()
+  const { handlers, runs, sender, mainEvent } = harness()
   const s = sender(7)
   const run = handlers['agent:chat'](
-    { sender: s },
+    mainEvent(s),
     {
       requestId: 'request',
       sessionId: 'session',
@@ -187,9 +189,9 @@ test('discarding a chat stops process and terminal sessions in that owner scope'
 })
 
 test('destroyed renderer aborts each of its active runs and cleans listeners after completion', async () => {
-  const { handlers, runs, sender, stopCalls } = harness()
+  const { handlers, runs, sender, mainEvent, stopCalls } = harness()
   const s = sender(1)
-  const event = { sender: s }
+  const event = mainEvent(s)
   const first = handlers['agent:chat'](event, { requestId: 'one' })
   const second = handlers['agent:chat'](event, { requestId: 'two' })
   s.emit('destroyed')
@@ -202,9 +204,9 @@ test('destroyed renderer aborts each of its active runs and cleans listeners aft
 })
 
 test('a different renderer cannot cancel or replace another renderer request', async () => {
-  const { handlers, runs, sender } = harness()
-  const firstSender = { sender: sender(1) }
-  const secondSender = { sender: sender(2) }
+  const { handlers, runs, sender, mainEvent } = harness()
+  const firstSender = mainEvent(sender(1))
+  const secondSender = mainEvent(sender(2))
   const first = handlers['agent:chat'](firstSender, { requestId: 'same' })
   handlers['agent:cancel'](secondSender, { requestId: 'same' })
   assert.equal(runs[0].signal.aborted, false)
@@ -218,11 +220,11 @@ test('a different renderer cannot cancel or replace another renderer request', a
 })
 
 test('superseded runs cannot emit or ask approval, while ordinary cancellation still emits its final event', async () => {
-  const { handlers, runs, sender } = harness()
+  const { handlers, runs, sender, mainEvent } = harness()
   const s = sender(1)
   const sent = []
   s.send = (_channel, event) => sent.push(event)
-  const event = { sender: s }
+  const event = mainEvent(s)
   const first = handlers['agent:chat'](event, { requestId: 'same' })
   const second = handlers['agent:chat'](event, { requestId: 'same' })
   runs[0].emit({ type: 'error', message: 'old' })
@@ -239,31 +241,31 @@ test('superseded runs cannot emit or ask approval, while ordinary cancellation s
 })
 
 test('questions accept only the owning sender and request and stop waiting on cancellation', async () => {
-  const { handlers, runs, sender } = harness()
+  const { handlers, runs, sender, mainEvent } = harness()
   const owner = sender(1)
   const events = []
   owner.send = (_, event) => events.push(event)
-  const run = handlers['agent:chat']({ sender: owner }, { requestId: 'one' })
+  const run = handlers['agent:chat'](mainEvent(owner), { requestId: 'one' })
   const answer = runs[0].config.askUser({ question: 'Выберите цвет', options: ['Белый', 'Чёрный'] })
   const question = events.find(event => event.type === 'question_request')
   assert.ok(question)
-  handlers['agent:answer']({ sender: sender(2) }, { requestId: 'one', questionId: question.questionId, answer: 'Белый' })
-  handlers['agent:answer']({ sender: owner }, { requestId: 'other', questionId: question.questionId, answer: 'Белый' })
-  handlers['agent:answer']({ sender: owner }, { requestId: 'one', questionId: question.questionId, answer: 'Чёрный' })
+  handlers['agent:answer'](mainEvent(sender(2)), { requestId: 'one', questionId: question.questionId, answer: 'Белый' })
+  handlers['agent:answer'](mainEvent(owner), { requestId: 'other', questionId: question.questionId, answer: 'Белый' })
+  handlers['agent:answer'](mainEvent(owner), { requestId: 'one', questionId: question.questionId, answer: 'Чёрный' })
   assert.equal(await answer, 'Чёрный')
   const cancelled = runs[0].config.askUser({ question: 'Ещё вопрос', options: [] })
-  handlers['agent:cancel']({ sender: owner }, { requestId: 'one' })
+  handlers['agent:cancel'](mainEvent(owner), { requestId: 'one' })
   assert.equal(await cancelled, null)
   runs[0].resolve()
   await run
 })
 
 test('group answers require the owning request and one nonempty answer per question', async () => {
-  const { handlers, runs, sender } = harness()
+  const { handlers, runs, sender, mainEvent } = harness()
   const owner = sender(1)
   const events = []
   owner.send = (_, event) => events.push(event)
-  const run = handlers['agent:chat']({ sender: owner }, { requestId: 'one' })
+  const run = handlers['agent:chat'](mainEvent(owner), { requestId: 'one' })
   const pending = runs[0].config.askUser({ questions: [{ question: 'A', options: [] }, { question: 'B', options: [] }] })
   const id = events[0].questionId
   let settled = false
@@ -275,24 +277,24 @@ test('group answers require the owning request and one nonempty answer per quest
     [owner, 'one', ['x', ' ']],
     [owner, 'one', 'x']
   ]) {
-    handlers['agent:answer']({ sender: source }, { requestId, questionId: id, answer })
+    handlers['agent:answer'](mainEvent(source), { requestId, questionId: id, answer })
   }
   await Promise.resolve()
   assert.equal(settled, false)
-  handlers['agent:answer']({ sender: owner }, { requestId: 'one', questionId: id, answer: [' x ', ' y '] })
+  handlers['agent:answer'](mainEvent(owner), { requestId: 'one', questionId: id, answer: [' x ', ' y '] })
   assert.deepEqual(await pending, ['x', 'y'])
-  const otherRun = handlers['agent:chat']({ sender: owner }, { requestId: 'two' })
+  const otherRun = handlers['agent:chat'](mainEvent(owner), { requestId: 'two' })
   const one = runs[0].config.askUser({ questions: [{ question: 'A', options: [] }] })
   const two = runs[1].config.askUser({ questions: [{ question: 'B', options: [] }] })
   const idOne = events.at(-2).questionId
   const idTwo = events.at(-1).questionId
-  handlers['agent:answer']({ sender: owner }, { requestId: 'two', questionId: idOne, answer: ['wrong'] })
-  handlers['agent:answer']({ sender: owner }, { requestId: 'one', questionId: idOne, answer: null })
+  handlers['agent:answer'](mainEvent(owner), { requestId: 'two', questionId: idOne, answer: ['wrong'] })
+  handlers['agent:answer'](mainEvent(owner), { requestId: 'one', questionId: idOne, answer: null })
   assert.equal(await one, null)
-  handlers['agent:answer']({ sender: owner }, { requestId: 'two', questionId: idTwo, answer: ['ok'] })
+  handlers['agent:answer'](mainEvent(owner), { requestId: 'two', questionId: idTwo, answer: ['ok'] })
   assert.deepEqual(await two, ['ok'])
   const cancelled = runs[1].config.askUser({ questions: [{ question: 'C', options: [] }] })
-  handlers['agent:cancel']({ sender: owner }, { requestId: 'two' })
+  handlers['agent:cancel'](mainEvent(owner), { requestId: 'two' })
   assert.equal(await cancelled, null)
   runs[1].resolve()
   await otherRun
@@ -341,4 +343,25 @@ test('agent:generateTitle retries without reasoningEffort, supports streaming-on
       { model: 'openai/gpt-4.1', effort: 'default', stream: true }
     ]
   )
+})
+
+test('agent:setAccessMode updates active non-scheduled run accessMode and ignores subframe calls', async () => {
+  const { handlers, runs, sender } = harness()
+  const mainEvent = s => ({ sender: s, senderFrame: s.mainFrame })
+  const owner = sender(30)
+  const pending = handlers['agent:chat'](mainEvent(owner), {
+    requestId: 'req-live-mode',
+    sessionId: 'sess-live-mode',
+    settings: { accessMode: 'confirm' }
+  })
+  assert.equal(runs[0].config.accessMode, 'confirm')
+
+  handlers['agent:setAccessMode']({ sender: owner, senderFrame: {} }, { accessMode: 'unrestricted' })
+  assert.equal(runs[0].config.accessMode, 'confirm')
+
+  handlers['agent:setAccessMode'](mainEvent(owner), { accessMode: 'unrestricted' })
+  assert.equal(runs[0].config.accessMode, 'unrestricted')
+
+  runs[0].resolve()
+  await pending
 })

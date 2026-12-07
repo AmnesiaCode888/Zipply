@@ -60,3 +60,10 @@ test('classifyCommand skips confirmation for external paths inside trustedFolder
   assert.equal(dangerous.requiresConfirmation, true)
   assert.equal(dangerous.risk, 'dangerous')
 })
+
+test('classifyCommand does not treat URL route literals inside inline scripts as external paths', () => {
+  const { classifyCommand } = load('src/main/agent/core/CommandPolicy.ts')
+  const res = classifyCommand('node -e "console.log(\'/api/v1/health\', \'/v2/items\')"', process.cwd())
+  assert.equal(res.externalPaths, undefined)
+  assert.equal(res.requiresConfirmation, false)
+})

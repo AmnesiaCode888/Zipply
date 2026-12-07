@@ -42,6 +42,13 @@ import type {
   VoiceTurnEvent,
   VoiceTurnStartRequest
 } from '../shared/voiceAssistant'
+import type {
+  TrayBehaviorSettings,
+  TrayCodingCommandResult,
+  TrayCommand,
+  TrayRendererStatePayload,
+  TrayStateSnapshot
+} from '../shared/tray'
 
 export interface WindowApi {
   platform?: NodeJS.Platform
@@ -126,6 +133,7 @@ export interface WindowApi {
     getJournal?: (sessionId: string) => Promise<any>
     discardSession: (sessionId: string) => void
     cancel: (requestId: string) => void
+    setAccessMode?: (accessMode: 'read-only' | 'confirm' | 'automatic' | 'unrestricted') => void
     cancelSubagent?: (requestId: string, agentId: string) => void
     approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string) => void
     answer: (requestId: string, questionId: string, answer: QuestionAnswer) => void
@@ -143,6 +151,47 @@ export interface WindowApi {
       relativePath: string,
       query: import('../shared/workspaceFiles').SqliteQueryRequest
     ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').SqliteQueryResult>>
+    querySpreadsheet?: (
+      folderPath: string,
+      relativePath: string,
+      query: import('../shared/workspaceFiles').SpreadsheetQueryRequest
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').SpreadsheetPageData>>
+    readArchiveEntry?: (
+      folderPath: string,
+      relativePath: string,
+      entryPath: string
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').WorkspaceFilePreview>>
+    readTextChunk?: (
+      folderPath: string,
+      relativePath: string,
+      query: import('../shared/workspaceFiles').TextChunkQueryRequest
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').TextChunkQueryResult>>
+    pickAndOpenExternalFile?: () => Promise<{ data?: import('../shared/workspaceFiles').ExternalFileTarget; canceled?: boolean; error?: string }>
+    readExternalPreview?: (
+      token: string
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').WorkspaceFilePreview>>
+    queryExternalSpreadsheet?: (
+      token: string,
+      query: import('../shared/workspaceFiles').SpreadsheetQueryRequest
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').SpreadsheetPageData>>
+    queryExternalSqlite?: (
+      token: string,
+      query: import('../shared/workspaceFiles').SqliteQueryRequest
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').SqliteQueryResult>>
+    readExternalArchiveEntry?: (
+      token: string,
+      entryPath: string
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').WorkspaceFilePreview>>
+    readExternalTextChunk?: (
+      token: string,
+      query: import('../shared/workspaceFiles').TextChunkQueryRequest
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<import('../shared/workspaceFiles').TextChunkQueryResult>>
+    openExternalToken?: (
+      token: string
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<{ opened: boolean; revealed?: boolean }>>
+    revealExternalToken?: (
+      token: string
+    ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
     revealFile?: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
     writeText: (folderPath: string, relativePath: string, expected: string, content: string, sessionId?: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
     createFile?: (folderPath: string, relativePath: string, content?: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
@@ -159,7 +208,7 @@ export interface WindowApi {
     saveAttachment?: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: ChatAttachment; error?: string }>
     deleteAttachment?: (folderPath: string, relativePath: string) => Promise<{ deleted?: boolean; error?: string }>
     readAttachmentBytes?: (folderPath: string, relativePath: string) => Promise<{ bytes?: Uint8Array; mime?: string; error?: string }>
-    openAttachment?: (folderPath: string, relativePath: string) => Promise<{ opened?: boolean; error?: string }>
+    openAttachment?: (folderPath: string, relativePath: string, mode?: 'open' | 'reveal') => Promise<{ opened?: boolean; revealed?: boolean; error?: string }>
     writeClipboardText?: (text: string) => Promise<{ ok: boolean; error?: string }>
     readClipboardText?: () => Promise<{ text: string; error?: string }>
     readClipboardFiles?: () => Promise<{ files?: Array<{ name: string; bytes: Uint8Array; mime?: string }>; error?: string }>
@@ -272,10 +321,6 @@ export interface WindowApi {
   codeContext?: {
     getStatus: (workspacePath: string) => Promise<CodeContextIndexStatus>
     activateWorkspace?: (workspacePath: string) => Promise<CodeContextIndexStatus>
-    startVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
-    pauseVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
-    cancelVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
-    skipVectorization?: (workspacePath: string) => Promise<CodeContextIndexStatus>
     getStorageStats?: () => Promise<CodeContextStorageStats>
     reindex: (workspacePath: string, force?: boolean) => Promise<CodeContextIndexStatus>
     getSavings: (workspacePath: string, sessionId?: string) => Promise<TokenSavingsSummary>
@@ -288,6 +333,19 @@ export interface WindowApi {
     recordDecision: (workspacePath: string, title: string, rationale: string, tags?: string[]) => Promise<unknown>
     deleteMemoryItem: (workspacePath: string, kind: 'decision' | 'code_area', id: string) => Promise<boolean>
     onStatusChanged: (callback: (status: CodeContextIndexStatus) => void) => () => void
+  }
+  tray?: {
+    getSettings: () => Promise<TrayBehaviorSettings>
+    syncSettings: (settings: TrayBehaviorSettings) => void
+    getState: () => Promise<TrayStateSnapshot>
+    syncState: (payload: TrayRendererStatePayload) => void
+    sendCommandResult: (result: TrayCodingCommandResult) => void
+    showWindow: () => void
+    hideWindow: () => void
+    quitApp: () => void
+    onCommand: (callback: (command: TrayCommand) => void) => () => void
+    onSettingsChanged: (callback: (settings: TrayBehaviorSettings) => void) => () => void
+    onPowerResume: (callback: () => void) => () => void
   }
 }
 

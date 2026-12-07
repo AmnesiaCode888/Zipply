@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 import {
@@ -120,6 +121,7 @@ export class LocalSttService {
   private child: ChildProcess | null = null
   private activeModel = ''
   private activePort = 0
+  private activeToken = ''
   private activeDevice = 'cpu'
   private startPromise: Promise<{ port: number; model: string }> | null = null
   private downloadingRepo = ''
@@ -132,8 +134,23 @@ export class LocalSttService {
     this.modelsDir = options.modelsDir ?? findModelsDir(options.userDataDir)
   }
 
+  private resolveInsideModelsDir(subdir: string): string {
+    const clean = subdir.trim()
+    if (!clean || clean === '.' || clean === '..' || clean.includes('/') || clean.includes('\\') || clean.includes('\0')) {
+      throw new Error('Недопустимое имя каталога модели STT.')
+    }
+    const base = path.resolve(this.modelsDir)
+    const target = path.resolve(base, clean)
+    const normBase = process.platform === 'win32' ? base.toLowerCase() : base
+    const normTarget = process.platform === 'win32' ? target.toLowerCase() : target
+    if (!normTarget.startsWith(normBase.endsWith(path.sep) ? normBase : `${normBase}${path.sep}`)) {
+      throw new Error('Путь к модели STT выходит за пределы каталога моделей.')
+    }
+    return target
+  }
+
   private getHfRepoCacheDir(repoId: string): string {
-    return path.join(this.modelsDir, `models--${repoId.replace('/', '--')}`)
+    return this.resolveInsideModelsDir(`models--${repoId.replaceAll('/', '--')}`)
   }
 
   private getDirSizeBytes(dir: string): number {
@@ -158,7 +175,7 @@ export class LocalSttService {
   }
 
   private getOnnxModelDir(localFolder: string): string {
-    return path.join(this.modelsDir, localFolder)
+    return this.resolveInsideModelsDir(localFolder)
   }
 
   isModelInstalled(rawModel?: string): boolean {
@@ -206,11 +223,14 @@ export class LocalSttService {
     onProgress?: (progress: LocalSttDownloadProgress) => void
   ): Promise<LocalSttModelStatus[]> {
     const catalogEntry = findCatalogEntry(rawModelId)
-    const runtimeId = catalogEntry?.runtimeId ?? resolveLocalWhisperModelId(rawModelId)
-    const repoId = catalogEntry?.repoId ?? runtimeId
-    const modelId = catalogEntry?.id ?? rawModelId
-    const localFolder = catalogEntry?.localFolder
-    const totalMb = catalogEntry?.sizeMb ?? 800
+    if (!catalogEntry) {
+      throw new Error('Указанная модель STT отсутствует в каталоге.')
+    }
+    const runtimeId = catalogEntry.runtimeId
+    const repoId = catalogEntry.repoId
+    const modelId = catalogEntry.id
+    const localFolder = catalogEntry.localFolder
+    const totalMb = catalogEntry.sizeMb
 
     if (this.isModelInstalled(modelId)) {
       onProgress?.({
@@ -323,7 +343,10 @@ export class LocalSttService {
 
   deleteModel(rawModelId: string): LocalSttModelStatus[] {
     const catalogEntry = findCatalogEntry(rawModelId)
-    const runtimeId = catalogEntry?.runtimeId ?? resolveLocalWhisperModelId(rawModelId)
+    if (!catalogEntry) {
+      throw new Error('Указанная модель STT отсутствует в каталоге.')
+    }
+    const runtimeId = catalogEntry.runtimeId
 
     if (this.downloadingRepo === runtimeId) {
       throw new Error('Нельзя удалить модель, пока она скачивается.')
@@ -351,19 +374,21 @@ export class LocalSttService {
 
   async ensureRunning(requestedModel?: string): Promise<{ port: number; model: string }> {
     if (this.disposed) throw new Error('Сервис локального распознавания речи остановлен.')
-    const model = resolveLocalWhisperModelId(requestedModel)
+    const catalogEntry = findCatalogEntry(requestedModel)
+    const model = catalogEntry?.runtimeId ?? resolveLocalWhisperModelId(requestedModel)
+    const safeModel = findCatalogEntry(model)?.runtimeId ?? DEFAULT_LOCAL_STT_MODEL
 
-    if (this.child && this.activePort > 0 && this.activeModel === model && !this.child.killed) {
-      return { port: this.activePort, model }
+    if (this.child && this.activePort > 0 && this.activeModel === safeModel && !this.child.killed) {
+      return { port: this.activePort, model: safeModel }
     }
 
     if (this.startPromise) {
       const res = await this.startPromise
-      if (this.activeModel === model) return res
+      if (this.activeModel === safeModel) return res
     }
 
     this.stopChild()
-    this.startPromise = this.spawnDaemon(model).finally(() => {
+    this.startPromise = this.spawnDaemon(safeModel).finally(() => {
       this.startPromise = null
     })
     return this.startPromise
@@ -375,11 +400,13 @@ export class LocalSttService {
     }
 
     return new Promise((resolve, reject) => {
+      const token = randomBytes(32).toString('hex')
       const env = {
         ...process.env,
         PYTHONUNBUFFERED: '1',
         HF_HOME: process.env.HF_HOME || 'D:\\tmp\\hf-cache',
-        ZIPPLY_STT_MODELS_DIR: this.modelsDir
+        ZIPPLY_STT_MODELS_DIR: this.modelsDir,
+        ZIPPLY_STT_AUTH_TOKEN: token
       }
 
       const child = spawn(
@@ -390,6 +417,7 @@ export class LocalSttService {
       this.child = child
       this.activeModel = model
       this.activePort = 0
+      this.activeToken = token
 
       let settled = false
       let stderrTail = ''
@@ -467,6 +495,7 @@ export class LocalSttService {
     try {
       const resp = await fetch(`http://127.0.0.1:${port}/v1/audio/transcriptions`, {
         method: 'POST',
+        headers: this.activeToken ? { 'X-Zipply-Stt-Token': this.activeToken } : undefined,
         body: form,
         signal: controller.signal
       })
@@ -500,6 +529,7 @@ export class LocalSttService {
     }
     this.child = null
     this.activePort = 0
+    this.activeToken = ''
     this.activeModel = ''
   }
 

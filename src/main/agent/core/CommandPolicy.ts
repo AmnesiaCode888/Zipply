@@ -41,7 +41,16 @@ function splitShellSegments(command: string): string[] {
       i++
       continue
     }
-    if (ch === ';' || ch === '|' || ch === '\n') {
+    if (ch === '&') {
+      const prev = i > 0 ? command[i - 1] : ''
+      const next = i + 1 < command.length ? command[i + 1] : ''
+      if (prev !== '>' && prev !== '<' && next !== '>') {
+        if (current.trim()) segments.push(current.trim())
+        current = ''
+        continue
+      }
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
       if (current.trim()) segments.push(current.trim())
       current = ''
       continue
@@ -63,15 +72,21 @@ function tokenizeSegment(segment: string): string[] {
 }
 
 function stripQuotedText(segment: string): string {
+  // Preserve quoted literals containing shell substitutions so dangerous sub-commands remain visible.
+  const keepOrEmpty = (full: string): string => (/\$\(|`/.test(full) ? full : ' "" ')
   return segment
-    .replace(/"([^"\\]|\\.)*"/g, ' "" ')
-    .replace(/'[^']*'/g, " '' ")
+    .replace(/"([^"\\]|\\.)*"/g, keepOrEmpty)
+    .replace(/'[^']*'/g, (full) => (/\$\(|`/.test(full) ? full : " '' "))
 }
 
 const READ_ONLY_BINS = new Set([
   'ls', 'dir', 'pwd', 'cd', 'cat', 'type', 'head', 'tail', 'wc', 'echo', 'which', 'where',
-  'whoami', 'hostname', 'uname', 'date', 'env', 'printenv', 'rg', 'grep', 'findstr', 'select-string',
+  'whoami', 'hostname', 'uname', 'date', 'printenv', 'ipconfig', 'tasklist', 'rg', 'grep', 'findstr', 'select-string',
   'tree', 'stat', 'file', 'get-childitem', 'get-content', 'get-location'
+])
+
+const WRAPPER_BINS = new Set([
+  'env', 'nice', 'nohup', 'timeout', 'stdbuf', 'time', 'command', 'exec', 'eval', 'xargs', 'sudo', 'doas', 'su', 'runas', 'start'
 ])
 
 const READ_ONLY_GIT_SUBCOMMANDS = new Set([
@@ -101,9 +116,13 @@ const DANGEROUS_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /\bgit\b(?:[^\n|;&]*?)\brestore\b(?![^\n|;&]*--staged\b)/i, reason: 'Сброс незафиксированных изменений в рабочей копии (git restore).' },
   { re: /\bgit\b(?:[^\n|;&]*?)\bstash\s+(?:drop|clear)\b/i, reason: 'Удаление сохранённых изменений из git stash.' },
   { re: /\b(?:npm|pnpm|yarn)\s+publish\b/i, reason: 'Публикация пакета.' },
-  { re: /\b(?:rm|rmdir|del|erase)\b[^\n]*(?:-r|-R|\/s|--recursive)/i, reason: 'Рекурсивное удаление файлов.' },
-  { re: /\bremove-item\b[^\n]*-recurse/i, reason: 'Рекурсивное удаление файлов (Remove-Item).' },
+  { re: /\b(?:rm|rmdir|rd|del|erase)\b[^\n]*(?:-[a-z]*r[a-z]*|--recursive|\/s\b)/i, reason: 'Рекурсивное удаление файлов.' },
+  { re: /\bremove-item\b[^\n]*-(?:r|rec|recurse)\b/i, reason: 'Рекурсивное удаление файлов (Remove-Item).' },
   { re: /\b(?:chmod|chown)\b[^\n]*(?:-R|--recursive)/i, reason: 'Рекурсивное изменение прав доступа или владельца.' },
+  { re: /\b(?:sudo|doas|runas)\b/i, reason: 'Запуск команды с повышенными привилегиями.' },
+  { re: /\bgit\b(?:[^\n|;&]*?)\s-c(?:\s|=)/, reason: 'Переопределение конфигурации git (-c).' },
+  { re: /\bgit\b(?:[^\n|;&]*?)(?:\s(?:--config-env|--exec-path|--upload-pack|--receive-pack)\b|(?:--exec-path|--upload-pack|--receive-pack)=)/i, reason: 'Переопределение конфигурации или исполняемых хуков git.' },
+  { re: /\b(?:GIT_EXTERNAL_DIFF|GIT_EXEC_PATH|GIT_SSH|GIT_SSH_COMMAND|LD_PRELOAD|DYLD_INSERT_LIBRARIES|NODE_OPTIONS|PYTHONSTARTUP|BASH_ENV|ZDOTDIR|PROMPT_COMMAND)\s*=/i, reason: 'Изменение опасной переменной окружения (hook/preload).' },
   { re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*-(?:e|enc|encodedcommand)\b/i, reason: 'Запуск закодированной команды PowerShell.' },
   { re: /\b(?:python|python3|py)(?:\.exe)?\b[^\n]*\s-c\b[^\n]*(?:rmtree|unlink|remove|rmdir|system|Popen|run\()/i, reason: 'Выполнение потенциально разрушительного inline-скрипта Python.' },
   { re: /\bnode(?:\.exe)?\b[^\n]*\s(?:-e|--eval)\b[^\n]*(?:rmSync|rmdirSync|unlinkSync|\brm\s*\(|execSync|spawnSync|writeFile)/i, reason: 'Выполнение потенциально разрушительного inline-скрипта Node.js.' },
@@ -112,7 +131,7 @@ const DANGEROUS_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /\b(?:send-mailmessage|sendmail|format|mkfs|dd\s+if=|reg\s+delete|shutdown|reboot)\b/i, reason: 'Опасная системная или внешняя команда.' }
 ]
 
-const PATH_LIKE_TOKEN_RE = /^(?:~(?:[/\\]|$)|[a-zA-Z]:[/\\]|\.\.(?:[/\\]|$)|.*[/\\]\.\.(?:[/\\]|$)|\/(?:[^/\s]+\/|etc|usr|var|home|root|tmp|opt|proc|sys|mnt|bin|sbin|dev|Users|Windows|Program))/i
+const PATH_LIKE_TOKEN_RE = /^(?:~(?:[/\\]|$)|\\\\[^\\\s]+\\[^\\\s]+|[a-zA-Z]:[/\\]|\$(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|SYSTEMROOT|WINDIR|TMP|TEMP)\b|\$\{(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA)\}|%(?:USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|SYSTEMROOT|WINDIR|TMP|TEMP)%|\.\.(?:[/\\]|$)|.*[/\\]\.\.(?:[/\\]|$)|\/(?:(?:etc|usr|var|home|root|tmp|opt|proc|sys|mnt|bin|sbin|dev|boot|lib|lib64|srv|run|media|private|Volumes|Applications|System|Library|Users|Windows|Program)(?:[/\\]|$)|[c-z][/\\]))/i
 
 function isExternalPathToken(rawToken: string, workspaceRoot: string): string | null {
   let token = rawToken.trim()
@@ -123,12 +142,21 @@ function isExternalPathToken(rawToken: string, workspaceRoot: string): string | 
   if (/^\/[a-zA-Z]{1,3}$/.test(token)) return null // Windows slash switches like /F, /T, /s
   if (!PATH_LIKE_TOKEN_RE.test(token)) return null
   if (token === '/dev/null') return null
+  if (token.startsWith('\\\\')) return token
 
-  const resolved = token === '~' || token.startsWith('~/') || token.startsWith('~\\')
-    ? path.resolve(os.homedir(), token.slice(2))
-    : path.isAbsolute(token)
-      ? path.resolve(token)
-      : path.resolve(workspaceRoot, token)
+  let resolved: string
+  if (token === '~' || token.startsWith('~/') || token.startsWith('~\\')) {
+    resolved = path.resolve(os.homedir(), token.slice(2))
+  } else if (/^(?:\$(?:HOME|USERPROFILE)\b|\$\{(?:HOME|USERPROFILE)\}|%USERPROFILE%)/i.test(token)) {
+    const rest = token.replace(/^(?:\$\{?(?:HOME|USERPROFILE)\}?|%USERPROFILE%)[/\\]?/i, '')
+    resolved = path.resolve(os.homedir(), rest)
+  } else if (/^(?:\$|%)/.test(token)) {
+    return token
+  } else if (path.isAbsolute(token)) {
+    resolved = path.resolve(token)
+  } else {
+    resolved = path.resolve(workspaceRoot, token)
+  }
   const rel = path.relative(path.resolve(workspaceRoot), resolved)
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     return resolved
@@ -146,13 +174,13 @@ function findExternalPaths(segments: string[], workspacePath?: string): string[]
     const isInlineCode = INTERPRETER_BINS.has(bin) && tokens.some((t) => /^(-c|-e|--eval|-command|-c)$/i.test(t))
     for (let i = 1; i < tokens.length; i++) {
       const tok = tokens[i]
-      if (isInlineCode && !tok.startsWith('-')) {
-        // Scan string literals/args inside inline scripts like `python -c "open('/etc/passwd').read()"`.
-        for (const sub of tok.split(/[\s'"`()\[\]{};,]+/)) {
+      if (isInlineCode || /\$\(|`|=/.test(tok)) {
+        // Scan string literals/args inside inline scripts, assignments, or subshells.
+        for (const sub of tok.split(/[\s'"`()\[\]{};,=]+/)) {
           const extSub = isExternalPathToken(sub, root)
           if (extSub && !found.includes(extSub)) found.push(extSub)
         }
-        continue
+        if (isInlineCode && !tok.startsWith('-')) continue
       }
       const ext = isExternalPathToken(tok, root)
       if (ext && !found.includes(ext)) found.push(ext)
@@ -161,18 +189,29 @@ function findExternalPaths(segments: string[], workspacePath?: string): string[]
   return found
 }
 
+function normalizeCommandBin(token: string): string {
+  return (token || '').split(/[\\/]/).pop()!.toLowerCase().replace(/\.exe$/, '')
+}
+
 function isReadOnlySegment(segment: string): boolean {
   if (/[<>]|\$\(|`/.test(segment)) return false
   const tokens = tokenizeSegment(segment)
   if (!tokens.length) return true
-  const bin = tokens[0].toLowerCase().replace(/\.exe$/, '')
+  const bin = normalizeCommandBin(tokens[0])
+  if (WRAPPER_BINS.has(bin)) return false
   if (READ_ONLY_BINS.has(bin)) return true
   if (VERSION_ONLY_BINS.has(bin) && tokens.length === 2 && /^(-v|--version|-V)$/.test(tokens[1])) return true
   if (bin === 'git') {
     let i = 1
     while (i < tokens.length && tokens[i].startsWith('-')) {
       const flag = tokens[i]
-      i += flag === '-C' || flag === '-c' || flag === '--git-dir' || flag === '--work-tree' ? 2 : 1
+      if (
+        /^-c(?:=|$)/.test(flag) ||
+        /^--(?:config-env|exec-path|upload-pack|receive-pack)(?:=|$)/i.test(flag)
+      ) {
+        return false
+      }
+      i += flag === '-C' || flag === '--git-dir' || flag === '--work-tree' ? 2 : 1
     }
     const sub = tokens[i]?.toLowerCase()
     if (!sub) return true
@@ -186,11 +225,12 @@ function isReadOnlySegment(segment: string): boolean {
 
 function sanitizeSegmentForDangerCheck(segment: string): string {
   const tokens = tokenizeSegment(segment)
-  const bin = (tokens[0] || '').toLowerCase().replace(/\.exe$/, '')
-  // Keep full quoted contents for interpreters/pipes, strip quoted string literals
-  // for search/commit/echo commands so message text never triggers false positives.
-  if (INTERPRETER_BINS.has(bin)) return segment
-  if (bin === 'curl' || bin === 'wget' || bin === 'irm' || bin === 'iwr') return segment
+  for (const tok of tokens) {
+    const bin = normalizeCommandBin(tok)
+    if (INTERPRETER_BINS.has(bin) || WRAPPER_BINS.has(bin) || bin === 'curl' || bin === 'wget' || bin === 'irm' || bin === 'iwr') {
+      return segment
+    }
+  }
   return stripQuotedText(segment)
 }
 

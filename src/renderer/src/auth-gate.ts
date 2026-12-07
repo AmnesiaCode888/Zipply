@@ -2,6 +2,7 @@ import type { UsageWindowSnapshot, ZipplyAuthState } from '../../shared/auth'
 import {
   cancelZipplySignIn,
   enterGuestMode,
+  getCachedAuthState,
   isElectronAuthAvailable,
   loadAuthState,
   resolveAuthAvatarUrl,
@@ -10,11 +11,18 @@ import {
 } from './services/authService'
 import { loadRouterStatus, saveRouterSettings } from './services/settingsService'
 import { registerStartupTask } from './startup-loader'
+import defaultAvatarUrl from './assets/sidebar-avatar.png'
+import { rollText } from './text-reel'
 
-const DEFAULT_AVATAR_SRC = './src/assets/sidebar-avatar.png'
+const DEFAULT_AVATAR_SRC = defaultAvatarUrl
+const CANCELLED_MESSAGE = 'Авторизация отменена.'
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
 const gateEl = document.getElementById('auth-gate')
+const cardEl = gateEl?.querySelector('.auth-gate-card') as HTMLElement | null
+const stageEl = document.getElementById('auth-gate-stage')
 const titleEl = document.getElementById('auth-gate-title')
+const titleReelEl = document.getElementById('auth-gate-title-reel')
 const subtitleEl = document.getElementById('auth-gate-subtitle')
 const errorEl = document.getElementById('auth-gate-error')
 const choicesPane = document.getElementById('auth-gate-choices')
@@ -22,6 +30,7 @@ const authorizingPane = document.getElementById('auth-gate-authorizing')
 const guestFormPane = document.getElementById('auth-gate-guest-form') as HTMLFormElement | null
 
 const zipplySignInBtn = document.getElementById('auth-gate-zipply') as HTMLButtonElement | null
+const zipplySignInLabelEl = document.getElementById('auth-gate-zipply-label')
 const openGuestBtn = document.getElementById('auth-gate-guest') as HTMLButtonElement | null
 const cancelAuthBtn = document.getElementById('auth-gate-cancel') as HTMLButtonElement | null
 const authGuestFallbackBtn = document.getElementById('auth-gate-authorizing-guest') as HTMLButtonElement | null
@@ -40,6 +49,41 @@ const sidebarProfileNameEl = sidebarProfileBtn?.querySelector('.sidebar-profile-
 let guestFormOpen = false
 let avatarSeq = 0
 let busy = false
+let cancelledByUser = false
+let stageHeightTimer: number | undefined
+let lastGateLocked: boolean | null = null
+let lastGateView: string | null = null
+
+function transitionStageTo(previousView: string | null, nextView: string, applyDomChanges: () => void): void {
+  if (!stageEl || previousView === null || previousView === nextView || reducedMotion.matches) {
+    applyDomChanges()
+    stageEl?.style.removeProperty('block-size')
+    return
+  }
+
+  const startHeight = stageEl.getBoundingClientRect().height
+  applyDomChanges()
+  const activePane = [choicesPane, authorizingPane, guestFormPane].find(p => p && !p.hidden)
+  const endHeight = activePane ? activePane.offsetHeight : stageEl.scrollHeight
+
+  if (startHeight <= 0 || endHeight <= 0 || Math.abs(startHeight - endHeight) < 1) {
+    stageEl.style.removeProperty('block-size')
+    return
+  }
+
+  window.clearTimeout(stageHeightTimer)
+  stageEl.style.blockSize = `${startHeight}px`
+  void stageEl.offsetHeight
+  stageEl.style.blockSize = `${endHeight}px`
+
+  const settle = (): void => {
+    stageEl.style.removeProperty('block-size')
+  }
+  stageEl.addEventListener('transitionend', event => {
+    if (event.target === stageEl && event.propertyName === 'block-size') settle()
+  }, { once: true })
+  stageHeightTimer = window.setTimeout(settle, 280)
+}
 
 function isWindowNearLimit(win: UsageWindowSnapshot | undefined): boolean {
   if (!win || win.limit <= 0) return false
@@ -130,42 +174,75 @@ function applyGateView(state: ZipplyAuthState): void {
     guestFormOpen = false
   }
 
-  if (!visible) return
-
   const isAuthorizing = state.sessionStatus === 'authorizing'
   const isExpired = state.authMode === 'zipply' && state.sessionStatus === 'expired'
+  const viewMode = isAuthorizing
+    ? 'authorizing'
+    : guestFormOpen
+      ? 'guest'
+      : isExpired
+        ? 'expired'
+        : 'choices'
 
-  if (choicesPane) choicesPane.hidden = isAuthorizing || guestFormOpen
-  if (authorizingPane) authorizingPane.hidden = !isAuthorizing
-  if (guestFormPane) guestFormPane.hidden = isAuthorizing || !guestFormOpen
-
-  if (titleEl && subtitleEl) {
-    if (isAuthorizing) {
-      titleEl.textContent = 'Подтвердите вход в браузере'
-      subtitleEl.textContent = 'После подтверждения на zipply.my приложение автоматически разблокируется.'
-    } else if (guestFormOpen) {
-      titleEl.textContent = 'Гостевой режим со своим API'
-      subtitleEl.textContent = 'Укажите OpenAI-совместимый Base URL и модель. Вы сможете сменить режим в настройках.'
-    } else if (isExpired) {
-      titleEl.textContent = 'Сессия Zipply истекла'
-      subtitleEl.textContent = 'Войдите снова через Zipply или переключитесь на свой API в гостевом режиме.'
-    } else {
-      titleEl.textContent = 'Добро пожаловать в Zipply'
-      subtitleEl.textContent = 'Войдите в аккаунт Zipply для доступа к моделям и лимитам или подключите свой OpenAI-совместимый API.'
-    }
+  const prevGateView = lastGateView
+  if (lastGateLocked !== visible || (visible && lastGateView !== viewMode)) {
+    lastGateLocked = visible
+    lastGateView = visible ? viewMode : null
+    window.dispatchEvent(new CustomEvent('zipply:auth-gate-changed', {
+      detail: { locked: visible, view: viewMode }
+    }))
   }
 
-  if (zipplySignInBtn) {
-    zipplySignInBtn.textContent = isExpired ? 'Войти снова через Zipply' : 'Войти через Zipply'
+  if (!visible) return
+
+  const isFirstView = prevGateView === null
+  if (cardEl) cardEl.dataset.view = viewMode
+
+  transitionStageTo(prevGateView, viewMode, () => {
+    if (choicesPane) choicesPane.hidden = isAuthorizing || guestFormOpen
+    if (authorizingPane) authorizingPane.hidden = !isAuthorizing
+    if (guestFormPane) guestFormPane.hidden = isAuthorizing || !guestFormOpen
+  })
+
+  if (titleEl && subtitleEl) {
+    let nextTitle = 'Как войдешь?'
+    let nextSubtitle = ''
+
+    if (isAuthorizing) {
+      nextTitle = 'Подтверди в браузере'
+    } else if (guestFormOpen) {
+      nextTitle = 'Своя API'
+      nextSubtitle = 'Укажи OpenAI-совместимый Base URL и модель.'
+    } else if (isExpired) {
+      nextTitle = 'Сессия истекла'
+      nextSubtitle = 'Войди снова через Zipply или переключись на свою API.'
+    }
+
+    if (titleReelEl) {
+      rollText(titleReelEl, nextTitle, isFirstView ? '' : undefined)
+    } else {
+      titleEl.textContent = nextTitle
+    }
+    subtitleEl.textContent = nextSubtitle
+    subtitleEl.hidden = nextSubtitle.length === 0
+  }
+
+  const nextZipplyLabel = isExpired ? 'Снова через Zipply' : 'Через Zipply'
+  if (zipplySignInLabelEl) {
+    zipplySignInLabelEl.textContent = nextZipplyLabel
+  } else if (zipplySignInBtn) {
+    zipplySignInBtn.textContent = nextZipplyLabel
   }
 
   if (!guestFormOpen) {
-    setErrorMessage(state.lastError)
+    const cleanErr = cancelledByUser && state.lastError === CANCELLED_MESSAGE ? null : state.lastError
+    setErrorMessage(cleanErr)
   }
 }
 
 async function handleStartZipplySignIn(): Promise<void> {
   if (busy) return
+  cancelledByUser = false
   guestFormOpen = false
   setErrorMessage(null)
   setControlsBusy(true)
@@ -173,7 +250,11 @@ async function handleStartZipplySignIn(): Promise<void> {
     const next = await startZipplySignIn()
     applyGateView(next)
   } catch (err) {
-    setErrorMessage(err instanceof Error ? err.message : 'Не удалось выполнить вход через Zipply.')
+    if (cancelledByUser && err instanceof Error && err.message === CANCELLED_MESSAGE) {
+      setErrorMessage(null)
+    } else {
+      setErrorMessage(err instanceof Error ? err.message : 'Не удалось выполнить вход через Zipply.')
+    }
   } finally {
     setControlsBusy(false)
   }
@@ -227,10 +308,11 @@ async function handleGuestSkip(): Promise<void> {
 
 function openGuestForm(): void {
   if (busy) return
+  cancelledByUser = false
   guestFormOpen = true
   setErrorMessage(null)
   void prefillGuestInputs()
-  void loadAuthState().then(applyGateView).catch(() => {})
+  applyGateView(getCachedAuthState())
 }
 
 zipplySignInBtn?.addEventListener('click', () => {
@@ -240,22 +322,26 @@ zipplySignInBtn?.addEventListener('click', () => {
 openGuestBtn?.addEventListener('click', openGuestForm)
 
 cancelAuthBtn?.addEventListener('click', () => {
+  cancelledByUser = true
   cancelZipplySignIn()
   setControlsBusy(false)
+  setErrorMessage(null)
 })
 
 authGuestFallbackBtn?.addEventListener('click', () => {
+  cancelledByUser = true
   cancelZipplySignIn()
   setControlsBusy(false)
   guestFormOpen = true
+  setErrorMessage(null)
   void prefillGuestInputs()
-  void loadAuthState().then(applyGateView).catch(() => {})
+  applyGateView({ ...getCachedAuthState(), sessionStatus: 'signed_out', lastError: null })
 })
 
 guestBackBtn?.addEventListener('click', () => {
   guestFormOpen = false
   setErrorMessage(null)
-  void loadAuthState().then(applyGateView).catch(() => {})
+  applyGateView(getCachedAuthState())
 })
 
 guestSkipBtn?.addEventListener('click', () => {
@@ -278,5 +364,9 @@ registerStartupTask(
     .catch(() => {
       if (gateEl) gateEl.hidden = true
       document.body.removeAttribute('data-auth-gate')
+      if (lastGateLocked !== false) {
+        lastGateLocked = false
+        window.dispatchEvent(new CustomEvent('zipply:auth-gate-changed', { detail: { locked: false } }))
+      }
     })
 )

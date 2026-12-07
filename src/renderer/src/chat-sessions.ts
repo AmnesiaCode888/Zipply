@@ -1,9 +1,11 @@
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
+import { normalizeProjectFolderKey, resolveNewChatFolder } from '../../shared/chatProject'
 import { chooseChatTitle, cleanGeneratedTitle } from '../../shared/chatTitle'
 import { appendSeedTurn } from './chat-demo'
 import { createDemoSeedChats } from './chat-demo-seeds'
 import type { ChatTurnHandle } from './chat-live'
 import { showContextMenu } from './context-menu'
+import { clearHoverMarquee, syncHoverMarquee } from './hover-marquee'
 import { animateListReorder } from './list-reorder'
 import {
   deletePersistedSession,
@@ -17,6 +19,8 @@ import {
 import { loadSettings } from './services/settingsService'
 import { registerStartupTask } from './startup-loader'
 import { rollText } from './text-reel'
+
+export { resolveNewChatFolder }
 
 export interface DemoChatSession {
   id: string
@@ -43,7 +47,9 @@ interface ChatSessionsOptions {
   chatList: HTMLElement
   newChatButton: HTMLButtonElement
   extraNewChatButtons?: HTMLButtonElement[]
+  standaloneNewChatButton?: HTMLButtonElement
   hasProjectFolder?: (folderPath: string) => boolean
+  onCreateChatInProject?: (folderPath: string) => void
   onSessionsChange?: () => void
   onActiveChange: () => void
   onFocusInput: () => void
@@ -101,7 +107,9 @@ export function bindDemoChatSessions({
   chatList,
   newChatButton,
   extraNewChatButtons,
+  standaloneNewChatButton,
   hasProjectFolder,
+  onCreateChatInProject,
   onSessionsChange,
   onActiveChange,
   onFocusInput
@@ -245,6 +253,19 @@ export function bindDemoChatSessions({
       ])
     }
 
+    const syncMarquee = (): void => {
+      if (row.querySelector('.sidebar-chat-rename') || title.querySelector('.text-reel-track')) return
+      const textEl = title.querySelector<HTMLElement>('.text-reel-value') ?? title
+      syncHoverMarquee(row, title, textEl)
+    }
+    const resetMarquee = (): void => {
+      clearHoverMarquee(row, title.querySelector<HTMLElement>('.text-reel-value') ?? title)
+    }
+
+    button.addEventListener('mouseenter', syncMarquee)
+    button.addEventListener('focusin', syncMarquee)
+    button.addEventListener('mouseleave', resetMarquee)
+    button.addEventListener('focusout', resetMarquee)
     button.addEventListener('click', () => selectChat(chat))
     button.addEventListener('contextmenu', event => {
       event.preventDefault()
@@ -340,8 +361,13 @@ export function bindDemoChatSessions({
     }
   }
 
+  const notifyChatSelected = (): void => {
+    window.dispatchEvent(new CustomEvent('zipply:chat-selected'))
+  }
+
   const selectChat = (chat: DemoChatSession): void => {
     leaveSettingsIfOpen()
+    notifyChatSelected()
     if (chat === activeChat) {
       onFocusInput()
       return
@@ -396,14 +422,15 @@ export function bindDemoChatSessions({
     window.api?.agent?.discardSession?.(chat.id)
 
     if (chat === activeChat) {
-      const sameFolder = chat.folderPath
-        ? chats.find(c => c.folderPath?.toLowerCase() === chat.folderPath!.toLowerCase())
+      const chatFolderKey = normalizeProjectFolderKey(chat.folderPath)
+      const sameFolder = chatFolderKey
+        ? chats.find(c => normalizeProjectFolderKey(c.folderPath) === chatFolderKey)
         : undefined
       const fallback = sameFolder ?? chats[index] ?? chats[index - 1]
       if (fallback) {
         switchFeedTo(fallback)
       } else {
-        const projectFolder = chat.folderPath && hasProjectFolder?.(chat.folderPath) ? chat.folderPath : undefined
+        const projectFolder = resolveNewChatFolder(chat.folderPath, hasProjectFolder)
         const fresh: DemoChatSession = {
           id: crypto.randomUUID(),
           title: 'Новый чат',
@@ -423,8 +450,15 @@ export function bindDemoChatSessions({
 
   const createChatInFolder = (folderPath?: string): void => {
     leaveSettingsIfOpen()
+    notifyChatSelected()
+    const cleanFolder = folderPath?.trim() || undefined
+    const targetKey = normalizeProjectFolderKey(cleanFolder)
     const matchesFolder = (chat: DemoChatSession): boolean =>
-      (chat.folderPath || undefined) === (folderPath || undefined)
+      normalizeProjectFolderKey(chat.folderPath) === targetKey
+
+    if (cleanFolder && hasProjectFolder?.(cleanFolder)) {
+      onCreateChatInProject?.(cleanFolder)
+    }
 
     if (activeChat.isDraft && feedList.childElementCount === 0 && matchesFolder(activeChat)) {
       if (!chats.includes(activeChat)) {
@@ -444,7 +478,7 @@ export function bindDemoChatSessions({
       customTitle: false,
       isDraft: true,
       scrollTop: 0,
-      ...(folderPath ? { folderPath } : {}),
+      ...(cleanFolder ? { folderPath: cleanFolder } : {}),
       history: [],
       storage: document.createElement('div')
     }
@@ -454,7 +488,7 @@ export function bindDemoChatSessions({
   }
 
   const createNewChat = (): void => {
-    createChatInFolder(undefined)
+    createChatInFolder(resolveNewChatFolder(activeChat.folderPath, hasProjectFolder))
   }
 
   const schedulePermanentTitle = (chat: DemoChatSession, message: string): void => {
@@ -554,6 +588,10 @@ export function bindDemoChatSessions({
     button.disabled = false
     button.addEventListener('click', createNewChat)
   }
+  if (standaloneNewChatButton) {
+    standaloneNewChatButton.disabled = false
+    standaloneNewChatButton.addEventListener('click', () => createChatInFolder(undefined))
+  }
   feedList.addEventListener('chat-poll-vote', () => persistChat(activeChat))
   renderList()
 
@@ -567,8 +605,9 @@ export function bindDemoChatSessions({
     createChatInFolder,
     renderList,
     clearFolderFromChats: (folderPath: string) => {
+      const targetKey = normalizeProjectFolderKey(folderPath)
       for (const chat of chats) {
-        if (chat.folderPath?.toLowerCase() === folderPath.toLowerCase()) {
+        if (normalizeProjectFolderKey(chat.folderPath) === targetKey) {
           delete chat.folderPath
           if (!chat.isDraft) persistChat(chat)
         }

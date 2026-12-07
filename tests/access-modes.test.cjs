@@ -91,3 +91,92 @@ test('unrestricted still asks before reading an external file', async () => {
   }
 })
 
+test('write_file approval request uses compact summary without dumping file content', async () => {
+  const { ToolExecutor } = load('src/main/agent/core/ToolExecutor.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-compact-approval-'))
+  let askedAction = null
+  const longContent = Array.from({ length: 25 }, (_, i) => `<Line>${i}</Line>`).join('\n')
+  const tool = {
+    name: 'write_file',
+    validate: () => null,
+    getExecutionPolicy: () => ({ domain: 'edit', mutates: true, parallelSafe: false, cacheable: false, modifiesFiles: true }),
+    getTargetPaths: args => [{ path: args.path, isFile: true, isMutation: true }],
+    execute: async () => ({ formattedContent: 'ok', success: true })
+  }
+  try {
+    const board = new Blackboard()
+    board.setArtifact('config', {
+      accessMode: 'confirm',
+      workspacePath: root,
+      confirmAction: async action => { askedAction = action; return false }
+    })
+    await ToolExecutor.executeCalls({ getHandler: name => name === 'write_file' ? tool : undefined }, [
+      { id: 'wf-1', name: 'write_file', argumentsJson: JSON.stringify({ path: 'ReminderBot/ReminderBot.csproj', content: longContent }) }
+    ], [], board, () => {})
+
+    assert.equal(askedAction?.kind, 'file')
+    assert.equal(askedAction?.command, 'Запись файла')
+    assert.equal(askedAction?.target, path.join('ReminderBot', 'ReminderBot.csproj'))
+    assert.match(askedAction?.details || '', /25 стр\./)
+    assert.equal((askedAction?.details || '').includes('<Line>'), false)
+    assert.equal((askedAction?.details || '').includes('"content"'), false)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('unrestricted executes shell commands with external paths or external cwd without confirmation', async () => {
+  const { ToolExecutor } = load('src/main/agent/core/ToolExecutor.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-unrestricted-cmd-'))
+  const ws = path.join(root, 'ws')
+  const outside = path.join(root, 'outside')
+  await fs.mkdir(ws)
+  await fs.mkdir(outside)
+  let asked = 0
+  let executed = 0
+  const tool = {
+    name: 'terminal',
+    validate: () => null,
+    getExecutionPolicy: () => ({ mutates: true, cacheable: false, parallelSafe: false, domain: 'shell' }),
+    getCommandSpec: args => ({ command: args.command, cwd: args.cwd }),
+    execute: async () => { executed++; return { formattedContent: 'ok', success: true } }
+  }
+  try {
+    const board = new Blackboard()
+    board.setArtifact('config', {
+      accessMode: 'unrestricted',
+      workspacePath: ws,
+      confirmAction: async () => { asked++; return false }
+    })
+    await ToolExecutor.executeCalls({ getHandler: name => name === 'terminal' ? tool : undefined }, [
+      { id: 'u1', name: 'terminal', argumentsJson: JSON.stringify({ command: `cat "${outside}"`, cwd: outside }) }
+    ], [], board, () => {})
+    assert.equal(asked, 0)
+    assert.equal(executed, 1)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('ProjectRulesLoader does not ask confirmation for ancestor rules in unrestricted mode', async (t) => {
+  const { ProjectRulesLoader } = load('src/main/agent/core/ProjectRulesLoader.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-unrestricted-rules-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const sub = path.join(root, 'apps', 'web')
+  await fs.mkdir(path.join(root, '.git'), { recursive: true })
+  await fs.mkdir(sub, { recursive: true })
+  await fs.writeFile(path.join(root, 'AGENTS.md'), 'Root rule', 'utf8')
+
+  let asked = 0
+  const session = await ProjectRulesLoader.loadInitial(sub, new Blackboard(), {
+    workspacePath: sub,
+    accessMode: 'unrestricted',
+    confirmAction: async () => { asked++; return true }
+  })
+  assert.equal(asked, 0)
+  assert.match(session.initialPrompt, /Root rule/)
+})
+

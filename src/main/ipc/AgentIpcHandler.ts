@@ -5,8 +5,8 @@ import type { ProviderSettings } from '../services/ProviderSettings'
 import type { ChatConfig } from '../agent/services/chat/types'
 import type { RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from '../services/changes/WorkspaceChangesService'
-import { AgentRunService } from '../services/AgentRunService'
-import { AgentInteractionBroker } from './AgentInteractionBroker'
+import { AgentRunService, type AgentRunObserver } from '../services/AgentRunService'
+import { AgentInteractionBroker, type InteractionObserver } from './AgentInteractionBroker'
 import { requireMainFrame } from './agentIpcTypes'
 import type { ScheduledTaskStore } from '../services/ScheduledTaskStore'
 import type { AgentSteerPayload } from '../../shared/agentEvents'
@@ -16,11 +16,15 @@ import type { ScheduledTaskCheck } from '../../shared/scheduledTasks'
 import type { CodeContextService } from '../services/context/CodeContextService'
 import type { UserPromptStore } from '../services/UserPromptStore'
 
+export interface AgentLifecycleObserver extends AgentRunObserver, InteractionObserver {
+  onReminderTriggered?: (task: { id: string; sessionId: string; prompt?: string }) => void
+}
+
 /**
  * AgentIpcHandler — routes renderer agent chat, steer, resume, cancel, and fast-model title IPC.
  */
 export class AgentIpcHandler {
-  private readonly interactions = new AgentInteractionBroker()
+  private readonly interactions: AgentInteractionBroker
   private readonly runs: AgentRunService
   private readonly visibleSessions = new WeakMap<Electron.WebContents, string>()
 
@@ -30,11 +34,13 @@ export class AgentIpcHandler {
     changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,
     codeContext?: CodeContextService,
-    userPrompt?: UserPromptStore
+    userPrompt?: UserPromptStore,
+    private readonly observer?: AgentLifecycleObserver
   ) {
+    this.interactions = new AgentInteractionBroker(observer)
     this.runs = new AgentRunService(this.interactions, provider, journal, changes, tasks, (sender, sessionId) => {
       this.playSoundIfBackground(sender, [sessionId], 'reply-ready')
-    }, codeContext, userPrompt)
+    }, codeContext, userPrompt, observer)
   }
 
   private playSoundIfBackground(sender: Electron.WebContents, sessionIds: (string | undefined)[], sound: NotificationSound): void {
@@ -63,6 +69,9 @@ export class AgentIpcHandler {
       const sessionIds = new Set(check.sessionIds.filter(id => typeof id === 'string'))
       const idleSessions = new Set(check.idleSessionIds.filter(id => sessionIds.has(id) && !this.runs.hasActiveRun(id)))
       const alerts = this.tasks.takeDueReminderAlerts(sessionIds)
+      for (const alert of alerts) {
+        this.observer?.onReminderTriggered?.({ id: alert.id, sessionId: alert.sessionId, prompt: alert.prompt })
+      }
       this.playSoundIfBackground(event.sender, alerts.map(task => task.sessionId), 'reminder')
       return idleSessions.size ? this.tasks.nextDue(idleSessions) : null
     })
@@ -149,6 +158,14 @@ export class AgentIpcHandler {
     ipcMain.on('agent:cancel', (event, { requestId }) => {
       if (event.senderFrame !== event.sender.mainFrame) return
       this.runs.cancel(event.sender.id, requestId)
+    })
+
+    ipcMain.on('agent:setAccessMode', (event, payload: { accessMode?: unknown } | undefined) => {
+      if (event.senderFrame !== event.sender.mainFrame) return
+      const mode = payload?.accessMode
+      if (mode === 'read-only' || mode === 'confirm' || mode === 'automatic' || mode === 'unrestricted') {
+        this.runs.setAccessMode(event.sender.id, mode)
+      }
     })
 
     ipcMain.on('agent:cancelSubagent', (event, { requestId, agentId }) => {

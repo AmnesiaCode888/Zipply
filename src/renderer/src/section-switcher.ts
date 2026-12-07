@@ -1,3 +1,5 @@
+import { loadSettings, SETTINGS_CHANGED_EVENT } from './services/settingsService'
+import { initTrayBridge, updateTrayActiveSection, updateTrayVoiceSnapshot } from './tray-bridge'
 import type { AppSection } from './voice/voice-types'
 import type { VoiceWorkspaceHandle } from './voice/voice-view'
 
@@ -10,11 +12,14 @@ export interface SectionSwitcherOptions {
   workspaceButton: HTMLButtonElement
   voiceButton: HTMLButtonElement
   voiceHost: HTMLElement
+  /** When set, the voice section shows this placeholder instead of the real voice view. */
+  voiceSoonHost?: HTMLElement | null
   settingsButton?: HTMLButtonElement | null
   settingsHost?: HTMLElement | null
   sidebarPanel?: PanelHandle
   workspacePanel?: PanelHandle
   syncCollapsedActions?: (open: boolean) => void
+  syncSidebarContent?: (open: boolean, section: AppSection) => void
   onSectionChange?: (section: AppSection) => void
 }
 
@@ -40,11 +45,13 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     workspaceButton,
     voiceButton,
     voiceHost,
+    voiceSoonHost,
     settingsButton,
     settingsHost,
     sidebarPanel,
     workspacePanel,
     syncCollapsedActions,
+    syncSidebarContent,
     onSectionChange
   } = options
 
@@ -63,6 +70,14 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
       element.hidden = !visible
       element.inert = !visible
     }
+  }
+
+  const voiceLocked = Boolean(voiceSoonHost)
+
+  const setVoiceSoonVisible = (visible: boolean): void => {
+    if (!voiceSoonHost) return
+    voiceSoonHost.hidden = !visible
+    voiceSoonHost.inert = !visible
   }
 
   const setSettingsVisible = (visible: boolean): void => {
@@ -93,6 +108,37 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     voiceButton.setAttribute('aria-pressed', String(isVoice))
     settingsButton?.setAttribute('aria-pressed', String(isSettings))
     document.body.dataset.section = section
+    updateTrayActiveSection(section)
+  }
+
+  const canRunBackgroundVoice = (): boolean => {
+    if (typeof window === 'undefined' || !window.api?.voice) return false
+    if (document.body.hasAttribute('data-auth-gate')) return false
+    return loadSettings().backgroundVoiceEnabled
+  }
+
+  const syncBackgroundVoice = async (): Promise<void> => {
+    if (voiceLocked) return
+    if (typeof window === 'undefined' || !window.api?.voice) return
+    if (document.body.hasAttribute('data-auth-gate')) {
+      voiceHandle?.deactivate({ keepListening: false })
+      updateTrayVoiceSnapshot({
+        status: 'needs_auth',
+        micMuted: false,
+        speakerMuted: false,
+        backgroundEnabled: loadSettings().backgroundVoiceEnabled,
+        wakePhrase: 'Jarvis'
+      })
+      return
+    }
+    if (activeSection === 'voice') return
+    if (loadSettings().backgroundVoiceEnabled) {
+      const handle = await ensureVoiceHandle()
+      if (document.body.dataset.section === 'voice' || !canRunBackgroundVoice()) return
+      handle.activate({ background: true })
+    } else {
+      voiceHandle?.deactivate({ keepListening: false })
+    }
   }
 
   const setSection = async (next: AppSection): Promise<void> => {
@@ -103,10 +149,12 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     document.body.dataset.sectionAnimated = 'true'
     closeOpenPopovers()
 
+    const isMobile = window.matchMedia('(max-width: 629px)').matches
+
     if (previous === 'workspace') {
       savedPanels = {
-        sidebar: sidebarPanel?.isOpen() ?? false,
-        workspace: workspacePanel?.isOpen() ?? false
+        sidebar: isMobile ? false : (sidebarPanel?.isOpen() ?? false),
+        workspace: isMobile ? false : (workspacePanel?.isOpen() ?? false)
       }
     }
 
@@ -115,21 +163,31 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
       workspacePanel?.setOpen(false)
       setSettingsVisible(false)
       syncSectionButtons('voice')
+      syncSidebarContent?.(false, 'voice')
       setWorkspaceViewsVisible(false)
       syncCollapsedActions?.(true)
       window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: 'voice' } }))
       onSectionChange?.('voice')
 
+      if (voiceLocked) {
+        setVoiceSoonVisible(true)
+        return
+      }
+
       const handle = await ensureVoiceHandle()
       if (sequence !== switchSequence || activeSection !== 'voice') return
-      handle.activate()
+      handle.activate({ background: false })
       return
     }
 
+    setVoiceSoonVisible(false)
+
     if (next === 'settings') {
-      voiceHandle?.deactivate()
+      voiceHandle?.deactivate({ keepListening: canRunBackgroundVoice() })
       workspacePanel?.setOpen(false)
       syncSectionButtons('settings')
+      sidebarPanel?.setOpen(!isMobile)
+      syncSidebarContent?.(sidebarPanel?.isOpen() ?? false, 'settings')
       setWorkspaceViewsVisible(false)
       setSettingsVisible(true)
       syncCollapsedActions?.(sidebarPanel?.isOpen() ?? false)
@@ -138,18 +196,29 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
       return
     }
 
-    voiceHandle?.deactivate()
+    voiceHandle?.deactivate({ keepListening: canRunBackgroundVoice() })
     setSettingsVisible(false)
     syncSectionButtons('workspace')
     setWorkspaceViewsVisible(true)
-    sidebarPanel?.setOpen(savedPanels.sidebar)
-    workspacePanel?.setOpen(savedPanels.workspace)
+    sidebarPanel?.setOpen(isMobile ? false : savedPanels.sidebar)
+    syncSidebarContent?.(sidebarPanel?.isOpen() ?? false, 'workspace')
+    workspacePanel?.setOpen(isMobile ? false : savedPanels.workspace)
     syncCollapsedActions?.(sidebarPanel?.isOpen() ?? false)
     window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: 'workspace' } }))
     onSectionChange?.('workspace')
   }
 
+  initTrayBridge()
   syncSectionButtons('workspace')
+  window.addEventListener('zipply:auth-gate-changed', () => {
+    void syncBackgroundVoice()
+  })
+  window.addEventListener(SETTINGS_CHANGED_EVENT, () => {
+    void syncBackgroundVoice()
+  })
+  if (typeof window !== 'undefined' && window.api?.voice && !window.api?.auth?.getState) {
+    void syncBackgroundVoice()
+  }
 
   workspaceButton.addEventListener('click', () => {
     if (activeSection !== 'workspace') void setSection('workspace')

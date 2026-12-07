@@ -1,18 +1,27 @@
 import type { AgentApprovalKind, QuestionAnswer, QuestionItem, QuestionRequest } from '../../shared/agentEvents'
-import { isSafeUploadRelativePath, type AttachmentKind, type ChatAttachment, type UserMessageSegment } from '../../shared/attachments'
+import { isSafeAttachmentRelativePath, isSafeUploadRelativePath, type AttachmentKind, type ChatAttachment, type UserMessageSegment } from '../../shared/attachments'
 import { formatByteSize } from '../../shared/codeContext'
 import { createActivityCounter } from './activity-counter'
 import { createActivityMessage } from './activity-message'
 import { renderAppleEmojiFragment } from './apple-emoji'
 import { openMediaLightbox, type LightboxItem } from './attachment-viewer'
+import { buildLocalPreviewFromBytes, readLocalArchiveEntryFromBytes } from './viewers/browser-preview-decoder'
+import { openUniversalPreviewModal } from './viewers/universal-preview-modal'
 import { normalizeUserEntryPayload } from './composer-segments'
+import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { resolveTargetFileIcon } from './file-icons'
+import { clearHoverMarquee, syncHoverMarquee } from './hover-marquee'
 import { markdownHtmlToFragment, renderInlineMarkdown, renderMarkdown, renderMarkdownBlocks, type MarkdownCodeCache } from './markdown'
 import { handleMarkdownClick } from './markdown-actions'
 import { requestOpenWorkspaceFile, requestOpenWorkspaceTerminal } from './services/workspaceContext'
 import { isUserPromptFilePath, looksLikeUserPromptFilePath } from './services/settingsService'
 import { USER_PROMPT_FILENAME } from '../../shared/userPrompt'
 import { rollText } from './text-reel'
+import {
+  clampSingleMediaAspectRatio,
+  resolveUserFilesLayout,
+  resolveUserMediaLayout
+} from './user-attachment-layout'
 
 export interface TimelineActionInput {
   label: string
@@ -87,6 +96,7 @@ export interface StageView {
   appendAction: (row: TimelineActionRow, iconClass: string) => void
   removeAction: (row: TimelineActionRow) => void
   addCommentary: (text: string) => void
+  addAttachments: (attachments: readonly ChatAttachment[], folderPath?: string) => void
   startCommentaryStream: () => StageCommentaryStream
   setStatusText: (nextText: string, elapsedSeconds?: number) => void
   rewrite: (nextText: string | undefined, nextState: 'working' | 'done', completedAt?: Date) => Promise<void>
@@ -94,6 +104,7 @@ export interface StageView {
 
 export interface ReplyStreamController {
   entry: HTMLElement
+  reply: HTMLElement
   appendToken: (chunk: string) => void
   finish: (completedAt?: Date) => void
   removeIfEmpty: () => void
@@ -105,6 +116,7 @@ export interface ReplyStreamController {
 const timeFormat = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' })
 const timeSelector = 'time.activity-meta'
 let nextActivityDetailsId = 1
+let nextQuestionBodyId = 1
 
 export interface UserMessageRenderOptions {
   attachments?: readonly ChatAttachment[]
@@ -195,7 +207,8 @@ async function openUserImageGallery(
   images: readonly ChatAttachment[],
   initialIndex: number,
   folderPath?: string,
-  previewUrls?: ReadonlyMap<string, string>
+  previewUrls?: ReadonlyMap<string, string>,
+  originEl?: HTMLElement
 ): Promise<void> {
   const resolved = await Promise.all(
     images.map(async imgAtt => ({
@@ -211,6 +224,7 @@ async function openUserImageGallery(
     id: att.id,
     src,
     name: att.name,
+    kind: att.kind === 'video' ? 'video' : 'image',
     metaText: [
       att.width && att.height ? `${att.width}×${att.height}` : undefined,
       typeof att.size === 'number' && att.size > 0 ? formatByteSize(att.size) : undefined
@@ -219,17 +233,67 @@ async function openUserImageGallery(
       ? { onReveal: () => openUserAttachmentFile(att, folderPath) }
       : {})
   }))
-  openMediaLightbox(items, targetIndex)
+  openMediaLightbox(items, targetIndex, originEl)
 }
 
-function openUserAttachmentFile(att: ChatAttachment, folderPath?: string): void {
+function openUserAttachmentFile(
+  att: ChatAttachment,
+  folderPath?: string,
+  mode: 'workspace' | 'external' | 'reveal' = 'workspace',
+  previewUrls?: ReadonlyMap<string, string>
+): void {
+  if (!isSafeAttachmentRelativePath(att.path)) return
   const openApi = typeof window !== 'undefined' ? window.api?.workspace?.openAttachment : undefined
-  if (openApi && folderPath && isSafeUploadRelativePath(att.path)) {
-    void openApi(folderPath, att.path)
+  const readPreview = typeof window !== 'undefined' ? window.api?.workspace?.readPreview : undefined
+  if (mode === 'workspace') {
+    if (readPreview && folderPath) {
+      requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name })
+      return
+    }
+    if (!isSafeUploadRelativePath(att.path) && !/^demo:\/\//i.test(att.path)) {
+      requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name })
+      return
+    }
+    const localUrl = previewUrls?.get(att.path)
+      ?? previewUrls?.get(att.id)
+      ?? attachmentPreviewCache.get(previewCacheKey(att.path, folderPath))
+      ?? attachmentPreviewCache.get(att.path)
+    if (localUrl) {
+      let cachedBytes: Uint8Array | null = null
+      const loadBytes = async (): Promise<Uint8Array | null> => {
+        if (cachedBytes) return cachedBytes
+        try {
+          const resp = await fetch(localUrl)
+          if (!resp.ok) return null
+          cachedBytes = new Uint8Array(await resp.arrayBuffer())
+          return cachedBytes
+        } catch {
+          return null
+        }
+      }
+      openUniversalPreviewModal({
+        title: att.name,
+        filePath: att.name,
+        loadPreview: async () => {
+          const bytes = await loadBytes()
+          if (!bytes) return { error: 'Предпросмотр файла недоступен.' }
+          return { data: await buildLocalPreviewFromBytes(att.name, bytes, att.mime) }
+        },
+        readArchiveEntry: async entryPath => {
+          const bytes = await loadBytes()
+          if (!bytes) return { error: 'Архив недоступен.' }
+          return { data: await readLocalArchiveEntryFromBytes(bytes, entryPath) }
+        }
+      })
+      return
+    }
+  }
+  if (openApi && folderPath) {
+    void openApi(folderPath, att.path, mode === 'reveal' ? 'reveal' : 'open')
     return
   }
-  if (isSafeUploadRelativePath(att.path)) {
-    requestOpenWorkspaceFile(att.path)
+  if (!isSafeUploadRelativePath(att.path)) {
+    requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name })
   }
 }
 
@@ -246,11 +310,13 @@ function createAttachmentBadgeNode(name: string, kind: AttachmentKind, className
   const span = document.createElement('span')
   const fallback = kind === 'image'
     ? 'icon-image'
-    : kind === 'sqlite'
-      ? 'icon-data'
-      : kind === 'archive'
-        ? 'icon-folder'
-        : resolved?.fallbackClass ?? 'icon-document'
+    : kind === 'audio'
+      ? 'icon-audio-bars'
+      : kind === 'sqlite'
+        ? 'icon-data'
+        : kind === 'archive'
+          ? 'icon-folder'
+          : resolved?.fallbackClass ?? 'icon-document'
   span.className = `${className} ui-icon pack-icon ${fallback}`
   span.ariaHidden = 'true'
   return span
@@ -284,6 +350,523 @@ export function bubble(text: string, role: 'user' | 'assistant'): HTMLDivElement
   return element
 }
 
+function createUserFileCard(
+  fileAtt: ChatAttachment,
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>
+): HTMLButtonElement {
+  const card = document.createElement('button')
+  card.type = 'button'
+  card.className = 'chat-file-card'
+  card.title = fileAtt.name
+  card.ariaLabel = `Открыть файл «${fileAtt.name}»`
+
+  const iconWrap = document.createElement('span')
+  iconWrap.className = 'chat-file-card-icon'
+  iconWrap.ariaHidden = 'true'
+  iconWrap.append(createAttachmentBadgeNode(fileAtt.name, fileAtt.kind, 'chat-file-card-icon-glyph'))
+
+  const body = document.createElement('span')
+  body.className = 'chat-file-card-body'
+
+  const nameEl = document.createElement('span')
+  nameEl.className = 'chat-file-card-name'
+  nameEl.textContent = fileAtt.name
+
+  const metaEl = document.createElement('span')
+  metaEl.className = 'chat-file-card-meta'
+  metaEl.textContent = formatAttachmentMetaText(fileAtt)
+
+  body.append(nameEl, metaEl)
+  card.append(iconWrap, body)
+  card.addEventListener('click', () => openUserAttachmentFile(fileAtt, folderPath, 'workspace', previewUrls))
+  bindAttachmentContextMenu(card, fileAtt, folderPath, previewUrls)
+  return card
+}
+
+function bindAttachmentContextMenu(
+  element: HTMLElement,
+  att: ChatAttachment,
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>
+): void {
+  element.addEventListener('contextmenu', event => {
+    event.preventDefault()
+    event.stopPropagation()
+    const entries: ContextMenuEntry[] = [
+      {
+        label: 'Открыть в приложении',
+        action: () => openUserAttachmentFile(att, folderPath, 'workspace', previewUrls)
+      }
+    ]
+    if (folderPath && window.api?.workspace?.openAttachment) {
+      entries.push(
+        {
+          label: 'Открыть в программе ОС',
+          action: () => openUserAttachmentFile(att, folderPath, 'external', previewUrls)
+        },
+        {
+          label: 'Показать в папке',
+          action: () => openUserAttachmentFile(att, folderPath, 'reveal', previewUrls)
+        }
+      )
+    }
+    showContextMenu(event, entries)
+  })
+}
+
+function formatShortMediaDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.floor(seconds)
+  const mins = Math.floor(total / 60)
+  const secs = total % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function renderAttachmentMediaGrid(
+  images: readonly ChatAttachment[],
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>
+): HTMLDivElement {
+  const mediaLayout = resolveUserMediaLayout(images)
+  const media = document.createElement('div')
+  media.className = 'chat-user-media'
+  media.dataset.count = String(mediaLayout.visibleCount)
+  media.dataset.totalCount = String(mediaLayout.totalCount)
+
+  images.slice(0, mediaLayout.visibleCount).forEach((imgAtt, index) => {
+    const isVideo = imgAtt.kind === 'video'
+    const tile = document.createElement('button')
+    tile.type = 'button'
+    tile.className = isVideo ? 'chat-media-tile is-video' : 'chat-media-tile'
+    const isOverflowTile = index === mediaLayout.visibleCount - 1 && mediaLayout.overflowCount > 0
+    const mediaWord = isVideo ? 'видео' : 'фото'
+    tile.ariaLabel = isOverflowTile
+      ? `Открыть ${mediaWord} «${imgAtt.name}» и ещё ${mediaLayout.overflowCount}`
+      : `Открыть ${mediaWord} «${imgAtt.name}»`
+    tile.title = imgAtt.name
+    if (isOverflowTile) tile.dataset.moreCount = String(mediaLayout.overflowCount)
+
+    if (mediaLayout.visibleCount === 1 && mediaLayout.singleAspectRatio !== undefined) {
+      tile.style.aspectRatio = String(mediaLayout.singleAspectRatio)
+    }
+
+    const immediate =
+      previewUrls?.get(imgAtt.path)
+      ?? previewUrls?.get(imgAtt.id)
+      ?? attachmentPreviewCache.get(previewCacheKey(imgAtt.path, folderPath))
+      ?? attachmentPreviewCache.get(imgAtt.path)
+
+    if (isVideo) {
+      const video = document.createElement('video')
+      video.className = 'chat-media-video'
+      video.muted = true
+      video.playsInline = true
+      video.preload = 'metadata'
+      const playBadge = document.createElement('span')
+      playBadge.className = 'chat-media-play-badge'
+      playBadge.ariaHidden = 'true'
+      const playIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      playIcon.setAttribute('viewBox', '0 0 16 16')
+      playIcon.setAttribute('width', '16')
+      playIcon.setAttribute('height', '16')
+      playIcon.setAttribute('fill', 'none')
+      const playPath = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      playPath.setAttribute('d', 'M5.2 3.6v8.8L12.4 8 5.2 3.6z')
+      playPath.setAttribute('fill', 'currentColor')
+      playIcon.append(playPath)
+      playBadge.append(playIcon)
+      const durationBadge = document.createElement('span')
+      durationBadge.className = 'chat-media-duration'
+      durationBadge.hidden = true
+
+      video.addEventListener('loadedmetadata', () => {
+        if (mediaLayout.visibleCount === 1 && mediaLayout.singleAspectRatio === undefined) {
+          const computedAspect = clampSingleMediaAspectRatio(video.videoWidth, video.videoHeight)
+          if (computedAspect !== undefined && !tile.style.aspectRatio) {
+            tile.style.aspectRatio = String(computedAspect)
+          }
+        }
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          durationBadge.textContent = formatShortMediaDuration(video.duration)
+          durationBadge.hidden = false
+        }
+      }, { once: true })
+
+      if (immediate) {
+        video.src = immediate
+      } else {
+        tile.dataset.loading = 'true'
+        void resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls).then(url => {
+          delete tile.dataset.loading
+          if (url) video.src = url
+          else tile.dataset.unavailable = 'true'
+        })
+      }
+      tile.append(video, playBadge, durationBadge)
+    } else {
+      const img = document.createElement('img')
+      img.className = 'chat-media-img'
+      img.alt = imgAtt.name
+      img.loading = 'lazy'
+      img.decoding = 'async'
+      img.draggable = false
+      if (mediaLayout.visibleCount === 1 && mediaLayout.singleAspectRatio === undefined) {
+        img.addEventListener('load', () => {
+          const computedAspect = clampSingleMediaAspectRatio(img.naturalWidth, img.naturalHeight)
+          if (computedAspect !== undefined && !tile.style.aspectRatio) {
+            tile.style.aspectRatio = String(computedAspect)
+          }
+        }, { once: true })
+      }
+
+      if (immediate) {
+        img.src = immediate
+      } else {
+        tile.dataset.loading = 'true'
+        void resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls).then(url => {
+          delete tile.dataset.loading
+          if (url) img.src = url
+          else tile.dataset.unavailable = 'true'
+        })
+      }
+      tile.append(img)
+    }
+
+    tile.addEventListener('click', () => {
+      void openUserImageGallery(images, index, folderPath, previewUrls, tile)
+    })
+
+    if (isOverflowTile) {
+      const moreBadge = document.createElement('span')
+      moreBadge.className = 'chat-media-more'
+      moreBadge.ariaHidden = 'true'
+      moreBadge.textContent = `+${mediaLayout.overflowCount}`
+      tile.append(moreBadge)
+    }
+
+    media.append(tile)
+  })
+
+  return media
+}
+
+function createAudioPlayGlyph(playing: boolean): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('width', '14')
+  svg.setAttribute('height', '14')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', playing ? 'M4.5 3.5h2.2v9H4.5v-9zm4.8 0h2.2v9H9.3v-9z' : 'M5 3.5v9l7.5-4.5L5 3.5z')
+  path.setAttribute('fill', 'currentColor')
+  svg.append(path)
+  return svg
+}
+
+let activeChatAudio: HTMLAudioElement | null = null
+
+function createAudioAttachmentCard(
+  audioAtt: ChatAttachment,
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>
+): HTMLDivElement {
+  const card = document.createElement('div')
+  card.className = 'chat-audio-card'
+  card.title = audioAtt.name
+
+  const playBtn = document.createElement('button')
+  playBtn.type = 'button'
+  playBtn.className = 'chat-audio-play-btn'
+  playBtn.ariaLabel = `Воспроизвести «${audioAtt.name}»`
+  playBtn.append(createAudioPlayGlyph(false))
+
+  const main = document.createElement('div')
+  main.className = 'chat-audio-main'
+
+  const head = document.createElement('div')
+  head.className = 'chat-audio-head'
+
+  const nameEl = document.createElement('span')
+  nameEl.className = 'chat-audio-name'
+  nameEl.textContent = audioAtt.name
+
+  const metaEl = document.createElement('span')
+  metaEl.className = 'chat-audio-meta'
+  const baseMeta = formatAttachmentMetaText(audioAtt)
+  metaEl.textContent = baseMeta
+
+  head.append(nameEl, metaEl)
+
+  const seekInput = document.createElement('input')
+  seekInput.type = 'range'
+  seekInput.className = 'chat-audio-seek'
+  seekInput.min = '0'
+  seekInput.max = '1000'
+  seekInput.value = '0'
+  seekInput.ariaLabel = `Позиция аудио «${audioAtt.name}»`
+  seekInput.style.setProperty('--seek-progress', '0%')
+
+  const audio = document.createElement('audio')
+  audio.preload = 'metadata'
+  audio.hidden = true
+
+  let srcPromise: Promise<string | undefined> | undefined
+  const ensureAudioSrc = async (): Promise<boolean> => {
+    if (audio.src) return true
+    if (!srcPromise) {
+      srcPromise = resolveAttachmentImageUrl(audioAtt, folderPath, previewUrls)
+    }
+    const url = await srcPromise
+    if (!url) {
+      srcPromise = undefined
+      card.dataset.unavailable = 'true'
+      return false
+    }
+    delete card.dataset.unavailable
+    audio.src = url
+    return true
+  }
+
+  const syncTimeReadout = (): void => {
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0
+    const cur = Number.isFinite(audio.currentTime) && audio.currentTime > 0 ? audio.currentTime : 0
+    const ratio = dur > 0 ? Math.max(0, Math.min(1, cur / dur)) : 0
+    seekInput.value = String(Math.round(ratio * 1000))
+    seekInput.style.setProperty('--seek-progress', `${(ratio * 100).toFixed(2)}%`)
+    if (dur > 0) {
+      metaEl.textContent = cur > 0 || !audio.paused
+        ? `${formatShortMediaDuration(cur)} / ${formatShortMediaDuration(dur)}`
+        : formatShortMediaDuration(dur)
+    }
+  }
+
+  const syncPlayState = (): void => {
+    const playing = !audio.paused && !audio.ended
+    card.dataset.playing = String(playing)
+    playBtn.ariaLabel = playing ? `Пауза «${audioAtt.name}»` : `Воспроизвести «${audioAtt.name}»`
+    playBtn.replaceChildren(createAudioPlayGlyph(playing))
+  }
+
+  audio.addEventListener('loadedmetadata', syncTimeReadout)
+  audio.addEventListener('timeupdate', syncTimeReadout)
+  audio.addEventListener('play', () => {
+    if (activeChatAudio && activeChatAudio !== audio) activeChatAudio.pause()
+    activeChatAudio = audio
+    syncPlayState()
+  })
+  audio.addEventListener('pause', syncPlayState)
+  audio.addEventListener('ended', () => {
+    if (activeChatAudio === audio) activeChatAudio = null
+    syncPlayState()
+    syncTimeReadout()
+  })
+
+  playBtn.addEventListener('click', () => {
+    void (async () => {
+      if (!audio.paused && !audio.ended) {
+        audio.pause()
+        return
+      }
+      if (!await ensureAudioSrc()) return
+      try {
+        await audio.play()
+      } catch {
+        syncPlayState()
+      }
+    })()
+  })
+
+  seekInput.addEventListener('input', () => {
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0
+    if (dur <= 0) return
+    const ratio = Number(seekInput.value) / 1000
+    audio.currentTime = Math.max(0, Math.min(dur, ratio * dur))
+    syncTimeReadout()
+  })
+
+  const immediate =
+    previewUrls?.get(audioAtt.path)
+    ?? previewUrls?.get(audioAtt.id)
+    ?? attachmentPreviewCache.get(previewCacheKey(audioAtt.path, folderPath))
+    ?? attachmentPreviewCache.get(audioAtt.path)
+  if (immediate) {
+    audio.src = immediate
+  } else {
+    void ensureAudioSrc()
+  }
+
+  bindAttachmentContextMenu(card, audioAtt, folderPath, previewUrls)
+
+  main.append(head, seekInput)
+  card.append(playBtn, main, audio)
+  return card
+}
+
+function renderAttachmentFilesList(
+  files: readonly ChatAttachment[],
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>
+): HTMLDivElement {
+  const filesLayout = resolveUserFilesLayout(files.length)
+  const filesWrap = document.createElement('div')
+  filesWrap.className = 'chat-user-files'
+  const buildCard = (att: ChatAttachment): HTMLElement => att.kind === 'audio'
+    ? createAudioAttachmentCard(att, folderPath, previewUrls)
+    : createUserFileCard(att, folderPath, previewUrls)
+
+  for (const fileAtt of files.slice(0, filesLayout.visibleCount)) {
+    filesWrap.append(buildCard(fileAtt))
+  }
+
+  if (filesLayout.collapsible) {
+    const extraWrap = document.createElement('div')
+    extraWrap.className = 'chat-user-files-extra'
+    extraWrap.dataset.expanded = 'false'
+    extraWrap.inert = true
+
+    const extraInner = document.createElement('div')
+    extraInner.className = 'chat-user-files-extra-inner'
+    for (const fileAtt of files.slice(filesLayout.visibleCount)) {
+      extraInner.append(buildCard(fileAtt))
+    }
+    extraWrap.append(extraInner)
+
+    const toggleBtn = document.createElement('button')
+    toggleBtn.type = 'button'
+    toggleBtn.className = 'chat-files-toggle'
+    toggleBtn.ariaExpanded = 'false'
+
+    const toggleLabel = document.createElement('span')
+    toggleLabel.className = 'chat-files-toggle-label'
+    toggleLabel.textContent = filesLayout.expandLabel
+
+    const chevron = document.createElement('span')
+    chevron.className = 'ui-icon pack-icon icon-chevron chat-files-toggle-chevron'
+    chevron.ariaHidden = 'true'
+
+    toggleBtn.append(toggleLabel, chevron)
+    toggleBtn.addEventListener('click', () => {
+      const expanded = toggleBtn.ariaExpanded !== 'true'
+      toggleBtn.ariaExpanded = String(expanded)
+      extraWrap.dataset.expanded = String(expanded)
+      extraWrap.inert = !expanded
+      toggleLabel.textContent = expanded ? 'Свернуть' : filesLayout.expandLabel
+    })
+
+    filesWrap.append(extraWrap, toggleBtn)
+  }
+
+  return filesWrap
+}
+
+function mergeAttachmentLists(
+  existingJson: string | undefined,
+  incoming: readonly ChatAttachment[]
+): ChatAttachment[] {
+  const existing = existingJson ? normalizeUserEntryPayload({ rawAttachmentsJson: existingJson }).attachments : []
+  const seen = new Set(existing.map(att => att.path || att.id))
+  const merged = [...existing]
+  for (const att of incoming) {
+    const key = att.path || att.id
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(att)
+  }
+  return merged
+}
+
+function renderAttachmentsIntoGroup(
+  container: HTMLElement,
+  attachments: readonly ChatAttachment[],
+  folderPath?: string,
+  previewUrls?: ReadonlyMap<string, string>,
+  beforeNode?: ChildNode | null
+): void {
+  const images = attachments.filter(att => att.kind === 'image' || att.kind === 'video')
+  const files = attachments.filter(att => att.kind !== 'image' && att.kind !== 'video')
+
+  container.querySelector(':scope > .chat-user-media')?.remove()
+  container.querySelector(':scope > .chat-user-files')?.remove()
+
+  if (images.length > 0) container.dataset.hasMedia = 'true'
+  else delete container.dataset.hasMedia
+  if (files.length > 0) container.dataset.hasFiles = 'true'
+  else delete container.dataset.hasFiles
+  container.dataset.attachments = JSON.stringify(attachments)
+  if (folderPath) container.dataset.folderPath = folderPath
+
+  const insertRef = beforeNode ?? null
+  if (images.length > 0) {
+    container.insertBefore(renderAttachmentMediaGrid(images, folderPath, previewUrls), insertRef)
+  }
+  if (files.length > 0) {
+    container.insertBefore(renderAttachmentFilesList(files, folderPath, previewUrls), insertRef)
+  }
+}
+
+export function setReplyAttachments(
+  reply: HTMLElement,
+  attachments: readonly ChatAttachment[],
+  folderPath?: string
+): void {
+  if (!attachments.length) return
+  const merged = mergeAttachmentLists(reply.dataset.attachments, attachments)
+  reply.dataset.attachments = JSON.stringify(merged)
+
+  let group = reply.querySelector<HTMLDivElement>(':scope > .chat-assistant-group')
+  const message = reply.querySelector<HTMLElement>(':scope > .chat-message-assistant')
+    ?? group?.querySelector<HTMLElement>(':scope > .chat-message-assistant')
+  if (!group) {
+    group = document.createElement('div')
+    group.className = 'chat-assistant-group'
+    const footer = reply.querySelector(':scope > .chat-reply-footer')
+    reply.insertBefore(group, footer)
+    if (message && message.parentElement === reply) {
+      group.append(message)
+      group.dataset.hasText = 'true'
+    }
+  } else if (message) {
+    group.dataset.hasText = 'true'
+  }
+
+  renderAttachmentsIntoGroup(group, merged, folderPath, undefined, message ?? null)
+}
+
+export function createAssistantMessageReply(
+  turn: HTMLElement,
+  options: {
+    text?: string
+    attachments?: readonly ChatAttachment[]
+    folderPath?: string
+    pending?: PendingPlaceholderController
+    completedAt?: Date
+  }
+): HTMLElement {
+  const reply = document.createElement('div')
+  reply.className = 'chat-reply'
+  const stamp = createTime(options.completedAt ?? new Date())
+  const cleanText = options.text?.trim() || ''
+  const message = cleanText ? bubble(cleanText, 'assistant') : undefined
+  if (message) reply.append(message)
+  ensureReplyFooter(reply, stamp)
+  if (options.attachments?.length) {
+    setReplyAttachments(reply, options.attachments, options.folderPath)
+  }
+  const surface = reply.querySelector<HTMLElement>('.chat-assistant-group') ?? message ?? reply
+  return options.pending ? options.pending.replaceWith(reply, stamp, surface) : appendChatEntry(turn, reply, stamp)
+}
+
+export function createAssistantAttachmentsReply(
+  turn: HTMLElement,
+  attachments: readonly ChatAttachment[],
+  folderPath?: string,
+  pending?: PendingPlaceholderController
+): HTMLElement {
+  return createAssistantMessageReply(turn, { attachments, folderPath, pending })
+}
+
 export function createUserMessageView(text: string, options?: UserMessageRenderOptions): HTMLDivElement {
   const normalized = normalizeUserEntryPayload({
     content: text,
@@ -312,93 +895,15 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
   }
 
   const byId = new Map(attachments.map(att => [att.id, att]))
-  const images = attachments.filter(att => att.kind === 'image')
-  const files = attachments.filter(att => att.kind !== 'image')
-
-  if (images.length > 0) {
-    const media = document.createElement('div')
-    media.className = 'chat-user-media'
-    media.dataset.count = String(Math.min(images.length, 4))
-
-    images.forEach((imgAtt, index) => {
-      const tile = document.createElement('button')
-      tile.type = 'button'
-      tile.className = 'chat-media-tile'
-      tile.ariaLabel = `Открыть фото «${imgAtt.name}»`
-      tile.title = imgAtt.name
-
-      const img = document.createElement('img')
-      img.className = 'chat-media-img'
-      img.alt = imgAtt.name
-      img.loading = 'lazy'
-      img.decoding = 'async'
-      img.draggable = false
-
-      const immediate =
-        previewUrls?.get(imgAtt.path)
-        ?? previewUrls?.get(imgAtt.id)
-        ?? attachmentPreviewCache.get(previewCacheKey(imgAtt.path, folderPath))
-        ?? attachmentPreviewCache.get(imgAtt.path)
-      if (immediate) {
-        img.src = immediate
-      } else {
-        tile.dataset.loading = 'true'
-        void resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls).then(url => {
-          delete tile.dataset.loading
-          if (url) img.src = url
-          else tile.dataset.unavailable = 'true'
-        })
-      }
-
-      tile.addEventListener('click', () => {
-        void openUserImageGallery(images, index, folderPath, previewUrls)
-      })
-      tile.append(img)
-      media.append(tile)
-    })
-
-    group.append(media)
-  }
-
-  if (files.length > 0) {
-    const filesWrap = document.createElement('div')
-    filesWrap.className = 'chat-user-files'
-
-    for (const fileAtt of files) {
-      const card = document.createElement('button')
-      card.type = 'button'
-      card.className = 'chat-file-card'
-      card.title = fileAtt.name
-      card.ariaLabel = `Открыть файл «${fileAtt.name}»`
-
-      const iconWrap = document.createElement('span')
-      iconWrap.className = 'chat-file-card-icon'
-      iconWrap.ariaHidden = 'true'
-      iconWrap.append(createAttachmentBadgeNode(fileAtt.name, fileAtt.kind, 'chat-file-card-icon-glyph'))
-
-      const body = document.createElement('span')
-      body.className = 'chat-file-card-body'
-
-      const nameEl = document.createElement('span')
-      nameEl.className = 'chat-file-card-name'
-      nameEl.textContent = fileAtt.name
-
-      const metaEl = document.createElement('span')
-      metaEl.className = 'chat-file-card-meta'
-      metaEl.textContent = formatAttachmentMetaText(fileAtt)
-
-      body.append(nameEl, metaEl)
-      card.append(iconWrap, body)
-      card.addEventListener('click', () => openUserAttachmentFile(fileAtt, folderPath))
-      filesWrap.append(card)
-    }
-
-    group.append(filesWrap)
-  }
-
+  const images = attachments.filter(att => att.kind === 'image' || att.kind === 'video')
   const hasVisibleProse = segments.length > 0
     ? segments.some(seg => seg.type === 'text' && seg.text.trim().length > 0)
     : text.trim().length > 0
+
+  if (hasVisibleProse) group.dataset.hasText = 'true'
+  if (attachments.length > 0) {
+    renderAttachmentsIntoGroup(group, attachments, folderPath, previewUrls)
+  }
 
   if (hasVisibleProse) {
     const bubbleEl = document.createElement('div')
@@ -421,11 +926,17 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
         chip.className = 'chat-inline-chip'
         chip.title = att.name
 
-        if (att.kind === 'image') {
-          const thumb = document.createElement('img')
+        if (att.kind === 'image' || att.kind === 'video') {
+          const thumb = document.createElement(att.kind === 'video' ? 'video' : 'img')
           thumb.className = 'chat-inline-chip-thumb'
-          thumb.alt = ''
-          thumb.draggable = false
+          if (thumb instanceof HTMLImageElement) {
+            thumb.alt = ''
+            thumb.draggable = false
+          } else {
+            thumb.muted = true
+            thumb.playsInline = true
+            thumb.preload = 'metadata'
+          }
           const immediate =
             previewUrls?.get(att.path)
             ?? previewUrls?.get(att.id)
@@ -449,7 +960,7 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
           })
         } else {
           chip.append(createAttachmentBadgeNode(att.name, att.kind, 'chat-inline-chip-icon'))
-          chip.addEventListener('click', () => openUserAttachmentFile(att, folderPath))
+          chip.addEventListener('click', () => openUserAttachmentFile(att, folderPath, 'workspace', previewUrls))
         }
 
         const label = document.createElement('span')
@@ -641,38 +1152,46 @@ function createActionFileButton(displayText: string, filePath: string, iconClass
   return button
 }
 
-function renderActionContent(action: TimelineActionInput, iconClass: string): DocumentFragment {
-  const fragment = document.createDocumentFragment()
-  fragment.append(renderInlineMarkdown(action.label))
+function renderActionContent(action: TimelineActionInput, iconClass: string): HTMLElement {
+  const marquee = document.createElement('span')
+  marquee.className = 'activity-action-marquee'
+  marquee.append(renderInlineMarkdown(action.label))
   if (action.target) {
-    fragment.append(document.createTextNode(' '))
+    marquee.append(document.createTextNode(' '))
     const openableTargets = resolveOpenableActionTargets(action, iconClass)
     if (openableTargets.length > 1) {
       openableTargets.forEach((filePath, idx) => {
-        if (idx > 0) fragment.append(document.createTextNode(', '))
-        fragment.append(createActionFileButton(filePath, filePath, iconClass))
+        if (idx > 0) marquee.append(document.createTextNode(', '))
+        marquee.append(createActionFileButton(filePath, filePath, iconClass))
       })
     } else if (openableTargets.length === 1) {
       const targetPath = openableTargets[0]
       const displayLabel = isUserPromptFilePath(targetPath) || (looksLikeUserPromptFilePath(targetPath) && /^(?:[a-zA-Z]:[\\/]|\/)/.test(targetPath))
         ? USER_PROMPT_FILENAME
         : action.target
-      fragment.append(createActionFileButton(displayLabel, targetPath, iconClass))
+      marquee.append(createActionFileButton(displayLabel, targetPath, iconClass))
     } else {
       const targetWrap = document.createElement('span')
       targetWrap.className = 'activity-action-target'
       const fileBadge = createFileBadgeNode(action.target, iconClass)
       if (fileBadge) targetWrap.append(fileBadge)
       targetWrap.append(document.createTextNode(action.target))
-      fragment.append(targetWrap)
+      marquee.append(targetWrap)
     }
   }
-  return fragment
+  return marquee
 }
 
 export function createActionRow(action: TimelineActionInput, iconClass: string): TimelineActionRow {
   const item = document.createElement('li')
   item.className = 'activity-action'
+  const onEnterAnimationEnd = (event: AnimationEvent): void => {
+    if (event.target === item && event.animationName === 'activity-row-enter') {
+      item.dataset.settled = 'true'
+      item.removeEventListener('animationend', onEnterAnimationEnd)
+    }
+  }
+  item.addEventListener('animationend', onEnterAnimationEnd)
   let currentAction = action
   let currentIcon = iconClass
   const syncDataset = (next: TimelineActionInput, nextIcon: string): void => {
@@ -689,9 +1208,39 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
   rowHead.className = 'activity-action-head'
 
   const label = action.target ? `${action.label} ${action.target}` : action.label
-  const message = createActivityMessage(label, () => renderActionContent(currentAction, currentIcon))
+  const message = createActivityMessage(label, () => renderActionContent(currentAction, currentIcon), { animateResize: false })
   message.element.classList.add('activity-action-message')
   message.setIcon(iconClass)
+
+  const getMarqueeEls = (): { copy: HTMLElement | null; marquee: HTMLElement | null } => ({
+    copy: message.element.querySelector<HTMLElement>('.activity-message-copy:not(.activity-message-previous)'),
+    marquee: message.element.querySelector<HTMLElement>('.activity-message-copy:not(.activity-message-previous) > .activity-action-marquee')
+  })
+
+  const syncMarquee = (): void => {
+    const { copy, marquee } = getMarqueeEls()
+    if (!copy || !marquee) return
+    syncHoverMarquee(item, copy, marquee)
+  }
+
+  const resetMarquee = (): void => {
+    const { marquee } = getMarqueeEls()
+    clearHoverMarquee(item, marquee)
+  }
+
+  const syncMarqueeIfActive = (): void => {
+    if (rowHead.matches(':hover') || (document.activeElement && rowHead.contains(document.activeElement))) {
+      syncMarquee()
+    }
+  }
+
+  rowHead.addEventListener('mouseenter', syncMarquee)
+  rowHead.addEventListener('focusin', syncMarquee)
+  rowHead.addEventListener('mouseleave', resetMarquee)
+  rowHead.addEventListener('focusout', event => {
+    if (event.relatedTarget instanceof Node && rowHead.contains(event.relatedTarget)) return
+    if (!rowHead.matches(':hover')) resetMarquee()
+  })
 
   const badges = document.createElement('span')
   badges.className = 'activity-action-badges'
@@ -717,8 +1266,10 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
         }
         const nextStr = String(value)
         if (nextStr !== displayed) {
-          const prevStr = animate && displayed
-            ? displayed.slice(-nextStr.length).padStart(nextStr.length, ' ')
+          const prevStr = animate
+            ? (displayed
+                ? displayed.slice(-nextStr.length).padStart(nextStr.length, ' ')
+                : Array.from(nextStr, ch => (ch === '0' ? ' ' : '0')).join(''))
             : ''
           const existingReels = Array.from(reels.children) as HTMLElement[]
           if (existingReels.length === nextStr.length) {
@@ -747,11 +1298,13 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
 
   const syncBadgesVisibility = (): void => {
     badges.hidden = badges.childElementCount === 0
+    syncMarqueeIfActive()
   }
+  let displayedProgress = ''
 
   return {
     element: item,
-    rewrite: (nextAction, nextIcon) => {
+    rewrite: async (nextAction, nextIcon) => {
       syncDataset(nextAction, nextIcon)
       if (nextIcon === 'icon-close' && nextAction.label.startsWith('Ошибка:')) {
         item.dataset.toolStatus = 'error'
@@ -759,7 +1312,8 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
         delete item.dataset.toolStatus
       }
       const nextLabel = nextAction.target ? `${nextAction.label} ${nextAction.target}` : nextAction.label
-      return message.rewrite(nextLabel, () => message.setIcon(nextIcon))
+      await message.rewrite(nextLabel, () => message.setIcon(nextIcon))
+      syncMarqueeIfActive()
     },
     setStreaming: streaming => {
       if (streaming) item.dataset.streaming = 'true'
@@ -807,20 +1361,54 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       const existing = badges.querySelector<HTMLElement>('.activity-progress-badge')
       if (elapsedSeconds === undefined || elapsedSeconds < 2) {
         existing?.remove()
+        displayedProgress = ''
         syncBadgesVisibility()
         return
       }
+      const nextStr = String(elapsedSeconds)
       const badge = existing ?? document.createElement('span')
-      badge.className = 'activity-progress-badge'
-      badge.textContent = `${elapsedSeconds}с`
-      if (!existing) badges.append(badge)
+      let reels = badge.querySelector<HTMLElement>('.activity-progress-reels')
+      let unit = badge.querySelector<HTMLElement>('.activity-progress-unit')
+      if (!existing || !reels || !unit) {
+        badge.className = 'activity-progress-badge'
+        reels = document.createElement('span')
+        reels.className = 'activity-progress-reels'
+        reels.ariaHidden = 'true'
+        unit = document.createElement('span')
+        unit.className = 'activity-progress-unit'
+        unit.textContent = 'с'
+        badge.replaceChildren(reels, unit)
+        if (!existing) badges.append(badge)
+      }
+      if (nextStr !== displayedProgress) {
+        syncDigitReels(reels, nextStr, displayedProgress)
+        displayedProgress = nextStr
+      }
+      badge.setAttribute('aria-label', `${nextStr} с`)
       badges.hidden = false
     }
   }
 }
 
+function syncDigitReels(reelsEl: HTMLElement, nextStr: string, prevDisplayed: string): void {
+  const prevStr = prevDisplayed && prevDisplayed.slice(-nextStr.length).padStart(nextStr.length, ' ')
+  const existingReels = Array.from(reelsEl.children) as HTMLElement[]
+  if (existingReels.length === nextStr.length) {
+    existingReels.forEach((reel, index) => {
+      rollText(reel, nextStr[index], prevStr[index] ?? '')
+    })
+    return
+  }
+  reelsEl.replaceChildren(...Array.from(nextStr, (digit, index) => {
+    const reel = document.createElement('span')
+    reel.className = 'text-reel activity-counter-reel'
+    rollText(reel, digit, prevStr[index] ?? '')
+    return reel
+  }))
+}
+
 function animateLayoutChange(element: HTMLElement, change: () => void): void {
-  if (!element.isConnected || reducedMotion.matches) {
+  if (!element.isConnected || document.hidden || reducedMotion.matches) {
     change()
     return
   }
@@ -872,23 +1460,32 @@ export function createApprovalCard(
   const body = document.createElement('div')
   body.className = 'approval-card-body'
 
-  const summary = document.createElement('div')
-  summary.className = 'approval-card-command'
-  summary.textContent = request.command || request.target || 'Операция'
-  body.append(summary)
+  const commandText = request.command?.trim() || ''
+  const targetText = request.target?.trim() || ''
+  const showTarget = Boolean(targetText && targetText !== commandText)
 
-  if (request.target && request.target !== request.command) {
+  if (commandText || !showTarget) {
+    const summary = document.createElement('div')
+    summary.className = 'approval-card-command'
+    summary.textContent = commandText || 'Операция'
+    body.append(summary)
+  }
+
+  if (showTarget) {
     const targetEl = document.createElement('div')
     targetEl.className = 'approval-card-target'
-    const fileBadge = createFileBadgeNode(request.target, request.kind === 'file' ? 'icon-document' : undefined)
+    const fileBadge = createFileBadgeNode(targetText, request.kind === 'file' ? 'icon-document' : undefined)
     if (fileBadge) targetEl.append(fileBadge)
-    targetEl.append(document.createTextNode(request.target))
+    const targetLabel = document.createElement('span')
+    targetLabel.className = 'approval-card-target-text'
+    targetLabel.textContent = targetText
+    targetEl.append(targetLabel)
     body.append(targetEl)
   }
 
   if (request.details) {
     const detailsEl = document.createElement('div')
-    detailsEl.className = 'approval-card-details'
+    detailsEl.className = 'approval-card-details zipply-scroll'
     detailsEl.textContent = request.details
     body.append(detailsEl)
   }
@@ -934,7 +1531,7 @@ export function createApprovalCard(
         : 'Отменено'
     window.setTimeout(() => {
       if (!card.isConnected) return
-      if (reducedMotion.matches || typeof card.animate !== 'function') {
+      if (document.hidden || reducedMotion.matches || typeof card.animate !== 'function') {
         card.remove()
         return
       }
@@ -985,8 +1582,10 @@ export function createQuestionCard(
   card.dataset.status = 'pending'
   card.dataset.questionId = questionId
 
-  const header = document.createElement('div')
-  header.className = 'approval-card-header'
+  const header = document.createElement('button')
+  header.type = 'button'
+  header.className = 'approval-card-header question-card-toggle'
+  header.disabled = true
 
   const icon = document.createElement('span')
   icon.className = 'ui-icon pack-icon icon-thinking approval-card-icon'
@@ -1000,23 +1599,107 @@ export function createQuestionCard(
   statusBadge.className = 'approval-card-status'
   statusBadge.setAttribute('role', 'status')
 
-  header.append(icon, title, statusBadge)
+  const chevron = document.createElement('span')
+  chevron.className = 'ui-icon pack-icon icon-chevron question-card-chevron'
+  chevron.ariaHidden = 'true'
+  chevron.hidden = true
+
+  header.append(icon, title, statusBadge, chevron)
+
+  const bodyWrap = document.createElement('div')
+  bodyWrap.className = 'question-card-collapse'
+  bodyWrap.id = `question-card-body-${nextQuestionBodyId++}`
+
+  const bodyInner = document.createElement('div')
+  bodyInner.className = 'question-card-collapse-inner'
 
   const body = document.createElement('div')
   body.className = 'approval-card-body question-card-body'
 
   const allControls: Array<HTMLButtonElement | HTMLInputElement> = []
   let resolved = false
+  let collapseAnimation: Animation | undefined
+  let collapseTargetHeight = 0
+
+  const isExpanded = (): boolean => card.dataset.expanded === 'true'
+
+  const resizeBody = (from: number, to: number): Animation | undefined => {
+    if (Math.abs(to - collapseTargetHeight) < 0.5 && collapseAnimation) return collapseAnimation
+    collapseAnimation?.cancel()
+    collapseAnimation = undefined
+    collapseTargetHeight = to
+    if (!bodyWrap.isConnected || document.hidden || reducedMotion.matches || Math.abs(to - from) < 0.5) return undefined
+
+    const animation = bodyWrap.animate([{ blockSize: `${from}px` }, { blockSize: `${to}px` }], {
+      duration: 170,
+      easing: 'cubic-bezier(0.42, 0, 0.58, 1)'
+    })
+    collapseAnimation = animation
+    animation.addEventListener('finish', () => {
+      if (collapseAnimation === animation) collapseAnimation = undefined
+    }, { once: true })
+    return animation
+  }
+
+  const setExpanded = (expanded: boolean, from = bodyWrap.getBoundingClientRect().height): Animation | undefined => {
+    card.dataset.expanded = String(expanded)
+    header.setAttribute('aria-expanded', String(expanded))
+    bodyWrap.inert = !expanded
+    return resizeBody(from, expanded ? bodyInner.getBoundingClientRect().height : 0)
+  }
+
+  const renderCompletedSummary = (state: 'answered' | 'cancelled', summaryLabel: string): void => {
+    const summaryRows = items.map((item, qIdx) => {
+      const row = document.createElement('div')
+      row.className = 'question-summary-item'
+
+      const prompt = document.createElement('div')
+      prompt.className = 'approval-card-command question-summary-prompt'
+      prompt.textContent = item.question
+
+      const answerEl = document.createElement('div')
+      answerEl.className = 'question-summary-answer'
+      const chosen = state === 'answered' ? selections[qIdx]?.trim() : ''
+      if (chosen) {
+        answerEl.textContent = chosen
+      } else {
+        answerEl.dataset.empty = 'true'
+        answerEl.textContent = state === 'cancelled' ? summaryLabel : 'Не указано'
+      }
+
+      row.append(prompt, answerEl)
+      return row
+    })
+    body.classList.add('question-card-summary')
+    body.replaceChildren(...summaryRows)
+  }
+
+  const completeCard = (state: 'answered' | 'cancelled', summaryLabel: string): void => {
+    if (resolved) return
+    resolved = true
+    const from = bodyWrap.getBoundingClientRect().height
+    card.dataset.status = state
+    for (const ctrl of allControls) ctrl.disabled = true
+    renderCompletedSummary(state, summaryLabel)
+    footerActions.remove()
+    statusBadge.textContent = summaryLabel
+    statusBadge.title = summaryLabel
+    header.disabled = false
+    header.setAttribute('aria-controls', bodyWrap.id)
+    chevron.hidden = false
+    setExpanded(false, from)
+  }
 
   const finishWith = (state: 'answered' | 'cancelled', payload: QuestionAnswer, summaryLabel: string): void => {
     if (resolved) return
-    resolved = true
-    card.dataset.status = state
-    for (const ctrl of allControls) ctrl.disabled = true
-    animateLayoutChange(card, () => { footerActions.hidden = true })
-    statusBadge.textContent = summaryLabel
+    completeCard(state, summaryLabel)
     onAnswer(payload)
   }
+
+  header.addEventListener('click', () => {
+    if (!resolved) return
+    anchorChatFeedScroll(header, () => setExpanded(!isExpanded()))
+  })
 
   const syncSubmitState = (): void => {
     submitBtn.disabled = resolved || selections.some(val => !val.trim())
@@ -1111,16 +1794,13 @@ export function createQuestionCard(
   allControls.push(skipBtn, submitBtn)
   footerActions.append(skipBtn, submitBtn)
 
-  card.append(header, body, footerActions)
+  bodyInner.append(body, footerActions)
+  bodyWrap.append(bodyInner)
+  card.append(header, bodyWrap)
   return {
     element: card,
     cancel: () => {
-      if (resolved) return
-      resolved = true
-      card.dataset.status = 'cancelled'
-      for (const ctrl of allControls) ctrl.disabled = true
-      animateLayoutChange(card, () => { footerActions.hidden = true })
-      statusBadge.textContent = 'Отменено'
+      completeCard('cancelled', 'Отменено')
     }
   }
 }
@@ -1154,7 +1834,7 @@ export function createPendingPlaceholder(turn: HTMLElement): PendingPlaceholderC
       }
     },
     replaceWith: (nextItem, nextStamp, surface = nextItem) => {
-      const animate = entry.isConnected && !reducedMotion.matches
+      const animate = entry.isConnected && !document.hidden && !reducedMotion.matches
       const before = animate ? card.getBoundingClientRect() : undefined
       animateLayoutChange(entry, () => {
         entry.replaceChildren(nextItem)
@@ -1186,6 +1866,63 @@ export function createPendingPlaceholder(turn: HTMLElement): PendingPlaceholderC
 }
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+
+/** Keep a disclosure header anchored inside `.chat-feed` (`column-reverse`) while its body expands or collapses. */
+export function anchorChatFeedScroll(anchorEl: HTMLElement, mutate: () => Animation | undefined): void {
+  const feed = anchorEl.closest<HTMLElement>('.chat-feed')
+  if (!feed) {
+    mutate()
+    return
+  }
+
+  const beforeTop = anchorEl.getBoundingClientRect().top
+  const syncAnchor = (): void => {
+    const afterTop = anchorEl.getBoundingClientRect().top
+    const delta = afterTop - beforeTop
+    if (Math.abs(delta) > 0.25) {
+      feed.scrollTop += delta
+    }
+  }
+
+  const animation = mutate()
+  syncAnchor()
+
+  if (!animation || animation.playState !== 'running') return
+
+  let cancelled = false
+  let rafId = 0
+  const cleanup = (): void => {
+    cancelled = true
+    if (rafId) cancelAnimationFrame(rafId)
+    feed.removeEventListener('wheel', onUserScroll)
+    feed.removeEventListener('touchstart', onUserScroll)
+  }
+  const onUserScroll = (): void => {
+    cleanup()
+  }
+
+  feed.addEventListener('wheel', onUserScroll, { passive: true, once: true })
+  feed.addEventListener('touchstart', onUserScroll, { passive: true, once: true })
+
+  const step = (): void => {
+    if (cancelled || !anchorEl.isConnected) return
+    syncAnchor()
+    if (animation.playState === 'running') {
+      rafId = requestAnimationFrame(step)
+    } else {
+      cleanup()
+    }
+  }
+
+  rafId = requestAnimationFrame(step)
+  animation.addEventListener('finish', () => {
+    if (!cancelled) {
+      syncAnchor()
+      cleanup()
+    }
+  }, { once: true })
+  animation.addEventListener('cancel', cleanup, { once: true })
+}
 const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   : null
@@ -1408,7 +2145,7 @@ export function createStageView(
   card.dataset.state = state
 
   const details = document.createElement('div')
-  details.className = 'activity-details'
+  details.className = 'activity-details zipply-scroll'
   details.id = `activity-details-${nextActivityDetailsId++}`
   details.inert = true
 
@@ -1459,53 +2196,120 @@ export function createStageView(
 
   let detailsAnimation: Animation | undefined
   let detailsTargetHeight = 0
+  let stickDetailsToBottom = true
 
   const isExpanded = (): boolean => toggle.getAttribute('aria-expanded') === 'true'
+  const isDetailsNearBottom = (): boolean => details.scrollHeight - details.scrollTop - details.clientHeight <= 24
 
-  const resizeDetails = (from: number, to: number, disclosure = false): void => {
-    if (!disclosure && Math.abs(to - detailsTargetHeight) < 0.5) return
+  const syncDetailsFades = (): void => {
+    if (!isExpanded() || details.scrollHeight <= details.clientHeight + 2) {
+      delete details.dataset.fadeTop
+      delete details.dataset.fadeBottom
+      return
+    }
+    if (details.scrollTop > 2) details.dataset.fadeTop = 'true'
+    else delete details.dataset.fadeTop
+
+    if (details.scrollHeight - details.scrollTop - details.clientHeight > 2) details.dataset.fadeBottom = 'true'
+    else delete details.dataset.fadeBottom
+  }
+
+  const getTargetDetailsHeight = (): number => {
+    const contentHeight = actions.getBoundingClientRect().height
+    const maxBlockSize = Number.parseFloat(getComputedStyle(details).maxBlockSize)
+    return Number.isFinite(maxBlockSize) ? Math.min(contentHeight, maxBlockSize) : contentHeight
+  }
+
+  const resizeDetails = (from: number, to: number, disclosure = false): Animation | undefined => {
+    if (!disclosure && Math.abs(to - detailsTargetHeight) < 0.5) return detailsAnimation
     detailsAnimation?.cancel()
     detailsAnimation = undefined
+    delete details.dataset.animating
     detailsTargetHeight = to
-    if (reducedMotion.matches || Math.abs(to - from) < 0.5) return
+    if (document.hidden || reducedMotion.matches || Math.abs(to - from) < 0.5) {
+      if (isExpanded() && stickDetailsToBottom && card.dataset.state === 'working') {
+        details.scrollTop = details.scrollHeight
+      }
+      syncDetailsFades()
+      return undefined
+    }
 
+    details.dataset.animating = 'true'
     const animation = details.animate([{ blockSize: `${from}px` }, { blockSize: `${to}px` }], {
       duration: disclosure ? 170 : 220,
       easing: disclosure ? 'cubic-bezier(0.42, 0, 0.58, 1)' : 'cubic-bezier(0.22, 1, 0.36, 1)'
     })
     detailsAnimation = animation
-    animation.addEventListener('finish', () => {
-      if (detailsAnimation === animation) detailsAnimation = undefined
-    }, { once: true })
+    const clearAnimating = (): void => {
+      if (detailsAnimation === animation) {
+        detailsAnimation = undefined
+        delete details.dataset.animating
+        if (isExpanded() && stickDetailsToBottom && (card.dataset.state === 'working' || !disclosure)) {
+          details.scrollTop = details.scrollHeight
+        }
+        syncDetailsFades()
+      }
+    }
+    animation.addEventListener('finish', clearAnimating, { once: true })
+    animation.addEventListener('cancel', clearAnimating, { once: true })
+    return animation
   }
+
+  details.addEventListener('scroll', () => {
+    if (details.dataset.animating !== 'true') {
+      stickDetailsToBottom = isDetailsNearBottom()
+    }
+    syncDetailsFades()
+  }, { passive: true })
 
   const detailsObserver = new ResizeObserver(() => {
     if (!isExpanded() || !details.isConnected) return
     const from = detailsAnimation ? details.getBoundingClientRect().height : detailsTargetHeight
-    resizeDetails(from, actions.getBoundingClientRect().height)
+    resizeDetails(from, getTargetDetailsHeight())
+    if (stickDetailsToBottom) details.scrollTop = details.scrollHeight
+    syncDetailsFades()
   })
 
-  const setExpanded = (expanded: boolean, from = details.getBoundingClientRect().height): void => {
+  const setExpanded = (expanded: boolean, from = details.getBoundingClientRect().height): Animation | undefined => {
     toggle.setAttribute('aria-expanded', String(expanded))
     details.inert = !expanded
-    if (expanded) detailsObserver.observe(actions)
-    else detailsObserver.disconnect()
-    resizeDetails(from, expanded ? actions.getBoundingClientRect().height : 0, true)
+    if (expanded) {
+      stickDetailsToBottom = card.dataset.state === 'working'
+      detailsObserver.observe(actions)
+    } else {
+      detailsObserver.disconnect()
+      delete details.dataset.fadeTop
+      delete details.dataset.fadeBottom
+    }
+    return resizeDetails(from, expanded ? getTargetDetailsHeight() : 0, true)
   }
 
   const animateDetailsChange = (mutate: () => void): void => {
-    if (!isExpanded() || !details.isConnected || reducedMotion.matches) {
+    const expanded = isExpanded()
+    const shouldStick = expanded && (stickDetailsToBottom || isDetailsNearBottom())
+    if (!expanded || !details.isConnected || reducedMotion.matches) {
       mutate()
+      if (expanded) {
+        if (shouldStick) details.scrollTop = details.scrollHeight
+        syncDetailsFades()
+      }
       return
     }
     const from = details.getBoundingClientRect().height
     mutate()
-    if (actions.childElementCount === 0) setExpanded(false, from)
-    else resizeDetails(from, actions.getBoundingClientRect().height)
+    if (actions.childElementCount === 0) {
+      setExpanded(false, from)
+      return
+    }
+    resizeDetails(from, getTargetDetailsHeight())
+    if (shouldStick) details.scrollTop = details.scrollHeight
+    syncDetailsFades()
   }
 
   toggle.addEventListener('click', () => {
-    if (actions.childElementCount > 0) setExpanded(!isExpanded())
+    if (actions.childElementCount > 0) {
+      anchorChatFeedScroll(toggle, () => setExpanded(!isExpanded()))
+    }
   })
 
   const createCommentaryItem = (clean: string, displayText = clean): { item: HTMLLIElement; body: HTMLDivElement } => {
@@ -1561,7 +2365,7 @@ export function createStageView(
         renderFrame = 0
         const { text, changed, pending } = buffer.consume(performance.now(), forceAll)
         if (!changed && !forceAll) {
-          if (pending && !finished) renderFrame = requestAnimationFrame(() => renderNow(false))
+          if (pending && !finished && !document.hidden) renderFrame = requestAnimationFrame(() => renderNow(false))
           return
         }
         const clean = text.trim()
@@ -1579,16 +2383,27 @@ export function createStageView(
             if (body) syncReplyNodes(body, renderInlineMarkdown(displayText, !finished), false)
           })
         }
-        if (pending && !finished && !renderFrame) {
+        if (pending && !finished && !renderFrame && !document.hidden) {
           renderFrame = requestAnimationFrame(() => renderNow(false))
         }
+      }
+
+      const onVisibilityResume = (): void => {
+        if (!document.hidden && !finished && !renderFrame && buffer.hasTrimmedContent()) {
+          renderFrame = requestAnimationFrame(() => renderNow(false))
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibilityResume)
+
+      const stopVisibility = (): void => {
+        document.removeEventListener('visibilitychange', onVisibilityResume)
       }
 
       return {
         appendToken: chunk => {
           if (!chunk || finished) return
           buffer.append(chunk)
-          if (!buffer.hasTrimmedContent()) return
+          if (!buffer.hasTrimmedContent() || document.hidden) return
           if (!renderFrame) renderFrame = requestAnimationFrame(() => renderNow(false))
         },
         flush: () => {
@@ -1601,6 +2416,7 @@ export function createStageView(
         finish: () => {
           if (finished) return
           finished = true
+          stopVisibility()
           if (renderFrame) {
             cancelAnimationFrame(renderFrame)
             renderFrame = 0
@@ -1609,6 +2425,7 @@ export function createStageView(
         },
         discard: () => {
           finished = true
+          stopVisibility()
           if (renderFrame) {
             cancelAnimationFrame(renderFrame)
             renderFrame = 0
@@ -1627,6 +2444,18 @@ export function createStageView(
         hasContent: () => buffer.hasTrimmedContent()
       }
     },
+    addAttachments: (attachments, folderPath) => {
+      if (!attachments.length) return
+      const merged = mergeAttachmentLists(stageItem.dataset.attachments, attachments)
+      stageItem.dataset.attachments = JSON.stringify(merged)
+      let container = card.querySelector<HTMLDivElement>(':scope > .chat-stage-attachments')
+      if (!container) {
+        container = document.createElement('div')
+        container.className = 'chat-stage-attachments'
+        card.insertBefore(container, details)
+      }
+      renderAttachmentsIntoGroup(container, merged, folderPath)
+    },
     setStatusText: (nextText, elapsedSeconds) => {
       if (!status || !statusLabel || !statusTimer || !statusReels || !timerSep || !timerUnit || !status.isConnected || card.dataset.state !== 'working') return
       rollText(statusLabel, nextText)
@@ -1637,20 +2466,7 @@ export function createStageView(
           statusTimer.replaceChildren(timerSep, statusReels, timerUnit)
         }
         if (nextStr !== displayedElapsed) {
-          const prevStr = displayedElapsed && displayedElapsed.slice(-nextStr.length).padStart(nextStr.length, ' ')
-          const existingReels = Array.from(statusReels.children) as HTMLElement[]
-          if (existingReels.length === nextStr.length) {
-            existingReels.forEach((reel, index) => {
-              rollText(reel, nextStr[index], prevStr[index] ?? '')
-            })
-          } else {
-            statusReels.replaceChildren(...Array.from(nextStr, (digit, index) => {
-              const reel = document.createElement('span')
-              reel.className = 'text-reel activity-counter-reel'
-              rollText(reel, digit, prevStr[index] ?? '')
-              return reel
-            }))
-          }
+          syncDigitReels(statusReels, nextStr, displayedElapsed)
           displayedElapsed = nextStr
         }
       } else {
@@ -1752,7 +2568,8 @@ function canReuseMarkdownNode(current: HTMLElement, incoming: HTMLElement): bool
 export function createReplyStream(
   turn: HTMLElement,
   initialText = '',
-  pending?: PendingPlaceholderController
+  pending?: PendingPlaceholderController,
+  options?: { attachments?: readonly ChatAttachment[]; folderPath?: string }
 ): ReplyStreamController {
   const message = bubble('', 'assistant')
   message.setAttribute('aria-busy', 'true')
@@ -1802,6 +2619,9 @@ export function createReplyStream(
   const stamp = createTime()
   reply.append(message)
   ensureReplyFooter(reply, stamp)
+  if (options?.attachments?.length) {
+    setReplyAttachments(reply, options.attachments, options.folderPath)
+  }
   const entry = pending ? pending.replaceWith(reply, stamp, message) : appendChatEntry(turn, reply, stamp)
 
   let resizeFrame = 0
@@ -1821,14 +2641,21 @@ export function createReplyStream(
   observer.observe(copy)
 
   const scheduleRender = (): void => {
-    if (finished || renderFrame || renderTimer) return
+    if (finished || renderFrame || renderTimer || document.hidden) return
     const delay = nextRenderAt - performance.now()
     if (delay <= 0) renderFrame = requestAnimationFrame(flushMarkdown)
     else renderTimer = window.setTimeout(() => {
       renderTimer = 0
-      renderFrame = requestAnimationFrame(flushMarkdown)
+      if (!document.hidden && !finished) renderFrame = requestAnimationFrame(flushMarkdown)
     }, delay)
   }
+
+  const onVisibilityResume = (): void => {
+    if (!document.hidden && !finished && buffer.hasContent()) {
+      scheduleRender()
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibilityResume)
 
   const flushMarkdown = (): void => {
     renderFrame = 0
@@ -1861,6 +2688,7 @@ export function createReplyStream(
   }
 
   const cleanupObserver = (): void => {
+    document.removeEventListener('visibilitychange', onVisibilityResume)
     cancelRender()
     flushMarkdown()
     codeCache.clear()
@@ -1873,6 +2701,7 @@ export function createReplyStream(
 
   return {
     entry,
+    reply,
     appendToken: chunk => {
       if (!chunk || finished) return
       buffer.append(chunk)
@@ -1895,6 +2724,7 @@ export function createReplyStream(
     },
     discard: () => {
       finished = true
+      document.removeEventListener('visibilitychange', onVisibilityResume)
       codeCache.clear()
       renderedBlocks.length = 0
       cancelRender()

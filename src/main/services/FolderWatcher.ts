@@ -1,12 +1,21 @@
 import * as fsSync from 'fs'
 import * as path from 'path'
 
+interface WatchSubscription {
+  shouldIgnore?: (filename: string | null) => boolean
+  pending: boolean
+  fullRescan: boolean
+  changedPaths: Set<string>
+}
+
 interface WatchRecord {
   watcher: fsSync.FSWatcher | null
   folderPath: string
-  listeners: Map<(folderPath: string) => void, { shouldIgnore?: (filename: string | null) => boolean; pending: boolean }>
+  listeners: Map<(folderPath: string, changedRelPaths: string[]) => void, WatchSubscription>
   timer: NodeJS.Timeout | null
 }
+
+const MAX_TRACKED_CHANGED_PATHS = 48
 
 export interface FolderWatcherOptions {
   shouldIgnore?: (filename: string | null) => boolean
@@ -36,15 +45,18 @@ export class FolderWatcher {
       record.timer = null
       for (const [listener, subscription] of record.listeners) {
         if (!subscription.pending) continue
+        const changedRelPaths = subscription.fullRescan ? [] : Array.from(subscription.changedPaths)
         subscription.pending = false
-        listener(record.folderPath)
+        subscription.fullRescan = false
+        subscription.changedPaths.clear()
+        listener(record.folderPath, changedRelPaths)
       }
     }, delayMs)
   }
 
   watch(
     folderPath: string,
-    listener: (folderPath: string) => void,
+    listener: (folderPath: string, changedRelPaths: string[]) => void,
     shouldIgnore?: (filename: string | null) => boolean
   ): () => void {
     const resolved = path.resolve(folderPath)
@@ -52,7 +64,7 @@ export class FolderWatcher {
     if (!record) {
       const listeners: WatchRecord['listeners'] = new Map()
       const trigger = (filename: string | Buffer | null) => {
-        const name = filename ? String(filename) : null
+        const name = filename ? String(filename).replace(/\\/g, '/').replace(/^\.\/+/, '') : null
         if (this.shouldIgnore?.(name)) return
         const current = this.watchers.get(resolved)
         if (!current) return
@@ -60,6 +72,16 @@ export class FolderWatcher {
         for (const subscription of current.listeners.values()) {
           if (subscription.shouldIgnore?.(name)) continue
           subscription.pending = true
+          if (!name) {
+            subscription.fullRescan = true
+            subscription.changedPaths.clear()
+          } else if (!subscription.fullRescan) {
+            subscription.changedPaths.add(name)
+            if (subscription.changedPaths.size > MAX_TRACKED_CHANGED_PATHS) {
+              subscription.fullRescan = true
+              subscription.changedPaths.clear()
+            }
+          }
           interested = true
         }
         if (interested) this.scheduleNotify(current, this.debounceMs)
@@ -80,7 +102,14 @@ export class FolderWatcher {
       record = { watcher, folderPath: resolved, listeners, timer: null }
       this.watchers.set(resolved, record)
     }
-    if (!record.listeners.has(listener)) record.listeners.set(listener, { shouldIgnore, pending: false })
+    if (!record.listeners.has(listener)) {
+      record.listeners.set(listener, {
+        shouldIgnore,
+        pending: false,
+        fullRescan: false,
+        changedPaths: new Set()
+      })
+    }
     return () => {
       const current = this.watchers.get(resolved)
       if (!current) return
@@ -93,12 +122,42 @@ export class FolderWatcher {
     }
   }
 
-  notifyChanged(folderPath: string): void {
+  notifyChanged(folderPath: string, relPaths?: string[]): void {
     const resolved = path.resolve(folderPath)
     const record = this.watchers.get(resolved)
     if (!record) return
-    for (const subscription of record.listeners.values()) subscription.pending = true
-    this.scheduleNotify(record, this.notifyDebounceMs)
+    const normalized = Array.isArray(relPaths)
+      ? relPaths.map(p => p.replace(/\\/g, '/').replace(/^\.\/+/, '')).filter(Boolean)
+      : []
+    let anyPending = false
+    for (const subscription of record.listeners.values()) {
+      if (normalized.length > 0 && normalized.length <= MAX_TRACKED_CHANGED_PATHS) {
+        let matched = false
+        for (const rel of normalized) {
+          if (subscription.shouldIgnore?.(rel)) continue
+          matched = true
+          if (!subscription.fullRescan) {
+            subscription.changedPaths.add(rel)
+            if (subscription.changedPaths.size > MAX_TRACKED_CHANGED_PATHS) {
+              subscription.fullRescan = true
+              subscription.changedPaths.clear()
+            }
+          }
+        }
+        if (matched) {
+          subscription.pending = true
+          anyPending = true
+        }
+      } else {
+        subscription.pending = true
+        subscription.fullRescan = true
+        subscription.changedPaths.clear()
+        anyPending = true
+      }
+    }
+    if (anyPending) {
+      this.scheduleNotify(record, this.notifyDebounceMs)
+    }
   }
 
   closeAll(): void {

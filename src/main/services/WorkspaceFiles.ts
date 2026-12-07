@@ -1,18 +1,64 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { inspectSqliteBytes, querySqliteBytes } from './SqliteInspector'
-import type { SqliteQueryRequest, SqliteQueryResult, WorkspaceFileEntry, WorkspaceFilePreview, WorkspaceDiagnostics } from '../../shared/workspaceFiles'
+import { inspectSpreadsheetBytes, querySpreadsheetBytes } from './SpreadsheetInspector'
+import { inspectOfficeDocumentBytes, inspectPptxBytes } from './OfficeDocumentInspector'
+import { inspectZipArchiveBytes, readZipEntryBytes } from './ArchiveInspector'
+import type {
+  SpreadsheetPageData,
+  SpreadsheetQueryRequest,
+  SqliteQueryRequest,
+  SqliteQueryResult,
+  TextChunkQueryRequest,
+  TextChunkQueryResult,
+  WorkspaceFileEntry,
+  WorkspaceFilePreview,
+  WorkspaceDiagnostics
+} from '../../shared/workspaceFiles'
 import { analyze } from '../agent/services/TypeScriptAnalysis'
 import { randomUUID } from 'crypto'
 import { analyzePython } from '../agent/services/PythonAnalysis'
 import { analyzeGeneric, detectLanguageServer, hasLanguageServer, languageServerName } from '../agent/services/GenericLanguageAnalysis'
 
 const MAX_FILE_SIZE = 2_000_000
+const CHUNK_PREVIEW_BYTES = 512 * 1024
+const MAX_CHUNK_BYTES = 2_000_000
+const MAX_SEARCH_SCAN_BYTES = 512 * 1024 * 1024
 const MAX_IMAGE_PREVIEW_SIZE = 15_000_000
 const MAX_VIDEO_PREVIEW_SIZE = 100_000_000
+const MAX_AUDIO_PREVIEW_SIZE = 50_000_000
+const MAX_PDF_PREVIEW_SIZE = 50_000_000
+const MAX_SPREADSHEET_PREVIEW_SIZE = 30_000_000
+const MAX_OFFICE_PREVIEW_SIZE = 30_000_000
+const MAX_ARCHIVE_PREVIEW_SIZE = 50_000_000
+const MAX_ARCHIVE_ENTRY_BYTES = 15_000_000
 const MAX_SQLITE_PREVIEW_SIZE = 50_000_000
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii')
 const SQLITE_EXTS = new Set(['.sqlite', '.sqlite3', '.db', '.s3db', '.db3'])
+
+const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.weba': 'audio/webm'
+}
+
+const SPREADSHEET_FORMAT_BY_EXT: Record<string, 'xlsx' | 'xlsm' | 'ods'> = {
+  '.xlsx': 'xlsx',
+  '.xlsm': 'xlsm',
+  '.ods': 'ods'
+}
+
+const OFFICE_FORMAT_BY_EXT: Record<string, 'docx' | 'odt' | 'rtf' | 'doc'> = {
+  '.docx': 'docx',
+  '.odt': 'odt',
+  '.rtf': 'rtf',
+  '.doc': 'doc'
+}
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -160,31 +206,144 @@ async function readExactBytes(handle: fs.FileHandle, maxSize: number, statSize: 
   return buffer.subarray(0, totalRead)
 }
 
-export async function readWorkspacePreview(root: string, relative: string): Promise<WorkspaceFilePreview> {
-  const file = await resolveInside(root, relative)
-  const ext = path.extname(file).toLowerCase()
+export async function inspectPreviewBuffer(
+  extInput: string,
+  bytes: Buffer,
+  statSize?: number
+): Promise<WorkspaceFilePreview> {
+  const ext = extInput.startsWith('.') ? extInput.toLowerCase() : (extInput ? `.${extInput.toLowerCase()}` : '')
+  const totalSize = statSize ?? bytes.byteLength
   const imageMime = IMAGE_MIME_BY_EXT[ext]
+  if (imageMime) {
+    return { kind: 'image', mime: imageMime, bytes: new Uint8Array(bytes), size: bytes.byteLength }
+  }
   const videoMime = VIDEO_MIME_BY_EXT[ext]
+  if (videoMime) {
+    return { kind: 'video', mime: videoMime, bytes: new Uint8Array(bytes), size: bytes.byteLength }
+  }
+  const audioMime = AUDIO_MIME_BY_EXT[ext]
+  if (audioMime) {
+    return { kind: 'audio', mime: audioMime, bytes: new Uint8Array(bytes), size: bytes.byteLength }
+  }
+  if (ext === '.pdf') {
+    return { kind: 'pdf', bytes: new Uint8Array(bytes), size: bytes.byteLength }
+  }
 
-  const handle = await fs.open(file, 'r')
+  const hasSqliteHeader = bytes.byteLength >= 16 && bytes.subarray(0, 16).equals(SQLITE_HEADER)
+  if (hasSqliteHeader || (SQLITE_EXTS.has(ext) && bytes.byteLength === 0)) {
+    const info = await inspectSqliteBytes(new Uint8Array(bytes))
+    return { kind: 'sqlite', size: bytes.byteLength, ...info }
+  }
+
+  const spreadsheetFormat = SPREADSHEET_FORMAT_BY_EXT[ext]
+  if (spreadsheetFormat) {
+    const info = await inspectSpreadsheetBytes(new Uint8Array(bytes), spreadsheetFormat)
+    return { kind: 'spreadsheet', format: spreadsheetFormat, size: bytes.byteLength, ...info }
+  }
+
+  const officeFormat = OFFICE_FORMAT_BY_EXT[ext]
+  if (officeFormat) {
+    const doc = await inspectOfficeDocumentBytes(new Uint8Array(bytes), officeFormat)
+    return { kind: 'docx', size: bytes.byteLength, ...doc }
+  }
+
+  if (ext === '.pptx') {
+    const pptx = await inspectPptxBytes(new Uint8Array(bytes))
+    return { kind: 'pptx', size: bytes.byteLength, ...pptx }
+  }
+
+  if (ext === '.zip') {
+    const arch = inspectZipArchiveBytes(new Uint8Array(bytes))
+    return { kind: 'archive', format: 'zip', size: bytes.byteLength, ...arch }
+  }
+
+  if ((ext === '.csv' || ext === '.tsv') && totalSize > bytes.byteLength) {
+    if (bytes.includes(0)) return { kind: 'binary', size: totalSize }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(bytes)
+      return { kind: 'csv', text, size: totalSize, truncated: true, chunked: true, nextOffsetBytes: bytes.byteLength }
+    } catch {
+      return { kind: 'binary', size: totalSize }
+    }
+  }
+
+  if (bytes.includes(0)) return { kind: 'binary', size: totalSize }
+  if (totalSize > bytes.byteLength) {
+    try {
+      const text = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(bytes)
+      return { kind: 'text', text, size: totalSize, truncated: true, chunked: true, nextOffsetBytes: bytes.byteLength }
+    } catch {
+      return { kind: 'binary', size: totalSize }
+    }
+  }
+  try {
+    return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), size: bytes.byteLength }
+  } catch {
+    return { kind: 'binary', size: bytes.byteLength }
+  }
+}
+
+export async function inspectPreviewForPath(absPath: string): Promise<WorkspaceFilePreview> {
+  const ext = path.extname(absPath).toLowerCase()
+  const handle = await fs.open(absPath, 'r')
   try {
     const stat = await handle.stat()
     if (!stat.isFile()) throw new Error('Это не файл.')
 
-    if (imageMime) {
+    if (IMAGE_MIME_BY_EXT[ext]) {
       if (stat.size > MAX_IMAGE_PREVIEW_SIZE) {
         return { kind: 'too-large', size: stat.size, maxSize: MAX_IMAGE_PREVIEW_SIZE, mediaType: 'image' }
       }
       const bytes = await readExactBytes(handle, MAX_IMAGE_PREVIEW_SIZE, stat.size)
-      return { kind: 'image', mime: imageMime, bytes: new Uint8Array(bytes), size: bytes.byteLength }
+      return inspectPreviewBuffer(ext, bytes, stat.size)
     }
 
-    if (videoMime) {
+    if (VIDEO_MIME_BY_EXT[ext]) {
       if (stat.size > MAX_VIDEO_PREVIEW_SIZE) {
         return { kind: 'too-large', size: stat.size, maxSize: MAX_VIDEO_PREVIEW_SIZE, mediaType: 'video' }
       }
       const bytes = await readExactBytes(handle, MAX_VIDEO_PREVIEW_SIZE, stat.size)
-      return { kind: 'video', mime: videoMime, bytes: new Uint8Array(bytes), size: bytes.byteLength }
+      return inspectPreviewBuffer(ext, bytes, stat.size)
+    }
+
+    if (AUDIO_MIME_BY_EXT[ext]) {
+      if (stat.size > MAX_AUDIO_PREVIEW_SIZE) {
+        return { kind: 'too-large', size: stat.size, maxSize: MAX_AUDIO_PREVIEW_SIZE, mediaType: 'audio' }
+      }
+      const bytes = await readExactBytes(handle, MAX_AUDIO_PREVIEW_SIZE, stat.size)
+      return inspectPreviewBuffer(ext, bytes, stat.size)
+    }
+
+    if (ext === '.pdf') {
+      if (stat.size > MAX_PDF_PREVIEW_SIZE) {
+        return { kind: 'too-large', size: stat.size, maxSize: MAX_PDF_PREVIEW_SIZE, mediaType: 'pdf' }
+      }
+      const bytes = await readExactBytes(handle, MAX_PDF_PREVIEW_SIZE, stat.size)
+      return inspectPreviewBuffer(ext, bytes, stat.size)
+    }
+
+    if (SPREADSHEET_FORMAT_BY_EXT[ext]) {
+      if (stat.size > MAX_SPREADSHEET_PREVIEW_SIZE) {
+        return { kind: 'too-large', size: stat.size, maxSize: MAX_SPREADSHEET_PREVIEW_SIZE, mediaType: 'spreadsheet' }
+      }
+      const bytes = await readExactBytes(handle, MAX_SPREADSHEET_PREVIEW_SIZE, stat.size)
+      return inspectPreviewBuffer(ext, bytes, stat.size)
+    }
+
+    if (OFFICE_FORMAT_BY_EXT[ext] || ext === '.pptx') {
+      if (stat.size > MAX_OFFICE_PREVIEW_SIZE) {
+        return { kind: 'too-large', size: stat.size, maxSize: MAX_OFFICE_PREVIEW_SIZE, mediaType: 'document' }
+      }
+      const bytes = await readExactBytes(handle, MAX_OFFICE_PREVIEW_SIZE, stat.size)
+      return inspectPreviewBuffer(ext, bytes, stat.size)
+    }
+
+    if (ext === '.zip') {
+      if (stat.size > MAX_ARCHIVE_PREVIEW_SIZE) {
+        return { kind: 'too-large', size: stat.size, maxSize: MAX_ARCHIVE_PREVIEW_SIZE, mediaType: 'archive' }
+      }
+      const bytes = await readExactBytes(handle, MAX_ARCHIVE_PREVIEW_SIZE, stat.size)
+      return inspectPreviewBuffer(ext, bytes, stat.size)
     }
 
     const head = Buffer.alloc(16)
@@ -195,32 +354,44 @@ export async function readWorkspacePreview(root: string, relative: string): Prom
         return { kind: 'too-large', size: stat.size, maxSize: MAX_SQLITE_PREVIEW_SIZE, mediaType: 'sqlite' }
       }
       const bytes = await readExactBytes(handle, MAX_SQLITE_PREVIEW_SIZE, stat.size)
-      const info = await inspectSqliteBytes(new Uint8Array(bytes))
-      return { kind: 'sqlite', size: bytes.byteLength, ...info }
+      return inspectPreviewBuffer(ext, bytes, stat.size)
     }
 
     if (stat.size > MAX_FILE_SIZE) {
-      return { kind: 'too-large', size: stat.size, maxSize: MAX_FILE_SIZE, mediaType: 'text' }
+      const probeSize = Math.min(8192, stat.size)
+      const probe = Buffer.alloc(probeSize)
+      const { bytesRead: probeRead } = await handle.read(probe, 0, probeSize, 0)
+      if (probe.subarray(0, probeRead).includes(0)) {
+        return { kind: 'binary', size: stat.size }
+      }
+      const win = await readChunkWindow(handle, 0, CHUNK_PREVIEW_BYTES, stat.size, 'forward')
+      const isCsv = ext === '.csv' || ext === '.tsv'
+      return {
+        kind: isCsv ? 'csv' : 'text',
+        text: win.text,
+        size: stat.size,
+        truncated: true,
+        chunked: true,
+        nextOffsetBytes: win.nextOffsetBytes
+      }
     }
     const bytes = await readExactBytes(handle, MAX_FILE_SIZE, stat.size)
-    if (bytes.includes(0)) return { kind: 'binary', size: bytes.byteLength }
-    try {
-      return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), size: bytes.byteLength }
-    } catch {
-      return { kind: 'binary', size: bytes.byteLength }
-    }
+    return inspectPreviewBuffer(ext, bytes, stat.size)
   } finally {
     await handle.close()
   }
 }
 
-export async function queryWorkspaceSqlite(
-  root: string,
-  relative: string,
+export async function readWorkspacePreview(root: string, relative: string): Promise<WorkspaceFilePreview> {
+  const file = await resolveInside(root, relative)
+  return inspectPreviewForPath(file)
+}
+
+export async function querySqliteAtPath(
+  absPath: string,
   req: SqliteQueryRequest
 ): Promise<SqliteQueryResult> {
-  const file = await resolveInside(root, relative)
-  const handle = await fs.open(file, 'r')
+  const handle = await fs.open(absPath, 'r')
   try {
     const stat = await handle.stat()
     if (!stat.isFile()) throw new Error('Это не файл.')
@@ -232,6 +403,239 @@ export async function queryWorkspaceSqlite(
   } finally {
     await handle.close()
   }
+}
+
+export async function queryWorkspaceSqlite(
+  root: string,
+  relative: string,
+  req: SqliteQueryRequest
+): Promise<SqliteQueryResult> {
+  const file = await resolveInside(root, relative)
+  return querySqliteAtPath(file, req)
+}
+
+export async function querySpreadsheetAtPath(
+  absPath: string,
+  req: SpreadsheetQueryRequest
+): Promise<SpreadsheetPageData> {
+  const format = SPREADSHEET_FORMAT_BY_EXT[path.extname(absPath).toLowerCase()]
+  if (!format) {
+    throw new Error('Формат таблицы не поддерживается.')
+  }
+  const handle = await fs.open(absPath, 'r')
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile()) throw new Error('Это не файл.')
+    if (stat.size > MAX_SPREADSHEET_PREVIEW_SIZE) {
+      throw new Error('Таблица превышает лимит 30 МБ.')
+    }
+    const bytes = await readExactBytes(handle, MAX_SPREADSHEET_PREVIEW_SIZE, stat.size)
+    return await querySpreadsheetBytes(new Uint8Array(bytes), format, req)
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function queryWorkspaceSpreadsheet(
+  root: string,
+  relative: string,
+  req: SpreadsheetQueryRequest
+): Promise<SpreadsheetPageData> {
+  const file = await resolveInside(root, relative)
+  return querySpreadsheetAtPath(file, req)
+}
+
+export async function readArchiveEntryAtPath(
+  absPath: string,
+  entryPath: string
+): Promise<WorkspaceFilePreview> {
+  if (path.posix.extname(entryPath.replace(/\\/g, '/')).toLowerCase() === '.zip') {
+    throw new Error('Просмотр вложенных ZIP-архивов не поддерживается.')
+  }
+  const handle = await fs.open(absPath, 'r')
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile()) throw new Error('Это не файл.')
+    if (stat.size > MAX_ARCHIVE_PREVIEW_SIZE) {
+      throw new Error('Архив превышает лимит 50 МБ.')
+    }
+    const bytes = await readExactBytes(handle, MAX_ARCHIVE_PREVIEW_SIZE, stat.size)
+    const entry = readZipEntryBytes(new Uint8Array(bytes), entryPath, MAX_ARCHIVE_ENTRY_BYTES)
+    const entryExt = path.posix.extname(entry.name).toLowerCase()
+    return inspectPreviewBuffer(entryExt, Buffer.from(entry.bytes))
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function readWorkspaceArchiveEntry(
+  root: string,
+  relative: string,
+  entryPath: string
+): Promise<WorkspaceFilePreview> {
+  const file = await resolveInside(root, relative)
+  return readArchiveEntryAtPath(file, entryPath)
+}
+
+async function readExactRange(handle: fs.FileHandle, start: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0)
+  const buf = Buffer.alloc(length)
+  let total = 0
+  while (total < length) {
+    const { bytesRead } = await handle.read(buf, total, length - total, start + total)
+    if (bytesRead === 0) break
+    total += bytesRead
+  }
+  return buf.subarray(0, total)
+}
+
+function alignUtf8Start(buf: Buffer, idx: number): number {
+  let i = Math.max(0, Math.min(idx, buf.length))
+  while (i < buf.length && (buf[i] & 0xc0) === 0x80) i++
+  return i
+}
+
+function alignUtf8End(buf: Buffer, idx: number): number {
+  let i = Math.max(0, Math.min(idx, buf.length))
+  if (i === buf.length) return i
+  // If i lands in the middle of a UTF-8 multi-byte sequence, step back to its leading byte
+  let back = i
+  while (back > 0 && (buf[back] & 0xc0) === 0x80) back--
+  if (back < i) {
+    const lead = buf[back]
+    const expectedLen =
+      (lead & 0xe0) === 0xc0 ? 2 :
+      (lead & 0xf0) === 0xe0 ? 3 :
+      (lead & 0xf8) === 0xf0 ? 4 : 1
+    if (back + expectedLen > i) return back
+  }
+  return i
+}
+
+async function readChunkWindow(
+  handle: fs.FileHandle,
+  offsetBytes: number,
+  maxBytes: number,
+  totalBytes: number,
+  direction: 'forward' | 'backward',
+  alreadyAligned = false
+): Promise<TextChunkQueryResult> {
+  const chunkLimit = Math.max(4096, Math.min(MAX_CHUNK_BYTES, Math.floor(maxBytes || CHUNK_PREVIEW_BYTES)))
+  if (totalBytes <= 0) {
+    return { text: '', offsetBytes: 0, nextOffsetBytes: 0, prevOffsetBytes: 0, totalBytes: 0, hasMore: false, hasPrev: false }
+  }
+
+  let windowStart: number
+  let windowEnd: number
+  if (direction === 'backward') {
+    windowEnd = Math.max(0, Math.min(totalBytes, Math.floor(offsetBytes)))
+    windowStart = Math.max(0, windowEnd - chunkLimit)
+  } else {
+    windowStart = Math.max(0, Math.min(totalBytes - 1, Math.floor(offsetBytes)))
+    windowEnd = Math.min(totalBytes, windowStart + chunkLimit)
+  }
+
+  const raw = await readExactRange(handle, windowStart, windowEnd - windowStart)
+  let sliceStart = 0
+  let sliceEnd = raw.length
+
+  if (windowStart > 0 && !alreadyAligned) {
+    const firstNl = raw.indexOf(0x0a)
+    if (firstNl !== -1 && firstNl + 1 < raw.length && (direction === 'backward' || firstNl < 16384)) {
+      sliceStart = firstNl + 1
+    } else {
+      sliceStart = alignUtf8Start(raw, 0)
+    }
+  }
+
+  if (direction === 'forward' && windowEnd < totalBytes) {
+    const lastNl = raw.lastIndexOf(0x0a)
+    if (lastNl > sliceStart) {
+      sliceEnd = lastNl + 1
+    } else {
+      sliceEnd = alignUtf8End(raw, raw.length)
+    }
+  }
+
+  const actualStart = windowStart + sliceStart
+  const actualEnd = windowStart + sliceEnd
+  const text = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(raw.subarray(sliceStart, sliceEnd))
+
+  return {
+    text,
+    offsetBytes: actualStart,
+    nextOffsetBytes: actualEnd,
+    prevOffsetBytes: actualStart,
+    totalBytes,
+    hasMore: actualEnd < totalBytes,
+    hasPrev: actualStart > 0
+  }
+}
+
+export async function readTextChunkForPath(
+  absPath: string,
+  req: TextChunkQueryRequest
+): Promise<TextChunkQueryResult> {
+  const handle = await fs.open(absPath, 'r')
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile()) throw new Error('Это не файл.')
+    const totalBytes = stat.size
+    const maxBytes = Math.max(4096, Math.min(MAX_CHUNK_BYTES, Math.floor(req.maxBytes ?? CHUNK_PREVIEW_BYTES)))
+    const search = req.search?.trim()
+
+    if (search) {
+      const needleLower = search.toLowerCase()
+      const scanBlockSize = 1024 * 1024
+      const overlap = Math.min(4096, Buffer.byteLength(search, 'utf8') * 4)
+      let pos = Math.max(0, Math.min(totalBytes, Math.floor(req.offsetBytes || 0)))
+      let scanned = 0
+
+      while (pos < totalBytes && scanned < MAX_SEARCH_SCAN_BYTES) {
+        const readLen = Math.min(scanBlockSize, totalBytes - pos)
+        const buf = await readExactRange(handle, pos, readLen)
+        if (buf.length === 0) break
+        const decoded = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(buf)
+        const matchIdx = decoded.toLowerCase().indexOf(needleLower)
+        if (matchIdx !== -1) {
+          const byteOffsetInBuf = Buffer.byteLength(decoded.slice(0, matchIdx), 'utf8')
+          const matchByte = pos + byteOffsetInBuf
+          // Snap chunk start back to line boundary up to 8 KB before match
+          const probeStart = Math.max(0, matchByte - 8192)
+          const probe = await readExactRange(handle, probeStart, matchByte - probeStart)
+          const lastNl = probe.lastIndexOf(0x0a)
+          const chunkStart = lastNl !== -1 ? probeStart + lastNl + 1 : probeStart
+          const win = await readChunkWindow(handle, chunkStart, maxBytes, totalBytes, 'forward', lastNl !== -1 || probeStart === 0)
+          return { ...win, matchOffsetBytes: matchByte }
+        }
+        scanned += buf.length
+        if (pos + buf.length >= totalBytes) break
+        pos += Math.max(1, buf.length - overlap)
+      }
+
+      const fallback = await readChunkWindow(handle, req.offsetBytes || 0, maxBytes, totalBytes, 'forward')
+      return { ...fallback, matchOffsetBytes: null }
+    }
+
+    return await readChunkWindow(
+      handle,
+      req.offsetBytes || 0,
+      maxBytes,
+      totalBytes,
+      req.direction === 'backward' ? 'backward' : 'forward'
+    )
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function readWorkspaceTextChunk(
+  root: string,
+  relative: string,
+  req: TextChunkQueryRequest
+): Promise<TextChunkQueryResult> {
+  const file = await resolveInside(root, relative)
+  return readTextChunkForPath(file, req)
 }
 
 export async function readWorkspaceText(root: string, relative: string): Promise<string> {

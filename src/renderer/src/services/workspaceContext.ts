@@ -2,10 +2,17 @@ export interface ActiveWorkspaceContext {
   sessionId: string
   folderPath?: string
   title?: string
+  isProject?: boolean
+}
+
+export interface WorkspaceOpenFileRequest {
+  filePath: string
+  displayName?: string
+  externalToken?: string
 }
 
 type WorkspaceContextListener = (context: ActiveWorkspaceContext) => void
-type OpenFileListener = (filePath: string) => void
+type OpenFileListener = (req: WorkspaceOpenFileRequest) => void
 type OpenTerminalListener = (terminalId?: string) => void
 type OpenSmartSearchListener = () => void
 
@@ -14,7 +21,7 @@ const listeners = new Set<WorkspaceContextListener>()
 const openFileListeners = new Set<OpenFileListener>()
 const openTerminalListeners = new Set<OpenTerminalListener>()
 const openSmartSearchListeners = new Set<OpenSmartSearchListener>()
-let pendingOpenFilePath: string | null = null
+let pendingOpenFileRequest: WorkspaceOpenFileRequest | null = null
 let pendingOpenTerminalId: string | null = null
 let pendingOpenSmartSearch = false
 
@@ -28,14 +35,16 @@ export function setActiveWorkspaceContext(next: ActiveWorkspaceContext): void {
   if (
     currentContext.sessionId === next.sessionId &&
     currentContext.folderPath === normalizedFolder &&
-    currentContext.title === normalizedTitle
+    currentContext.title === normalizedTitle &&
+    currentContext.isProject === next.isProject
   ) {
     return
   }
   currentContext = {
     sessionId: next.sessionId,
     ...(normalizedFolder ? { folderPath: normalizedFolder } : {}),
-    ...(normalizedTitle ? { title: normalizedTitle } : {})
+    ...(normalizedTitle ? { title: normalizedTitle } : {}),
+    ...(next.isProject !== undefined ? { isProject: next.isProject } : {})
   }
   for (const listener of listeners) {
     try {
@@ -61,22 +70,28 @@ export function normalizeToWorkspaceRelative(rawPath: string, folderPath?: strin
   return clean
 }
 
-export function requestOpenWorkspaceFile(filePath: string): void {
-  const clean = filePath.trim()
+export function requestOpenWorkspaceFile(target: string | WorkspaceOpenFileRequest): void {
+  const raw = typeof target === 'string' ? { filePath: target } : target
+  const clean = raw.filePath.trim()
   if (!clean) return
-  pendingOpenFilePath = clean
+  const req: WorkspaceOpenFileRequest = {
+    filePath: clean,
+    ...(raw.displayName?.trim() ? { displayName: raw.displayName.trim() } : {}),
+    ...(raw.externalToken?.trim() ? { externalToken: raw.externalToken.trim() } : {})
+  }
+  pendingOpenFileRequest = req
   for (const listener of openFileListeners) {
     try {
-      listener(clean)
+      listener(req)
     } catch {
       // ignore listener errors
     }
   }
 }
 
-export function consumePendingOpenWorkspaceFile(): string | null {
-  const next = pendingOpenFilePath
-  pendingOpenFilePath = null
+export function consumePendingOpenWorkspaceFile(): WorkspaceOpenFileRequest | null {
+  const next = pendingOpenFileRequest
+  pendingOpenFileRequest = null
   return next
 }
 

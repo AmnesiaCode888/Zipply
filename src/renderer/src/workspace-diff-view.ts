@@ -2,8 +2,6 @@ import hljs from 'highlight.js/lib/common'
 import type { WorkspaceChangeEntry, WorkspaceFileDiff } from '../../shared/workspaceChanges'
 import type { WorkspaceDiagnostic, WorkspaceDiagnostics, WorkspaceFilePreview } from '../../shared/workspaceFiles'
 import { resolveTargetFileIcon } from './file-icons'
-import { renderMarkdown } from './markdown'
-import { handleMarkdownClick } from './markdown-actions'
 import { getLiveFileStream, subscribeLiveFileStreams } from './services/liveFileStreams'
 import {
   cacheUserPromptPath,
@@ -11,8 +9,9 @@ import {
   isUserPromptFilePath,
   looksLikeUserPromptFilePath
 } from './services/settingsService'
-import { formatByteSize, normalizeToWorkspaceRelative } from './services/workspaceContext'
-import { renderWorkspaceSqliteViewer } from './workspace-sqlite-view'
+import { normalizeToWorkspaceRelative } from './services/workspaceContext'
+import { isFormattedPreviewCapable, renderPreviewContent } from './viewers/preview-router'
+import { openUniversalPreviewModal } from './viewers/universal-preview-modal'
 
 const HIGHLIGHT_CHAR_LIMIT = 60_000
 const STATUS_LETTER: Record<WorkspaceChangeEntry['status'], string> = {
@@ -132,8 +131,45 @@ export function resolveHljsLanguage(filePath: string): string | undefined {
   return hljs.getLanguage(candidate) ? candidate : undefined
 }
 
-function isMarkdownFile(filePath: string): boolean {
-  return /\.(?:md|mdx|markdown)$/iu.test(filePath)
+export function renderCodePreviewGrid(filePath: string, text: string): {
+  grid: HTMLDivElement
+  gutter: HTMLDivElement
+  pre: HTMLPreElement
+  code: HTMLElement
+  lineCount: number
+} {
+  const lines = text.split('\n')
+  const grid = document.createElement('div')
+  grid.className = 'ws-code-view'
+
+  const gutter = document.createElement('div')
+  gutter.className = 'ws-code-gutter'
+  gutter.ariaHidden = 'true'
+  gutter.textContent = lines.map((_, idx) => String(idx + 1)).join('\n')
+
+  const pre = document.createElement('pre')
+  pre.className = 'ws-code-pre'
+  const code = document.createElement('code')
+  const lang = resolveHljsLanguage(filePath)
+  if (lang && text.length <= HIGHLIGHT_CHAR_LIMIT) {
+    code.innerHTML = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value
+  } else {
+    code.innerHTML = escapeHtml(text)
+  }
+  pre.append(code)
+  grid.append(gutter, pre)
+  return { grid, gutter, pre, code, lineCount: lines.length }
+}
+
+function hasFormattedTextMode(filePath: string): boolean {
+  return /\.(?:md|mdx|markdown|csv|tsv|ipynb|svg)$/iu.test(filePath)
+}
+
+function getFormattedSwitchLabels(filePath: string): { formatted: string; raw: string; ariaLabel: string } {
+  if (/\.(?:csv|tsv)$/iu.test(filePath)) return { formatted: 'Таблица', raw: 'Raw', ariaLabel: 'Формат чтения таблицы' }
+  if (/\.ipynb$/iu.test(filePath)) return { formatted: 'Блокнот', raw: 'Raw', ariaLabel: 'Формат чтения блокнота' }
+  if (/\.svg$/iu.test(filePath)) return { formatted: 'Превью', raw: 'Код', ariaLabel: 'Формат просмотра SVG' }
+  return { formatted: 'Норм', raw: 'Raw', ariaLabel: 'Формат чтения Markdown' }
 }
 
 function highlightCodeLineHtml(lineText: string, language?: string): string {
@@ -173,6 +209,8 @@ export interface WorkspaceFileViewerOptions {
   getSessionId: () => string
   folderPath: string
   filePath: string
+  displayName?: string
+  externalToken?: string
   isPersonalPrompt?: boolean
   startInEditMode?: boolean
   onBack?: () => void
@@ -195,18 +233,31 @@ export function mountWorkspaceFileViewer(
   let loadError: string | null = null
   let diagnosticsData: WorkspaceDiagnostics | null = null
   let resolvedPersonalPrompt = Boolean(opts.isPersonalPrompt)
-  const isMd = isMarkdownFile(opts.filePath)
-  let mode: 'view' | 'edit' | 'markdown' = opts.startInEditMode ? 'edit' : isMd ? 'markdown' : 'view'
+  const isFormattedFile = hasFormattedTextMode(opts.filePath)
+  let mode: 'view' | 'edit' | 'formatted' = opts.startInEditMode ? 'edit' : isFormattedFile ? 'formatted' : 'view'
   let diagOpen = false
   let saving = false
   let statusMessage = ''
   let statusKind: 'error' | 'info' | '' = ''
+  let previewChildDestroy: (() => void) | undefined
 
   const root = document.createElement('div')
   root.className = 'ws-viewer'
   container.replaceChildren(root)
 
+  const cleanupPreviewChild = (): void => {
+    if (previewChildDestroy) {
+      try {
+        previewChildDestroy()
+      } catch {
+        // ignore child viewer cleanup errors
+      }
+      previewChildDestroy = undefined
+    }
+  }
+
   const cleanupResources = (): void => {
+    cleanupPreviewChild()
     if (diagTimer !== undefined) {
       window.clearTimeout(diagTimer)
       diagTimer = undefined
@@ -241,12 +292,13 @@ export function mountWorkspaceFileViewer(
     backBtn.classList.add('ws-back-btn')
     pathGroup.append(backBtn)
   }
-  pathGroup.append(renderPathBadgeIcon(opts.filePath))
+  const displayLabel = opts.displayName?.trim() || opts.filePath.replace(/\\/g, '/')
+  pathGroup.append(renderPathBadgeIcon(displayLabel))
 
   const pathLabel = document.createElement('span')
   pathLabel.className = 'ws-viewer-path'
-  pathLabel.textContent = opts.filePath.replace(/\\/g, '/')
-  pathLabel.title = pathLabel.textContent
+  pathLabel.textContent = displayLabel
+  pathLabel.title = opts.displayName ? `${displayLabel} (${opts.filePath.replace(/\\/g, '/')})` : displayLabel
   pathGroup.append(pathLabel)
 
   const dirtyDot = document.createElement('span')
@@ -423,6 +475,7 @@ export function mountWorkspaceFileViewer(
   }
 
   const renderBody = (): void => {
+    cleanupPreviewChild()
     editorEl = undefined
     codePreEl = undefined
     codeGutterEl = undefined
@@ -446,87 +499,8 @@ export function mountWorkspaceFileViewer(
       return
     }
 
-    if (previewData.kind === 'image') {
-      const wrap = document.createElement('div')
-      wrap.className = 'ws-media-preview'
-      const url = URL.createObjectURL(new Blob([new Uint8Array(previewData.bytes)], { type: previewData.mime }))
-      objectUrls.push(url)
-      const img = document.createElement('img')
-      img.src = url
-      img.alt = opts.filePath
-      img.title = 'Нажмите, чтобы увеличить/уменьшить'
-      img.addEventListener('click', () => {
-        wrap.dataset.zoomed = wrap.dataset.zoomed === 'true' ? 'false' : 'true'
-      })
-      const meta = document.createElement('div')
-      meta.className = 'ws-media-meta'
-      const sizeText = formatByteSize(previewData.size)
-      meta.textContent = sizeText
-      img.addEventListener('load', () => {
-        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          meta.textContent = `${img.naturalWidth} × ${img.naturalHeight} · ${sizeText}`
-        }
-      })
-      wrap.append(img, meta)
-      body.replaceChildren(wrap)
-      return
-    }
-
-    if (previewData.kind === 'video') {
-      const wrap = document.createElement('div')
-      wrap.className = 'ws-media-preview'
-      const url = URL.createObjectURL(new Blob([new Uint8Array(previewData.bytes)], { type: previewData.mime }))
-      objectUrls.push(url)
-      const video = document.createElement('video')
-      video.src = url
-      video.controls = true
-      video.playsInline = true
-      video.preload = 'metadata'
-      const meta = document.createElement('div')
-      meta.className = 'ws-media-meta'
-      const sizeText = formatByteSize(previewData.size)
-      meta.textContent = sizeText
-      video.addEventListener('loadedmetadata', () => {
-        const parts: string[] = []
-        if (video.videoWidth > 0 && video.videoHeight > 0) {
-          parts.push(`${video.videoWidth} × ${video.videoHeight}`)
-        }
-        if (Number.isFinite(video.duration) && video.duration > 0) {
-          const totalSec = Math.round(video.duration)
-          const mins = Math.floor(totalSec / 60)
-          const secs = String(totalSec % 60).padStart(2, '0')
-          parts.push(`${mins}:${secs}`)
-        }
-        parts.push(sizeText)
-        meta.textContent = parts.join(' · ')
-      })
-      wrap.append(video, meta)
-      body.replaceChildren(wrap)
-      return
-    }
-
-    if (previewData.kind === 'sqlite') {
-      renderWorkspaceSqliteViewer(body, {
-        folderPath: opts.folderPath,
-        filePath: opts.filePath,
-        data: previewData,
-        isDestroyed: () => destroyed
-      })
-      return
-    }
-
-    if (previewData.kind === 'binary' || previewData.kind === 'too-large') {
-      const box = document.createElement('div')
-      box.className = 'ws-empty-state'
-      box.textContent = previewData.kind === 'binary'
-        ? `Бинарный файл (${formatByteSize(previewData.size)}).`
-        : `Файл слишком велик для предпросмотра (${formatByteSize(previewData.size)}).`
-      body.replaceChildren(box)
-      return
-    }
-
-    const text = previewData.text
-    if (mode === 'edit') {
+    if (previewData.kind === 'text' && mode === 'edit') {
+      const text = previewData.text
       const textarea = document.createElement('textarea')
       textarea.className = 'ws-editor zipply-scroll'
       textarea.spellcheck = false
@@ -551,92 +525,151 @@ export function mountWorkspaceFileViewer(
       return
     }
 
-    if (mode === 'markdown' && isMd) {
-      const mdWrap = document.createElement('div')
-      mdWrap.className = 'ws-markdown-preview chat-reply-copy'
-      mdWrap.addEventListener('click', handleMarkdownClick)
-      mdWrap.replaceChildren(renderMarkdown(text))
-      body.replaceChildren(mdWrap)
-      return
+    const querySqliteFn = opts.externalToken
+      ? (req: import('../../shared/workspaceFiles').SqliteQueryRequest) =>
+          window.api!.workspace.queryExternalSqlite!(opts.externalToken!, req)
+      : (req: import('../../shared/workspaceFiles').SqliteQueryRequest) =>
+          window.api!.workspace.querySqlite!(opts.folderPath, opts.filePath, req)
+
+    const querySpreadsheetFn = opts.externalToken
+      ? (req: import('../../shared/workspaceFiles').SpreadsheetQueryRequest) =>
+          window.api!.workspace.queryExternalSpreadsheet!(opts.externalToken!, req)
+      : (req: import('../../shared/workspaceFiles').SpreadsheetQueryRequest) =>
+          window.api!.workspace.querySpreadsheet!(opts.folderPath, opts.filePath, req)
+
+    const readArchiveEntryFn = opts.externalToken
+      ? (entryPath: string) =>
+          window.api!.workspace.readExternalArchiveEntry!(opts.externalToken!, entryPath)
+      : (entryPath: string) =>
+          window.api!.workspace.readArchiveEntry!(opts.folderPath, opts.filePath, entryPath)
+
+    const readTextChunkFn = opts.externalToken && window.api?.workspace?.readExternalTextChunk
+      ? (req: import('../../shared/workspaceFiles').TextChunkQueryRequest) =>
+          window.api!.workspace.readExternalTextChunk!(opts.externalToken!, req)
+      : !opts.externalToken && opts.folderPath && window.api?.workspace?.readTextChunk
+        ? (req: import('../../shared/workspaceFiles').TextChunkQueryRequest) =>
+            window.api!.workspace.readTextChunk!(opts.folderPath, opts.filePath, req)
+        : undefined
+
+    const onSaveTextFn = !opts.externalToken && !resolvedPersonalPrompt && opts.folderPath && window.api?.workspace && previewData?.kind === 'text' && !previewData.truncated
+      ? async (nextText: string): Promise<void> => {
+          const res = await window.api!.workspace.writeText!(
+            opts.folderPath,
+            opts.filePath,
+            diskSnapshot,
+            nextText,
+            opts.getSessionId?.()
+          )
+          if (res.error) {
+            setNotice(res.error, 'error')
+            throw new Error(res.error)
+          }
+          setNotice('')
+          diskSnapshot = nextText
+          previewData = { kind: 'text', text: nextText, size: nextText.length }
+          opts.onSaved?.()
+        }
+      : undefined
+
+    const onOpenExternalFn = opts.externalToken && window.api?.workspace?.openExternalToken
+      ? () => void window.api!.workspace.openExternalToken!(opts.externalToken!)
+      : !opts.externalToken && opts.folderPath && window.api?.workspace?.openAttachment
+        ? () => void window.api!.workspace.openAttachment!(opts.folderPath, opts.filePath, 'open')
+        : undefined
+
+    const onRevealFn = opts.externalToken && window.api?.workspace?.revealExternalToken
+      ? () => void window.api!.workspace.revealExternalToken!(opts.externalToken!)
+      : !opts.externalToken && opts.folderPath && window.api?.workspace?.revealFile
+        ? () => void window.api!.workspace.revealFile!(opts.folderPath, opts.filePath)
+        : undefined
+
+    const res = renderPreviewContent(body, {
+      filePath: opts.displayName || opts.filePath,
+      preview: previewData,
+      folderPath: opts.folderPath,
+      mode: mode === 'view' ? 'raw' : 'formatted',
+      objectUrls,
+      isDestroyed: () => destroyed,
+      ...(opts.externalToken || opts.folderPath ? {
+        querySqlite: querySqliteFn,
+        querySpreadsheet: querySpreadsheetFn,
+        readArchiveEntry: readArchiveEntryFn
+      } : {}),
+      ...(readTextChunkFn ? { readTextChunk: readTextChunkFn } : {}),
+      ...(onSaveTextFn ? { onSaveText: onSaveTextFn } : {}),
+      ...(onOpenExternalFn ? { onOpenExternal: onOpenExternalFn } : {}),
+      ...(onRevealFn ? { onReveal: onRevealFn } : {})
+    })
+    previewChildDestroy = res.destroy
+
+    if (previewData.kind === 'text') {
+      const pre = body.querySelector<HTMLPreElement>('.ws-code-pre')
+      const gutter = body.querySelector<HTMLDivElement>('.ws-code-gutter')
+      const code = pre?.querySelector<HTMLElement>('code') ?? undefined
+      if (pre && gutter && code) {
+        codePreEl = pre
+        codeGutterEl = gutter
+        codeEl = code
+        lastLiveLineCount = previewData.text.split('\n').length
+      }
     }
-
-    const lines = text.split('\n')
-    const grid = document.createElement('div')
-    grid.className = 'ws-code-view'
-
-    const gutter = document.createElement('div')
-    gutter.className = 'ws-code-gutter'
-    gutter.ariaHidden = 'true'
-    gutter.textContent = lines.map((_, idx) => String(idx + 1)).join('\n')
-
-    const pre = document.createElement('pre')
-    pre.className = 'ws-code-pre'
-    const code = document.createElement('code')
-    const lang = resolveHljsLanguage(opts.filePath)
-    if (lang && text.length <= HIGHLIGHT_CHAR_LIMIT) {
-      code.innerHTML = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value
-    } else {
-      code.innerHTML = escapeHtml(text)
-    }
-    pre.append(code)
-    codePreEl = pre
-    codeGutterEl = gutter
-    codeEl = code
-    lastLiveLineCount = lines.length
-    grid.append(gutter, pre)
-    body.replaceChildren(grid)
   }
 
   const renderActions = (): void => {
     const items: HTMLElement[] = [diagBtn]
-    if (previewData?.kind === 'text') {
-      if (mode === 'edit') {
-        const isDirty = editorEl ? editorEl.value !== diskSnapshot : false
-        const saveBtn = createIconButton('icon-complete', 'Сохранить (Ctrl+S)', () => void saveEditor(), 'Сохранить')
-        saveBtn.disabled = !isDirty || saving
-        if (isDirty) saveBtn.classList.add('ws-btn-primary')
-        const cancelBtn = createIconButton('icon-close', 'Выйти из редактирования', () => {
-          mode = isMd ? 'markdown' : 'view'
-          dirtyDot.hidden = true
-          setNotice('')
+    const canToggleFormatted = previewData
+      ? (previewData.kind === 'text' ? isFormattedFile : isFormattedPreviewCapable(opts.filePath, previewData))
+      : false
+
+    if (previewData?.kind === 'text' && mode === 'edit') {
+      const isDirty = editorEl ? editorEl.value !== diskSnapshot : false
+      const saveBtn = createIconButton('icon-complete', 'Сохранить (Ctrl+S)', () => void saveEditor(), 'Сохранить')
+      saveBtn.disabled = !isDirty || saving
+      if (isDirty) saveBtn.classList.add('ws-btn-primary')
+      const cancelBtn = createIconButton('icon-close', 'Выйти из редактирования', () => {
+        mode = isFormattedFile ? 'formatted' : 'view'
+        dirtyDot.hidden = true
+        setNotice('')
+        renderActions()
+        renderBody()
+      })
+      items.push(saveBtn, cancelBtn)
+    } else {
+      if (canToggleFormatted) {
+        const labels = getFormattedSwitchLabels(opts.filePath)
+        const fmtSwitch = document.createElement('div')
+        fmtSwitch.className = 'ws-segmented ws-md-switch'
+        fmtSwitch.role = 'group'
+        fmtSwitch.ariaLabel = labels.ariaLabel
+
+        const normBtn = document.createElement('button')
+        normBtn.type = 'button'
+        normBtn.className = 'ws-segmented-btn'
+        normBtn.textContent = labels.formatted
+        normBtn.ariaPressed = String(mode === 'formatted')
+        normBtn.addEventListener('click', () => {
+          if (mode === 'formatted') return
+          mode = 'formatted'
           renderActions()
           renderBody()
         })
-        items.push(saveBtn, cancelBtn)
-      } else {
-        if (isMd) {
-          const mdSwitch = document.createElement('div')
-          mdSwitch.className = 'ws-segmented ws-md-switch'
-          mdSwitch.role = 'group'
-          mdSwitch.ariaLabel = 'Формат чтения Markdown'
 
-          const normBtn = document.createElement('button')
-          normBtn.type = 'button'
-          normBtn.className = 'ws-segmented-btn'
-          normBtn.textContent = 'Норм'
-          normBtn.ariaPressed = String(mode === 'markdown')
-          normBtn.addEventListener('click', () => {
-            if (mode === 'markdown') return
-            mode = 'markdown'
-            renderActions()
-            renderBody()
-          })
+        const rawBtn = document.createElement('button')
+        rawBtn.type = 'button'
+        rawBtn.className = 'ws-segmented-btn'
+        rawBtn.textContent = labels.raw
+        rawBtn.ariaPressed = String(mode === 'view')
+        rawBtn.addEventListener('click', () => {
+          if (mode === 'view') return
+          mode = 'view'
+          renderActions()
+          renderBody()
+        })
 
-          const rawBtn = document.createElement('button')
-          rawBtn.type = 'button'
-          rawBtn.className = 'ws-segmented-btn'
-          rawBtn.textContent = 'Raw'
-          rawBtn.ariaPressed = String(mode === 'view')
-          rawBtn.addEventListener('click', () => {
-            if (mode === 'view') return
-            mode = 'view'
-            renderActions()
-            renderBody()
-          })
-
-          mdSwitch.append(normBtn, rawBtn)
-          items.push(mdSwitch)
-        }
+        fmtSwitch.append(normBtn, rawBtn)
+        items.push(fmtSwitch)
+      }
+      if (previewData?.kind === 'text' && !previewData.truncated && !opts.externalToken) {
         const editBtn = createIconButton('icon-edit', 'Редактировать файл', () => {
           mode = 'edit'
           renderActions()
@@ -644,6 +677,48 @@ export function mountWorkspaceFileViewer(
           editorEl?.focus()
         })
         items.push(editBtn)
+      }
+      if (previewData && !loadError && previewData.kind !== 'binary' && previewData.kind !== 'too-large') {
+        items.push(createIconButton('icon-preview', 'На весь экран', () => {
+          if (!previewData) return
+          const activePreview = previewData
+          openUniversalPreviewModal({
+            title: opts.displayName?.trim() || opts.filePath.split(/[\\/]/u).pop() || opts.filePath,
+            filePath: opts.displayName || opts.filePath,
+            folderPath: opts.folderPath,
+            preview: activePreview,
+            ...(opts.externalToken && window.api?.workspace?.queryExternalSpreadsheet ? {
+              querySpreadsheet: req => window.api!.workspace.queryExternalSpreadsheet!(opts.externalToken!, req)
+            } : opts.folderPath && window.api?.workspace?.querySpreadsheet ? {
+              querySpreadsheet: req => window.api!.workspace.querySpreadsheet!(opts.folderPath, opts.filePath, req)
+            } : {}),
+            ...(opts.externalToken && window.api?.workspace?.queryExternalSqlite ? {
+              querySqlite: req => window.api!.workspace.queryExternalSqlite!(opts.externalToken!, req)
+            } : opts.folderPath && window.api?.workspace?.querySqlite ? {
+              querySqlite: req => window.api!.workspace.querySqlite!(opts.folderPath, opts.filePath, req)
+            } : {}),
+            ...(opts.externalToken && window.api?.workspace?.readExternalArchiveEntry ? {
+              readArchiveEntry: entryPath => window.api!.workspace.readExternalArchiveEntry!(opts.externalToken!, entryPath)
+            } : opts.folderPath && window.api?.workspace?.readArchiveEntry ? {
+              readArchiveEntry: entryPath => window.api!.workspace.readArchiveEntry!(opts.folderPath, opts.filePath, entryPath)
+            } : {}),
+            ...(opts.externalToken && window.api?.workspace?.readExternalTextChunk ? {
+              readTextChunk: req => window.api!.workspace.readExternalTextChunk!(opts.externalToken!, req)
+            } : !opts.externalToken && opts.folderPath && window.api?.workspace?.readTextChunk ? {
+              readTextChunk: req => window.api!.workspace.readTextChunk!(opts.folderPath, opts.filePath, req)
+            } : {}),
+            ...(opts.externalToken && window.api?.workspace?.openExternalToken ? {
+              onOpenExternal: () => void window.api!.workspace.openExternalToken!(opts.externalToken!)
+            } : !opts.externalToken && opts.folderPath && window.api?.workspace?.openAttachment ? {
+              onOpenExternal: () => void window.api!.workspace.openAttachment!(opts.folderPath, opts.filePath, 'open')
+            } : {}),
+            ...(opts.externalToken && window.api?.workspace?.revealExternalToken ? {
+              onReveal: () => void window.api!.workspace.revealExternalToken!(opts.externalToken!)
+            } : !opts.externalToken && opts.folderPath && window.api?.workspace?.revealFile ? {
+              onReveal: () => void window.api!.workspace.revealFile!(opts.folderPath, opts.filePath)
+            } : {})
+          })
+        }))
       }
     }
     if (resolvedPersonalPrompt) {
@@ -653,9 +728,25 @@ export function mountWorkspaceFileViewer(
           void revealPersonalPrompt()
         }))
       }
-    } else {
+    } else if (opts.externalToken && !loadError) {
+      if (window.api?.workspace?.openExternalToken) {
+        items.push(createIconButton('icon-link', 'Открыть в программе ОС', () => {
+          void window.api!.workspace.openExternalToken!(opts.externalToken!)
+        }))
+      }
+      if (window.api?.workspace?.revealExternalToken) {
+        items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
+          void window.api!.workspace.revealExternalToken!(opts.externalToken!)
+        }))
+      }
+    } else if (opts.folderPath && !loadError) {
+      if (window.api?.workspace?.openAttachment) {
+        items.push(createIconButton('icon-link', 'Открыть в программе ОС', () => {
+          void window.api!.workspace.openAttachment!(opts.folderPath, opts.filePath, 'open')
+        }))
+      }
       const revealFile = window.api?.workspace?.revealFile
-      if (revealFile && opts.folderPath && !loadError) {
+      if (revealFile) {
         items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
           void revealFile(opts.folderPath, opts.filePath)
         }))
@@ -698,6 +789,45 @@ export function mountWorkspaceFileViewer(
       } catch (err) {
         if (!destroyed) {
           loadError = err instanceof Error ? err.message : 'Ошибка чтения личного промпта.'
+          previewData = null
+          setNotice(loadError, 'error')
+          renderActions()
+          renderBody()
+        }
+      }
+      return
+    }
+
+    if (opts.externalToken) {
+      const readExternalPreview = window.api?.workspace?.readExternalPreview
+      if (!readExternalPreview) {
+        loadError = 'Просмотр внешних файлов недоступен в этом режиме.'
+        previewData = null
+        setNotice(loadError, 'error')
+        renderActions()
+        renderBody()
+        return
+      }
+      try {
+        const res = await readExternalPreview(opts.externalToken)
+        if (destroyed) return
+        if (res.error || !res.data) {
+          loadError = res.error || 'Не удалось открыть файл.'
+          previewData = null
+          setNotice(loadError, 'error')
+          renderActions()
+          renderBody()
+          return
+        }
+        loadError = null
+        setNotice('')
+        previewData = res.data
+        if (res.data.kind === 'text') diskSnapshot = res.data.text
+        renderActions()
+        renderBody()
+      } catch (err) {
+        if (!destroyed) {
+          loadError = err instanceof Error ? err.message : 'Ошибка чтения файла.'
           previewData = null
           setNotice(loadError, 'error')
           renderActions()
@@ -782,7 +912,7 @@ export function mountWorkspaceFileViewer(
           setNotice('')
           renderActions()
         }
-        if (mode !== 'markdown' && codeGutterEl && codeEl) {
+        if (mode !== 'formatted' && codeGutterEl && codeEl) {
           const lineCount = streamText.split('\n').length
           if (lineCount !== lastLiveLineCount) {
             lastLiveLineCount = lineCount

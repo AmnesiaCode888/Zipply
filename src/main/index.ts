@@ -1,8 +1,11 @@
-import { app, BrowserWindow, ipcMain, powerMonitor, safeStorage, session, shell } from 'electron'
+/// <reference types="electron-vite/node" />
+
+import { app, BrowserWindow, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
+import iconAsset from '../../resources/icon.png?asset'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
-import { WindowManager } from './services/WindowManager'
+import { WindowManager, sanitizeExternalHttpUrl } from './services/WindowManager'
 import { WindowIpcHandler } from './ipc/WindowIpcHandler'
 import { AgentIpcHandler } from './ipc/AgentIpcHandler'
 import { UpdateIpcHandler } from './ipc/UpdateIpcHandler'
@@ -10,20 +13,24 @@ import { WorkspaceIpcHandler } from './ipc/WorkspaceIpcHandler'
 import { TerminalIpcHandler } from './ipc/TerminalIpcHandler'
 import { WakeWordIpcHandler } from './ipc/WakeWordIpcHandler'
 import { VoiceAssistantIpcHandler } from './ipc/VoiceAssistantIpcHandler'
+import { TrayIpcHandler } from './ipc/TrayIpcHandler'
 import { LocalSttService } from './services/LocalSttService'
 import { SpeakerModelService } from './services/SpeakerModelService'
 import { SpeechRecognitionService } from './services/SpeechRecognitionService'
 import { VoiceQaPipeline } from './services/voice/VoiceQaPipeline'
 import { VoiceAgent } from './services/voice/VoiceAgent'
+import { VoiceCodingBridge } from './services/voice/VoiceCodingBridge'
 import { VoiceFastClassifier } from './services/voice/VoiceFastClassifier'
 import { VoiceScreenService } from './services/voice/VoiceScreenService'
 import { VoiceTerminalService } from './services/voice/VoiceTerminalService'
 import { VoiceTurnOrchestrator } from './services/voice/VoiceTurnOrchestrator'
-import { VoiceOverlayWindow } from './services/VoiceOverlayWindow'
+import { isMainWindowBackgrounded, VoiceOverlayWindow } from './services/VoiceOverlayWindow'
+import { TrayCoordinator } from './services/TrayCoordinator'
+import { TrayManager } from './services/TrayManager'
 import { ProviderSettings } from './services/ProviderSettings'
 import { ZipplyAuthService } from './services/ZipplyAuthService'
 import { AuthIpcHandler } from './ipc/AuthIpcHandler'
-import { requireMainFrame } from './ipc/agentIpcTypes'
+import { isMainFrame, requireMainFrame } from './ipc/agentIpcTypes'
 import { UpdateService } from './services/UpdateService'
 import { SecretStore } from './services/SecretStore'
 import { processManager } from './agent/services/ProcessManager'
@@ -42,6 +49,7 @@ import { CodeContextIpcHandler } from './ipc/CodeContextIpcHandler'
 import { UserPromptStore } from './services/UserPromptStore'
 import { UserPromptIpcHandler } from './ipc/UserPromptIpcHandler'
 import { APPEARANCE_STORAGE_KEY, parseAppearanceSettings } from '../shared/appearanceSettings'
+import { POWER_RESUME_CHANNEL, TRAY_COMMAND_CHANNEL, TRAY_SETTINGS_SYNC_CHANNEL } from '../shared/tray'
 
 setupLinuxUserDataPath()
 
@@ -53,6 +61,11 @@ if (app?.commandLine?.appendSwitch) {
 
 const windowManager = new WindowManager()
 const windowIpcHandler = new WindowIpcHandler()
+const isE2e = Boolean(process.env.ZIPPLY_E2E_ROOT)
+const trayEnabled = !isE2e || process.env.ZIPPLY_ENABLE_TRAY_E2E === '1'
+const startHiddenInTray = trayEnabled && process.argv.includes('--tray')
+let activeTrayCoordinator: TrayCoordinator | undefined
+let activeTrayManager: TrayManager | undefined
 
 const extractDeepLink = (argv: readonly string[]): string | undefined =>
   argv.find(arg => typeof arg === 'string' && arg.startsWith('zipplycode://'))
@@ -68,10 +81,8 @@ let activeAuthService: ZipplyAuthService | undefined
 
 app.on('second-instance', (_event, argv) => {
   const url = extractDeepLink(argv)
-  const main = windowManager.getMainWindow()
-  if (main && !main.isDestroyed()) {
-    if (main.isMinimized()) main.restore()
-    main.focus()
+  if (!argv.includes('--tray')) {
+    windowManager.showMainWindow()
   }
   if (url) {
     if (activeAuthService) void activeAuthService.handleCallbackUrl(url)
@@ -110,10 +121,24 @@ app.whenReady().then(async () => {
     console.warn('Не удалось прочитать настройки оформления.', error)
   }
   const sessions = new SessionStore(app.getPath('userData'))
+  const safeOpenExternal = async (rawUrl: string): Promise<void> => {
+    const safeUrl = sanitizeExternalHttpUrl(rawUrl)
+    if (!safeUrl) throw new Error('Недопустимый URL для открытия во внешнем браузере.')
+    await shell.openExternal(safeUrl)
+  }
+
   ipcMain.on('storage:get', (event, key: string) => {
+    if (!isMainFrame(event) || typeof key !== 'string') {
+      event.returnValue = { error: true }
+      return
+    }
     try { event.returnValue = storage.get(key) } catch { event.returnValue = { error: true } }
   })
   ipcMain.on('storage:set', (event, key: string, value: string | null) => {
+    if (!isMainFrame(event) || typeof key !== 'string') {
+      event.returnValue = { error: true }
+      return
+    }
     try {
       storage.set(key, value)
       if (key === 'zipply_app_settings_v1') debugLogger.refreshFromStorage()
@@ -121,6 +146,10 @@ app.whenReady().then(async () => {
     } catch { event.returnValue = { error: true } }
   })
   ipcMain.on('storage:keys', event => {
+    if (!isMainFrame(event)) {
+      event.returnValue = { error: true, keys: [] }
+      return
+    }
     try { event.returnValue = { keys: storage.keys() } } catch { event.returnValue = { error: true } }
   })
   const secrets = new SecretStore(app.getPath('userData'), safeStorage)
@@ -138,12 +167,9 @@ app.whenReady().then(async () => {
     userDataDir: app.getPath('userData'),
     secrets,
     storage,
-    openExternal: url => shell.openExternal(url),
+    openExternal: safeOpenExternal,
     focusWindow: () => {
-      const main = windowManager.getMainWindow()
-      if (!main || main.isDestroyed()) return
-      if (main.isMinimized()) main.restore()
-      main.focus()
+      windowManager.showMainWindow()
     }
   })
   activeAuthService = authService
@@ -152,7 +178,7 @@ app.whenReady().then(async () => {
     pendingDeepLinkUrl = undefined
     void authService.handleCallbackUrl(url)
   }
-  new AuthIpcHandler(authService, url => shell.openExternal(url)).register()
+  new AuthIpcHandler(authService, safeOpenExternal).register()
   app.on('before-quit', () => authService.dispose())
 
   const provider = new ProviderSettings(secrets, authService)
@@ -178,7 +204,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('provider:importModels', async (event, payload: { baseUrl?: unknown; apiKey?: unknown } = {}) => {
     requireMainFrame(event)
     if (authService.getState().authMode === 'zipply') {
-      await authService.refreshModels()
+      await authService.refreshModels({ force: true })
       return provider.getStatus()
     }
     return provider.importGuestModels(
@@ -189,7 +215,7 @@ app.whenReady().then(async () => {
   const updateService = new UpdateService({
     currentVersion: app.getVersion(),
     isPackaged: app.isPackaged,
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: safeOpenExternal
   })
   new UpdateIpcHandler(updateService).register()
   new DebugIpcHandler().register()
@@ -221,8 +247,116 @@ app.whenReady().then(async () => {
   void userPromptStore.ensureInitialized().catch((err) => {
     console.warn('[UserPromptStore] Failed to initialize user-prompt.md:', err)
   })
+  const notificationsEnabled =
+    (!isE2e || process.env.ZIPPLY_ENABLE_TRAY_E2E === '1') &&
+    typeof Notification?.isSupported === 'function' &&
+    Notification.isSupported()
+
+  const trayCoordinator = new TrayCoordinator({
+    storage,
+    isWindowBackgrounded: () => isMainWindowBackgrounded(windowManager.getMainWindow()),
+    showMainWindow: () => {
+      windowManager.showMainWindow()
+    },
+    hideMainWindow: () => {
+      windowManager.hideMainWindow()
+    },
+    toggleMainWindow: () => {
+      windowManager.toggleMainWindow()
+    },
+    sendCommand: (command) => {
+      const win = windowManager.getMainWindow()
+      if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return false
+      win.webContents.send(TRAY_COMMAND_CHANNEL, command)
+      return true
+    },
+    sendSettingsToRenderer: (settings) => {
+      const win = windowManager.getMainWindow()
+      if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+      win.webContents.send(TRAY_SETTINGS_SYNC_CHANNEL, settings)
+    },
+    applyLoginItemSettings: (launchAtStartup) => {
+      if (isE2e || process.env.NODE_ENV === 'test' || typeof app.setLoginItemSettings !== 'function') return
+      if (process.platform !== 'win32' && process.platform !== 'darwin') return
+      if (process.defaultApp && process.argv.length >= 2) {
+        app.setLoginItemSettings({
+          openAtLogin: launchAtStartup,
+          path: process.execPath,
+          args: [path.resolve(process.argv[1]), '--tray']
+        })
+      } else {
+        app.setLoginItemSettings({
+          openAtLogin: launchAtStartup,
+          args: ['--tray']
+        })
+      }
+    },
+    showDesktopNotification: (opts) => {
+      if (!notificationsEnabled) return
+      try {
+        const note = new Notification({
+          title: opts.title,
+          body: opts.body,
+          urgency: opts.urgency === 'critical' ? 'critical' : 'normal'
+        })
+        note.on('click', () => opts.onClick())
+        note.show()
+      } catch {
+        /* ignore notification failures */
+      }
+    },
+    requestQuit: () => {
+      windowManager.markQuitting(true)
+      app.quit()
+    },
+    notificationsEnabledInEnv: notificationsEnabled
+  })
+  activeTrayCoordinator = trayCoordinator
+
+  const trayManager = new TrayManager(trayCoordinator, {
+    isWindowVisible: () => {
+      const win = windowManager.getMainWindow()
+      return Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized())
+    },
+    isPackaged: app.isPackaged,
+    enabled: trayEnabled,
+    iconPath: iconAsset
+  })
+  activeTrayManager = trayManager
+
+  windowManager.setLifecycleHooks({
+    shouldHideOnClose: () => trayEnabled && trayCoordinator.shouldHideOnClose(),
+    shouldHideOnMinimize: () => trayEnabled && trayCoordinator.shouldHideOnMinimize(),
+    onHiddenToTray: () => {
+      trayCoordinator.handleHiddenToTray()
+      trayManager.refresh()
+    },
+    onWindowShown: () => {
+      trayManager.refresh()
+    }
+  })
+  new TrayIpcHandler(trayCoordinator).register()
+  trayManager.start()
+
   new UserPromptIpcHandler(userPromptStore).register()
-  new AgentIpcHandler(provider, runJournal, workspaceChanges, scheduledTasks, codeContext, userPromptStore).register()
+  new AgentIpcHandler(
+    provider,
+    runJournal,
+    workspaceChanges,
+    scheduledTasks,
+    codeContext,
+    userPromptStore,
+    {
+      onRunStarted: (params) => trayCoordinator.onAgentRunStarted(params),
+      onRunStage: (params) => trayCoordinator.onAgentRunStage(params),
+      onRunFinished: (params) => trayCoordinator.onAgentRunFinished(params),
+      onApprovalRequested: (params) => trayCoordinator.onApprovalRequested(params),
+      onApprovalResolved: (approvalId) => trayCoordinator.onApprovalResolved(approvalId),
+      onQuestionRequested: (params) => trayCoordinator.onQuestionRequested(params),
+      onQuestionResolved: (questionId) => trayCoordinator.onQuestionResolved(questionId),
+      onReminderTriggered: (task) => trayCoordinator.onReminderTriggered(task)
+    }
+  ).register()
   const workspaceIpcHandler = new WorkspaceIpcHandler(sessions, workspaceChanges, scheduledTasks)
   workspaceIpcHandler.register()
   terminalSessionManager.setLogDirectory(path.join(app.getPath('userData'), 'terminal-logs'))
@@ -234,6 +368,10 @@ app.whenReady().then(async () => {
   new WakeWordIpcHandler(speechRecognition, localStt, speakerModel).register(payload => {
     console.info(`[wake-word] "${payload.phrase}" score=${payload.score.toFixed(3)}`)
   })
+  const voiceCodingBridge = new VoiceCodingBridge({
+    getSnapshot: () => trayCoordinator.getSnapshot(),
+    dispatchCommand: (cmd) => trayCoordinator.dispatchCodingCommand(cmd)
+  })
   const voiceOrchestrator = new VoiceTurnOrchestrator({
     getChatConfig: () => provider.getChatConfig(),
     getFishAudioConfig: () => provider.getFishAudioConfig(),
@@ -242,17 +380,56 @@ app.whenReady().then(async () => {
     screenService: new VoiceScreenService(),
     terminalService: new VoiceTerminalService(),
     voiceAgent: new VoiceAgent(),
-    qaPipeline: new VoiceQaPipeline()
+    qaPipeline: new VoiceQaPipeline(),
+    codingBridge: voiceCodingBridge
   })
-  const voiceOverlay = new VoiceOverlayWindow(() => windowManager.getMainWindow())
+  const voiceOverlay = new VoiceOverlayWindow(() => windowManager.getMainWindow(), {
+    getMainSection: () => trayCoordinator.getActiveSection(),
+    onOpenApp: (wasBackgrounded) => {
+      if (!wasBackgrounded) {
+        trayCoordinator.openVoiceSection()
+      }
+    }
+  })
+  trayCoordinator.subscribe(() => {
+    voiceOverlay.syncSectionVisibility()
+  })
   app.on('before-quit', () => voiceOverlay.dispose())
   new VoiceAssistantIpcHandler(voiceOrchestrator, (payload) => voiceOverlay.update(payload)).register()
   const allowedPermissions = new Set(['media', 'clipboard-sanitized-write', 'clipboard-read'])
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => allowedPermissions.has(permission))
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(allowedPermissions.has(permission))
+  const isTrustedPermissionTarget = (
+    webContents: Electron.WebContents | null,
+    origin: string,
+    isMain = true
+  ): boolean => {
+    if (!webContents || !isMain) return false
+    const main = windowManager.getMainWindow()
+    if (!main || main.isDestroyed() || webContents !== main.webContents) return false
+    const devUrl = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined
+    if (devUrl) {
+      try {
+        return new URL(origin).origin === new URL(devUrl).origin
+      } catch {
+        return false
+      }
+    }
+    return origin.startsWith('file://')
+  }
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) =>
+    allowedPermissions.has(permission) &&
+    isTrustedPermissionTarget(webContents, requestingOrigin, details?.isMainFrame !== false)
+  )
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const requestingUrl = details?.requestingUrl || webContents.getURL()
+    const isMain = !details || !('isMainFrame' in details) || (details as { isMainFrame?: boolean }).isMainFrame !== false
+    callback(
+      allowedPermissions.has(permission) &&
+      isTrustedPermissionTarget(webContents, requestingUrl, isMain)
+    )
   })
-  const mainWindow = windowManager.createMainWindow()
+  const mainWindow = windowManager.createMainWindow({ startHidden: startHiddenInTray })
+  mainWindow.on('show', () => trayManager.refresh())
+  mainWindow.on('hide', () => trayManager.refresh())
   void authService.syncInBackground().catch(() => {})
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (!debugLogger.isEnabled() || input.type !== 'keyDown') return
@@ -264,11 +441,18 @@ app.whenReady().then(async () => {
     }
   })
   voiceOverlay.attachMainWindow(mainWindow)
-  const onSystemResume = () => scheduledTasks.refresh()
+  const onSystemResume = () => {
+    scheduledTasks.refresh()
+    if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send(POWER_RESUME_CHANNEL)
+    }
+  }
   powerMonitor.on('resume', onSystemResume)
   scheduledTasks.refresh()
 
   shutdownServices = () => {
+    trayManager.dispose()
+    trayCoordinator.dispose()
     scheduledTasks.stop()
     powerMonitor.removeListener('resume', onSystemResume)
     workspaceIpcHandler.closeAllWatchers()
@@ -279,13 +463,19 @@ app.whenReady().then(async () => {
   }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    const existing = windowManager.getMainWindow()
+    if (existing && !existing.isDestroyed()) {
+      windowManager.showMainWindow()
+    } else if (BrowserWindow.getAllWindows().length === 0) {
       windowManager.createMainWindow()
     }
   })
 })
 
 app.on('window-all-closed', () => {
+  if (trayEnabled && !windowManager.isQuitting() && activeTrayCoordinator?.shouldHideOnClose()) {
+    return
+  }
   if (process.platform !== 'darwin') {
     app.quit()
   }
@@ -294,9 +484,12 @@ app.on('window-all-closed', () => {
 let stoppingProcesses = false
 let shutdownServices: (() => Promise<void>) | undefined
 app.on('before-quit', (event) => {
+  windowManager.markQuitting(true)
   if (stoppingProcesses) return
   event.preventDefault()
   stoppingProcesses = true
+  activeTrayManager?.dispose()
+  activeTrayCoordinator?.dispose()
   void Promise.allSettled([
     shutdownServices?.(),
     processManager.shutdown(),

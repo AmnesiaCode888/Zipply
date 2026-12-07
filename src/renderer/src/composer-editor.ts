@@ -25,6 +25,7 @@ export interface ComposerAttachmentItem {
   status: 'uploading' | 'ready' | 'error'
   error?: string
   file?: File
+  rawBytes?: Uint8Array
 }
 
 export interface ComposerDraftSnapshot {
@@ -37,6 +38,7 @@ export interface ComposerEditorOptions {
   trayEl: HTMLElement
   onChange: () => void
   onOpenImage?: (itemId: string) => void
+  onOpenAttachment?: (itemId: string) => void
   onDeleteAttachment?: (item: ComposerAttachmentItem) => void
 }
 
@@ -51,7 +53,7 @@ function createBadgeIcon(name: string, kind: AttachmentKind, className: string):
     return img
   }
   const span = document.createElement('span')
-  const fallback = kind === 'image'
+  const fallback = kind === 'image' || kind === 'video'
     ? 'icon-image'
     : kind === 'sqlite'
       ? 'icon-data'
@@ -76,7 +78,7 @@ function formatShortMeta(item: ComposerAttachmentItem): string {
 }
 
 export function createComposerEditor(options: ComposerEditorOptions) {
-  const { inputEl, trayEl, onChange, onOpenImage, onDeleteAttachment } = options
+  const { inputEl, trayEl, onChange, onOpenImage, onOpenAttachment, onDeleteAttachment } = options
   const items = new Map<string, ComposerAttachmentItem>()
   const cardById = new Map<string, HTMLElement>()
   let savedRange: Range | null = null
@@ -222,6 +224,14 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       thumb.alt = ''
       thumb.draggable = false
       leading.append(thumb)
+    } else if (item.kind === 'video' && item.previewUrl) {
+      const thumb = document.createElement('video')
+      thumb.className = 'composer-inline-chip-thumb'
+      thumb.src = item.previewUrl
+      thumb.muted = true
+      thumb.playsInline = true
+      thumb.preload = 'metadata'
+      leading.append(thumb)
     } else {
       leading.append(createBadgeIcon(item.name, item.kind, 'composer-inline-chip-icon'))
     }
@@ -268,17 +278,30 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     body.className = 'composer-file-body'
     body.replaceChildren()
 
-    if (item.kind === 'image' && item.previewUrl) {
+    if ((item.kind === 'image' || item.kind === 'video') && item.previewUrl) {
       card.title = `${item.name}${typeof item.size === 'number' ? ` (${formatByteSize(item.size)})` : ''} — клик: вставить в текст, 2× клик: открыть`
-      const thumb = document.createElement('img')
-      thumb.className = 'composer-file-thumb'
-      thumb.src = item.previewUrl
-      thumb.alt = item.name
-      thumb.draggable = false
-
-      body.append(thumb)
+      if (item.kind === 'video') {
+        const thumb = document.createElement('video')
+        thumb.className = 'composer-file-thumb'
+        thumb.src = item.previewUrl
+        thumb.muted = true
+        thumb.playsInline = true
+        thumb.preload = 'metadata'
+        const badge = document.createElement('span')
+        badge.className = 'composer-file-video-badge'
+        badge.ariaHidden = 'true'
+        badge.textContent = '▶'
+        body.append(thumb, badge)
+      } else {
+        const thumb = document.createElement('img')
+        thumb.className = 'composer-file-thumb'
+        thumb.src = item.previewUrl
+        thumb.alt = item.name
+        thumb.draggable = false
+        body.append(thumb)
+      }
     } else {
-      card.title = `${item.name} — нажмите, чтобы вставить в текст`
+      card.title = `${item.name} — клик: вставить в текст, 2× клик: открыть`
       const iconWrap = document.createElement('span')
       iconWrap.className = 'composer-file-icon-wrap'
       iconWrap.append(createBadgeIcon(item.name, item.kind, 'composer-file-icon'))
@@ -327,7 +350,11 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       card.addEventListener('dblclick', event => {
         if (!(event.target instanceof Element)) return
         if (event.target.closest('.composer-file-remove')) return
-        if (item.kind === 'image' && item.previewUrl) onOpenImage?.(item.id)
+        if ((item.kind === 'image' || item.kind === 'video') && item.previewUrl) {
+          onOpenImage?.(item.id)
+        } else {
+          onOpenAttachment?.(item.id)
+        }
       })
 
       card.append(body, removeBtn)

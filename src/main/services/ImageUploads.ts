@@ -3,7 +3,11 @@ import * as path from 'path'
 import { randomUUID } from 'crypto'
 import { isSafeUploadRelativePath } from '../../shared/attachments'
 
-export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_RAW_IMAGE_BYTES = 50 * 1024 * 1024
+export const TARGET_IMAGE_MAX_SIDE = 1536
+export const HARD_IMAGE_MAX_SIDE = 2048
+export const DEFAULT_JPEG_QUALITY = 82
 
 export const IMAGE_EXTENSION_MIME_MAP: Record<string, string> = {
   png: 'image/png',
@@ -17,15 +21,16 @@ export const IMAGE_EXTENSION_MIME_MAP: Record<string, string> = {
 
 const WEB_VISION_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
-interface NativeImageInstance {
+export interface NativeImageInstance {
   isEmpty: () => boolean
   getSize: () => { width: number; height: number }
   resize: (opts: { width?: number; height?: number; quality?: 'good' | 'better' | 'best' }) => NativeImageInstance
   toPNG: () => Buffer
   toJPEG: (quality: number) => Buffer
+  toBitmap?: () => Buffer
 }
 
-interface NativeImageStatic {
+export interface NativeImageStatic {
   createFromBuffer: (buffer: Buffer) => NativeImageInstance
 }
 
@@ -62,13 +67,6 @@ export function detectImageMime(bytes: Buffer): { mime: string; extension: strin
   return null
 }
 
-function imageType(bytes: Buffer): { mime: string; extension: string } {
-  if (bytes.length > MAX_IMAGE_BYTES || !bytes.length) throw new Error('Изображение должно быть не больше 20 МБ.')
-  const detected = detectImageMime(bytes)
-  if (detected && WEB_VISION_MIMES.has(detected.mime)) return detected
-  throw new Error('Поддерживаются только изображения PNG, JPEG, GIF и WebP.')
-}
-
 export function inspectImageDimensions(bytes: Buffer): { width?: number; height?: number } {
   const detected = detectImageMime(bytes)
   if (detected?.mime === 'image/png' && bytes.length >= 24) {
@@ -92,48 +90,102 @@ export function inspectImageDimensions(bytes: Buffer): { width?: number; height?
   return {}
 }
 
+function hasAlphaChannel(img: NativeImageInstance): boolean {
+  if (typeof img.toBitmap !== 'function') return false
+  try {
+    const bitmap = img.toBitmap()
+    for (let i = 3; i < bitmap.length; i += 4) {
+      if (bitmap[i] < 255) return true
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+function resizeToMaxSide(img: NativeImageInstance, size: { width: number; height: number }, maxSide: number): NativeImageInstance {
+  const longest = Math.max(size.width, size.height)
+  if (longest <= maxSide || maxSide <= 0) return img
+  return size.width >= size.height
+    ? img.resize({ width: maxSide, quality: 'better' })
+    : img.resize({ height: maxSide, quality: 'better' })
+}
+
 export function normalizeImageForModel(
   bytes: Buffer,
   extOrName = '',
-  maxBytes = MAX_IMAGE_BYTES
+  maxBytes = MAX_IMAGE_BYTES,
+  nativeImageOverride?: NativeImageStatic
 ): { mime: string; bytes: Buffer; width?: number; height?: number } {
   if (!bytes.length) throw new Error('Изображение не может быть пустым.')
   const detected = detectImageMime(bytes)
   const dims = inspectImageDimensions(bytes)
 
-  if (detected && WEB_VISION_MIMES.has(detected.mime) && bytes.length <= maxBytes) {
+  // Preserve animated GIFs when within size and resolution limits.
+  if (
+    detected?.mime === 'image/gif' &&
+    bytes.length <= maxBytes &&
+    (dims.width ?? 0) <= HARD_IMAGE_MAX_SIDE &&
+    (dims.height ?? 0) <= HARD_IMAGE_MAX_SIDE
+  ) {
     return { mime: detected.mime, bytes, ...dims }
   }
 
-  const nativeImage = getElectronNativeImage()
+  const nativeImage = nativeImageOverride ?? getElectronNativeImage()
   if (nativeImage) {
     try {
       const img = nativeImage.createFromBuffer(bytes)
       if (!img.isEmpty()) {
         const size = img.getSize()
-        const png = img.toPNG()
-        if (png.length > 0 && png.length <= maxBytes) {
-          return { mime: 'image/png', bytes: png, width: size.width || dims.width, height: size.height || dims.height }
+        const longest = Math.max(size.width, size.height)
+        const scaled = resizeToMaxSide(img, size, TARGET_IMAGE_MAX_SIDE)
+        const scaledSize = scaled.getSize()
+        const wasResized = longest > TARGET_IMAGE_MAX_SIDE
+        const isTransparent = (detected?.mime === 'image/png' || detected?.mime === 'image/webp') && hasAlphaChannel(scaled)
+
+        // Keep WebP as-is if already within resolution and size limits.
+        if (detected?.mime === 'image/webp' && !wasResized && bytes.length <= maxBytes) {
+          return { mime: 'image/webp', bytes, width: size.width || dims.width, height: size.height || dims.height }
         }
-        for (const maxSide of [2048, 1600, 1280, 960]) {
-          const longest = Math.max(size.width, size.height)
-          const scaled = longest > maxSide
-            ? (size.width >= size.height ? img.resize({ width: maxSide, quality: 'better' }) : img.resize({ height: maxSide, quality: 'better' }))
-            : img
-          const scaledSize = scaled.getSize()
-          for (const quality of [88, 76, 64]) {
-            const jpg = scaled.toJPEG(quality)
+
+        // Preserve PNG for transparent graphics when within size limits.
+        if (isTransparent) {
+          const png = !wasResized && detected?.mime === 'image/png' && bytes.length <= maxBytes ? bytes : scaled.toPNG()
+          if (png.length > 0 && png.length <= maxBytes) {
+            return { mime: 'image/png', bytes: png, width: scaledSize.width || dims.width, height: scaledSize.height || dims.height }
+          }
+        }
+
+        // Re-encode opaque images to JPEG (~0.82 quality) when resized, non-JPEG, or large.
+        const jpg82 = scaled.toJPEG(DEFAULT_JPEG_QUALITY)
+        if (!wasResized && detected?.mime === 'image/jpeg' && bytes.length <= maxBytes && (jpg82.length === 0 || bytes.length <= jpg82.length)) {
+          return { mime: 'image/jpeg', bytes, width: size.width || dims.width, height: size.height || dims.height }
+        }
+        if (jpg82.length > 0 && jpg82.length <= maxBytes) {
+          return { mime: 'image/jpeg', bytes: jpg82, width: scaledSize.width || dims.width, height: scaledSize.height || dims.height }
+        }
+
+        for (const maxSide of [TARGET_IMAGE_MAX_SIDE, 1280, 960]) {
+          const candidate = resizeToMaxSide(img, size, maxSide)
+          const candidateSize = candidate.getSize()
+          for (const quality of [DEFAULT_JPEG_QUALITY, 72, 60]) {
+            const jpg = candidate.toJPEG(quality)
             if (jpg.length > 0 && jpg.length <= maxBytes) {
-              return { mime: 'image/jpeg', bytes: jpg, width: scaledSize.width, height: scaledSize.height }
+              return { mime: 'image/jpeg', bytes: jpg, width: candidateSize.width, height: candidateSize.height }
             }
           }
         }
+        throw new Error(`Изображение после сжатия превышает ${Math.round(maxBytes / (1024 * 1024))} МБ.`)
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('превышает')) throw err
       // Fall through to validation error
     }
   }
 
+  if (detected && WEB_VISION_MIMES.has(detected.mime) && bytes.length <= maxBytes) {
+    return { mime: detected.mime, bytes, ...dims }
+  }
   if (bytes.length > maxBytes) {
     throw new Error(`Изображение должно быть не больше ${Math.round(maxBytes / (1024 * 1024))} МБ.`)
   }
@@ -165,12 +217,27 @@ async function uploadDirectory(workspace: string, create: boolean): Promise<stri
 }
 
 export async function saveImage(workspace: string, name: string, input: Uint8Array): Promise<{ name: string; path: string }> {
-  if (!(input instanceof Uint8Array) || input.byteLength > MAX_IMAGE_BYTES) throw new Error('Изображение должно быть не больше 20 МБ.')
-  const bytes = Buffer.from(input)
-  const { extension } = imageType(bytes)
+  if (!(input instanceof Uint8Array) || !input.byteLength || input.byteLength > MAX_RAW_IMAGE_BYTES) {
+    throw new Error('Изображение должно быть не больше 50 МБ.')
+  }
+  const rawBytes = Buffer.from(input)
+  const detected = detectImageMime(rawBytes)
+  if (!detected || !WEB_VISION_MIMES.has(detected.mime)) {
+    throw new Error('Поддерживаются только изображения PNG, JPEG, GIF и WebP.')
+  }
+  const normalized = normalizeImageForModel(rawBytes, name, MAX_IMAGE_BYTES)
+  const extension = normalized.mime === 'image/jpeg'
+    ? 'jpg'
+    : normalized.mime === 'image/png'
+      ? 'png'
+      : normalized.mime === 'image/webp'
+        ? 'webp'
+        : normalized.mime === 'image/gif'
+          ? 'gif'
+          : detected.extension
   const dir = await uploadDirectory(workspace, true)
   const filename = `${randomUUID()}.${extension}`
-  await fs.writeFile(path.join(dir, filename), bytes, { flag: 'wx' })
+  await fs.writeFile(path.join(dir, filename), normalized.bytes, { flag: 'wx' })
   return { name: typeof name === 'string' ? name.split(/[\\/]/).pop()?.slice(0, 255) || filename : filename, path: `.zipply/uploads/${filename}` }
 }
 

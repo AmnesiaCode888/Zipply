@@ -26,6 +26,7 @@ export interface PersistedTextBlock {
   content: string
   isActivity?: boolean
   roundId?: string
+  attachments?: ChatAttachment[]
 }
 
 export interface PersistedSubagentBlock { type: 'subagent'; id: string; agent: SubagentSnapshot }

@@ -103,6 +103,16 @@ export function createVoiceStateStore(adapter: VoiceAudioAdapter) {
       adapter.setMicMuted(fields.micMuted)
       commit()
     },
+    setMicMuted(muted: boolean): void {
+      if (fields.micMuted === muted) return
+      fields.micMuted = muted
+      if (fields.micMuted) {
+        fields.pttPressed = false
+        adapter.setPttPressed?.(false)
+      }
+      adapter.setMicMuted(fields.micMuted)
+      commit()
+    },
     toggleSpeaker(): void {
       fields.speakerMuted = !fields.speakerMuted
       adapter.setSpeakerMuted(fields.speakerMuted)

@@ -4,6 +4,7 @@ export interface SettingsSearchOptions {
   panels: HTMLElement[]
   emptyState: HTMLElement | null
   heading: HTMLElement | null
+  onSearchLabel?: (label: string) => void
   subtitle: HTMLElement | null
   onRestoreTab: () => void
 }
@@ -14,7 +15,7 @@ export interface SettingsSearchHandle {
 }
 
 export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSearchHandle {
-  const { input, clearButton, panels, emptyState, heading, subtitle, onRestoreTab } = options
+  const { input, clearButton, panels, emptyState, heading, onSearchLabel, subtitle, onRestoreTab } = options
   if (!input) {
     return {
       clear: () => {},
@@ -93,6 +94,7 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
 
     if (emptyState) emptyState.hidden = totalMatches > 0
     if (heading) heading.textContent = 'Поиск по настройкам'
+    onSearchLabel?.('Поиск')
     if (subtitle) {
       subtitle.textContent =
         totalMatches > 0 ? `Найдено параметров: ${totalMatches}` : `По запросу «${input.value.trim()}» ничего не найдено`

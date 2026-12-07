@@ -148,6 +148,7 @@ export interface ModelComboboxOption {
   label?: string
   badge?: string
   title?: string
+  disabled?: boolean
 }
 
 export type ModelComboboxPreset = string | ModelComboboxOption
@@ -186,7 +187,11 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly Mo
         btn.className = 'zipply-dropdown-option'
         btn.setAttribute('role', 'option')
         btn.dataset.value = opt.value
-        btn.setAttribute('aria-selected', String(opt.value === current))
+        btn.setAttribute('aria-selected', String(!opt.disabled && opt.value === current))
+        if (opt.disabled) {
+          btn.dataset.locked = 'true'
+          btn.setAttribute('aria-disabled', 'true')
+        }
         if (opt.title) btn.title = opt.title
         if (opt.badge) {
           const textSpan = document.createElement('span')
@@ -239,7 +244,7 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly Mo
   menu.addEventListener('click', event => {
     const opt = (event.target as Element | null)?.closest<HTMLButtonElement>('[role="option"]')
     const val = opt?.dataset.value
-    if (!opt || !val) return
+    if (!opt || !val || opt.dataset.locked === 'true' || opt.getAttribute('aria-disabled') === 'true') return
     input.value = val
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))

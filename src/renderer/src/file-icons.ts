@@ -10,6 +10,35 @@ const pluginIcons = import.meta.glob<string>('./assets/plugin-icons/*.svg', {
   query: '?url'
 })
 
+const fileTypeIcons = import.meta.glob<string>('./assets/file-type-icons/*.svg', {
+  eager: true,
+  import: 'default',
+  query: '?url'
+})
+
+const FILE_TYPE_ICON_MAP = new Map<string, string>(Object.entries({
+  csv: 'csv',
+  tsv: 'csv',
+  xlsx: 'xlsx',
+  xlsm: 'xlsx',
+  ods: 'xlsx',
+  docx: 'docx',
+  doc: 'docx',
+  odt: 'docx',
+  rtf: 'docx',
+  pptx: 'pptx',
+  zip: 'zip',
+  mp3: 'audio',
+  wav: 'audio',
+  ogg: 'audio',
+  flac: 'audio',
+  m4a: 'audio',
+  aac: 'audio',
+  opus: 'audio',
+  weba: 'audio',
+  ipynb: 'ipynb'
+}))
+
 export const languageAliases = new Map(Object.entries({
   js: 'javascript',
   mjs: 'javascript',
@@ -132,7 +161,7 @@ export interface FileBadgeIcon {
 }
 
 const GENERIC_FILE_EXTENSIONS = new Set([
-  'txt', 'log', 'env', 'example', 'toml', 'ini', 'cfg', 'conf', 'lock', 'csv', 'tsv', 'docx', 'xlsx'
+  'txt', 'log', 'env', 'example', 'toml', 'ini', 'cfg', 'conf', 'lock'
 ])
 
 export function resolveTargetFileIcon(target: string, toolIconClass?: string): FileBadgeIcon | undefined {
@@ -161,6 +190,11 @@ export function resolveTargetFileIcon(target: string, toolIconClass?: string): F
     if (ext === 'pdf') {
       const pdfUrl = pluginIcons['./assets/plugin-icons/pdf.svg']
       if (pdfUrl) return { url: pdfUrl }
+    }
+    const fileTypeKey = FILE_TYPE_ICON_MAP.get(ext)
+    if (fileTypeKey) {
+      const fileTypeUrl = fileTypeIcons[`./assets/file-type-icons/${fileTypeKey}.svg`]
+      if (fileTypeUrl) return { url: fileTypeUrl }
     }
     const langUrl = resolveLanguageIconUrl(ext)
     if (langUrl) return { url: langUrl }

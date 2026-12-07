@@ -28,7 +28,16 @@ export type VoiceOverlayPhase =
   | 'speaking'
   | 'error'
 
-export type VoiceToolkitKind = 'web_search' | 'see_screen' | 'screenshot' | 'terminal'
+export type VoiceToolkitKind = 'web_search' | 'see_screen' | 'screenshot' | 'terminal' | 'coding_agents'
+
+export type VoiceCodingAgentOp = 'status' | 'dispatch' | 'steer' | 'stop' | 'open_chat'
+
+export interface VoiceCodingAgentAction {
+  op: VoiceCodingAgentOp
+  targetQuery?: string
+  prompt?: string
+  newChat?: boolean
+}
 
 export type VoiceToolkitState = 'running' | 'done' | 'error'
 

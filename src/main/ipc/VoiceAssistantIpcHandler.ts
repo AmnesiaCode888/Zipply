@@ -93,7 +93,8 @@ const VALID_TOOLKIT_KINDS = new Set<VoiceToolkitKind>([
   'web_search',
   'see_screen',
   'screenshot',
-  'terminal'
+  'terminal',
+  'coding_agents'
 ])
 const VALID_TOOLKIT_STATES = new Set<VoiceToolkitState>(['running', 'done', 'error'])
 

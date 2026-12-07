@@ -59,4 +59,5 @@
 .icon-stop { --icon-image: url('./openai-icons/community/stop.svg'); }
 .icon-copy { --icon-image: url('./openai-icons/community/copy.svg'); }
 .icon-revert { --icon-image: url('./openai-icons/community/revert.svg'); }
+.icon-lock { --icon-image: url('./openai-icons/community/Lock.svg'); }
 .icon-bot { --icon-image: url('./model-icons/zipply.svg'); }

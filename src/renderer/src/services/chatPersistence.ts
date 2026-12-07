@@ -3,8 +3,17 @@ import { isValidChatSessions } from '../../../shared/chatValidation'
 import { CHAT_STORAGE_KEY } from '../../../shared/chatSession'
 import type { PersistedBlock, PersistedChatMessage, PersistedChatSession, PersistedToolBlock, PersistedToolType } from '../../../shared/chatSession'
 export type { PersistedChatMessage, PersistedChatSession } from '../../../shared/chatSession'
-import { appendChatEntry, bubble, createStageView, createUserMessageView, USER_ENTRY_SELECTOR } from '../chat-timeline'
-import { normalizeUserEntryPayload, toPersistedUserFields } from '../composer-segments'
+import type { ChatAttachment } from '../../../shared/attachments'
+import {
+  appendChatEntry,
+  bubble,
+  createAssistantAttachmentsReply,
+  createStageView,
+  createUserMessageView,
+  setReplyAttachments,
+  USER_ENTRY_SELECTOR
+} from '../chat-timeline'
+import { normalizeAttachmentList, normalizeUserEntryPayload, toPersistedUserFields } from '../composer-segments'
 import { createSubagentView, getSubagentSnapshot } from '../subagent-view'
 import { normalizeSubagentSnapshot, type SubagentSnapshot } from '../../../shared/subagents'
 
@@ -57,20 +66,23 @@ export function serializeContainerToMessages(
   for (const turn of turns) {
     let assistantBlocks: PersistedBlock[] = []
     let assistantContent = ''
+    let assistantAttachments: ChatAttachment[] = []
     let assistantVotes: (number | null)[] = []
     let stageSeq = 0
 
     const flushAssistant = (): void => {
-      if (!assistantBlocks.length && !assistantContent) return
+      if (!assistantBlocks.length && !assistantContent && !assistantAttachments.length) return
       messages.push({
         id: nextId('msg'),
         role: 'assistant',
         content: assistantContent,
+        ...(assistantAttachments.length ? { attachments: assistantAttachments } : {}),
         ...(assistantBlocks.length ? { blocks: assistantBlocks } : {}),
         ...(assistantVotes.some(vote => vote !== null) ? { pollVotes: assistantVotes } : {})
       })
       assistantBlocks = []
       assistantContent = ''
+      assistantAttachments = []
       assistantVotes = []
     }
 
@@ -124,13 +136,15 @@ export function serializeContainerToMessages(
           || stage.querySelector('.stage-message .activity-message-copy')?.textContent
           || ''
         ).trim()
-        if (stageTitle) {
+        const stageAttachments = normalizeAttachmentList(undefined, stage.dataset.attachments)
+        if (stageTitle || stageAttachments.length) {
           assistantBlocks.push({
             type: 'text',
             id: nextId('blk'),
-            content: stageTitle,
+            content: stageTitle || 'Файлы этапа',
             isActivity: true,
-            roundId
+            roundId,
+            ...(stageAttachments.length ? { attachments: stageAttachments } : {})
           })
         }
         const items = Array.from(stage.querySelectorAll<HTMLElement>('.activity-actions > li'))
@@ -180,20 +194,31 @@ export function serializeContainerToMessages(
         continue
       }
 
-      const replyBubble = entry.querySelector<HTMLElement>('.chat-reply .chat-message-assistant')
-      if (replyBubble) {
-        const markdown = (replyBubble.dataset.markdown ?? replyBubble.textContent ?? '').trim()
+      const replyEl = entry.querySelector<HTMLElement>('.chat-reply')
+      const replyBubble = replyEl?.querySelector<HTMLElement>('.chat-message-assistant')
+      if (replyEl) {
+        const replyAtts = normalizeAttachmentList(
+          undefined,
+          replyEl.dataset.attachments ?? replyEl.querySelector<HTMLElement>('.chat-assistant-group')?.dataset.attachments
+        )
+        if (replyAtts.length) {
+          assistantAttachments.push(...replyAtts)
+        }
+        const markdown = (replyBubble?.dataset.markdown ?? replyBubble?.textContent ?? '').trim()
         if (markdown) {
           assistantContent = assistantContent ? `${assistantContent}\n\n${markdown}` : markdown
-          for (const poll of replyBubble.querySelectorAll<HTMLElement>('zipply-visual[data-visual-type="poll"]')) {
+          for (const poll of replyBubble!.querySelectorAll<HTMLElement>('zipply-visual[data-visual-type="poll"]')) {
             const vote = Number(poll.dataset.vote)
             assistantVotes.push(Number.isInteger(vote) && vote >= 0 && vote <= 7 ? vote : null)
           }
+        }
+        if (markdown || replyAtts.length) {
           assistantBlocks.push({
             type: 'text',
             id: nextId('blk'),
             content: markdown,
-            isActivity: false
+            isActivity: false,
+            ...(replyAtts.length ? { attachments: replyAtts } : {})
           })
         }
       }
@@ -263,7 +288,22 @@ export function restoreMessagesToContainer(
     let renderedSeparateText = 0
     let pollOffset = 0
 
-    const appendReplyBubble = (text: string): void => {
+    const msgAttachments = normalizeAttachmentList(msg.attachments)
+    const hasPerReplyBlockAttachments = blocks.some(
+      block => block.type === 'text' && !block.isActivity && Array.isArray(block.attachments) && block.attachments.length > 0
+    )
+    let attachedToReply = false
+    const appendReplyBubble = (text: string, replyAttachments?: ChatAttachment[]): void => {
+      const explicitAtts = replyAttachments?.length ? replyAttachments : undefined
+      const resolvedAtts = explicitAtts
+        ?? (!hasPerReplyBlockAttachments && !attachedToReply && msgAttachments.length > 0 ? msgAttachments : undefined)
+      if (resolvedAtts && resolvedAtts === msgAttachments) attachedToReply = true
+
+      if (!text) {
+        if (resolvedAtts?.length) createAssistantAttachmentsReply(turn, resolvedAtts, folderPath)
+        return
+      }
+
       const reply = document.createElement('div')
       reply.className = 'chat-reply'
       const message = bubble(text, 'assistant')
@@ -274,6 +314,9 @@ export function restoreMessagesToContainer(
         })
       }
       reply.append(message)
+      if (resolvedAtts?.length) {
+        setReplyAttachments(reply, resolvedAtts, folderPath)
+      }
       appendChatEntry(turn, reply)
     }
 
@@ -284,6 +327,9 @@ export function restoreMessagesToContainer(
         appendChatEntry(turn, subView.element, subView.stamp)
       } else if (block.type === 'text' && block.isActivity) {
         const view = createStageView(block.content, 'done')
+        if (block.attachments?.length) {
+          view.addAttachments(normalizeAttachmentList(block.attachments), folderPath)
+        }
         view.entry = appendChatEntry(turn, view.stageItem, view.stamp)
         if (block.roundId) stageViews.set(block.roundId, view)
         orphanStage = view
@@ -322,9 +368,10 @@ export function restoreMessagesToContainer(
         }
       } else if (block.type === 'text' && !block.isActivity) {
         const part = block.content.trim()
-        if (part) {
+        const blockAtts = normalizeAttachmentList(block.attachments)
+        if (part || blockAtts.length > 0) {
           renderedSeparateText++
-          appendReplyBubble(part)
+          appendReplyBubble(part, blockAtts)
         }
       }
     }
@@ -333,7 +380,18 @@ export function restoreMessagesToContainer(
       const replyText = (msg.content ?? '').trim()
       if (replyText) {
         appendReplyBubble(replyText)
+      } else if (!hasPerReplyBlockAttachments && !attachedToReply && msgAttachments.length > 0) {
+        createAssistantAttachmentsReply(turn, msgAttachments, folderPath)
+        attachedToReply = true
       }
+    } else if (!hasPerReplyBlockAttachments && !attachedToReply && msgAttachments.length > 0) {
+      const lastReply = turn.querySelector<HTMLElement>('.chat-entry:last-child .chat-reply')
+      if (lastReply) {
+        setReplyAttachments(lastReply, msgAttachments, folderPath)
+      } else {
+        createAssistantAttachmentsReply(turn, msgAttachments, folderPath)
+      }
+      attachedToReply = true
     }
 
     currentTurn = undefined

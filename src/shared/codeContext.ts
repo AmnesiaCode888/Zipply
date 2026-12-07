@@ -1,14 +1,9 @@
 export type CompressionLevel = 'off' | 'lite' | 'standard' | 'max'
-export type EmbeddingMode = 'auto' | 'api' | 'bm25-only'
+export type EmbeddingMode = 'auto' | 'disabled'
 export type VectorizationState =
   | 'idle'
-  | 'scanning'
-  | 'chunking'
   | 'vectorizing'
-  | 'awaiting_confirmation'
-  | 'paused'
   | 'ready'
-  | 'bm25_only'
   | 'error'
 
 export type CodeChunkKind =
@@ -33,13 +28,14 @@ export interface CodeContextSettings {
 export const DEFAULT_CODE_CONTEXT_SETTINGS: CodeContextSettings = {
   enabled: true,
   compression: 'standard',
-  embeddingMode: 'api'
+  embeddingMode: 'auto'
 }
 
 export interface CodeContextIndexStatus {
   workspacePath: string
   state: 'idle' | 'indexing' | 'ready' | 'error'
   vectorState: VectorizationState
+  surfaceInHeader?: boolean
   phaseLabel?: string
   fileCount: number
   totalFiles?: number
@@ -56,7 +52,6 @@ export interface CodeContextIndexStatus {
   embeddingMode: EmbeddingMode
   lastIndexedAt: number | null
   lastError?: string
-  canResume?: boolean
 }
 
 export interface WorkspaceVectorStorageItem {
@@ -147,9 +142,12 @@ export function normalizeCompressionLevel(value: unknown, fallback: CompressionL
   return fallback
 }
 
-export function normalizeEmbeddingMode(value: unknown, fallback: EmbeddingMode = 'api'): EmbeddingMode {
-  if (value === 'auto' || value === 'api' || value === 'bm25-only') {
-    return value
+export function normalizeEmbeddingMode(value: unknown, fallback: EmbeddingMode = 'auto'): EmbeddingMode {
+  if (value === 'disabled' || value === 'bm25-only' || value === 'off') {
+    return 'disabled'
+  }
+  if (value === 'auto' || value === 'api') {
+    return 'auto'
   }
   return fallback
 }

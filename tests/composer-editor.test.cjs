@@ -82,3 +82,22 @@ test('buildContextualModelParts binds inline chips to their exact text positions
   const emptyTextPrompt = segmentsToPromptText([], [img1])
   assert.match(emptyTextPrompt, /before\.png/)
 })
+
+test('inferClientAttachmentKind and buildContextualModelParts handle video attachments without document extraction', () => {
+  const { inferClientAttachmentKind, buildContextualModelParts } = load('src/renderer/src/composer-segments.ts')
+  assert.equal(inferClientAttachmentKind('clip.mp4', 'video/mp4'), 'video')
+  assert.equal(inferClientAttachmentKind('demo.webm', ''), 'video')
+
+  const vid1 = {
+    id: 'v1',
+    name: 'clip.mp4',
+    path: '.zipply/uploads/44444444-4444-4444-4444-444444444444.mp4',
+    kind: 'video',
+    mime: 'video/mp4',
+    size: 2048
+  }
+  const parts = buildContextualModelParts([{ type: 'text', text: 'Посмотри видео' }], [vid1])
+  const joined = parts.filter(p => p.type === 'text').map(p => p.text).join('\n')
+  assert.match(joined, /\[Вложение-видео #1: "clip\.mp4"/)
+  assert.equal(parts.some(p => p.type === 'text' && p.text.startsWith('zipply-document:')), false)
+})

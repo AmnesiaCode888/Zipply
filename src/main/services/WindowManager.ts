@@ -1,18 +1,103 @@
 /// <reference types="electron-vite/node" />
 
 import { BrowserWindow, shell } from 'electron'
-import { join } from 'path'
+import { join, resolve } from 'path'
+import { fileURLToPath } from 'url'
 import { is } from '@electron-toolkit/utils'
 import icon from '../../../resources/icon.png?asset'
 import { MAX_INTERFACE_SCALE, type InterfaceScale } from '../../shared/appearanceSettings'
 
+export function sanitizeExternalHttpUrl(rawUrl: string): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null
+  try {
+    const parsed = new URL(rawUrl.trim())
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null
+  } catch {
+    return null
+  }
+}
+
+export function isAllowedRendererNavigation(
+  rawUrl: string,
+  rendererRootDir: string,
+  devRendererUrl?: string
+): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false
+  try {
+    const parsed = new URL(rawUrl)
+    if (devRendererUrl) {
+      return parsed.origin === new URL(devRendererUrl).origin
+    }
+    if (parsed.protocol !== 'file:') return false
+    const targetPath = resolve(fileURLToPath(parsed))
+    const rootPath = resolve(rendererRootDir)
+    const normalizedTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath
+    const normalizedRoot = process.platform === 'win32' ? rootPath.toLowerCase() : rootPath
+    const sep = process.platform === 'win32' ? '\\' : '/'
+    return normalizedTarget === normalizedRoot || normalizedTarget.startsWith(normalizedRoot.endsWith(sep) ? normalizedRoot : `${normalizedRoot}${sep}`)
+  } catch {
+    return false
+  }
+}
+
+export interface WindowLifecycleHooks {
+  shouldHideOnClose: () => boolean
+  shouldHideOnMinimize: () => boolean
+  onHiddenToTray?: () => void
+  onWindowShown?: () => void
+}
+
 export class WindowManager {
   private mainWindow: BrowserWindow | null = null
   private interfaceScale: InterfaceScale = null
+  private quitting = false
+  private lifecycleHooks: WindowLifecycleHooks = {
+    shouldHideOnClose: () => false,
+    shouldHideOnMinimize: () => false
+  }
+
+  public setLifecycleHooks(hooks: WindowLifecycleHooks): void {
+    this.lifecycleHooks = hooks
+  }
+
+  public markQuitting(quitting = true): void {
+    this.quitting = quitting
+  }
+
+  public isQuitting(): boolean {
+    return this.quitting
+  }
 
   public setInterfaceScale(scale: InterfaceScale): void {
     this.interfaceScale = scale
     if (this.mainWindow) this.syncZoom(this.mainWindow)
+  }
+
+  public showMainWindow(): BrowserWindow | null {
+    const win = this.mainWindow
+    if (!win || win.isDestroyed()) return null
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    win.focus()
+    this.lifecycleHooks.onWindowShown?.()
+    return win
+  }
+
+  public hideMainWindow(): void {
+    const win = this.mainWindow
+    if (!win || win.isDestroyed()) return
+    win.hide()
+    this.lifecycleHooks.onHiddenToTray?.()
+  }
+
+  public toggleMainWindow(): void {
+    const win = this.mainWindow
+    if (!win || win.isDestroyed()) return
+    if (win.isVisible() && !win.isMinimized() && win.isFocused()) {
+      this.hideMainWindow()
+      return
+    }
+    this.showMainWindow()
   }
 
   private syncZoom(window: BrowserWindow): void {
@@ -29,11 +114,12 @@ export class WindowManager {
     }
   }
 
-  public createMainWindow(): BrowserWindow {
+  public createMainWindow(options: { startHidden?: boolean } = {}): BrowserWindow {
+    const startHidden = options.startHidden === true
     const window = new BrowserWindow({
       width: 1000,
       height: 700,
-      minWidth: 400,
+      minWidth: 320,
       minHeight: 300,
       show: false,
       frame: false,
@@ -45,7 +131,7 @@ export class WindowManager {
       autoHideMenuBar: true,
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
-        sandbox: false,
+        sandbox: true,
         contextIsolation: true,
         backgroundThrottling: false
       }
@@ -57,16 +143,52 @@ export class WindowManager {
     window.webContents.on('did-finish-load', syncZoom)
     window.once('ready-to-show', () => {
       syncZoom()
-      window.show()
+      if (!startHidden) {
+        window.show()
+      }
     })
 
+    window.on('close', (event) => {
+      if (this.quitting) return
+      if (this.lifecycleHooks.shouldHideOnClose()) {
+        event.preventDefault()
+        window.hide()
+        this.lifecycleHooks.onHiddenToTray?.()
+      }
+    })
+
+    window.on('minimize', () => {
+      if (this.quitting) return
+      if (this.lifecycleHooks.shouldHideOnMinimize()) {
+        setTimeout(() => {
+          if (!window.isDestroyed() && !this.quitting && this.lifecycleHooks.shouldHideOnMinimize()) {
+            window.hide()
+            this.lifecycleHooks.onHiddenToTray?.()
+          }
+        }, 0)
+      }
+    })
+
+    const rendererRoot = join(__dirname, '../renderer')
+    const devRendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+
     window.webContents.setWindowOpenHandler((details) => {
-      shell.openExternal(details.url)
+      const safeUrl = sanitizeExternalHttpUrl(details.url)
+      if (safeUrl) void shell.openExternal(safeUrl)
       return { action: 'deny' }
     })
 
-    if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-      window.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    const guardNavigation = (event: Electron.Event, url: string): void => {
+      if (isAllowedRendererNavigation(url, rendererRoot, devRendererUrl)) return
+      event.preventDefault()
+      const safeUrl = sanitizeExternalHttpUrl(url)
+      if (safeUrl) void shell.openExternal(safeUrl)
+    }
+    window.webContents.on('will-navigate', guardNavigation)
+    window.webContents.on('will-redirect', guardNavigation)
+
+    if (devRendererUrl) {
+      window.loadURL(devRendererUrl)
     } else {
       window.loadFile(join(__dirname, '../renderer/index.html'))
     }

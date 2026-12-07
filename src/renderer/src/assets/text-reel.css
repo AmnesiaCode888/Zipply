@@ -29,6 +29,18 @@
   }
 }
 
+@keyframes hover-marquee-scroll {
+  0%, 8% {
+    transform: translateX(0);
+  }
+  58%, 74% {
+    transform: translateX(var(--hover-marquee-shift, 0px));
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .text-reel-track {
     animation: none;

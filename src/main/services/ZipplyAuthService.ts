@@ -27,6 +27,8 @@ const AUTH_CACHE_STORAGE_KEY = 'zipply_oauth_cache_v1'
 const ACCESS_TOKEN_REFRESH_SKEW_MS = 5 * 60 * 1000
 const SIGN_IN_TIMEOUT_MS = 300_000
 const NETWORK_TIMEOUT_MS = 15_000
+const MODELS_CACHE_TTL_MS = 3 * 60 * 1000
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024
 
 interface StoredOAuthTokens {
   accessToken: string
@@ -104,6 +106,7 @@ export class ZipplyAuthService extends EventEmitter {
   private discoveryCache: DiscoveryMetadata | null = null
   private pendingFlow: PendingAuthFlow | null = null
   private refreshPromise: Promise<string> | null = null
+  private modelsRefreshPromise: Promise<ZipplyAuthState> | null = null
   private cachedState: ZipplyAuthState
   private cachedAvatar: ZipplyAvatarPayload | null = null
 
@@ -134,7 +137,7 @@ export class ZipplyAuthService extends EventEmitter {
       profile: cache.profile ?? null,
       avatarVersion: typeof cache.avatarVersion === 'number' ? cache.avatarVersion : 0,
       limits: cache.limits ?? null,
-      models: Array.isArray(cache.models) ? cache.models : [],
+      models: Array.isArray(cache.models) ? normalizeCodeModelsResponse({ data: cache.models }) : [],
       modelsFetchedAt: typeof cache.modelsFetchedAt === 'number' ? cache.modelsFetchedAt : null,
       lastError: null
     }
@@ -249,6 +252,8 @@ export class ZipplyAuthService extends EventEmitter {
       this.updateState({
         authMode: 'zipply',
         sessionStatus: 'authenticated',
+        models: [],
+        modelsFetchedAt: null,
         lastError: null
       })
       await this.syncInBackground()
@@ -391,13 +396,55 @@ export class ZipplyAuthService extends EventEmitter {
     return run
   }
 
+  private assertSameApiOrigin(rawUrl: string): URL {
+    const trusted = new URL(this.apiBaseUrl)
+    const target = new URL(rawUrl, trusted)
+    if (target.origin !== trusted.origin) {
+      throw new Error('Запрещена передача токена авторизации на сторонний домен.')
+    }
+    return target
+  }
+
   public createAuthorizedFetch(): typeof fetch {
+    const trusted = new URL(this.apiBaseUrl)
     return async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
-      const sendWithToken = (token: string): Promise<Response> => {
-        const headers = new Headers(init?.headers)
-        headers.set('Authorization', `Bearer ${token}`)
-        return this.fetchFn(input, { ...init, headers })
+      const initialRawUrl = typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url
+      const targetUrl = this.assertSameApiOrigin(initialRawUrl)
+
+      const sendWithToken = async (token: string): Promise<Response> => {
+        let currentUrl = targetUrl
+        const manualRedirect = init?.redirect === 'manual'
+        for (let hop = 0; hop <= 3; hop++) {
+          const headers = new Headers(init?.headers)
+          headers.set('Authorization', `Bearer ${token}`)
+          if (!headers.has('Accept-Encoding')) {
+            headers.set('Accept-Encoding', 'gzip, br')
+          }
+          const reqInput = typeof input === 'string' || input instanceof URL || hop > 0 ? currentUrl.toString() : input
+          const res = await this.fetchFn(reqInput, {
+            ...init,
+            redirect: 'manual',
+            headers
+          })
+          if (!manualRedirect && res.status >= 300 && res.status < 400) {
+            const location = res.headers.get('location')
+            if (!location) return res
+            const nextUrl = new URL(location, currentUrl)
+            if (nextUrl.origin !== trusted.origin) {
+              throw new Error('Запрещено перенаправление токена авторизации на сторонний домен.')
+            }
+            currentUrl = nextUrl
+            continue
+          }
+          return res
+        }
+        throw new Error('Слишком много перенаправлений при авторизованном запросе.')
       }
+
       const token = await this.getValidAccessToken()
       const response = await sendWithToken(token)
       if (response.status !== 401 || init?.signal?.aborted) {
@@ -443,20 +490,47 @@ export class ZipplyAuthService extends EventEmitter {
     return this.getState()
   }
 
-  public async refreshModels(): Promise<ZipplyAuthState> {
+  public invalidateModelsCache(): void {
+    if (this.cachedState.modelsFetchedAt === null) return
+    this.updateState({ modelsFetchedAt: null })
+  }
+
+  public async refreshModels(options: { force?: boolean } = {}): Promise<ZipplyAuthState> {
     if (!this.hasTokens()) return this.getState()
-    const authedFetch = this.createAuthorizedFetch()
-    const res = await authedFetch(`${this.apiBaseUrl}/api/code/models`, {
-      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
-    })
-    if (!res.ok) {
-      throw new Error(`Не удалось загрузить каталог моделей Zipply (HTTP ${res.status}).`)
+    const fetchedAt = this.cachedState.modelsFetchedAt
+    if (
+      !options.force &&
+      this.cachedState.models.length > 0 &&
+      typeof fetchedAt === 'number' &&
+      Date.now() - fetchedAt < MODELS_CACHE_TTL_MS
+    ) {
+      return this.getState()
     }
-    const models = normalizeCodeModelsResponse(await res.json())
-    if (models.length > 0) {
-      this.updateState({ models, modelsFetchedAt: Date.now(), lastError: null })
+    if (this.modelsRefreshPromise) return this.modelsRefreshPromise
+
+    const run = (async (): Promise<ZipplyAuthState> => {
+      const authedFetch = this.createAuthorizedFetch()
+      const res = await authedFetch(`${this.apiBaseUrl}/api/code/models`, {
+        signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
+      })
+      if (!res.ok) {
+        throw new Error(`Не удалось загрузить каталог моделей Zipply (HTTP ${res.status}).`)
+      }
+      const models = normalizeCodeModelsResponse(await res.json())
+      if (models.length > 0) {
+        this.updateState({ models, modelsFetchedAt: Date.now(), lastError: null })
+      }
+      return this.getState()
+    })()
+
+    this.modelsRefreshPromise = run
+    try {
+      return await run
+    } finally {
+      if (this.modelsRefreshPromise === run) {
+        this.modelsRefreshPromise = null
+      }
     }
-    return this.getState()
   }
 
   public async syncInBackground(): Promise<void> {
@@ -470,16 +544,25 @@ export class ZipplyAuthService extends EventEmitter {
 
   private async fetchAndCacheAvatar(authedFetch: typeof fetch, avatarPath: string): Promise<boolean> {
     try {
-      const url = /^https?:\/\//i.test(avatarPath) ? avatarPath : `${this.apiBaseUrl}${avatarPath.startsWith('/') ? '' : '/'}${avatarPath}`
-      const res = await authedFetch(url, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+      const apiOrigin = new URL(this.apiBaseUrl).origin
+      const resolved = new URL(avatarPath, this.apiBaseUrl)
+      if (resolved.username || resolved.password) return false
+      const isSameOrigin = resolved.origin === apiOrigin
+      if (!isSameOrigin && resolved.protocol !== 'https:') return false
+      const res = isSameOrigin
+        ? await authedFetch(resolved.toString(), { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+        : await this.fetchFn(resolved.toString(), { redirect: 'error', signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
       if (res.status === 404) {
         await this.clearAvatarCache()
         return false
       }
       if (!res.ok) return false
-      const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png'
+      const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'image/png'
+      if (!mimeType.startsWith('image/')) return false
+      const contentLength = Number(res.headers.get('content-length') || '0')
+      if (Number.isFinite(contentLength) && contentLength > MAX_AVATAR_BYTES) return false
       const bytes = new Uint8Array(await res.arrayBuffer())
-      if (bytes.length === 0) return false
+      if (bytes.length === 0 || bytes.length > MAX_AVATAR_BYTES) return false
       this.cachedAvatar = { bytes, mimeType }
       await fs.mkdir(path.dirname(this.avatarBinPath), { recursive: true })
       await Promise.all([
@@ -509,10 +592,19 @@ export class ZipplyAuthService extends EventEmitter {
         if (!res.ok) continue
         const json = (await res.json()) as Partial<DiscoveryMetadata>
         if (json.token_endpoint && json.authorization_endpoint) {
+          const authEp = new URL(json.authorization_endpoint)
+          const tokenEp = this.assertSameApiOrigin(json.token_endpoint)
+          const revokeEp = json.revocation_endpoint
+            ? this.assertSameApiOrigin(json.revocation_endpoint).toString()
+            : `${this.apiBaseUrl}/api/oauth/revoke`
+          const trustedAuthorizeOrigin = new URL(this.authorizeUiUrl).origin
+          if (authEp.protocol !== 'https:' && authEp.origin !== trustedAuthorizeOrigin) {
+            continue
+          }
           this.discoveryCache = {
-            authorization_endpoint: json.authorization_endpoint,
-            token_endpoint: json.token_endpoint,
-            revocation_endpoint: json.revocation_endpoint || `${this.apiBaseUrl}/api/oauth/revoke`
+            authorization_endpoint: authEp.toString(),
+            token_endpoint: tokenEp.toString(),
+            revocation_endpoint: revokeEp
           }
           return this.discoveryCache
         }

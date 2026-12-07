@@ -12,7 +12,9 @@ import {
 } from '../../shared/attachments'
 
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico'])
-const DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'ipynb'])
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'ogv'])
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'opus', 'flac', 'm4a', 'aac', 'weba'])
+const DOC_EXTS = new Set(['pdf', 'docx', 'odt', 'rtf', 'doc', 'xlsx', 'xlsm', 'ods', 'pptx', 'ipynb'])
 const SQLITE_EXTS = new Set(['sqlite', 'sqlite3', 'db', 's3db', 'db3'])
 const ARCHIVE_EXTS = new Set(['zip'])
 
@@ -21,6 +23,12 @@ export function inferClientAttachmentKind(name: string, mime = ''): AttachmentKi
   const ext = name.split('.').pop()?.toLowerCase() || ''
   if ((cleanMime.startsWith('image/') && cleanMime !== 'image/svg+xml') || IMAGE_EXTS.has(ext)) {
     return 'image'
+  }
+  if (cleanMime.startsWith('video/') || VIDEO_EXTS.has(ext)) {
+    return 'video'
+  }
+  if (cleanMime.startsWith('audio/') || AUDIO_EXTS.has(ext)) {
+    return 'audio'
   }
   if (DOC_EXTS.has(ext)) return 'document'
   if (SQLITE_EXTS.has(ext)) return 'sqlite'
@@ -127,6 +135,10 @@ function appendAttachmentParts(
     if (safeUpload) {
       parts.push({ type: 'image_url', image_url: { url: `zipply-upload:${att.path}` } })
     }
+    return
+  }
+  if (att.kind === 'video') {
+    pushTextPart(parts, `[Вложение-видео #${index}: "${att.name}"${safeUpload ? ` (путь: ${att.path})` : ''}]`)
     return
   }
 

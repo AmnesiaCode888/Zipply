@@ -24,6 +24,7 @@ export interface OpenAiMessage {
 
 export interface CompactorOptions {
   maxContextTokens?: number
+  maxHistoryMessages?: number
   activeWindowTurns?: number
   summarize?: (messages: OpenAiMessage[]) => Promise<string>
   force?: boolean
@@ -33,6 +34,7 @@ export interface CompactorOptions {
 }
 
 export class ContextCompactor {
+  static readonly DEFAULT_MAX_HISTORY_MESSAGES = 60
   static readonly RUNTIME_CONTEXT_NAME = 'zipply_runtime_context'
   static readonly SYSTEM_REMINDER_NAME = 'zipply_system_reminder'
   static readonly RESUME_CONTEXT_NAME = 'zipply_resume_context_v1'
@@ -109,13 +111,32 @@ export class ContextCompactor {
     return result
   }
 
+  static applySlidingWindow(
+    messages: OpenAiMessage[],
+    maxMessages = ContextCompactor.DEFAULT_MAX_HISTORY_MESSAGES
+  ): OpenAiMessage[] {
+    if (!Array.isArray(messages) || maxMessages <= 0 || messages.length <= maxMessages) {
+      return messages
+    }
+    const result = [...messages]
+    while (result.length > maxMessages) {
+      const first = result.findIndex(m => this.isRealUserMessage(m))
+      const next = result.findIndex((m, i) => i > first && this.isRealUserMessage(m))
+      if (first < 0 || next < 0) break
+      const preserved = result.slice(first, next).filter(m => m.name === this.RUNTIME_CONTEXT_NAME)
+      result.splice(first, next - first, ...preserved)
+    }
+    return result
+  }
+
   static compact(messages: OpenAiMessage[], options: CompactorOptions = {}): OpenAiMessage[] {
     if (!Array.isArray(messages) || messages.length === 0) {
       return messages
     }
 
     const maxContextTokens = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)
-    const anchoredMessages = this.withTaskState(messages, options.taskState)
+    const windowed = this.applySlidingWindow(messages, options.maxHistoryMessages)
+    const anchoredMessages = this.withTaskState(windowed, options.taskState)
     if (this._estimateTokens(anchoredMessages) <= maxContextTokens) {
       return anchoredMessages
     }
@@ -166,6 +187,7 @@ export class ContextCompactor {
   }
 
   static async compactAsync(messages: OpenAiMessage[], options: CompactorOptions = {}): Promise<OpenAiMessage[]> {
+    messages = this.applySlidingWindow(messages, options.maxHistoryMessages)
     messages = this.withTaskState(messages, options.taskState)
     const meta = options.attachmentMeta
     const limit = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)

@@ -1,5 +1,7 @@
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { openMediaLightbox, type LightboxItem } from './attachment-viewer'
+import { buildLocalPreviewFromBytes, readLocalArchiveEntryFromBytes } from './viewers/browser-preview-decoder'
+import { openUniversalPreviewModal } from './viewers/universal-preview-modal'
 import { addDemoTurn } from './chat-demo'
 import { isLiveAgentAvailable, startLiveTurn, type ChatTurnHandle, type LiveTurnOptions, type UserTurnPayloadOptions } from './chat-live'
 import { bindDemoChatSessions, type DemoChatSession } from './chat-sessions'
@@ -14,8 +16,24 @@ import { initComposerVoice } from './composer-voice'
 import { initChatStatusPill } from './chatStatusPill'
 import { initMessageActions } from './message-actions'
 import { createProjectsController } from './projects'
-import { formatVectorStatusSummary, initCodeContextStore } from './services/codeContextStore'
+import {
+  formatVectorStatusSummary,
+  getWorkspaceVectorStatus,
+  initCodeContextStore,
+  subscribeCodeContextStatus
+} from './services/codeContextStore'
 import { getActiveWorkspaceContext, requestOpenWorkspaceSmartSearch, setActiveWorkspaceContext } from './services/workspaceContext'
+import { getChatLiveStatus, subscribeChatStatus } from './services/chatStatusStore'
+import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AccessMode } from './services/settingsService'
+import { rollText } from './text-reel'
+import { registerTrayCodingHandler, scheduleTrayStateSync } from './tray-bridge'
+
+const ACCESS_MODE_LABELS: Record<AccessMode, string> = {
+  'read-only': 'Только чтение',
+  confirm: 'С подтверждением',
+  automatic: 'Автоматически',
+  unrestricted: 'Без ограничений'
+}
 
 const form = document.querySelector<HTMLFormElement>('#message-form')
 const composer = form?.closest<HTMLElement>('.composer') ?? null
@@ -33,8 +51,6 @@ const contextDetails = form?.querySelector<HTMLElement>('#composer-context-detai
 const contextWindowEl = form?.querySelector<HTMLElement>('#composer-context-window')
 const contextIndexRow = form?.querySelector<HTMLElement>('#composer-context-index-row')
 const contextIndexEl = form?.querySelector<HTMLElement>('#composer-context-index')
-const contextVectorsRow = form?.querySelector<HTMLElement>('#composer-context-vectors-row')
-const contextVectorsEl = form?.querySelector<HTMLElement>('#composer-context-vectors')
 const contextSavingsRow = form?.querySelector<HTMLElement>('#composer-context-savings-row')
 const contextSavingsEl = form?.querySelector<HTMLElement>('#composer-context-savings')
 const contextCompressionRow = form?.querySelector<HTMLElement>('#composer-context-compression-row')
@@ -42,11 +58,16 @@ const contextCompressionGroup = form?.querySelector<HTMLElement>('#composer-cont
 const contextActionsRow = form?.querySelector<HTMLElement>('#composer-context-actions')
 const contextSmartSearchBtn = form?.querySelector<HTMLButtonElement>('#composer-context-smart-search')
 const contextReindexBtn = form?.querySelector<HTMLButtonElement>('#composer-context-reindex')
+const accessWrap = form?.querySelector<HTMLElement>('#composer-access-wrap')
+const accessTrigger = form?.querySelector<HTMLButtonElement>('#composer-access-trigger')
+const accessLabel = form?.querySelector<HTMLElement>('#composer-access-label')
+const accessMenu = form?.querySelector<HTMLElement>('#composer-access-menu')
 const header = document.querySelector<HTMLElement>('.window-header')
 const feed = document.querySelector<HTMLElement>('#chat-feed')
 const list = feed?.querySelector<HTMLElement>('.chat-messages')
 const newChatButton = document.querySelector<HTMLButtonElement>('.sidebar-new-chat')
 const quickNewChatButton = document.querySelector<HTMLButtonElement>('#sidebar-quick-new-chat')
+const standaloneNewChatButton = document.querySelector<HTMLButtonElement>('#sidebar-new-standalone-chat')
 const chatList = document.querySelector<HTMLElement>('.sidebar-chat-list')
 const contextPercent = new Intl.NumberFormat('ru', { style: 'percent', maximumFractionDigits: 1 })
 const contextTokens = new Intl.NumberFormat('ru')
@@ -86,15 +107,68 @@ if (form && input && tray && send && field && header && feed && list) {
     trayEl: tray,
     onChange: () => { syncSendButton() },
     onOpenImage: itemId => {
-      const images = composerEditor.getItems().filter(item => item.kind === 'image' && item.previewUrl)
-      if (!images.length) return
-      const lightboxItems: LightboxItem[] = images.map(item => ({
+      const media = composerEditor.getItems().filter(item => (item.kind === 'image' || item.kind === 'video') && item.previewUrl)
+      if (!media.length) return
+      const lightboxItems: LightboxItem[] = media.map(item => ({
         id: item.id,
         name: item.name,
-        src: item.previewUrl!
+        src: item.previewUrl!,
+        kind: item.kind === 'video' ? 'video' : 'image'
       }))
-      const idx = Math.max(0, images.findIndex(item => item.id === itemId))
-      openMediaLightbox(lightboxItems, idx)
+      const idx = Math.max(0, media.findIndex(item => item.id === itemId))
+      const originEl = tray?.querySelector<HTMLElement>(`.composer-file[data-attachment-id="${CSS.escape(itemId)}"]`) ?? undefined
+      openMediaLightbox(lightboxItems, idx, originEl)
+    },
+    onOpenAttachment: itemId => {
+      const item = composerEditor.getItem(itemId)
+      if (!item) return
+      const folderPath = getActiveFolderPath()
+      const relPath = item.attachment?.path
+      const readPreview = window.api?.workspace?.readPreview
+      if (folderPath && relPath && readPreview) {
+        openUniversalPreviewModal({
+          title: item.name,
+          filePath: item.name,
+          folderPath,
+          loadPreview: () => readPreview(folderPath, relPath),
+          ...(window.api?.workspace?.querySpreadsheet ? {
+            querySpreadsheet: req => window.api!.workspace.querySpreadsheet!(folderPath, relPath, req)
+          } : {}),
+          ...(window.api?.workspace?.querySqlite ? {
+            querySqlite: req => window.api!.workspace.querySqlite!(folderPath, relPath, req)
+          } : {}),
+          ...(window.api?.workspace?.readArchiveEntry ? {
+            readArchiveEntry: entryPath => window.api!.workspace.readArchiveEntry!(folderPath, relPath, entryPath)
+          } : {}),
+          ...(window.api?.workspace?.openAttachment ? {
+            onOpenExternal: () => void window.api!.workspace.openAttachment!(folderPath, relPath, 'open'),
+            onReveal: () => void window.api!.workspace.openAttachment!(folderPath, relPath, 'reveal')
+          } : {})
+        })
+        return
+      }
+      openUniversalPreviewModal({
+        title: item.name,
+        filePath: item.name,
+        loadPreview: async () => {
+          const bytes = item.rawBytes
+            ? item.rawBytes
+            : item.file
+              ? new Uint8Array(await item.file.arrayBuffer())
+              : undefined
+          if (!bytes) return { error: 'Содержимое файла недоступно для предпросмотра.' }
+          return { data: await buildLocalPreviewFromBytes(item.name, bytes, item.mime) }
+        },
+        readArchiveEntry: async entryPath => {
+          const bytes = item.rawBytes
+            ? item.rawBytes
+            : item.file
+              ? new Uint8Array(await item.file.arrayBuffer())
+              : undefined
+          if (!bytes) return { error: 'Архив недоступен.' }
+          return { data: await readLocalArchiveEntryFromBytes(bytes, entryPath) }
+        }
+      })
     },
     onDeleteAttachment: item => {
       const folderPath = getActiveFolderPath()
@@ -129,8 +203,8 @@ if (form && input && tray && send && field && header && feed && list) {
     const status = sessions ? sessions.getActiveChat().contextStatus : fallbackContext
     contextValue.classList.toggle('composer-meta-empty', !status)
     if (!status) {
-      contextValue.textContent = 'свободен'
-      contextValue.ariaLabel = 'Память диалога пока пуста'
+      rollText(contextValue, '0%')
+      contextValue.ariaLabel = 'Память диалога: 0%'
       contextValue.removeAttribute('title')
       if (contextPctEl) contextPctEl.textContent = '0%'
       if (contextBarFillEl) contextBarFillEl.style.width = '0%'
@@ -142,7 +216,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const used = status.promptTokens ?? status.estimatedTokens
     const ratio = Math.max(0, Math.min(1, used / status.limit))
     const percent = ratio > 0 && ratio < 0.001 ? `<${contextPercent.format(0.001)}` : contextPercent.format(ratio)
-    contextValue.textContent = estimated ? `≈${percent}` : percent
+    rollText(contextValue, estimated ? `≈${percent}` : percent)
     const counts = `${contextTokens.format(used)} из ${contextTokens.format(status.limit)} токенов`
     const description = `Занято ${percent} памяти (${counts})`
     contextValue.ariaLabel = description
@@ -164,34 +238,31 @@ if (form && input && tray && send && field && header && feed && list) {
     const ctx = getActiveWorkspaceContext()
     if (!api || !ctx.folderPath) {
       if (contextIndexRow) contextIndexRow.hidden = true
-      if (contextVectorsRow) contextVectorsRow.hidden = true
       if (contextSavingsRow) contextSavingsRow.hidden = true
       if (contextCompressionRow) contextCompressionRow.hidden = true
       if (contextActionsRow) contextActionsRow.hidden = true
       return
     }
     try {
-      const [idxStatus, savings] = await Promise.all([
-        api.getStatus(ctx.folderPath),
-        api.getSavings(ctx.folderPath, ctx.sessionId || 'default')
+      const cachedStatus = getWorkspaceVectorStatus(ctx.folderPath)
+      const [fetchedStatus, savings] = await Promise.all([
+        cachedStatus ? Promise.resolve(cachedStatus) : api.getStatus(ctx.folderPath),
+        api.getSavings ? api.getSavings(ctx.folderPath, ctx.sessionId || 'default') : Promise.resolve({ totalCalls: 0, savedTokens: 0, savingsPercent: 0, baselineTokens: 0, returnedTokens: 0 })
       ])
+      const idxStatus = getWorkspaceVectorStatus(ctx.folderPath) ?? fetchedStatus
       if (getActiveWorkspaceContext().folderPath !== ctx.folderPath) return
-      const stateWord = idxStatus.state === 'ready'
-        ? 'Готов'
-        : idxStatus.state === 'indexing'
-          ? 'Обновляется…'
-          : idxStatus.state === 'error'
-            ? 'Ошибка'
-            : 'Не проиндексирован'
       if (contextIndexRow && contextIndexEl) {
-        contextIndexEl.textContent = idxStatus.fileCount > 0
-          ? `${stateWord} · ${idxStatus.fileCount} файлов`
-          : stateWord
+        const summary = idxStatus.vectorState === 'vectorizing'
+          ? formatVectorStatusSummary(idxStatus)
+          : idxStatus.state === 'ready'
+            ? (idxStatus.fileCount > 0 ? `Готов · ${idxStatus.fileCount} файлов` : 'Готов')
+            : idxStatus.state === 'indexing'
+              ? 'Обновляется…'
+              : idxStatus.state === 'error'
+                ? 'Ошибка'
+                : 'Не проиндексирован'
+        contextIndexEl.textContent = summary
         contextIndexRow.hidden = false
-      }
-      if (contextVectorsRow && contextVectorsEl) {
-        contextVectorsEl.textContent = formatVectorStatusSummary(idxStatus)
-        contextVectorsRow.hidden = false
       }
       if (contextSavingsRow && contextSavingsEl) {
         if (savings.totalCalls > 0) {
@@ -209,12 +280,14 @@ if (form && input && tray && send && field && header && feed && list) {
       if (contextReindexBtn) contextReindexBtn.disabled = idxStatus.state === 'indexing'
     } catch {
       if (contextIndexRow) contextIndexRow.hidden = true
-      if (contextVectorsRow) contextVectorsRow.hidden = true
       if (contextSavingsRow) contextSavingsRow.hidden = true
       if (contextCompressionRow) contextCompressionRow.hidden = true
       if (contextActionsRow) contextActionsRow.hidden = true
     }
   }
+
+  let closeContextDetails: () => void = () => {}
+  let closeAccessMenu: () => void = () => {}
 
   if (contextWrap && contextTrigger && contextDetails) {
     let pinned = false
@@ -224,11 +297,13 @@ if (form && input && tray && send && field && header && feed && list) {
       contextTrigger.ariaExpanded = String(shown)
       contextDetails.inert = !shown
       if (shown) {
+        closeAccessMenu()
         void refreshContextIndexCard()
       } else {
         pinned = false
       }
     }
+    closeContextDetails = () => showContextDetails(false)
     contextWrap.addEventListener('pointerenter', event => {
       if (event.pointerType !== 'touch') showContextDetails(true)
     })
@@ -282,12 +357,100 @@ if (form && input && tray && send && field && header && feed && list) {
       }
     })
 
-    window.api?.codeContext?.onStatusChanged(status => {
+    subscribeCodeContextStatus(status => {
       const folder = getActiveWorkspaceContext().folderPath
-      if (contextTrigger.ariaExpanded === 'true' && folder && status.workspacePath.toLowerCase() === folder.toLowerCase()) {
+      if (contextTrigger.ariaExpanded === 'true' && folder && (!status || status.workspacePath.toLowerCase() === folder.toLowerCase())) {
         void refreshContextIndexCard()
       }
     })
+  }
+
+  if (accessWrap && accessTrigger && accessMenu) {
+    const accessOptions = Array.from(accessMenu.querySelectorAll<HTMLButtonElement>('[data-access-mode]'))
+    const syncAccessMode = (mode = loadSettings().accessMode): void => {
+      const label = ACCESS_MODE_LABELS[mode] ?? ACCESS_MODE_LABELS.confirm
+      accessTrigger.dataset.accessMode = mode
+      accessTrigger.ariaLabel = `Режим безопасности: ${label}`
+      accessTrigger.title = `Режим безопасности: ${label}`
+      if (accessLabel) accessLabel.textContent = label
+      for (const option of accessOptions) {
+        option.setAttribute('aria-checked', String(option.dataset.accessMode === mode))
+      }
+    }
+    const showAccessMenu = (shown: boolean): void => {
+      accessTrigger.ariaExpanded = String(shown)
+      accessMenu.inert = !shown
+      if (shown) {
+        closeContextDetails()
+        syncAccessMode()
+      }
+    }
+    closeAccessMenu = () => showAccessMenu(false)
+
+    accessTrigger.addEventListener('click', () => {
+      const nextOpen = accessTrigger.ariaExpanded !== 'true'
+      showAccessMenu(nextOpen)
+      if (nextOpen) {
+        const activeOption = accessOptions.find(opt => opt.getAttribute('aria-checked') === 'true') ?? accessOptions[0]
+        activeOption?.focus({ preventScroll: true })
+      }
+    })
+
+    const applyAccessMode = (nextMode: AccessMode, focusTarget: 'input' | 'trigger' = 'input'): void => {
+      const current = loadSettings()
+      if (current.accessMode !== nextMode) {
+        saveSettings({ ...current, accessMode: nextMode })
+      }
+      syncAccessMode(nextMode)
+      showAccessMenu(false)
+      if (focusTarget === 'trigger') accessTrigger.focus({ preventScroll: true })
+      else input.focus({ preventScroll: true })
+    }
+
+    for (const option of accessOptions) {
+      option.addEventListener('click', () => {
+        const mode = option.dataset.accessMode as AccessMode | undefined
+        if (mode && mode in ACCESS_MODE_LABELS) applyAccessMode(mode)
+      })
+    }
+
+    accessMenu.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+      const currentIndex = accessOptions.indexOf(document.activeElement as HTMLButtonElement)
+      if (accessOptions.length === 0) return
+      event.preventDefault()
+      const nextIndex = event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? accessOptions.length - 1
+          : event.key === 'ArrowDown'
+            ? (currentIndex + 1) % accessOptions.length
+            : (currentIndex <= 0 ? accessOptions.length : currentIndex) - 1
+      accessOptions[nextIndex]?.focus({ preventScroll: true })
+    })
+
+    accessWrap.addEventListener('focusout', event => {
+      const stays = event.relatedTarget instanceof Node && accessWrap.contains(event.relatedTarget)
+      if (!stays) showAccessMenu(false)
+    })
+
+    document.addEventListener('pointerdown', event => {
+      if (accessTrigger.ariaExpanded === 'true' && event.target instanceof Node && !accessWrap.contains(event.target)) {
+        showAccessMenu(false)
+      }
+    })
+
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || accessTrigger.ariaExpanded !== 'true') return
+      const returnToTrigger = accessMenu.contains(document.activeElement)
+      showAccessMenu(false)
+      if (returnToTrigger) accessTrigger.focus({ preventScroll: true })
+      event.preventDefault()
+      event.stopPropagation()
+    }, { capture: true })
+
+    window.addEventListener(SETTINGS_CHANGED_EVENT, () => syncAccessMode())
+    syncAccessMode()
   }
 
   syncSendButton = (): void => {
@@ -329,18 +492,29 @@ if (form && input && tray && send && field && header && feed && list) {
   const syncActiveWorkspace = (): void => {
     if (sessions) {
       const chat = sessions.getActiveChat()
+      const isProject = Boolean(chat.folderPath && projects.hasFolder(chat.folderPath))
       window.api?.agent?.setVisibleSession?.(chat.id)
       setActiveWorkspaceContext({
         sessionId: chat.id,
         folderPath: chat.folderPath,
-        title: chat.title
+        title: chat.title,
+        isProject
       })
     } else {
       window.api?.agent?.setVisibleSession?.(fallbackSessionId)
       setActiveWorkspaceContext({
         sessionId: fallbackSessionId,
-        folderPath: fallbackWorkspacePath
+        folderPath: fallbackWorkspacePath,
+        isProject: Boolean(fallbackWorkspacePath && projects.hasFolder(fallbackWorkspacePath))
       })
+    }
+    const projectName = projects.getProjectName(getActiveFolderPath())
+    if (newChatButton) {
+      if (projectName) newChatButton.title = `Новый чат в проекте «${projectName}»`
+      else newChatButton.removeAttribute('title')
+    }
+    if (quickNewChatButton) {
+      quickNewChatButton.title = projectName ? `Новый чат в проекте «${projectName}»` : 'Новый чат'
     }
   }
 
@@ -362,17 +536,21 @@ if (form && input && tray && send && field && header && feed && list) {
         chatList,
         newChatButton,
         extraNewChatButtons: quickNewChatButton ? [quickNewChatButton] : [],
+        standaloneNewChatButton: standaloneNewChatButton ?? undefined,
         hasProjectFolder: projects.hasFolder,
+        onCreateChatInProject: folderPath => projects.expandFolder(folderPath),
         onSessionsChange: () => {
           projects.sync()
           syncActiveWorkspace()
           requestScheduledTasks()
+          scheduleTrayStateSync()
         },
         onActiveChange: () => {
           syncDraftForActiveSession()
           syncComposer()
           projects.sync()
           syncActiveWorkspace()
+          scheduleTrayStateSync()
         },
         onFocusInput: () => input.focus({ preventScroll: true })
       })
@@ -418,6 +596,199 @@ if (form && input && tray && send && field && header && feed && list) {
         sessions?.setActiveTurn(chat, undefined)
         requestScheduledTasks()
       })
+  }
+
+  const startOrSteerChatTurn = (
+    chat: DemoChatSession,
+    rawText: string,
+    turnPayload?: UserTurnPayloadOptions
+  ): 'started' | 'steered' => {
+    if (chat.activeTurn) {
+      chat.activeTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)
+      sessions?.saveChat(chat)
+      return 'steered'
+    }
+    const container = sessions!.getMessageContainer(chat)
+    const turn = isLiveAgentAvailable()
+      ? startLiveTurn({
+          ...liveTurnOptions(chat, container, chat.folderPath),
+          ...workspaceOptions(chat.folderPath, chat.id, chat.title, path => {
+            if (chat.folderPath) return
+            chat.folderPath = path
+            sessions?.saveChat(chat)
+            syncActiveWorkspace()
+          }),
+          text: rawText,
+          ...(turnPayload ?? {})
+        })
+      : addDemoTurn(container, rawText, chat.id, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)
+    sessions?.saveChat(chat)
+    trackChatTurn(chat, turn)
+    return 'started'
+  }
+
+  if (sessions) {
+    subscribeChatStatus(() => scheduleTrayStateSync())
+    registerTrayCodingHandler({
+      getChatsSnapshot: () => ({
+        chats: sessions!.getChats()
+          .filter(c => !c.isDraft || Boolean(c.activeTurn))
+          .map(c => ({
+            sessionId: c.id,
+            title: c.title,
+            ...(c.folderPath ? { folderPath: c.folderPath } : {}),
+            active: Boolean(c.activeTurn),
+            statusLabel: c.activeTurn ? getChatLiveStatus(c.id).text : undefined,
+            updatedAt: c.updatedAt
+          })),
+        projects: projects.listProjects(),
+        activeSessionId: sessions!.getActiveChat().id
+      }),
+      openChat: (sessionId) => {
+        const target = sessions!.getChats().find(c => c.id === sessionId)
+        if (target) sessions!.selectChat(target)
+      },
+      cancelChat: (sessionId) => {
+        const target = sessions!.getChats().find(c => c.id === sessionId)
+        target?.activeTurn?.cancel?.()
+        syncComposer()
+        scheduleTrayStateSync()
+      },
+      handleVoiceCodingCommand: (command) => {
+        const chats = sessions!.getChats()
+        const projList = projects.listProjects()
+        const q = (command.targetQuery || '').trim().toLowerCase()
+        const matchedProject = q
+          ? projList.find(p => p.name.toLowerCase().includes(q) || p.folderPath.toLowerCase().includes(q))
+          : undefined
+        const findChatByQuery = (onlyBusy = false): DemoChatSession | undefined => {
+          const pool = onlyBusy ? chats.filter(c => Boolean(c.activeTurn)) : chats
+          if (q) {
+            const byTitle = pool.find(c => c.title.toLowerCase().includes(q))
+            if (byTitle) return byTitle
+            if (matchedProject) {
+              return pool.find(
+                c => (c.folderPath || '').toLowerCase() === matchedProject.folderPath.toLowerCase()
+              )
+            }
+          }
+          if (command.sessionId) {
+            const byId = pool.find(c => c.id === command.sessionId)
+            if (byId) return byId
+          }
+          return undefined
+        }
+
+        if (command.op === 'open_chat') {
+          const target =
+            findChatByQuery(false) ||
+            chats.find(c => Boolean(c.activeTurn)) ||
+            sessions!.getActiveChat()
+          if (!target) {
+            return { correlationId: command.correlationId, ok: false, op: 'open_chat', message: 'Чатов пока нет.' }
+          }
+          sessions!.selectChat(target)
+          return {
+            correlationId: command.correlationId,
+            ok: true,
+            op: 'open_chat',
+            sessionId: target.id,
+            chatTitle: target.title,
+            ...(target.folderPath ? { folderPath: target.folderPath } : {}),
+            message: `Открыл чат «${target.title}».`
+          }
+        }
+
+        if (command.op === 'stop') {
+          const busyChats = chats.filter(c => Boolean(c.activeTurn))
+          const target = findChatByQuery(true) || (busyChats.length === 1 ? busyChats[0] : busyChats.find(c => c === sessions!.getActiveChat())) || busyChats[0]
+          if (!target || !target.activeTurn) {
+            return {
+              correlationId: command.correlationId,
+              ok: false,
+              op: 'stop',
+              message: 'Сейчас нет работающих кодинг-агентов.'
+            }
+          }
+          target.activeTurn.cancel?.()
+          syncComposer()
+          scheduleTrayStateSync()
+          return {
+            correlationId: command.correlationId,
+            ok: true,
+            op: 'stop',
+            sessionId: target.id,
+            chatTitle: target.title,
+            message: `Остановил кодинг-агента в чате «${target.title}», сэр.`
+          }
+        }
+
+        const cleanPrompt = (command.prompt || '').trim()
+        if (!cleanPrompt) {
+          return {
+            correlationId: command.correlationId,
+            ok: false,
+            op: command.op,
+            message: 'Не указан текст задачи для кодинг-агента.'
+          }
+        }
+
+        if (command.op === 'steer') {
+          const busyChats = chats.filter(c => Boolean(c.activeTurn))
+          const target = findChatByQuery(true) || busyChats.find(c => c === sessions!.getActiveChat()) || busyChats[0]
+          if (target?.activeTurn) {
+            startOrSteerChatTurn(target, cleanPrompt)
+            syncComposer()
+            scheduleTrayStateSync()
+            return {
+              correlationId: command.correlationId,
+              ok: true,
+              op: 'steer',
+              sessionId: target.id,
+              chatTitle: target.title,
+              message: `Уточнение передано в чат «${target.title}».`
+            }
+          }
+        }
+
+        // Dispatch new task
+        let targetChat = !command.newChat ? findChatByQuery(false) : undefined
+        if (!targetChat && matchedProject) {
+          sessions!.createChatInFolder(matchedProject.folderPath)
+          targetChat = sessions!.getActiveChat()
+        } else if (!targetChat) {
+          const active = sessions!.getActiveChat()
+          if (command.newChat || active.activeTurn) {
+            sessions!.createChatInFolder(command.folderPath || active.folderPath)
+          }
+          targetChat = sessions!.getActiveChat()
+        } else {
+          if (targetChat !== sessions!.getActiveChat()) {
+            sessions!.selectChat(targetChat)
+          }
+          if (targetChat.activeTurn && command.newChat) {
+            sessions!.createChatInFolder(targetChat.folderPath)
+            targetChat = sessions!.getActiveChat()
+          }
+        }
+
+        const prepared = targetChat === sessions!.getActiveChat()
+          ? sessions!.prepareActiveChatForMessage(cleanPrompt)
+          : targetChat
+        const mode = startOrSteerChatTurn(prepared, cleanPrompt)
+        syncComposer()
+        scheduleTrayStateSync()
+        return {
+          correlationId: command.correlationId,
+          ok: true,
+          op: mode === 'steered' ? 'steer' : 'dispatch',
+          sessionId: prepared.id,
+          chatTitle: prepared.title,
+          ...(prepared.folderPath ? { folderPath: prepared.folderPath } : {}),
+          message: `Задачу передал в чат «${prepared.title}».`
+        }
+      }
+    })
   }
 
   const agent = window.api?.agent
@@ -554,6 +925,8 @@ if (form && input && tray && send && field && header && feed && list) {
     mime?: string
     size: number
     previewBlob?: Blob
+    file?: File
+    rawBytes?: Uint8Array
     readBytes: () => Promise<Uint8Array>
   }
 
@@ -613,7 +986,7 @@ if (form && input && tray && send && field && header && feed && list) {
         ? crypto.randomUUID()
         : `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       const kind = inferClientAttachmentKind(entry.name, entry.mime)
-      const previewUrl = kind === 'image' && entry.previewBlob ? URL.createObjectURL(entry.previewBlob) : undefined
+      const previewUrl = (kind === 'image' || kind === 'video') && entry.previewBlob ? URL.createObjectURL(entry.previewBlob) : undefined
       const item: ComposerAttachmentItem = {
         id,
         name: entry.name,
@@ -621,6 +994,8 @@ if (form && input && tray && send && field && header && feed && list) {
         ...(entry.mime ? { mime: entry.mime } : {}),
         size: entry.size,
         ...(previewUrl ? { previewUrl } : {}),
+        ...(entry.file ? { file: entry.file } : {}),
+        ...(entry.rawBytes ? { rawBytes: entry.rawBytes } : {}),
         status: saveApi ? 'uploading' : 'ready'
       }
       composerEditor.upsertAttachmentItem(item)
@@ -669,6 +1044,7 @@ if (form && input && tray && send && field && header && feed && list) {
       mime: file.type,
       size: file.size,
       previewBlob: file,
+      file,
       readBytes: async () => new Uint8Array(await file.arrayBuffer())
     }))
     return attachRawEntries(entries, insertInline)
@@ -686,6 +1062,7 @@ if (form && input && tray && send && field && header && feed && list) {
         mime,
         size: copy.byteLength,
         previewBlob: new Blob([copy], mime ? { type: mime } : undefined),
+        rawBytes: copy,
         readBytes: async () => copy
       }
     })
@@ -739,7 +1116,10 @@ if (form && input && tray && send && field && header && feed && list) {
 
   if (workspace) {
     let dragDepth = 0
-    const hasFiles = (dt: DataTransfer | null): boolean => Boolean(dt && Array.from(dt.types).includes('Files'))
+    const WORKSPACE_FILE_MIME = 'application/x-zipply-workspace-file'
+    const hasFiles = (dt: DataTransfer | null): boolean => Boolean(
+      dt && (Array.from(dt.types).includes('Files') || Array.from(dt.types).includes(WORKSPACE_FILE_MIME))
+    )
     workspace.addEventListener('dragenter', event => {
       if (!hasFiles(event.dataTransfer)) return
       dragDepth++
@@ -758,6 +1138,23 @@ if (form && input && tray && send && field && header && feed && list) {
     workspace.addEventListener('drop', event => {
       dragDepth = 0
       delete workspace.dataset.dropActive
+      const rawWs = event.dataTransfer?.getData(WORKSPACE_FILE_MIME)
+      if (rawWs) {
+        event.preventDefault()
+        try {
+          const parsed = JSON.parse(rawWs) as { folderPath?: string; relativePath?: string; name?: string }
+          if (parsed.folderPath && parsed.relativePath && window.api?.workspace?.readAttachmentBytes) {
+            void window.api.workspace.readAttachmentBytes(parsed.folderPath, parsed.relativePath).then(res => {
+              if (!res?.bytes) return
+              const fileName = parsed.name || parsed.relativePath!.split('/').pop() || 'file'
+              void attachRawByteFiles([{ name: fileName, bytes: res.bytes, mime: res.mime }], false)
+            }).catch(() => {})
+          }
+        } catch {
+          // Ignore malformed workspace drag payload
+        }
+        return
+      }
       if (!event.dataTransfer?.files?.length) return
       event.preventDefault()
       void attachFiles(Array.from(event.dataTransfer.files), false)
@@ -816,6 +1213,42 @@ if (form && input && tray && send && field && header && feed && list) {
       const item = composerEditor.getItem(att.id)
       return !item || item.status === 'ready'
     })
+
+    // Pre-send guard: warn user before sending if any attachment > 10 MB or total attachments > 25 MB.
+    const MAX_SINGLE_SEND_BYTES = 10 * 1024 * 1024
+    const MAX_TOTAL_SEND_BYTES = 25 * 1024 * 1024
+    let hasOversizedAttachment = false
+    let totalAttachmentBytes = 0
+    for (const att of readyAttachments) {
+      const item = composerEditor.getItem(att.id)
+      const size = att.size ?? item?.size ?? 0
+      totalAttachmentBytes += size
+      if (size > MAX_SINGLE_SEND_BYTES && item) {
+        hasOversizedAttachment = true
+        composerEditor.upsertAttachmentItem({
+          ...item,
+          status: 'error',
+          error: 'Файл больше 10 МБ — уменьшите размер перед отправкой'
+        })
+      }
+    }
+    if (!hasOversizedAttachment && totalAttachmentBytes > MAX_TOTAL_SEND_BYTES) {
+      hasOversizedAttachment = true
+      const lastAtt = readyAttachments[readyAttachments.length - 1]
+      const lastItem = lastAtt ? composerEditor.getItem(lastAtt.id) : undefined
+      if (lastItem) {
+        composerEditor.upsertAttachmentItem({
+          ...lastItem,
+          status: 'error',
+          error: 'Суммарный размер вложений превышает 25 МБ'
+        })
+      }
+    }
+    if (hasOversizedAttachment) {
+      syncSendButton()
+      return
+    }
+
     const readyIds = new Set(readyAttachments.map(att => att.id))
     const filteredSegments = serialized.segments.filter(seg => seg.type === 'text' || readyIds.has(seg.attachmentId))
     const rawText = serialized.plainText
@@ -841,27 +1274,7 @@ if (form && input && tray && send && field && header && feed && list) {
 
     if (sessions) {
       const chat = sessions.prepareActiveChatForMessage(titleHint)
-      if (chat.activeTurn) {
-        chat.activeTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)
-        sessions.saveChat(chat)
-      } else {
-        const container = sessions.getMessageContainer(chat)
-        const turn = isLiveAgentAvailable()
-          ? startLiveTurn({
-              ...liveTurnOptions(chat, container),
-              ...workspaceOptions(chat.folderPath, chat.id, chat.title, path => {
-                if (chat.folderPath) return
-                chat.folderPath = path
-                sessions.saveChat(chat)
-                syncActiveWorkspace()
-              }),
-              text: rawText,
-              ...(turnPayload ?? {})
-            })
-          : addDemoTurn(container, rawText, chat.id, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)
-        sessions.saveChat(chat)
-        trackChatTurn(chat, turn)
-      }
+      startOrSteerChatTurn(chat, rawText, turnPayload)
     } else if (fallbackTurn) {
       fallbackTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: fallbackWorkspacePath } : undefined)
     } else {

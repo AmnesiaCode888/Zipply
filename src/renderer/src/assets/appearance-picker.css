@@ -156,3 +156,18 @@
     transform: none;
   }
 }
+
+@media (max-width: 480px) {
+  .appearance-scale {
+    inline-size: 100%;
+  }
+
+  .appearance-scale-row {
+    justify-content: space-between;
+  }
+
+  .appearance-swatches {
+    grid-template-columns: repeat(auto-fit, 26px);
+    inline-size: 100%;
+  }
+}

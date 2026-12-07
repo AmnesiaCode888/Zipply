@@ -1,0 +1,289 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { buildSync } = require('esbuild')
+const Module = require('node:module')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+
+function load(file) {
+  const result = buildSync({
+    entryPoints: [file],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    packages: 'external'
+  })
+  const mod = new Module(path.resolve(file), module)
+  mod.filename = path.resolve(file)
+  mod.paths = module.paths
+  mod._compile(result.outputFiles[0].text, mod.filename)
+  return mod.exports
+}
+
+function createMemoryStorage() {
+  const map = new Map()
+  return {
+    get: (k) => map.get(k),
+    set: (k, v) => map.set(k, v)
+  }
+}
+
+function createMemorySecrets() {
+  const map = new Map()
+  return {
+    get: (k) => map.get(k) ?? null,
+    set: (k, v) => map.set(k, v)
+  }
+}
+
+test('normalizeImageForModel resizes >1536px images and compresses opaque images to JPEG 82 while preserving transparent PNG', () => {
+  const { normalizeImageForModel, MAX_IMAGE_BYTES } = load('src/main/services/ImageUploads.ts')
+
+  assert.equal(MAX_IMAGE_BYTES, 10 * 1024 * 1024)
+
+  const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 12, 0, 0, 0, 8, 0])
+  let resizedWidth = null
+  let jpegQuality = null
+
+  const mockNativeOpaque = {
+    createFromBuffer: () => {
+      const makeInstance = (w, h) => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: w, height: h }),
+        resize: (opts) => makeInstance(opts.width || Math.round(w * (opts.height / h)), opts.height || Math.round(h * (opts.width / w))),
+        toBitmap: () => Buffer.from([255, 255, 255, 255, 0, 0, 0, 255]),
+        toPNG: () => Buffer.concat([pngHeader, Buffer.alloc(500)]),
+        toJPEG: (q) => {
+          resizedWidth = w
+          jpegQuality = q
+          return Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4])
+        }
+      })
+      return makeInstance(3072, 2048)
+    }
+  }
+
+  const opaqueResult = normalizeImageForModel(pngHeader, 'screenshot.png', MAX_IMAGE_BYTES, mockNativeOpaque)
+  assert.equal(opaqueResult.mime, 'image/jpeg')
+  assert.equal(resizedWidth, 1536)
+  assert.equal(jpegQuality, 82)
+  assert.equal(opaqueResult.width, 1536)
+  assert.equal(opaqueResult.height, 1024)
+
+  const mockNativeTransparent = {
+    createFromBuffer: () => {
+      const makeInstance = (w, h) => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: w, height: h }),
+        resize: (opts) => makeInstance(opts.width || Math.round(w * (opts.height / h)), opts.height || Math.round(h * (opts.width / w))),
+        toBitmap: () => Buffer.from([255, 255, 255, 0, 0, 0, 0, 255]),
+        toPNG: () => Buffer.concat([pngHeader, Buffer.alloc(128)]),
+        toJPEG: () => Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2])
+      })
+      return makeInstance(2000, 1000)
+    }
+  }
+
+  const transparentResult = normalizeImageForModel(pngHeader, 'logo.png', MAX_IMAGE_BYTES, mockNativeTransparent)
+  assert.equal(transparentResult.mime, 'image/png')
+  assert.equal(transparentResult.width, 1536)
+  assert.equal(transparentResult.height, 768)
+
+  const oversizedMock = {
+    createFromBuffer: () => {
+      const makeInstance = (w, h) => ({
+        isEmpty: () => false,
+        getSize: () => ({ width: w, height: h }),
+        resize: () => makeInstance(960, 540),
+        toBitmap: () => Buffer.from([255, 255, 255, 255]),
+        toPNG: () => Buffer.alloc(MAX_IMAGE_BYTES + 100),
+        toJPEG: () => Buffer.alloc(MAX_IMAGE_BYTES + 100)
+      })
+      return makeInstance(4000, 3000)
+    }
+  }
+  assert.throws(
+    () => normalizeImageForModel(pngHeader, 'huge.png', MAX_IMAGE_BYTES, oversizedMock),
+    /превышает 10 МБ/
+  )
+})
+
+test('resolveMessageAttachments keeps full image_url only in recent 1-2 messages and replaces older images/docs with short notes', async () => {
+  const { resolveMessageAttachments } = load('src/main/agent/services/chat/messageSanitizer.ts')
+  const { saveAttachment } = load('src/main/services/DocumentUploads.ts')
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-dedup-'))
+  try {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    )
+    const img1 = await saveAttachment(dir, 'old-screen.png', png)
+    const img2 = await saveAttachment(dir, 'mid-screen.png', png)
+    const img3 = await saveAttachment(dir, 'new-screen.png', png)
+
+    const messages = [
+      { role: 'system', content: 'System prompt' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '[Вложение-фото: "old-screen.png" (#1)]' },
+          { type: 'image_url', image_url: { url: `zipply-upload:${img1.path}` } },
+          { type: 'text', text: 'zipply-document:docs/spec.txt' }
+        ]
+      },
+      { role: 'assistant', content: 'Saw old screen' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '[Вложение-фото: "mid-screen.png" (#2)]' },
+          { type: 'image_url', image_url: { url: `zipply-upload:${img2.path}` } }
+        ]
+      },
+      { role: 'assistant', content: 'Saw mid screen' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '[Вложение-фото: "new-screen.png" (#3)]' },
+          { type: 'image_url', image_url: { url: `zipply-upload:${img3.path}` } }
+        ]
+      }
+    ]
+
+    const resolved = await resolveMessageAttachments(messages, { workspacePath: dir })
+    const userMessages = resolved.filter(m => m.role === 'user')
+    assert.equal(userMessages.length, 3)
+
+    // Oldest user message: image_url and zipply-document replaced with short text notes
+    assert.equal(userMessages[0].content.some(p => p.type === 'image_url'), false)
+    assert.ok(userMessages[0].content.some(p => p.text === '[Прикреплённое изображение: old-screen.png]'))
+    assert.ok(userMessages[0].content.some(p => p.text === '[Прикреплённый документ: spec.txt]'))
+
+    // Recent 2 user messages: full base64 image_url preserved
+    assert.ok(userMessages[1].content.some(p => p.type === 'image_url' && p.image_url.url.startsWith('data:image/png;base64,')))
+    assert.ok(userMessages[2].content.some(p => p.type === 'image_url' && p.image_url.url.startsWith('data:image/png;base64,')))
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('ContextCompactor.applySlidingWindow trims oldest turns while preserving system prompt', () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const messages = [{ role: 'system', content: 'System' }]
+  for (let i = 1; i <= 10; i++) {
+    messages.push({ role: 'user', content: `Turn ${i}` })
+    messages.push({ role: 'assistant', content: `Reply ${i}` })
+  }
+  const windowed = ContextCompactor.applySlidingWindow(messages, 7)
+  assert.equal(windowed[0].role, 'system')
+  assert.ok(windowed.length <= 7)
+  assert.equal(windowed[windowed.length - 1].content, 'Reply 10')
+  assert.equal(windowed[1].role, 'user')
+})
+
+test('ChatService sends Accept-Encoding: gzip, br, defaults to stream: true, rejects >28MB payload, and calls onModelError', async () => {
+  const { ChatService, MAX_REQUEST_PAYLOAD_BYTES } = load('src/main/agent/services/ChatService.ts')
+  assert.equal(MAX_REQUEST_PAYLOAD_BYTES, 28 * 1024 * 1024)
+
+  let capturedInit = null
+  let modelErrorCalled = false
+  const transport = async (_url, init) => {
+    capturedInit = init
+    return new Response(JSON.stringify({ error: { message: 'Invalid model' } }), { status: 400 })
+  }
+
+  await assert.rejects(
+    () => ChatService.chat(
+      {
+        authMode: 'zipply',
+        model: 'bad-model',
+        stream: false,
+        maxAttempts: 1,
+        requestTransport: transport,
+        onModelError: () => { modelErrorCalled = true }
+      },
+      [{ role: 'user', content: 'hi' }]
+    ),
+    /API error HTTP 400/
+  )
+
+  assert.equal(capturedInit.headers['Accept-Encoding'], 'gzip, br')
+  assert.equal(modelErrorCalled, true)
+
+  // Oversized payload > 28 MB is rejected locally without calling transport
+  let transportCalled = false
+  const hugeText = 'a'.repeat(29 * 1024 * 1024)
+  await assert.rejects(
+    () => ChatService.chat(
+      {
+        authMode: 'zipply',
+        model: 'gpt-4.1',
+        maxAttempts: 1,
+        requestTransport: async () => {
+          transportCalled = true
+          return new Response('{}', { status: 200 })
+        }
+      },
+      [{ role: 'user', content: hugeText }]
+    ),
+    /Размер запроса .* превышает допустимый лимит/
+  )
+  assert.equal(transportCalled, false)
+})
+
+test('ZipplyAuthService caches /api/code/models for TTL and refreshes on force or invalidateModelsCache', async () => {
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-models-cache-'))
+  try {
+    const secrets = createMemorySecrets()
+    secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+      accessToken: 'access-1',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() + 60 * 60 * 1000,
+      scope: 'profile:read limits:read code:api'
+    }))
+
+    let modelRequests = 0
+    let lastAcceptEncoding = null
+    const service = new ZipplyAuthService({
+      userDataDir,
+      secrets,
+      storage: createMemoryStorage(),
+      openExternal: async () => {},
+      fetchFn: async (url, init) => {
+        if (String(url).endsWith('/api/code/models')) {
+          modelRequests++
+          lastAcceptEncoding = new Headers(init?.headers).get('Accept-Encoding')
+          return Response.json({
+            object: 'list',
+            data: [{ id: 'glm-5-3-flash-uncensored', display_name: 'Zipply Lite', category: 'chat', is_default: true }]
+          })
+        }
+        return new Response('Not Found', { status: 404 })
+      }
+    })
+
+    await service.refreshModels()
+    assert.equal(modelRequests, 1)
+    assert.equal(lastAcceptEncoding, 'gzip, br')
+
+    // Second call within TTL uses local cache
+    await service.refreshModels()
+    assert.equal(modelRequests, 1)
+
+    // Forced refresh hits API
+    await service.refreshModels({ force: true })
+    assert.equal(modelRequests, 2)
+
+    // Invalidation clears TTL so next call hits API
+    service.invalidateModelsCache()
+    await service.refreshModels()
+    assert.equal(modelRequests, 3)
+
+    service.dispose()
+  } finally {
+    await fs.rm(userDataDir, { recursive: true, force: true })
+  }
+})

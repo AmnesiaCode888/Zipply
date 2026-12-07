@@ -3,6 +3,7 @@ import argparse
 import base64
 import email.parser
 import email.policy
+import hmac
 import io
 import json
 import os
@@ -13,6 +14,8 @@ import threading
 import time
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+MAX_AUDIO_REQUEST_BYTES = 50 * 1024 * 1024
 
 ONNX_ASR_MODELS = {
     "gigaam-v4": "gigaam-v4-e2e-rnnt",
@@ -72,6 +75,8 @@ def _load_whisper(model_id: str, download_root: str):
 
 
 def _parse_multipart_audio(content_type: str, raw_body: bytes):
+    if any(ch in content_type for ch in ("\r", "\n", "\x00")):
+        raise ValueError("invalid Content-Type header")
     header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
     msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header_bytes + raw_body)
     audio_bytes = None
@@ -407,10 +412,29 @@ def main():
         else None
     )
     infer_lock = threading.Lock()
+    auth_token = os.environ.get("ZIPPLY_STT_AUTH_TOKEN", "").strip()
+    if not auth_token:
+        raise RuntimeError("ZIPPLY_STT_AUTH_TOKEN is required to run local STT server securely")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *a):
             pass
+
+        def _is_authorized(self) -> bool:
+            # Block cross-origin browser CSRF requests and require per-session shared token.
+            if self.headers.get("Origin"):
+                self._send_json(403, {"error": "forbidden origin"})
+                return False
+            host_header = (self.headers.get("Host") or "").strip().lower()
+            server_port = self.server.server_port
+            if host_header and host_header not in {f"127.0.0.1:{server_port}", f"localhost:{server_port}"}:
+                self._send_json(403, {"error": "forbidden host"})
+                return False
+            provided = (self.headers.get("X-Zipply-Stt-Token") or "").strip()
+            if not provided or not hmac.compare_digest(provided, auth_token):
+                self._send_json(401, {"error": "unauthorized"})
+                return False
+            return True
 
         def _send_json(self, code: int, payload: dict):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -421,18 +445,32 @@ def main():
             self.wfile.write(body)
 
         def do_GET(self):
+            if not self._is_authorized():
+                return
             if self.path == "/health":
                 self._send_json(200, {"ok": True, "model": args.model, "device": device})
             else:
                 self._send_json(404, {"error": "not found"})
 
         def do_POST(self):
+            if not self._is_authorized():
+                return
             if not self.path.startswith("/v1/audio/transcriptions"):
                 self._send_json(404, {"error": "not found"})
                 return
 
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b""
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid Content-Length"})
+                return
+            if length <= 0:
+                self._send_json(400, {"error": "empty request"})
+                return
+            if length > MAX_AUDIO_REQUEST_BYTES:
+                self._send_json(413, {"error": "payload too large"})
+                return
+            raw = self.rfile.read(length)
             ctype = self.headers.get("Content-Type", "")
 
             audio_bytes = None

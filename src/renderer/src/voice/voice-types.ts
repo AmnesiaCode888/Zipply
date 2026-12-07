@@ -34,5 +34,6 @@ export interface VoiceAudioAdapter {
   resetConversation?(): void
   triggerManualCapture?(): void
   finishCapture?(): void
+  ensureHealthy?(): void
   dispose(): void
 }

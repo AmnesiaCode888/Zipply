@@ -98,6 +98,7 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
     ]
   })
   assert.equal(models.length, 3)
+  assert.equal(models[0].display_name, 'Zipply Lite')
   assert.equal(models[0].is_default, true)
   assert.deepEqual(models[0].reasoning_levels, ['off', 'low', 'high'])
   assert.equal(models[1].category, 'classifier')
@@ -108,46 +109,115 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
     data: [
       {
         id: 'deepseek-v4-1-flash-1017-uncensored',
-        display_name: 'DeepSeek V4.1 Flash 1017 Uncensored',
+        display_name: 'DeepSeek: DeepSeek V4.1 Flash 1017 Uncensored',
         description: 'Abliterated cybersecurity model',
         category: 'chat',
         is_cybersecurity: true,
-        context_length: 1000000,
+        context_length: 128000,
         reasoning_efforts: ['off', 'low', 'high', 'max'],
         default_reasoning_effort: 'low'
       }
     ]
   })
+  assert.equal(importedFromRouter.length, 1)
+  assert.equal(importedFromRouter[0].display_name, 'DeepSeek V4.1 Flash 1017 Uncensored')
+  assert.equal(importedFromRouter[0].context_length, 128000)
   assert.equal(importedFromRouter[0].is_cybersecurity, true)
   assert.deepEqual(importedFromRouter[0].reasoning_levels, ['off', 'low', 'high', 'max'])
   assert.equal(importedFromRouter[0].description, 'Abliterated cybersecurity model')
+
+  const noCtxNormalized = normalizeCodeModelsResponse({
+    object: 'list',
+    data: [
+      {
+        id: 'openai-gpt-62-astra',
+        category: 'chat'
+      },
+      {
+        id: 'anthropic-claude-sonnet-5.5',
+        display_name: 'Anthropic: Claude Sonnet 5.5',
+        category: 'chat',
+        context_length: null
+      },
+      {
+        id: 'openai-gpt-62-sol',
+        display_name: 'GPT-6.2 Sol',
+        category: 'chat',
+        is_allowed: false,
+        is_locked: true,
+        required_plan_id: 'pro',
+        required_plan_name: 'Pro',
+        lock_reason: 'Доступно на тарифе Pro и выше'
+      }
+    ]
+  })
+  assert.equal(noCtxNormalized[0].context_length, 0)
+  assert.equal(noCtxNormalized[0].display_name, 'openai-gpt-62-astra')
+  assert.equal(noCtxNormalized[1].context_length, 0)
+  assert.equal(noCtxNormalized[1].display_name, 'Claude Sonnet 5.5')
+  assert.equal(noCtxNormalized[2].is_locked, true)
+  assert.equal(noCtxNormalized[2].is_allowed, false)
+  assert.equal(noCtxNormalized[2].required_plan_id, 'pro')
+  assert.equal(noCtxNormalized[2].required_plan_name, 'Pro')
+  assert.equal(noCtxNormalized[2].lock_reason, 'Доступно на тарифе Pro и выше')
+
+  const { isModelLocked, formatModelLockMessage } = load('src/shared/auth.ts')
+  assert.equal(isModelLocked(noCtxNormalized[2]), true)
+  assert.equal(isModelLocked(noCtxNormalized[1]), false)
+  assert.equal(formatModelLockMessage(noCtxNormalized[2]), 'Доступно на тарифе Pro и выше')
+  assert.equal(formatModelLockMessage({ is_locked: true, required_plan_name: 'Ultra' }), 'Доступно на тарифе Ultra и выше')
+  assert.equal(formatModelLockMessage({ is_locked: true }), 'Недоступно на текущем тарифе')
+  assert.equal(formatModelLockMessage(noCtxNormalized[1]), '')
 })
 
 test('model brand resolution, local-only STT protocol, and Zipply update endpoint constants', () => {
-  const { resolveModelBrand, formatReasoningLabel, DEFAULT_GUEST_MODELS } = load('src/shared/models.ts')
+  const {
+    resolveModelBrand,
+    formatReasoningLabel,
+    formatModelDisplayName,
+    formatModelContextCompact,
+    getModelContextLength,
+    MODEL_CONTEXT_LENGTHS,
+    DEFAULT_GUEST_MODELS,
+    GUEST_CLASSIFIER_MODEL_PRESETS,
+    DEFAULT_ZIPPLY_MODELS,
+    REAL_ZIPPLY_FALLBACK_MODELS
+  } = load('src/shared/models.ts')
   const { ZIPPLY_UPDATE_API_URL } = load('src/shared/updates.ts')
   const wakeWord = load('src/shared/wakeWord.ts')
 
   assert.equal(resolveModelBrand('claude-sonnet-5-5', 'anthropic'), 'claude')
   assert.equal(resolveModelBrand('openai-gpt-62-astra', null), 'openai')
+  assert.equal(resolveModelBrand('deepseek-v4-1-flash-1017-uncensored'), 'deepseek')
+  assert.equal(resolveModelBrand('deepseek-v4-1-flash-1017-uncensored', 'zipply'), 'deepseek')
+  assert.equal(resolveModelBrand('glm-5-3-flash-uncensored', 'zipply'), 'zai')
+  assert.equal(resolveModelBrand('some-custom-model'), 'other')
   assert.equal(resolveModelBrand('unknown-model', 'zipply'), 'zipply')
+
+  assert.equal(formatModelDisplayName('anthropic-claude-haiku-5.5', 'Anthropic: Claude Haiku 5.5'), 'Claude Haiku 5.5')
+  assert.equal(formatModelDisplayName('liquid/d1.3-ultra', 'LiquidAI: d1.3-ultra'), 'd1.3-ultra')
+  assert.equal(formatModelDisplayName('deepseek-v4-1-flash-1017-uncensored', 'Zipply Pro'), 'Zipply Pro')
+  assert.equal(formatModelDisplayName('custom-e2e-model'), 'custom-e2e-model')
+
   assert.equal(formatReasoningLabel('off'), 'Выкл')
   assert.equal(formatReasoningLabel('high'), 'High')
   assert.equal(DEFAULT_GUEST_MODELS.voiceModel, 'faster-whisper-large-v3-turbo')
-  const {
-    GUEST_CLASSIFIER_MODEL_PRESETS,
-    DEFAULT_ZIPPLY_MODELS,
-    REAL_ZIPPLY_FALLBACK_MODELS,
-    formatModelContextCompact
-  } = load('src/shared/models.ts')
   assert.equal(DEFAULT_GUEST_MODELS.classifierModel, 'typesafe/jev-1.14')
   assert.equal(DEFAULT_ZIPPLY_MODELS.classifierModel, 'liquid/d1.3-ultra')
   assert.deepEqual(GUEST_CLASSIFIER_MODEL_PRESETS, ['typesafe/jev-1.14', 'liquid/d1.3-ultra'])
   assert.equal(formatReasoningLabel('xhigh'), 'XHigh')
   assert.equal(formatModelContextCompact(1048576), '1M ctx')
   assert.equal(formatModelContextCompact(65536), '64K ctx')
+  assert.equal(formatModelContextCompact(200000), '200K ctx')
+  assert.equal(formatModelContextCompact(128000), '128K ctx')
+  assert.equal(getModelContextLength('openai-gpt-62-astra', 0), 1050000)
+  assert.equal(getModelContextLength('deepseek-deepseek-v4.1-flash-1017', 0), 1048576)
+  assert.equal(getModelContextLength('deepseek-deepseek-v4.2-preview', 0), 1000000)
+  assert.equal(MODEL_CONTEXT_LENGTHS['zipply-pro'], undefined)
+  assert.equal(MODEL_CONTEXT_LENGTHS['zipply-lite'], undefined)
   assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'glm-5-3-flash-uncensored' && m.is_cybersecurity === true))
   assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'liquid/d1.3-ultra' && m.category === 'classifier'))
+  assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => /^zipply-/.test(m.id)))
   assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => /^zipply-1-|^hy-4$/.test(m.id)))
   assert.equal(ZIPPLY_UPDATE_API_URL, 'https://api.zipply.my/api/oauth/apps/zipply-code/update')
   assert.ok(wakeWord.VOICE_TRANSCRIBE_CHANNEL)
