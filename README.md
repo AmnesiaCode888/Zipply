@@ -11,11 +11,10 @@
   **Autonomous Desktop AI Coding Workspace**
 
   [![Website](https://img.shields.io/badge/Website-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my)
-  [![Version](https://img.shields.io/badge/Version-0.1.0-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
+  [![Version](https://img.shields.io/badge/Version-0.2.0-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
   [![Telegram](https://img.shields.io/badge/Telegram-@zipplyai-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/zipplyai)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Electron](https://img.shields.io/badge/Electron-33-1E293B?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
-  [![React](https://img.shields.io/badge/React-18-1E293B?style=flat-square&logo=react&logoColor=61DAFB)](https://reactjs.org/)
 
   <p>
     Desktop AI coding workspace with file tools, command approvals, an integrated terminal, and a changes panel.
@@ -35,9 +34,20 @@
 
 ---
 
+## What's New in v0.2.0
+
+- **Voice Assistant & Offline Wake Word.** Hands-free voice workspace with local STT, Silero VAD, RNNoise denoising, smart turn detection, offline wake word, and system tray overlay mode.
+- **MCP & Plugins Workspace.** Connect and manage MCP servers directly in the Plugins section with schema sanitization, tool search, and trust policies.
+- **Anthropic Protocol & API Presets.** Native Anthropic Messages API support alongside OpenRouter and OpenAI-compatible endpoints, plus quick API presets.
+- **Code Context & Vectorization.** Hybrid BM25 + vector/AST code indexing and retrieval with project memory for faster, token-efficient context lookup.
+- **In-App File Viewers & Checkpoints.** Built-in viewers for PDF, DOCX, PPTX, XLSX/CSV, ZIP archives, Jupyter notebooks, audio, SVG, and SQLite, plus workspace checkpoints and message revert.
+- **Refreshed UI & Settings.** Clean TypeScript + CSS interface, full-page searchable settings view, appearance themes, live steer, attachment grids, and an in-app update banner.
+
+---
+
 ## Capabilities
 
-- **Chats and models.** Zipply connects to OpenRouter or an OpenAI-compatible server. Settings expose the primary and fast models and the API protocol.
+- **Chats and models.** Zipply connects to Zipply Cloud, OpenRouter, Anthropic, or OpenAI-compatible servers. Settings expose primary/fast models, API presets, and protocols.
 - **Project work.** The agent reads, searches and edits files, runs commands, asks questions and follows the selected access mode. Built-in web search uses Tavily when a key is configured.
 - **Workspace panel.** Browse and preview files, view diagnostics and changes, and use terminal tabs.
 - **Local data.** Each chat is stored in its own file. The run journal supports resuming interrupted runs, and provider keys use Electron's `safeStorage`.
@@ -48,7 +58,7 @@
 
 ## Downloads
 
-Current version: **`v0.1.0`**. Pre-built packages for **Windows** (`.exe` NSIS installer) and **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) are distributed via:
+Current version: **`v0.2.0`**. Pre-built packages for **Windows** (`.exe` NSIS installer) and **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) are distributed via:
 
 * **Official Website**: [zipply.my](https://zipply.my)
 * **GitHub Releases**: [github.com/AmnesiaCode888/Zipply/releases](https://github.com/AmnesiaCode888/Zipply/releases)
