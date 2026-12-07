@@ -1,7 +1,8 @@
+import type { AppSection } from '../../../shared/tray'
 import type { VoiceCalibrationProfile } from './personal-wake-calibrator'
 import type { VoiceWakePreferences } from './wakeword-preferences'
 
-export type AppSection = 'workspace' | 'voice' | 'settings'
+export type { AppSection }
 
 export type VoiceSessionStatus = 'listening' | 'muted' | 'ptt-ready'
 

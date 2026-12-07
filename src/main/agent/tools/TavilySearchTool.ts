@@ -47,14 +47,14 @@ export class TavilySearchTool extends ToolBase {
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
-      query: { type: 'string', description: 'Search query.', minLength: 1, required: true },
-      search_depth: { type: 'string', description: 'basic or advanced.', enum: ['basic', 'advanced'], default: 'basic' },
-      topic: { type: 'string', description: 'Category.', enum: ['general', 'news', 'finance'], default: 'general' },
-      max_results: { type: 'number', description: 'Max (1-10).', minimum: 1, maximum: 10, default: 5 },
-      time_range: { type: 'string', description: 'Freshness.', enum: ['day', 'week', 'month', 'year'] },
-      include_domains: { type: 'array', description: 'Include domains.', items: { type: 'string' } },
-      exclude_domains: { type: 'array', description: 'Exclude domains.', items: { type: 'string' } },
-      include_answer: { type: 'boolean', description: 'Include answer.', default: true }
+      query: { type: 'string', minLength: 1, required: true },
+      search_depth: { type: 'string', enum: ['basic', 'advanced'], default: 'basic' },
+      topic: { type: 'string', enum: ['general', 'news', 'finance'], default: 'general' },
+      max_results: { type: 'number', minimum: 1, maximum: 10, default: 5 },
+      time_range: { type: 'string', enum: ['day', 'week', 'month', 'year'] },
+      include_domains: { type: 'array', items: { type: 'string' } },
+      exclude_domains: { type: 'array', items: { type: 'string' } },
+      include_answer: { type: 'boolean', default: true }
     }
   }
 

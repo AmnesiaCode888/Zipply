@@ -133,6 +133,9 @@ if (picker && range && value && auto && custom && customLabel && status) {
   window.addEventListener('resize', () => {
     if (settings.scale === null && isOpen()) syncScale()
   })
+  window.addEventListener('zipply:settings-tab-selected', () => {
+    if (isOpen()) syncScale()
+  })
 
   renderAccent()
   syncScale()

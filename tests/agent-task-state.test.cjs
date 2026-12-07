@@ -23,22 +23,62 @@ test('AgentRunner sends only requested visual instructions and compacts previous
     global.fetch = originalFetch
   }
   assert.equal(requests.length, 6)
-  assert.doesNotMatch(requests[0][0].content, /```zipply-visual/u)
+  const baselineSystem = requests[0][0].content
+  assert.doesNotMatch(baselineSystem, /```zipply-visual/u)
   for (const messages of requests) {
+    assert.equal(messages[0].content, baselineSystem)
     const request = messages.map(message => message.content).join('\n')
     assert.match(request, /Опрос «Что выбрать\?»: \["Схема","График"\]/u)
     assert.ok(!request.includes(original))
   }
   for (const messages of requests.slice(1, 3)) {
-    assert.equal(messages[0].role, 'system')
-    assert.match(messages[0].content, /```zipply-visual\n\{"type":"poll".*\n```/u)
-    assert.doesNotMatch(messages[0].content, /```zipply-visual\n\{"type":"(?:diagram|chart)"/u)
+    const tail = messages.at(-1).content
+    assert.equal(messages.at(-1).role, 'user')
+    assert.match(tail, /```zipply-visual\n\{"type":"poll".*\n```/u)
+    assert.doesNotMatch(tail, /```zipply-visual\n\{"type":"(?:diagram|chart)"/u)
   }
   for (const messages of requests.slice(3)) {
-    assert.match(messages[0].content, /```zipply-visual\n\{"type":"chart".*\n```/u)
-    assert.doesNotMatch(messages[0].content, /```zipply-visual\n\{"type":"(?:diagram|poll)"/u)
+    const tail = messages.at(-1).content
+    assert.match(tail, /```zipply-visual\n\{"type":"chart".*\n```/u)
+    assert.doesNotMatch(tail, /```zipply-visual\n\{"type":"(?:diagram|poll)"/u)
   }
   assert.equal(history[1].content, original)
+})
+
+test('AgentRunner preserves byte-identical prefix across turns and omits empty single-turn taskState', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const originalFetch = global.fetch
+  const bodies = []
+  global.fetch = async (_url, options) => {
+    bodies.push(JSON.parse(options.body))
+    return Response.json({ choices: [{ message: { content: 'Done.' } }] })
+  }
+  const agent = new ZipplyAgent()
+  try {
+    await AgentRunner.run(agent, [{ role: 'user', content: 'Turn 1 question' }], { model: 'test', stream: false }, () => {})
+    await AgentRunner.run(
+      agent,
+      [
+        { role: 'user', content: 'Turn 1 question' },
+        { role: 'assistant', content: 'Done.' },
+        { role: 'user', content: 'Turn 2 question' }
+      ],
+      { model: 'test', stream: false },
+      () => {}
+    )
+  } finally {
+    global.fetch = originalFetch
+  }
+  assert.equal(bodies.length, 2)
+  assert.ok(bodies[0].messages[0].content.length < 4400, `Expected compact system prompt < 4400 chars, got ${bodies[0].messages[0].content.length}`)
+  // Single-turn simple request should not duplicate user prompt inside <agent_task_state_json>
+  assert.equal(bodies[0].messages.length, 2)
+  assert.equal(bodies[0].messages[1].content, 'Turn 1 question')
+  // Turn 2 keeps Turn 1 prefix ([system, user_1, assistant_1]) 100% byte-identical
+  assert.equal(bodies[1].messages[0].content, bodies[0].messages[0].content)
+  assert.equal(bodies[1].messages[1].content, bodies[0].messages[1].content)
+  assert.equal(bodies[1].messages[2].content, 'Done.')
 })
 
 function load(file) {
@@ -139,6 +179,7 @@ test('AgentRunner initializes an explicit state from the latest user turn withou
   const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
   const originalFetch = global.fetch
   let request
+  let savedTaskState
   global.fetch = async (_url, options) => {
     request = JSON.parse(options.body)
     return Response.json({ choices: [{ message: { content: 'Done.' } }] })
@@ -147,16 +188,17 @@ test('AgentRunner initializes an explicit state from the latest user turn withou
     await AgentRunner.run({ id: 'zipply', getTools: () => [], getHandler: () => undefined }, [
       { role: 'user', content: 'Old task' },
       { role: 'user', content: 'Latest user goal' }
-    ], { model: 'test', stream: false }, () => {})
+    ], {
+      model: 'test',
+      stream: false,
+      onRunCheckpoint: async (checkpoint) => { savedTaskState = checkpoint.taskState }
+    }, () => {})
   } finally {
     global.fetch = originalFetch
   }
   const system = request.messages.find(message => message.role === 'system')?.content || ''
-  const allText = request.messages.map(message => typeof message.content === 'string' ? message.content : '').join('\n')
-  const stateBlock = allText.match(/<agent_task_state_json>([\s\S]*?)<\/agent_task_state_json>/)
-  const state = JSON.parse(stateBlock[1].trim())
-  assert.equal(state.goal, 'Latest user goal')
-  assert.deepEqual(state.acceptanceCriteria, [])
+  assert.equal(savedTaskState.goal, 'Latest user goal')
+  assert.deepEqual(savedTaskState.acceptanceCriteria, [])
   assert.doesNotMatch(system, /Old task/)
   assert.doesNotMatch(system, /Latest user goal/)
   assert.doesNotMatch(system, /<agent_task_state_json>/)

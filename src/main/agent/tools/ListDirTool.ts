@@ -27,19 +27,17 @@ export class ListDirTool extends ToolBase {
     return {
       path: {
         type: 'string',
-        description: 'Dir path.',
         default: '.'
       },
       depth: {
         type: 'number',
-        description: 'Depth 1-4 (default 2; prefer 1-2).',
+        description: 'Depth 1-4 (prefer 1-2).',
         minimum: 1,
         maximum: 4,
         default: 2
       },
       include_hidden: {
         type: 'boolean',
-        description: 'Include dotfiles.',
         default: false
       }
     }

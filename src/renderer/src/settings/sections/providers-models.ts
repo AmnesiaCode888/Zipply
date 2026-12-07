@@ -1,7 +1,14 @@
 import {
+  API_PRESETS,
+  getApiPreset,
+  isApiPresetId,
+  matchApiPresetByBaseUrl,
+  type ApiPresetDefinition,
+  type ApiPresetId
+} from '../../../../shared/apiPresets'
+import {
   formatModelLockMessage,
   isModelLocked,
-  type AuthMode,
   type ZipplyCodeModel
 } from '../../../../shared/auth'
 import {
@@ -15,11 +22,12 @@ import {
   formatModelDisplayName,
   getModelContextLength
 } from '../../../../shared/models'
-import type { ApiMode, ProviderStatus } from '../../../../shared/provider'
+import type { ApiMode, CustomPresetProfile, ProviderStatus } from '../../../../shared/provider'
 import {
   getCachedAuthState,
   isElectronAuthAvailable,
   refreshZipplyModels,
+  startZipplySignIn,
   subscribeAuthState
 } from '../../services/authService'
 import { activateWorkspaceVectorization } from '../../services/codeContextStore'
@@ -27,17 +35,21 @@ import {
   importRouterModels,
   loadRouterStatus,
   PROVIDER_CHANGED_EVENT,
-  saveRouterSettings
+  saveRouterSettings,
+  saveVoiceModel
 } from '../../services/settingsService'
 import { getActiveWorkspaceContext } from '../../services/workspaceContext'
 import { mountLocalSttPicker } from '../../voice/local-stt-picker'
 import {
-  bindModelCombobox,
+  bindCustomSelect,
   bindSegmentGroup,
   selectSegment,
-  type ModelComboboxOption,
+  type CustomSelectHandle,
+  type SelectOptionItem,
   type SettingsStatusState
 } from '../settings-controls'
+
+const CUSTOM_MODEL_SENTINEL = '__custom__'
 
 export interface ProvidersModelsContext {
   root: HTMLElement
@@ -52,9 +64,24 @@ export interface ProvidersModelsHandle {
   refreshSttIfVisible(): void
 }
 
-function uniqueModels(items: readonly ModelComboboxOption[]): ModelComboboxOption[] {
+interface ModelRoleFieldHandle {
+  getValue(): string
+  setOptions(items: readonly SelectOptionItem[], selectedValue: string, allowCustom: boolean): void
+}
+
+interface PresetDraftState {
+  baseUrl: string
+  apiMode: ApiMode
+  apiKey: string
+  model: string
+  fastModel: string
+  classifierModel: string
+  embeddingModel: string
+}
+
+function uniqueSelectOptions(items: readonly SelectOptionItem[]): SelectOptionItem[] {
   const seen = new Set<string>()
-  const out: ModelComboboxOption[] = []
+  const out: SelectOptionItem[] = []
   for (const item of items) {
     const value = item.value.trim()
     if (!value || seen.has(value)) continue
@@ -64,7 +91,7 @@ function uniqueModels(items: readonly ModelComboboxOption[]): ModelComboboxOptio
   return out
 }
 
-function toComboboxOption(model: ZipplyCodeModel): ModelComboboxOption {
+function toSelectOption(model: ZipplyCodeModel): SelectOptionItem {
   const displayName = formatModelDisplayName(model.id, model.display_name)
   const ctx = formatModelContextCompact(getModelContextLength(model.id, model.context_length))
   const lockMsg = formatModelLockMessage(model)
@@ -86,90 +113,125 @@ function toComboboxOption(model: ZipplyCodeModel): ModelComboboxOption {
 export function mountProvidersModelsSection(ctx: ProvidersModelsContext): ProvidersModelsHandle {
   const { root, isOpen, showStatus, onStorageChanged, onCodeContextChanged } = ctx
 
+  const authModeGroup = root.querySelector<HTMLElement>('[data-setting="authMode"]')
+  const zipplyModeBtn = root.querySelector<HTMLButtonElement>('#settings-provider-mode-zipply')
   const zipplyInfoCard = root.querySelector<HTMLElement>('#settings-provider-zipply-info')
+  const zipplyAuthedRow = root.querySelector<HTMLElement>('#settings-provider-zipply-authed')
+  const zipplyUnauthedRow = root.querySelector<HTMLElement>('#settings-provider-zipply-unauthed')
+  const zipplyUnauthedDesc = root.querySelector<HTMLElement>('#settings-provider-zipply-unauthed-desc')
+  const zipplySignInButton = root.querySelector<HTMLButtonElement>('#settings-provider-zipply-signin')
   const refreshModelsButton = root.querySelector<HTMLButtonElement>('#settings-provider-refresh-models')
   const guestConnectionCard = root.querySelector<HTMLElement>('#settings-guest-connection-card')
   const importGuestModelsButton = root.querySelector<HTMLButtonElement>('#settings-guest-import-models')
   const tavilyCard = root.querySelector<HTMLElement>('#settings-tavily-card')
 
+  const presetSelectEl = root.querySelector<HTMLElement>('#settings-router-preset-select')
   const apiModeGroup = root.querySelector<HTMLElement>('[data-setting="apiMode"]')
   const baseUrlInput = root.querySelector<HTMLInputElement>('#settings-router-base-url')
   const apiKeyInput = root.querySelector<HTMLInputElement>('#settings-router-api-key')
   const keyBadge = root.querySelector<HTMLElement>('#settings-router-key-badge')
   const tavilyKeyInput = root.querySelector<HTMLInputElement>('#settings-tavily-api-key')
   const tavilyKeyBadge = root.querySelector<HTMLElement>('#settings-tavily-key-badge')
-  const fishAudioEnabledSwitch = root.querySelector<HTMLButtonElement>('#settings-fish-audio-enabled')
-  const fishAudioKeyInput = root.querySelector<HTMLInputElement>('#settings-fish-audio-api-key')
-  const fishAudioKeyBadge = root.querySelector<HTMLElement>('#settings-fish-audio-key-badge')
-  const fishAudioVoiceIdInput = root.querySelector<HTMLInputElement>('#settings-fish-audio-voice-id')
 
   const modelsResetButton = root.querySelector<HTMLButtonElement>('#settings-models-reset')
-  const modelInput = root.querySelector<HTMLInputElement>('#settings-model-main')
-  const fastModelInput = root.querySelector<HTMLInputElement>('#settings-model-fast')
-  const classifierModelInput = root.querySelector<HTMLInputElement>('#settings-model-classifier')
-  const embeddingModelInput = root.querySelector<HTMLInputElement>('#settings-model-embedding')
   const mainModelMeta = root.querySelector<HTMLElement>('#settings-model-main-meta')
   const classifierModelMeta = root.querySelector<HTMLElement>('#settings-model-classifier-meta')
   const embeddingModelMeta = root.querySelector<HTMLElement>('#settings-model-embedding-meta')
+  const embeddingSelectEl = root.querySelector<HTMLElement>('#settings-model-embedding-select')
+  const embeddingTrigger = embeddingSelectEl?.querySelector<HTMLButtonElement>('.zipply-select-trigger') ?? null
+  const embeddingValueEl = embeddingSelectEl?.querySelector<HTMLElement>('.zipply-select-value') ?? null
+  const embeddingCustomWrap = root.querySelector<HTMLElement>('#settings-model-embedding-custom-wrap')
+  const embeddingNoteEl = root.querySelector<HTMLElement>('#settings-model-embedding-note')
   const localSttContainer = root.querySelector<HTMLElement>('#settings-local-stt-picker')
 
   const routerSaveButton = root.querySelector<HTMLButtonElement>('#settings-router-save')
 
-  const mainCombo = bindModelCombobox(modelInput?.closest('.zipply-combobox') ?? null, GUEST_TEXT_MODEL_PRESETS)
-  const fastCombo = bindModelCombobox(fastModelInput?.closest('.zipply-combobox') ?? null, GUEST_TEXT_MODEL_PRESETS)
-  const classifierCombo = bindModelCombobox(classifierModelInput?.closest('.zipply-combobox') ?? null, GUEST_CLASSIFIER_MODEL_PRESETS)
-  const embeddingCombo = bindModelCombobox(embeddingModelInput?.closest('.zipply-combobox') ?? null, GUEST_EMBEDDING_MODEL_PRESETS)
-
-  let activeAuthMode: AuthMode = isElectronAuthAvailable() ? 'unselected' : 'guest'
+  let draftMode: 'zipply' | 'guest' = isElectronAuthAvailable() ? 'zipply' : 'guest'
+  let manualDraftOverride = false
+  let activePresetId: ApiPresetId = 'custom'
   let activeApiMode: ApiMode = 'chat_completions'
   let activeVoiceModel: string = DEFAULT_GUEST_MODELS.voiceModel
-  let activeFishAudioEnabled = true
   let activeCatalog: readonly ZipplyCodeModel[] = []
+  let latestProviderStatus: ProviderStatus | null = null
   let routerLoadSeq = 0
+  const draftByPreset = new Map<ApiPresetId, PresetDraftState>()
 
-  const notifySttModelsChanged = (): void => {
-    window.dispatchEvent(new CustomEvent('zipply:stt-models-changed'))
-  }
+  const createRoleField = (
+    selectId: string,
+    customWrapId: string,
+    customInputId: string,
+    metaEl: HTMLElement | null
+  ): ModelRoleFieldHandle => {
+    const selectEl = root.querySelector<HTMLElement>(selectId)
+    const customWrap = root.querySelector<HTMLElement>(customWrapId)
+    const customInput = root.querySelector<HTMLInputElement>(customInputId)
+    let allowCustomEntry = false
+    let selectHandle: CustomSelectHandle | null = null
 
-  const localSttPicker = localSttContainer
-    ? mountLocalSttPicker({
-        container: localSttContainer,
-        initialSelectedId: activeVoiceModel,
-        onSelectModel: (modelId, installed) => {
-          if (installed) {
-            activeVoiceModel = modelId
-            showStatus('Выбрана локальная модель (нажмите «Сохранить» для закрепления)', 'neutral')
-          }
-        },
-        onModelDownloaded: modelId => {
-          activeVoiceModel = modelId
-          notifySttModelsChanged()
-          showStatus('Локальная модель скачана и готова к работе', 'success')
-        },
-        onModelDeleted: (modelId, models) => {
-          notifySttModelsChanged()
-          const nextInstalled = models.find(m => m.installed)
-          if (activeVoiceModel === modelId) {
-            activeVoiceModel = nextInstalled?.id ?? DEFAULT_GUEST_MODELS.voiceModel
-          }
-          showStatus('Модель удалена с диска', 'neutral')
-        },
-        onError: msg => showStatus(msg, 'error')
-      })
-    : undefined
+    const syncCustomVisibility = (selectedValue: string): void => {
+      const showCustom = allowCustomEntry && selectedValue === CUSTOM_MODEL_SENTINEL
+      if (customWrap) customWrap.hidden = !showCustom
+    }
 
-  const updateKeyBadge = (el: HTMLElement | null, hasKey: boolean): void => {
-    if (!el) return
-    el.textContent = hasKey ? 'Ключ сохранён' : 'Ключ не задан'
-    el.dataset.saved = String(hasKey)
+    const emitMeta = (): void => {
+      if (metaEl) renderModelMeta(metaEl, getValue())
+    }
+
+    selectHandle = bindCustomSelect(selectEl, value => {
+      syncCustomVisibility(value)
+      if (allowCustomEntry && value === CUSTOM_MODEL_SENTINEL) {
+        customInput?.focus()
+      }
+      emitMeta()
+      showStatus('')
+    })
+
+    customInput?.addEventListener('input', () => {
+      emitMeta()
+    })
+
+    const getValue = (): string => {
+      const selected = selectHandle?.getValue() || ''
+      if (allowCustomEntry && selected === CUSTOM_MODEL_SENTINEL) {
+        return customInput?.value.trim() || ''
+      }
+      return selected.trim()
+    }
+
+    const setOptions = (items: readonly SelectOptionItem[], selectedValue: string, allowCustom: boolean): void => {
+      allowCustomEntry = allowCustom
+      const cleanSelected = selectedValue.trim()
+      const knownIds = new Set(items.filter(i => !i.disabled).map(i => i.value))
+
+      const finalItems: SelectOptionItem[] = [...items]
+      if (cleanSelected && allowCustom && !knownIds.has(cleanSelected)) {
+        const meta = findModelMetadata(cleanSelected)
+        finalItems.unshift(meta ? toSelectOption(meta) : { value: cleanSelected, label: cleanSelected })
+      }
+      if (allowCustom) {
+        finalItems.push({ value: CUSTOM_MODEL_SENTINEL, label: 'Указать ID вручную…' })
+      }
+
+      const fallbackVal = finalItems.find(i => !i.disabled && i.value !== CUSTOM_MODEL_SENTINEL)?.value ?? ''
+      const nextVal = cleanSelected && (allowCustom || knownIds.has(cleanSelected)) ? cleanSelected : fallbackVal
+      selectHandle?.setOptions(finalItems, nextVal)
+      if (customInput && nextVal !== CUSTOM_MODEL_SENTINEL) {
+        customInput.value = cleanSelected
+      }
+      syncCustomVisibility(nextVal)
+      emitMeta()
+    }
+
+    return { getValue, setOptions }
   }
 
   const findModelMetadata = (modelId: string): ZipplyCodeModel | undefined => {
     const clean = modelId.trim()
-    if (!clean) return undefined
+    if (!clean || clean === CUSTOM_MODEL_SENTINEL) return undefined
     return (
       activeCatalog.find(m => m.id === clean) ??
       getCachedAuthState().models.find(m => m.id === clean) ??
+      getApiPreset(activePresetId).starterModels.find(m => m.id === clean) ??
       REAL_ZIPPLY_FALLBACK_MODELS.find(m => m.id === clean)
     )
   }
@@ -235,111 +297,403 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     el.hidden = false
   }
 
-  const syncAllModelMeta = (): void => {
-    renderModelMeta(mainModelMeta, modelInput?.value ?? '')
-    renderModelMeta(classifierModelMeta, classifierModelInput?.value ?? '')
-    renderModelMeta(embeddingModelMeta, embeddingModelInput?.value ?? '')
+  const mainField = createRoleField('#settings-model-main-select', '#settings-model-main-custom-wrap', '#settings-model-main-custom', mainModelMeta)
+  const fastField = createRoleField('#settings-model-fast-select', '#settings-model-fast-custom-wrap', '#settings-model-fast-custom', null)
+  const classifierField = createRoleField('#settings-model-classifier-select', '#settings-model-classifier-custom-wrap', '#settings-model-classifier-custom', classifierModelMeta)
+  const embeddingField = createRoleField('#settings-model-embedding-select', '#settings-model-embedding-custom-wrap', '#settings-model-embedding-custom', embeddingModelMeta)
+
+  const updateKeyBadge = (el: HTMLElement | null, hasKey: boolean): void => {
+    if (!el) return
+    el.textContent = hasKey ? 'Ключ сохранён' : 'Ключ не задан'
+    el.dataset.saved = String(hasKey)
   }
 
-  const syncModePresets = (provider: ProviderStatus): void => {
-    const isZipply = provider.authMode === 'zipply'
-    const authModels = getCachedAuthState().models
-    const sourceModels = isZipply
-      ? (authModels.length > 0 ? authModels : REAL_ZIPPLY_FALLBACK_MODELS)
-      : (Array.isArray(provider.models) ? provider.models : [])
-    activeCatalog = sourceModels
+  const toKnownOpts = (ids: readonly string[]): SelectOptionItem[] =>
+    ids.map(id => {
+      const known = REAL_ZIPPLY_FALLBACK_MODELS.find(m => m.id === id)
+      return known ? toSelectOption(known) : { value: id, label: id }
+    })
 
-    if (isZipply || sourceModels.length > 0) {
-      const chats = sourceModels.filter(m => m.category === 'chat').map(toComboboxOption)
-      const fallbackChats: ModelComboboxOption[] = isZipply
-        ? [{ value: provider.model }, { value: provider.fastModel }]
-        : GUEST_TEXT_MODEL_PRESETS.map(id => findModelMetadata(id)).filter((m): m is ZipplyCodeModel => Boolean(m)).map(toComboboxOption)
+  const getCustomSnapshot = (provider: ProviderStatus) => {
+    if (provider.authMode !== 'zipply') {
+      return {
+        presetId: provider.presetId ?? provider.customApi?.presetId,
+        baseUrl: provider.baseUrl,
+        apiMode: provider.apiMode,
+        model: provider.model,
+        fastModel: provider.fastModel,
+        classifierModel: provider.classifierModel,
+        embeddingModel: provider.embeddingModel,
+        hasKey: provider.hasKey,
+        models: Array.isArray(provider.models) ? provider.models : [],
+        presetProfiles: provider.customApi?.presetProfiles
+      }
+    }
+    return provider.customApi ?? {
+      presetId: 'custom' as ApiPresetId,
+      baseUrl: '',
+      apiMode: 'chat_completions' as ApiMode,
+      model: DEFAULT_GUEST_MODELS.model,
+      fastModel: DEFAULT_GUEST_MODELS.fastModel,
+      classifierModel: DEFAULT_GUEST_MODELS.classifierModel,
+      embeddingModel: DEFAULT_GUEST_MODELS.embeddingModel,
+      hasKey: false,
+      models: [] as ZipplyCodeModel[],
+      presetProfiles: {}
+    }
+  }
 
-      const chatOpts = uniqueModels(chats.length > 0 ? chats : fallbackChats)
-      mainCombo.setPresets(chatOpts)
-      fastCombo.setPresets(chatOpts)
+  const getSavedPresetProfile = (
+    provider: ProviderStatus,
+    presetId: ApiPresetId
+  ): CustomPresetProfile | undefined => {
+    const custom = getCustomSnapshot(provider)
+    const fromMap = custom.presetProfiles?.[presetId]
+    if (fromMap) return fromMap
+    const activeCustomPreset = isApiPresetId(custom.presetId) ? custom.presetId : matchApiPresetByBaseUrl(custom.baseUrl)
+    if (presetId === activeCustomPreset && (custom.baseUrl || custom.hasKey || custom.models.length > 0)) {
+      return {
+        baseUrl: custom.baseUrl,
+        apiMode: custom.apiMode,
+        model: custom.model,
+        fastModel: custom.fastModel,
+        classifierModel: custom.classifierModel,
+        embeddingModel: custom.embeddingModel,
+        hasKey: custom.hasKey,
+        models: custom.models
+      }
+    }
+    return undefined
+  }
 
-      const classifiers = sourceModels.filter(m => m.category === 'classifier').map(toComboboxOption)
-      const classifierOpts = uniqueModels(
-        classifiers.length > 0
-          ? classifiers
-          : isZipply
-            ? [{ value: provider.classifierModel }, { value: DEFAULT_ZIPPLY_MODELS.classifierModel }]
-            : GUEST_CLASSIFIER_MODEL_PRESETS.map(value => findModelMetadata(value) ? toComboboxOption(findModelMetadata(value)!) : { value })
-      )
-      classifierCombo.setPresets(classifierOpts)
+  const syncApiModeSegments = (preset: ApiPresetDefinition, desiredMode: ApiMode): void => {
+    activeApiMode = preset.supportedApiModes.includes(desiredMode) ? desiredMode : preset.defaultApiMode
+    if (!apiModeGroup) return
+    for (const button of apiModeGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')) {
+      const value = button.dataset.value as ApiMode | undefined
+      const supported = value ? preset.supportedApiModes.includes(value) : false
+      button.hidden = !supported
+      button.disabled = !supported
+    }
+    selectSegment(apiModeGroup, activeApiMode)
+  }
 
-      const embeddings = sourceModels.filter(m => m.category === 'embeddings').map(toComboboxOption)
-      const embeddingOpts = uniqueModels(
-        embeddings.length > 0
-          ? embeddings
-          : isZipply
-            ? [{ value: provider.embeddingModel }, { value: DEFAULT_ZIPPLY_MODELS.embeddingModel }]
-            : GUEST_EMBEDDING_MODEL_PRESETS.map(value => findModelMetadata(value) ? toComboboxOption(findModelMetadata(value)!) : { value })
-      )
-      embeddingCombo.setPresets(embeddingOpts)
+  const syncEmbeddingSupport = (preset: ApiPresetDefinition, selectedEmbedding: string, modelPool: readonly ZipplyCodeModel[], hasImportedCatalog: boolean): void => {
+    if (!preset.supportsEmbeddings) {
+      if (embeddingTrigger) embeddingTrigger.disabled = true
+      if (embeddingCustomWrap) embeddingCustomWrap.hidden = true
+      if (embeddingValueEl) embeddingValueEl.textContent = 'Не поддерживается'
+      if (embeddingModelMeta) {
+        embeddingModelMeta.hidden = true
+        embeddingModelMeta.replaceChildren()
+      }
+      if (embeddingNoteEl) {
+        embeddingNoteEl.hidden = false
+        embeddingNoteEl.textContent = `${preset.label} не поддерживает API эмбеддингов — поиск по коду работает в текстовом режиме.`
+      }
       return
     }
 
-    const toKnownOpts = (ids: readonly string[]) =>
-      ids.map(id => {
-        const known = REAL_ZIPPLY_FALLBACK_MODELS.find(m => m.id === id)
-        return known ? toComboboxOption(known) : { value: id }
-      })
+    if (embeddingTrigger) embeddingTrigger.disabled = false
+    if (embeddingNoteEl) {
+      embeddingNoteEl.hidden = true
+      embeddingNoteEl.textContent = ''
+    }
 
-    mainCombo.setPresets(toKnownOpts(GUEST_TEXT_MODEL_PRESETS))
-    fastCombo.setPresets(toKnownOpts(GUEST_TEXT_MODEL_PRESETS))
-    classifierCombo.setPresets(toKnownOpts(GUEST_CLASSIFIER_MODEL_PRESETS))
-    embeddingCombo.setPresets(toKnownOpts(GUEST_EMBEDDING_MODEL_PRESETS))
+    if (modelPool.length > 0) {
+      const explicitEmbeddings = modelPool.filter(m => m.category === 'embeddings').map(toSelectOption)
+      const embeddingOpts = uniqueSelectOptions(
+        explicitEmbeddings.length > 0
+          ? explicitEmbeddings
+          : (hasImportedCatalog
+              ? [
+                  ...(preset.id === 'custom' ? toKnownOpts(GUEST_EMBEDDING_MODEL_PRESETS) : []),
+                  ...modelPool.map(toSelectOption)
+                ]
+              : modelPool.map(toSelectOption))
+      )
+      embeddingField.setOptions(embeddingOpts, selectedEmbedding || preset.defaultModels.embeddingModel, true)
+    } else {
+      embeddingField.setOptions(toKnownOpts(GUEST_EMBEDDING_MODEL_PRESETS), selectedEmbedding || preset.defaultModels.embeddingModel, true)
+    }
   }
 
-  const syncRouterForm = (provider: ProviderStatus): void => {
-    activeAuthMode = provider.authMode
-    const isZipply = provider.authMode === 'zipply'
+  const populateCustomModelSelects = (
+    preset: ApiPresetDefinition,
+    importedModels: readonly ZipplyCodeModel[],
+    roles: { model: string; fastModel: string; classifierModel: string; embeddingModel: string }
+  ): void => {
+    const hasImported = importedModels.length > 0
+    const sourceModels = hasImported ? importedModels : preset.starterModels
+    activeCatalog = sourceModels
+
+    if (sourceModels.length > 0) {
+      const chatModels = sourceModels.filter(m => m.category === 'chat')
+      const chatOpts = uniqueSelectOptions(
+        (chatModels.length > 0 ? chatModels : sourceModels).map(toSelectOption)
+      )
+
+      const explicitClassifiers = sourceModels.filter(m => m.category === 'classifier').map(toSelectOption)
+      const classifierFallback = preset.id === 'custom'
+        ? [...toKnownOpts(GUEST_CLASSIFIER_MODEL_PRESETS), ...sourceModels.map(toSelectOption)]
+        : chatOpts
+      const classifierOpts = uniqueSelectOptions(
+        explicitClassifiers.length > 0 ? explicitClassifiers : classifierFallback
+      )
+
+      mainField.setOptions(chatOpts, roles.model || preset.defaultModels.model, true)
+      fastField.setOptions(chatOpts, roles.fastModel || preset.defaultModels.fastModel, true)
+      classifierField.setOptions(classifierOpts, roles.classifierModel || preset.defaultModels.classifierModel, true)
+      syncEmbeddingSupport(preset, roles.embeddingModel, sourceModels, hasImported)
+      return
+    }
+
+    mainField.setOptions(toKnownOpts(GUEST_TEXT_MODEL_PRESETS), roles.model || preset.defaultModels.model, true)
+    fastField.setOptions(toKnownOpts(GUEST_TEXT_MODEL_PRESETS), roles.fastModel || preset.defaultModels.fastModel, true)
+    classifierField.setOptions(toKnownOpts(GUEST_CLASSIFIER_MODEL_PRESETS), roles.classifierModel || preset.defaultModels.classifierModel, true)
+    syncEmbeddingSupport(preset, roles.embeddingModel, [], false)
+  }
+
+  const buildPresetOptions = (provider: ProviderStatus): SelectOptionItem[] => {
+    const custom = getCustomSnapshot(provider)
+    const activeCustomPreset = isApiPresetId(custom.presetId) ? custom.presetId : matchApiPresetByBaseUrl(custom.baseUrl)
+    return API_PRESETS.map(preset => {
+      const hasDraftKey = Boolean(draftByPreset.get(preset.id)?.apiKey.trim())
+      const hasSavedKey = Boolean(custom.presetProfiles?.[preset.id]?.hasKey) || (preset.id === activeCustomPreset && Boolean(custom.hasKey))
+      return {
+        value: preset.id,
+        label: preset.label,
+        group: preset.group,
+        ...(hasDraftKey || hasSavedKey ? { badge: 'Ключ' } : {})
+      }
+    })
+  }
+
+  const saveCurrentPresetDraft = (): void => {
+    if (draftMode !== 'guest') return
+    const preset = getApiPreset(activePresetId)
+    draftByPreset.set(activePresetId, {
+      baseUrl: baseUrlInput?.value.trim() ?? '',
+      apiMode: activeApiMode,
+      apiKey: apiKeyInput?.value ?? '',
+      model: mainField.getValue(),
+      fastModel: fastField.getValue(),
+      classifierModel: classifierField.getValue(),
+      embeddingModel: preset.supportsEmbeddings ? embeddingField.getValue() : ''
+    })
+  }
+
+  const applyPresetToForm = (presetId: ApiPresetId, provider: ProviderStatus, savePreviousDraft: boolean): void => {
+    if (savePreviousDraft) {
+      saveCurrentPresetDraft()
+    }
+    activePresetId = presetId
+    const preset = getApiPreset(presetId)
+    const draft = draftByPreset.get(presetId)
+    const savedProfile = getSavedPresetProfile(provider, presetId)
+
+    const nextBaseUrl = draft?.baseUrl ?? savedProfile?.baseUrl ?? preset.baseUrl
+    const nextApiMode = draft?.apiMode ?? savedProfile?.apiMode ?? preset.defaultApiMode
+    const nextModel = draft?.model || savedProfile?.model || preset.defaultModels.model
+    const nextFast = draft?.fastModel || savedProfile?.fastModel || preset.defaultModels.fastModel
+    const nextClassifier = draft?.classifierModel || savedProfile?.classifierModel || preset.defaultModels.classifierModel
+    const nextEmbedding = preset.supportsEmbeddings
+      ? (draft?.embeddingModel || savedProfile?.embeddingModel || preset.defaultModels.embeddingModel)
+      : ''
+
+    if (baseUrlInput) baseUrlInput.value = nextBaseUrl
+    if (apiKeyInput) {
+      apiKeyInput.value = draft?.apiKey ?? ''
+      apiKeyInput.placeholder = preset.keyPlaceholder
+    }
+    updateKeyBadge(keyBadge, Boolean(savedProfile?.hasKey))
+    syncApiModeSegments(preset, nextApiMode)
+    populateCustomModelSelects(preset, savedProfile?.models ?? [], {
+      model: nextModel,
+      fastModel: nextFast,
+      classifierModel: nextClassifier,
+      embeddingModel: nextEmbedding
+    })
+    presetSelectHandle?.setOptions(buildPresetOptions(provider), presetId)
+  }
+
+  const presetSelectHandle = bindCustomSelect(presetSelectEl, value => {
+    const nextPreset = isApiPresetId(value) ? value : 'custom'
+    if (nextPreset === activePresetId) return
+    if (latestProviderStatus) {
+      applyPresetToForm(nextPreset, latestProviderStatus, true)
+    } else {
+      activePresetId = nextPreset
+      const preset = getApiPreset(nextPreset)
+      if (baseUrlInput) baseUrlInput.value = preset.baseUrl
+      if (apiKeyInput) apiKeyInput.placeholder = preset.keyPlaceholder
+      syncApiModeSegments(preset, preset.defaultApiMode)
+    }
+    showStatus('')
+  })
+
+  baseUrlInput?.addEventListener('input', () => {
+    const matched = matchApiPresetByBaseUrl(baseUrlInput.value)
+    if (matched !== activePresetId) {
+      activePresetId = matched
+      const preset = getApiPreset(matched)
+      presetSelectHandle?.setValue(matched)
+      if (apiKeyInput) apiKeyInput.placeholder = preset.keyPlaceholder
+      syncApiModeSegments(preset, activeApiMode)
+      if (latestProviderStatus) {
+        const savedProfile = getSavedPresetProfile(latestProviderStatus, matched)
+        updateKeyBadge(keyBadge, Boolean(savedProfile?.hasKey))
+        syncEmbeddingSupport(
+          preset,
+          preset.supportsEmbeddings ? (embeddingField.getValue() || savedProfile?.embeddingModel || preset.defaultModels.embeddingModel) : '',
+          savedProfile?.models?.length ? savedProfile.models : preset.starterModels,
+          Boolean(savedProfile?.models?.length)
+        )
+      }
+    }
+  })
+
+  const notifySttModelsChanged = (): void => {
+    window.dispatchEvent(new CustomEvent('zipply:stt-models-changed'))
+  }
+
+  const persistSelectedVoiceModel = async (modelId: string): Promise<void> => {
+    try {
+      await saveVoiceModel(modelId)
+    } catch {
+      /* ignore silent sync error; status shows on explicit action */
+    }
+  }
+
+  const localSttPicker = localSttContainer
+    ? mountLocalSttPicker({
+        container: localSttContainer,
+        initialSelectedId: activeVoiceModel,
+        onSelectModel: (modelId, installed) => {
+          if (installed) {
+            activeVoiceModel = modelId
+            void persistSelectedVoiceModel(modelId)
+            showStatus('Выбрана локальная модель распознавания', 'success')
+          }
+        },
+        onModelDownloaded: modelId => {
+          activeVoiceModel = modelId
+          void persistSelectedVoiceModel(modelId)
+          notifySttModelsChanged()
+          showStatus('Локальная модель скачана и готова к работе', 'success')
+        },
+        onModelDeleted: (modelId, models) => {
+          notifySttModelsChanged()
+          const nextInstalled = models.find(m => m.installed)
+          if (activeVoiceModel === modelId) {
+            activeVoiceModel = nextInstalled?.id ?? DEFAULT_GUEST_MODELS.voiceModel
+            void persistSelectedVoiceModel(activeVoiceModel)
+          }
+          showStatus('Модель удалена с диска', 'neutral')
+        },
+        onError: msg => showStatus(msg, 'error')
+      })
+    : undefined
+
+  const renderProviderModeView = (mode: 'zipply' | 'guest', provider: ProviderStatus): void => {
+    draftMode = mode
+    const isZipply = mode === 'zipply'
+    const electron = isElectronAuthAvailable()
+    const authState = getCachedAuthState()
+    const isZipplyAuthed = electron && (authState.sessionStatus === 'authenticated' || (provider.authMode === 'zipply' && provider.hasKey))
+
+    selectSegment(authModeGroup, mode)
+    if (zipplyModeBtn) {
+      zipplyModeBtn.disabled = !electron
+      zipplyModeBtn.title = electron ? '' : 'Аккаунт Zipply доступен в приложении Zipply Desktop'
+    }
 
     if (zipplyInfoCard) zipplyInfoCard.hidden = !isZipply
+    if (zipplyAuthedRow) zipplyAuthedRow.hidden = !isZipply || !isZipplyAuthed
+    if (zipplyUnauthedRow) zipplyUnauthedRow.hidden = !isZipply || isZipplyAuthed
+    if (zipplyUnauthedDesc) {
+      zipplyUnauthedDesc.textContent = !electron
+        ? 'Аккаунт Zipply доступен только в приложении Zipply Desktop'
+        : authState.sessionStatus === 'expired'
+          ? 'Сессия истекла — войдите снова через Zipply, чтобы получить доступ к моделям'
+          : 'Войдите через Zipply, чтобы использовать встроенные модели и лимиты аккаунта'
+    }
+    if (zipplySignInButton) {
+      zipplySignInButton.hidden = !electron
+    }
+
     if (guestConnectionCard) guestConnectionCard.hidden = isZipply
-    if (importGuestModelsButton) importGuestModelsButton.hidden = isZipply || !isElectronAuthAvailable()
+    if (importGuestModelsButton) importGuestModelsButton.hidden = isZipply || !electron
     if (tavilyCard) tavilyCard.hidden = isZipply
-    if (modelsResetButton) modelsResetButton.hidden = !isZipply
+    if (modelsResetButton) modelsResetButton.hidden = !isZipply || !isZipplyAuthed
 
-    activeApiMode = provider.apiMode === 'responses' ? 'responses' : 'chat_completions'
-    if (baseUrlInput) baseUrlInput.value = provider.baseUrl || ''
-    selectSegment(apiModeGroup, activeApiMode)
+    if (isZipply) {
+      if (embeddingTrigger) embeddingTrigger.disabled = false
+      if (embeddingNoteEl) {
+        embeddingNoteEl.hidden = true
+        embeddingNoteEl.textContent = ''
+      }
+      const authModels = authState.models
+      const sourceModels = authModels.length > 0 ? authModels : REAL_ZIPPLY_FALLBACK_MODELS
+      activeCatalog = sourceModels
 
-    syncModePresets(provider)
+      const chats = sourceModels.filter(m => m.category === 'chat').map(toSelectOption)
+      const chatOpts = uniqueSelectOptions(
+        chats.length > 0
+          ? chats
+          : [{ value: DEFAULT_ZIPPLY_MODELS.model, label: formatModelDisplayName(DEFAULT_ZIPPLY_MODELS.model) }]
+      )
 
-    if (modelInput) {
-      modelInput.placeholder = isZipply ? DEFAULT_ZIPPLY_MODELS.model : DEFAULT_GUEST_MODELS.model
-      modelInput.value = provider.model || (isZipply ? DEFAULT_ZIPPLY_MODELS.model : DEFAULT_GUEST_MODELS.model)
-    }
-    if (fastModelInput) {
-      fastModelInput.placeholder = isZipply ? DEFAULT_ZIPPLY_MODELS.fastModel : DEFAULT_GUEST_MODELS.fastModel
-      fastModelInput.value = provider.fastModel || (isZipply ? DEFAULT_ZIPPLY_MODELS.fastModel : DEFAULT_GUEST_MODELS.fastModel)
-    }
-    if (classifierModelInput) {
-      classifierModelInput.placeholder = isZipply ? DEFAULT_ZIPPLY_MODELS.classifierModel : DEFAULT_GUEST_MODELS.classifierModel
-      classifierModelInput.value = provider.classifierModel || (isZipply ? DEFAULT_ZIPPLY_MODELS.classifierModel : DEFAULT_GUEST_MODELS.classifierModel)
-    }
-    if (embeddingModelInput) {
-      embeddingModelInput.placeholder = isZipply ? DEFAULT_ZIPPLY_MODELS.embeddingModel : DEFAULT_GUEST_MODELS.embeddingModel
-      embeddingModelInput.value = provider.embeddingModel || (isZipply ? DEFAULT_ZIPPLY_MODELS.embeddingModel : DEFAULT_GUEST_MODELS.embeddingModel)
+      const classifiers = sourceModels.filter(m => m.category === 'classifier').map(toSelectOption)
+      const classifierOpts = uniqueSelectOptions(
+        classifiers.length > 0
+          ? classifiers
+          : [{ value: DEFAULT_ZIPPLY_MODELS.classifierModel, label: DEFAULT_ZIPPLY_MODELS.classifierModel }]
+      )
+
+      const embeddings = sourceModels.filter(m => m.category === 'embeddings').map(toSelectOption)
+      const embeddingOpts = uniqueSelectOptions(
+        embeddings.length > 0
+          ? embeddings
+          : [{ value: DEFAULT_ZIPPLY_MODELS.embeddingModel, label: DEFAULT_ZIPPLY_MODELS.embeddingModel }]
+      )
+
+      const targetMain = provider.authMode === 'zipply' ? (provider.model || DEFAULT_ZIPPLY_MODELS.model) : DEFAULT_ZIPPLY_MODELS.model
+      const targetFast = provider.authMode === 'zipply' ? (provider.fastModel || DEFAULT_ZIPPLY_MODELS.fastModel) : DEFAULT_ZIPPLY_MODELS.fastModel
+      const targetClassifier = provider.authMode === 'zipply' ? (provider.classifierModel || DEFAULT_ZIPPLY_MODELS.classifierModel) : DEFAULT_ZIPPLY_MODELS.classifierModel
+      const targetEmbedding = provider.authMode === 'zipply' ? (provider.embeddingModel || DEFAULT_ZIPPLY_MODELS.embeddingModel) : DEFAULT_ZIPPLY_MODELS.embeddingModel
+
+      mainField.setOptions(chatOpts, targetMain, false)
+      fastField.setOptions(chatOpts, targetFast, false)
+      classifierField.setOptions(classifierOpts, targetClassifier, false)
+      embeddingField.setOptions(embeddingOpts, targetEmbedding, false)
+      return
     }
 
-    syncAllModelMeta()
+    const custom = getCustomSnapshot(provider)
+    const initialPresetId: ApiPresetId = isApiPresetId(custom.presetId)
+      ? custom.presetId
+      : matchApiPresetByBaseUrl(custom.baseUrl)
+    applyPresetToForm(initialPresetId, provider, false)
+  }
+
+  const syncRouterForm = (provider: ProviderStatus, forcedMode?: 'zipply' | 'guest'): void => {
+    latestProviderStatus = provider
+    if (forcedMode) {
+      manualDraftOverride = true
+    }
+
+    const targetViewMode: 'zipply' | 'guest' =
+      forcedMode ??
+      (manualDraftOverride ? draftMode : (isElectronAuthAvailable() && provider.authMode === 'zipply' ? 'zipply' : 'guest'))
 
     activeVoiceModel = provider.voiceModel || DEFAULT_GUEST_MODELS.voiceModel
     void localSttPicker?.refresh(activeVoiceModel)
 
-    updateKeyBadge(keyBadge, Boolean(provider.hasKey))
-    if (apiKeyInput) apiKeyInput.value = ''
     updateKeyBadge(tavilyKeyBadge, Boolean(provider.hasTavilyKey))
     if (tavilyKeyInput) tavilyKeyInput.value = ''
-    activeFishAudioEnabled = provider.fishAudioEnabled !== false
-    if (fishAudioEnabledSwitch) fishAudioEnabledSwitch.setAttribute('aria-checked', String(activeFishAudioEnabled))
-    updateKeyBadge(fishAudioKeyBadge, Boolean(provider.hasFishAudioKey))
-    if (fishAudioKeyInput) fishAudioKeyInput.value = ''
-    if (fishAudioVoiceIdInput) fishAudioVoiceIdInput.value = provider.fishAudioVoiceId || ''
+
+    renderProviderModeView(targetViewMode, provider)
   }
 
   const refresh = async (): Promise<void> => {
@@ -347,6 +701,8 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     try {
       const provider = await loadRouterStatus()
       if (seq !== routerLoadSeq) return
+      manualDraftOverride = false
+      draftByPreset.clear()
       syncRouterForm(provider)
     } catch (error) {
       if (seq !== routerLoadSeq) return
@@ -354,20 +710,44 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     }
   }
 
-  modelInput?.addEventListener('input', () => renderModelMeta(mainModelMeta, modelInput.value))
-  classifierModelInput?.addEventListener('input', () => renderModelMeta(classifierModelMeta, classifierModelInput.value))
-  embeddingModelInput?.addEventListener('input', () => renderModelMeta(embeddingModelMeta, embeddingModelInput.value))
+  bindSegmentGroup(authModeGroup, value => {
+    const targetMode: 'zipply' | 'guest' = value === 'zipply' && isElectronAuthAvailable() ? 'zipply' : 'guest'
+    manualDraftOverride = true
+    if (latestProviderStatus) {
+      renderProviderModeView(targetMode, latestProviderStatus)
+    }
+    showStatus('')
+  })
 
   bindSegmentGroup(apiModeGroup, value => {
-    activeApiMode = value === 'responses' ? 'responses' : 'chat_completions'
+    const nextMode: ApiMode = value === 'responses'
+      ? 'responses'
+      : value === 'anthropic_messages'
+        ? 'anthropic_messages'
+        : 'chat_completions'
+    const preset = getApiPreset(activePresetId)
+    activeApiMode = preset.supportedApiModes.includes(nextMode) ? nextMode : preset.defaultApiMode
     selectSegment(apiModeGroup, activeApiMode)
     showStatus('')
   })
 
-  fishAudioEnabledSwitch?.addEventListener('click', () => {
-    activeFishAudioEnabled = !activeFishAudioEnabled
-    fishAudioEnabledSwitch.setAttribute('aria-checked', String(activeFishAudioEnabled))
-    showStatus('')
+  zipplySignInButton?.addEventListener('click', async () => {
+    if (!isElectronAuthAvailable()) return
+    zipplySignInButton.disabled = true
+    showStatus('Откройте окно браузера для входа в Zipply…', 'neutral')
+    try {
+      const next = await startZipplySignIn()
+      if (next.sessionStatus === 'authenticated') {
+        await refresh()
+        showStatus('Вход через Zipply выполнен', 'success')
+      } else if (next.lastError) {
+        showStatus(next.lastError, 'error')
+      }
+    } catch (error) {
+      showStatus(error instanceof Error ? error.message : 'Не удалось выполнить вход', 'error')
+    } finally {
+      zipplySignInButton.disabled = false
+    }
   })
 
   refreshModelsButton?.addEventListener('click', async () => {
@@ -390,10 +770,13 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     try {
       const updated = await importRouterModels(
         baseUrlInput?.value.trim() || undefined,
-        apiKeyInput?.value ?? undefined
+        apiKeyInput?.value ?? undefined,
+        'guest',
+        activePresetId
       )
-      syncRouterForm(updated)
-      const count = updated.models?.length ?? 0
+      draftByPreset.delete(activePresetId)
+      syncRouterForm(updated, 'guest')
+      const count = updated.customApi?.models?.length ?? updated.models?.length ?? 0
       showStatus(count > 0 ? `Импортировано моделей: ${count}` : 'Список моделей обновлён', 'success')
     } catch (error) {
       showStatus(error instanceof Error ? error.message : 'Не удалось импортировать модели из API', 'error')
@@ -403,7 +786,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   })
 
   modelsResetButton?.addEventListener('click', async () => {
-    if (activeAuthMode !== 'zipply') return
+    if (draftMode !== 'zipply') return
     modelsResetButton.disabled = true
     showStatus('Сброс моделей к рекомендациям сервера…', 'neutral')
     try {
@@ -413,12 +796,9 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
         fastModel: '',
         classifierModel: '',
         embeddingModel: '',
-        voiceModel: activeVoiceModel,
-        fishAudioApiKey: fishAudioKeyInput?.value ?? '',
-        fishAudioVoiceId: fishAudioVoiceIdInput?.value.trim() ?? '',
-        fishAudioEnabled: activeFishAudioEnabled
+        voiceModel: activeVoiceModel
       })
-      syncRouterForm(saved)
+      syncRouterForm(saved, 'zipply')
       showStatus('Восстановлены рекомендованные модели Zipply', 'success')
     } catch (error) {
       showStatus(error instanceof Error ? error.message : 'Не удалось сбросить модели', 'error')
@@ -428,40 +808,44 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   })
 
   const saveAll = async (): Promise<void> => {
+    const isZipply = draftMode === 'zipply'
+    if (isZipply && (!isElectronAuthAvailable() || getCachedAuthState().sessionStatus !== 'authenticated')) {
+      showStatus('Войдите через Zipply или переключитесь на «Свой API»', 'error')
+      return
+    }
     if (routerSaveButton) routerSaveButton.disabled = true
     showStatus('Сохранение настроек подключений...', 'neutral')
+    const preset = getApiPreset(activePresetId)
     try {
-      const isZipply = activeAuthMode === 'zipply'
       const saved = await saveRouterSettings(
         isZipply
           ? {
               authMode: 'zipply',
-              model: modelInput?.value.trim() ?? '',
-              fastModel: fastModelInput?.value.trim() ?? '',
-              classifierModel: classifierModelInput?.value.trim() ?? '',
-              embeddingModel: embeddingModelInput?.value.trim() ?? '',
-              voiceModel: activeVoiceModel,
-              fishAudioApiKey: fishAudioKeyInput?.value ?? '',
-              fishAudioVoiceId: fishAudioVoiceIdInput?.value.trim() ?? '',
-              fishAudioEnabled: activeFishAudioEnabled
+              model: mainField.getValue(),
+              fastModel: fastField.getValue(),
+              classifierModel: classifierField.getValue(),
+              embeddingModel: embeddingField.getValue(),
+              voiceModel: activeVoiceModel
             }
           : {
               authMode: 'guest',
+              presetId: activePresetId,
               baseUrl: baseUrlInput?.value.trim() ?? '',
               apiMode: activeApiMode,
               apiKey: apiKeyInput?.value ?? '',
               tavilyApiKey: tavilyKeyInput?.value ?? '',
-              fishAudioApiKey: fishAudioKeyInput?.value ?? '',
-              fishAudioVoiceId: fishAudioVoiceIdInput?.value.trim() ?? '',
-              fishAudioEnabled: activeFishAudioEnabled,
-              model: modelInput?.value.trim() ?? '',
-              fastModel: fastModelInput?.value.trim() || DEFAULT_GUEST_MODELS.fastModel,
-              classifierModel: classifierModelInput?.value.trim() || DEFAULT_GUEST_MODELS.classifierModel,
-              embeddingModel: embeddingModelInput?.value.trim() || DEFAULT_GUEST_MODELS.embeddingModel,
+              model: mainField.getValue(),
+              fastModel: fastField.getValue() || preset.defaultModels.fastModel,
+              classifierModel: classifierField.getValue() || preset.defaultModels.classifierModel,
+              embeddingModel: preset.supportsEmbeddings
+                ? (embeddingField.getValue() || preset.defaultModels.embeddingModel)
+                : '',
               voiceModel: activeVoiceModel
             }
       )
-      syncRouterForm(saved)
+      draftByPreset.clear()
+      manualDraftOverride = false
+      syncRouterForm(saved, isZipply ? 'zipply' : 'guest')
       onStorageChanged()
       const activeCtx = getActiveWorkspaceContext()
       if (activeCtx.folderPath && activeCtx.isProject !== false) {
@@ -478,12 +862,14 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   routerSaveButton?.addEventListener('click', () => void saveAll())
 
   subscribeAuthState(() => {
-    if (isOpen()) void refresh()
+    if (!isOpen() || manualDraftOverride) return
+    void refresh()
   })
 
   window.addEventListener(PROVIDER_CHANGED_EVENT, event => {
     const status = (event as CustomEvent<ProviderStatus>).detail
     if (status) {
+      draftByPreset.clear()
       syncRouterForm(status)
     } else if (isOpen()) {
       void refresh()

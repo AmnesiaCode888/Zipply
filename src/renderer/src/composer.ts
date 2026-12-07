@@ -18,6 +18,7 @@ import {
   syncDraftSessionTransition
 } from './composer-segments'
 import { initComposerVoice } from './composer-voice'
+import { initSttOnboarding } from './voice/stt-onboarding'
 import { initChatStatusPill } from './chatStatusPill'
 import { initMessageActions } from './message-actions'
 import { createProjectsController } from './projects'
@@ -199,6 +200,7 @@ if (form && input && tray && send && field && header && feed && list) {
       }
     })
   }
+  initSttOnboarding()
 
   const contextPctEl = document.querySelector<HTMLElement>('#composer-context-pct')
   const contextBarFillEl = document.querySelector<HTMLElement>('#composer-context-bar-fill')

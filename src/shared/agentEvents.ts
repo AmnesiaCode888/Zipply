@@ -81,13 +81,25 @@ export interface PlanStep {
   status: 'pending' | 'in_progress' | 'completed'
 }
 
+export interface CybersecurityModelSuggestion {
+  id: string
+  displayName: string
+}
+
 export type AgentEvent =
   | { type: 'subagent_update'; agent: SubagentSnapshot; requestId?: string }
   | { type: 'uncensored_mode_prompt'; promptId: string; sessionId: string; requestId: string }
   | { type: 'uncensored_mode_enabled'; requestId?: string }
+  | {
+      type: 'cybersecurity_model_required'
+      message: string
+      currentModel?: string
+      suggestedModels: CybersecurityModelSuggestion[]
+      requestId?: string
+    }
   | ({ type: 'context_status'; requestId?: string } & AgentContextStatus)
   | { type: 'tool_baseline'; callId: string; content: string; requestId?: string }
-  | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; trustFolder?: string; serverId?: string; toolId?: string; toolName?: string; requestId?: string }
+  | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; trustFolder?: string; serverId?: string; toolId?: string; toolName?: string; rememberKey?: string; rememberLabel?: string; requestId?: string }
   | ({ type: 'question_request'; questionId: string; requestId?: string } & QuestionRequest)
   | { type: 'history'; messages: AgentHistoryMessage[]; requestId?: string }
   | { type: 'reminder_schedule'; taskId: string; runAt?: number; requestId?: string }

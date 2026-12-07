@@ -2,6 +2,7 @@ import type { PersistedChatSession } from '../shared/chatSession'
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
+import type { ApiPresetId } from '../shared/apiPresets'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
 import type { ZipplyAuthState, ZipplyAvatarPayload } from '../shared/auth'
 import type { UserPromptState } from '../shared/userPrompt'
@@ -71,6 +72,12 @@ import {
   type VoiceTurnEvent,
   type VoiceTurnStartRequest
 } from '../shared/voiceAssistant'
+import type {
+  McpImportResult,
+  McpServerPublicView,
+  McpServerUpsertInput,
+  McpStateSnapshot
+} from '../shared/mcp'
 import {
   POWER_RESUME_CHANNEL,
   TRAY_COMMAND_CHANNEL,
@@ -91,6 +98,7 @@ import {
 
 const api = {
   platform: process.platform,
+  isE2e: Boolean(process.env.ZIPPLY_E2E_ROOT) && process.env.ZIPPLY_ENABLE_STT_ONBOARDING !== '1',
   auth: {
     getState: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:getState'),
     getAvatar: (): Promise<ZipplyAvatarPayload | null> => ipcRenderer.invoke('auth:getAvatar'),
@@ -114,8 +122,8 @@ const api = {
       ipcRenderer.invoke('provider:setActiveModel', { model, reasoningEffort }),
     setVoiceModel: (voiceModel: string): Promise<ProviderStatus> =>
       ipcRenderer.invoke('provider:setVoiceModel', { voiceModel }),
-    importModels: (baseUrl?: string, apiKey?: string): Promise<ProviderStatus> =>
-      ipcRenderer.invoke('provider:importModels', { baseUrl, apiKey })
+    importModels: (baseUrl?: string, apiKey?: string, mode?: 'zipply' | 'guest', presetId?: ApiPresetId): Promise<ProviderStatus> =>
+      ipcRenderer.invoke('provider:importModels', { baseUrl, apiKey, mode, presetId })
   },
   userPrompt: {
     get: (): Promise<UserPromptState> => ipcRenderer.invoke('userPrompt:get'),
@@ -196,7 +204,14 @@ const api = {
     cancel: (requestId: string): void => ipcRenderer.send('agent:cancel', { requestId }),
     setAccessMode: (accessMode: 'read-only' | 'confirm' | 'automatic' | 'unrestricted'): void =>
       ipcRenderer.send('agent:setAccessMode', { accessMode }),
-    approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string): void => ipcRenderer.send('agent:approval', { requestId, approvalId, approved, ...(trustFolder ? { trustFolder } : {}) }),
+    approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string, remember?: boolean): void =>
+      ipcRenderer.send('agent:approval', {
+        requestId,
+        approvalId,
+        approved,
+        ...(trustFolder ? { trustFolder } : {}),
+        ...(remember ? { remember: true } : {})
+      }),
     answer: (requestId: string, questionId: string, answer: QuestionAnswer): void => ipcRenderer.send('agent:answer', { requestId, questionId, answer }),
     generateTitle: (userMessage: string, settings?: any): Promise<string | null> =>
       ipcRenderer.invoke('agent:generateTitle', { userMessage, settings }),
@@ -450,8 +465,8 @@ const api = {
       ipcRenderer.invoke('codeContext:getSettings'),
     updateSettings: (patch: Partial<CodeContextSettings>): Promise<CodeContextSettings> =>
       ipcRenderer.invoke('codeContext:updateSettings', patch),
-    clearCache: (workspacePath?: string): Promise<CodeContextClearResult> =>
-      ipcRenderer.invoke('codeContext:clearCache', workspacePath),
+    clearCache: (workspacePath?: string, dbFileName?: string): Promise<CodeContextClearResult> =>
+      ipcRenderer.invoke('codeContext:clearCache', workspacePath, dbFileName),
     search: (workspacePath: string, query: string, options?: { limit?: number; includeGraph?: boolean }): Promise<CodeContextSearchResponse> =>
       ipcRenderer.invoke('codeContext:search', workspacePath, query, options),
     expandChunk: (workspacePath: string, chunkId: string): Promise<string> =>
@@ -492,6 +507,19 @@ const api = {
       ipcRenderer.on(POWER_RESUME_CHANNEL, listener)
       return () => ipcRenderer.removeListener(POWER_RESUME_CHANNEL, listener)
     }
+  },
+  mcp: {
+    list: (): Promise<McpStateSnapshot> => ipcRenderer.invoke('mcp:list'),
+    saveServer: (input: McpServerUpsertInput): Promise<McpServerPublicView> =>
+      ipcRenderer.invoke('mcp:saveServer', input),
+    toggleServer: (id: string, enabled: boolean): Promise<McpServerPublicView> =>
+      ipcRenderer.invoke('mcp:toggleServer', { id, enabled }),
+    deleteServer: (id: string): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('mcp:deleteServer', { id }),
+    importJson: (rawJson: string): Promise<McpImportResult> =>
+      ipcRenderer.invoke('mcp:importJson', { rawJson }),
+    testServer: (id: string): Promise<McpServerPublicView> =>
+      ipcRenderer.invoke('mcp:testServer', { id })
   }
 }
 

@@ -5,7 +5,7 @@ import type { ProviderSettings } from '../services/ProviderSettings'
 import type { ChatConfig } from '../agent/services/chat/types'
 import type { RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from '../services/changes/WorkspaceChangesService'
-import { AgentRunService, type AgentRunObserver } from '../services/AgentRunService'
+import { AgentRunService, type AgentRunObserver, type McpIntegrationServices } from '../services/AgentRunService'
 import { AgentInteractionBroker, type InteractionObserver } from './AgentInteractionBroker'
 import { isMainFrame, isPlainObject, requireMainFrame } from './agentIpcTypes'
 import type { ScheduledTaskStore } from '../services/ScheduledTaskStore'
@@ -35,12 +35,15 @@ export class AgentIpcHandler {
     private readonly tasks?: ScheduledTaskStore,
     codeContext?: CodeContextService,
     userPrompt?: UserPromptStore,
-    private readonly observer?: AgentLifecycleObserver
+    private readonly observer?: AgentLifecycleObserver,
+    mcpServices?: McpIntegrationServices
   ) {
-    this.interactions = new AgentInteractionBroker(observer)
+    this.interactions = new AgentInteractionBroker(observer, (serverId, toolName, fingerprint) => {
+      mcpServices?.trustStore.rememberTrust(serverId, toolName, fingerprint)
+    })
     this.runs = new AgentRunService(this.interactions, provider, journal, changes, tasks, (sender, sessionId) => {
       this.playSoundIfBackground(sender, [sessionId], 'reply-ready')
-    }, codeContext, userPrompt, observer)
+    }, codeContext, userPrompt, observer, mcpServices)
   }
 
   private playSoundIfBackground(sender: Electron.WebContents, sessionIds: (string | undefined)[], sound: NotificationSound): void {

@@ -112,6 +112,13 @@ test('authService returns guest fallback without Electron API and manages blob a
     assert.equal(url2, 'blob:mock-2')
     assert.deepEqual(revoked, ['blob:mock-1'])
 
+    window.api.auth.getAvatar = async () => null
+    const clearedOnEmpty = await resolveAuthAvatarUrl({ ...authState, avatarVersion: 3 })
+    assert.equal(clearedOnEmpty, null)
+    const stillCleared = await resolveAuthAvatarUrl({ ...authState, avatarVersion: 3 })
+    assert.equal(stillCleared, null)
+    assert.deepEqual(revoked, ['blob:mock-1', 'blob:mock-2'])
+
     const cleared = await resolveAuthAvatarUrl({ ...authState, sessionStatus: 'signed_out' })
     assert.equal(cleared, null)
     assert.deepEqual(revoked, ['blob:mock-1', 'blob:mock-2'])

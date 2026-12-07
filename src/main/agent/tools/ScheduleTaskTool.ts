@@ -38,16 +38,16 @@ export class ScheduleTaskTool extends ToolBase {
   get name(): string { return 'schedule_task' }
 
   get description(): string {
-    return 'One-time schedules in this chat (runs when open & idle): remind (delay_seconds/run_at, optional prompt), create (self-contained prompt+time), list, cancel (id>=8 chars). Confirm briefly; omit ID.'
+    return 'One-time schedules in this chat (runs when open & idle). Actions: remind, create (self-contained prompt), list, cancel (id>=8). Confirm briefly; omit ID.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
-      action: { type: 'string', enum: ['remind', 'create', 'list', 'cancel'], description: 'Use remind for a notification or create for a future agent turn.', required: true },
-      prompt: { type: 'string', description: 'Required task instructions for create. Optional literal notification text for remind.', maxLength: 8000 },
-      delay_seconds: { type: 'integer', minimum: 1, description: 'Seconds from scheduling, used for relative requests. Takes precedence over run_at if both are sent.' },
-      run_at: { type: 'string', description: 'Future ISO 8601 timestamp for absolute requests, e.g. 2027-03-01T14:30 (local) or 2027-03-01T14:30+03:00.' },
-      id: { type: 'string', description: 'Task ID or unique prefix of at least eight characters (cancel).' }
+      action: { type: 'string', enum: ['remind', 'create', 'list', 'cancel'], required: true },
+      prompt: { type: 'string', description: 'Task instructions (create) or alert text (remind).', maxLength: 8000 },
+      delay_seconds: { type: 'integer', minimum: 1, description: 'Relative delay in seconds (overrides run_at).' },
+      run_at: { type: 'string', description: 'Future ISO 8601 timestamp.' },
+      id: { type: 'string', description: 'Task ID prefix (>=8 chars).' }
     }
   }
 

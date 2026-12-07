@@ -40,7 +40,6 @@ export class DeleteFileTool extends ToolBase {
     return {
       path: {
         type: 'string',
-        description: 'File path.',
         minLength: 1,
         required: true
       }

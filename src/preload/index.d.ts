@@ -1,8 +1,9 @@
 import type { PersistedChatSession } from '../shared/chatSession'
 import type { AgentEvent, AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
+import type { ApiPresetId } from '../shared/apiPresets'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
-import type { ZipplyAuthState, ZipplyAvatarPayload } from '../shared/auth'
+import type { AuthMode, ZipplyAuthState, ZipplyAvatarPayload } from '../shared/auth'
 import type { UserPromptState } from '../shared/userPrompt'
 import type { UpdateState } from '../shared/updates'
 import type {
@@ -43,6 +44,12 @@ import type {
   VoiceTurnStartRequest
 } from '../shared/voiceAssistant'
 import type {
+  McpImportResult,
+  McpServerPublicView,
+  McpServerUpsertInput,
+  McpStateSnapshot
+} from '../shared/mcp'
+import type {
   TrayBehaviorSettings,
   TrayCodingCommandResult,
   TrayCommand,
@@ -52,6 +59,7 @@ import type {
 
 export interface WindowApi {
   platform?: NodeJS.Platform
+  isE2e?: boolean
   auth?: {
     getState: () => Promise<ZipplyAuthState>
     getAvatar: () => Promise<ZipplyAvatarPayload | null>
@@ -69,7 +77,7 @@ export interface WindowApi {
     save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>
     setActiveModel?: (model: string, reasoningEffort?: string) => Promise<ProviderStatus>
     setVoiceModel?: (voiceModel: string) => Promise<ProviderStatus>
-    importModels?: (baseUrl?: string, apiKey?: string) => Promise<ProviderStatus>
+    importModels?: (baseUrl?: string, apiKey?: string, mode?: AuthMode, presetId?: ApiPresetId) => Promise<ProviderStatus>
   }
   userPrompt?: {
     get: () => Promise<UserPromptState>
@@ -135,7 +143,7 @@ export interface WindowApi {
     cancel: (requestId: string) => void
     setAccessMode?: (accessMode: 'read-only' | 'confirm' | 'automatic' | 'unrestricted') => void
     cancelSubagent?: (requestId: string, agentId: string) => void
-    approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string) => void
+    approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string, remember?: boolean) => void
     answer: (requestId: string, questionId: string, answer: QuestionAnswer) => void
     generateTitle: (userMessage: string, settings?: any) => Promise<string | null>
     polishVoiceText?: (rawText: string) => Promise<string | null>
@@ -326,7 +334,7 @@ export interface WindowApi {
     getSavings: (workspacePath: string, sessionId?: string) => Promise<TokenSavingsSummary>
     getSettings: () => Promise<CodeContextSettings>
     updateSettings: (patch: Partial<CodeContextSettings>) => Promise<CodeContextSettings>
-    clearCache: (workspacePath?: string) => Promise<CodeContextClearResult>
+    clearCache: (workspacePath?: string, dbFileName?: string) => Promise<CodeContextClearResult>
     search: (workspacePath: string, query: string, options?: { limit?: number; includeGraph?: boolean }) => Promise<CodeContextSearchResponse>
     expandChunk: (workspacePath: string, chunkId: string) => Promise<string>
     getMemory: (workspacePath: string, query?: string) => Promise<CodeContextMemorySnapshot>
@@ -346,6 +354,14 @@ export interface WindowApi {
     onCommand: (callback: (command: TrayCommand) => void) => () => void
     onSettingsChanged: (callback: (settings: TrayBehaviorSettings) => void) => () => void
     onPowerResume: (callback: () => void) => () => void
+  }
+  mcp?: {
+    list: () => Promise<McpStateSnapshot>
+    saveServer: (input: McpServerUpsertInput) => Promise<McpServerPublicView>
+    toggleServer: (id: string, enabled: boolean) => Promise<McpServerPublicView>
+    deleteServer: (id: string) => Promise<{ ok: boolean }>
+    importJson: (rawJson: string) => Promise<McpImportResult>
+    testServer: (id: string) => Promise<McpServerPublicView>
   }
 }
 

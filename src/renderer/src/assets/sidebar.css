@@ -1323,7 +1323,7 @@
   display: none;
 }
 
-body[data-section='voice'] .sidebar-collapsed-actions {
+body:is([data-section='voice'], [data-section='plugins']) .sidebar-collapsed-actions {
   display: none;
 }
 

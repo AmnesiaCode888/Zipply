@@ -21,9 +21,16 @@ import {
 } from '../../../shared/terminal'
 import { ChatSession } from '../types/chat'
 
+import {
+  getApiPreset,
+  isApiPresetId,
+  matchApiPresetByBaseUrl,
+  type ApiPresetId
+} from '../../../shared/apiPresets'
 import type { AuthMode } from '../../../shared/auth'
 import type {
   ApiMode,
+  CustomPresetProfile,
   ProviderSettingsInput,
   ProviderStatus
 } from '../../../shared/provider'
@@ -295,6 +302,7 @@ export async function saveUserPromptState(content: string): Promise<UserPromptSt
 function defaultRouterStatus(): ProviderStatus {
   return {
     authMode: 'guest',
+    presetId: 'custom',
     baseUrl: '',
     apiMode: 'chat_completions',
     model: DEFAULT_GUEST_MODELS.model,
@@ -308,7 +316,19 @@ function defaultRouterStatus(): ProviderStatus {
     hasTavilyKey: false,
     hasFishAudioKey: false,
     fishAudioVoiceId: '',
-    fishAudioEnabled: true
+    fishAudioEnabled: true,
+    customApi: {
+      presetId: 'custom',
+      baseUrl: '',
+      apiMode: 'chat_completions',
+      model: DEFAULT_GUEST_MODELS.model,
+      fastModel: DEFAULT_GUEST_MODELS.fastModel,
+      classifierModel: DEFAULT_GUEST_MODELS.classifierModel,
+      embeddingModel: DEFAULT_GUEST_MODELS.embeddingModel,
+      hasKey: false,
+      models: [],
+      presetProfiles: {}
+    }
   }
 }
 
@@ -316,8 +336,16 @@ function normalizeAuthMode(value: unknown): AuthMode {
   return value === 'zipply' || value === 'unselected' ? value : 'guest'
 }
 
-function normalizeApiMode(value: unknown): ApiMode {
-  return value === 'responses' ? 'responses' : 'chat_completions'
+function normalizeApiMode(value: unknown, presetId: ApiPresetId = 'custom'): ApiMode {
+  const preset = getApiPreset(presetId)
+  const candidate: ApiMode = value === 'responses'
+    ? 'responses'
+    : value === 'anthropic_messages'
+      ? 'anthropic_messages'
+      : value === 'chat_completions'
+        ? 'chat_completions'
+        : preset.defaultApiMode
+  return preset.supportedApiModes.includes(candidate) ? candidate : preset.defaultApiMode
 }
 
 function normalizeModelField(value: unknown, fallback: string): string {
@@ -347,27 +375,65 @@ export function loadLocalRouterStatus(): ProviderStatus {
     const parsed = raw ? (JSON.parse(raw) as Partial<ProviderStatus>) : {}
     const authMode = normalizeAuthMode(parsed.authMode)
     const baseUrl = typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl.trim().replace(/\/+$/, '') : ''
-    const hasStoredSecret = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}guest`))
+    const presetId: ApiPresetId = isApiPresetId(parsed.presetId) ? parsed.presetId : matchApiPresetByBaseUrl(baseUrl)
+    const preset = getApiPreset(presetId)
+    const hasStoredSecret = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}${presetId}`) || (presetId === 'custom' && appStorage.getItem(`${LOCAL_SECRET_PREFIX}guest`)))
     const hasTavily = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`))
     const hasFishAudio = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}fish_audio`))
-    const model = normalizeModelField(parsed.model, defaults.model)
+    const model = normalizeModelField(parsed.model, preset.defaultModels.model)
     const reasoningByModel = parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {}
+    const presetProfiles: Partial<Record<ApiPresetId, CustomPresetProfile>> =
+      parsed.customApi?.presetProfiles && typeof parsed.customApi.presetProfiles === 'object'
+        ? { ...parsed.customApi.presetProfiles }
+        : {}
+    const apiMode = normalizeApiMode(parsed.apiMode, presetId)
+    const fastModel = normalizeModelField(parsed.fastModel, preset.defaultModels.fastModel)
+    const classifierModel = normalizeModelField(parsed.classifierModel, preset.defaultModels.classifierModel)
+    const embeddingModel = preset.supportsEmbeddings
+      ? normalizeModelField(parsed.embeddingModel, preset.defaultModels.embeddingModel)
+      : (typeof parsed.embeddingModel === 'string' ? parsed.embeddingModel.trim() : '')
+    const hasKey = hasStoredSecret || Boolean(parsed.hasKey)
+    if (!presetProfiles[presetId] && (baseUrl || hasKey)) {
+      presetProfiles[presetId] = {
+        baseUrl: baseUrl || preset.baseUrl,
+        apiMode,
+        model,
+        fastModel,
+        classifierModel,
+        embeddingModel,
+        hasKey,
+        models: []
+      }
+    }
     return {
       authMode,
-      baseUrl,
-      apiMode: normalizeApiMode(parsed.apiMode),
+      presetId,
+      baseUrl: baseUrl || preset.baseUrl,
+      apiMode,
       model,
       reasoningEffort: reasoningByModel[model] || parsed.reasoningEffort || 'medium',
       reasoningByModel,
-      fastModel: normalizeModelField(parsed.fastModel, defaults.fastModel),
-      classifierModel: normalizeModelField(parsed.classifierModel, defaults.classifierModel),
-      embeddingModel: normalizeModelField(parsed.embeddingModel, defaults.embeddingModel),
+      fastModel,
+      classifierModel,
+      embeddingModel,
       voiceModel: normalizeModelField(parsed.voiceModel, defaults.voiceModel),
-      hasKey: hasStoredSecret || Boolean(parsed.hasKey),
+      hasKey,
       hasTavilyKey: hasTavily || Boolean(parsed.hasTavilyKey),
       hasFishAudioKey: hasFishAudio || Boolean(parsed.hasFishAudioKey),
       fishAudioVoiceId: typeof parsed.fishAudioVoiceId === 'string' ? parsed.fishAudioVoiceId.trim() : '',
-      fishAudioEnabled: parsed.fishAudioEnabled !== false
+      fishAudioEnabled: parsed.fishAudioEnabled !== false,
+      customApi: {
+        presetId,
+        baseUrl: baseUrl || preset.baseUrl,
+        apiMode,
+        model,
+        fastModel,
+        classifierModel,
+        embeddingModel,
+        hasKey,
+        models: [],
+        presetProfiles
+      }
     }
   } catch {
     return defaults
@@ -394,25 +460,38 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
   }
 
   const authMode = normalizeAuthMode(input.authMode)
-  const baseUrl = input.baseUrl?.trim() ? normalizeBaseUrl(input.baseUrl) : ''
-  const apiMode = normalizeApiMode(input.apiMode)
-  const defaults = defaultRouterStatus()
   const prevLocal = loadLocalRouterStatus()
+  const candidatePreset: ApiPresetId = isApiPresetId(input.presetId)
+    ? input.presetId
+    : (input.baseUrl?.trim() ? matchApiPresetByBaseUrl(input.baseUrl) : (prevLocal.presetId ?? 'custom'))
+  const candidateDef = getApiPreset(candidatePreset)
+  const rawBaseUrl = input.baseUrl !== undefined
+    ? input.baseUrl
+    : (candidatePreset !== 'custom' ? candidateDef.baseUrl : prevLocal.baseUrl)
+  const baseUrl = rawBaseUrl?.trim() ? normalizeBaseUrl(rawBaseUrl) : ''
+  const presetId: ApiPresetId = candidatePreset !== 'custom' && baseUrl && matchApiPresetByBaseUrl(baseUrl) !== candidatePreset
+    ? matchApiPresetByBaseUrl(baseUrl)
+    : candidatePreset
+  const preset = getApiPreset(presetId)
+  const prevProfile = prevLocal.customApi?.presetProfiles?.[presetId]
+  const apiMode = normalizeApiMode(input.apiMode ?? prevProfile?.apiMode, presetId)
   const model = normalizeModelField(input.model, '')
-  const fastModel = normalizeModelField(input.fastModel, defaults.fastModel)
-  const classifierModel = normalizeModelField(input.classifierModel, defaults.classifierModel)
-  const embeddingModel = normalizeModelField(input.embeddingModel, defaults.embeddingModel)
-  const voiceModel = normalizeModelField(input.voiceModel, defaults.voiceModel)
+  const fastModel = normalizeModelField(input.fastModel, prevProfile?.fastModel || preset.defaultModels.fastModel)
+  const classifierModel = normalizeModelField(input.classifierModel, prevProfile?.classifierModel || preset.defaultModels.classifierModel)
+  const embeddingModel = preset.supportsEmbeddings
+    ? normalizeModelField(input.embeddingModel, prevProfile?.embeddingModel || preset.defaultModels.embeddingModel)
+    : (typeof input.embeddingModel === 'string' ? input.embeddingModel.trim() : '')
+  const voiceModel = normalizeModelField(input.voiceModel, prevLocal.voiceModel)
 
   if (!model) throw new Error('Укажите ID основной текстовой модели.')
-  for (const id of [model, fastModel, classifierModel, embeddingModel, voiceModel]) {
+  for (const id of [model, fastModel, classifierModel, ...(embeddingModel ? [embeddingModel] : []), voiceModel]) {
     if (!/^[!-~]{1,256}$/.test(id)) {
       throw new Error(`Некорректный ID модели: ${id}`)
     }
   }
 
   const trimmedKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : ''
-  if (trimmedKey) appStorage.setItem(`${LOCAL_SECRET_PREFIX}guest`, 'configured')
+  if (trimmedKey) appStorage.setItem(`${LOCAL_SECRET_PREFIX}${presetId}`, 'configured')
   const trimmedTavily = typeof input.tavilyApiKey === 'string' ? input.tavilyApiKey.trim() : ''
   if (trimmedTavily) appStorage.setItem(`${LOCAL_SECRET_PREFIX}tavily`, 'configured')
   const trimmedFishAudio = typeof input.fishAudioApiKey === 'string' ? input.fishAudioApiKey.trim() : ''
@@ -424,8 +503,28 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
     : (reasoningByModel[model] || 'medium')
   reasoningByModel[model] = nextEffort
 
+  const hasKey = Boolean(
+    trimmedKey ||
+    appStorage.getItem(`${LOCAL_SECRET_PREFIX}${presetId}`) ||
+    (presetId === 'custom' && appStorage.getItem(`${LOCAL_SECRET_PREFIX}guest`))
+  )
+  const nextProfiles: Partial<Record<ApiPresetId, CustomPresetProfile>> = {
+    ...(prevLocal.customApi?.presetProfiles ?? {}),
+    [presetId]: {
+      baseUrl,
+      apiMode,
+      model,
+      fastModel,
+      classifierModel,
+      embeddingModel,
+      hasKey,
+      models: prevProfile?.models ?? []
+    }
+  }
+
   const next: ProviderStatus = {
     authMode,
+    presetId,
     baseUrl,
     apiMode,
     model,
@@ -435,11 +534,23 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
     classifierModel,
     embeddingModel,
     voiceModel,
-    hasKey: Boolean(trimmedKey || appStorage.getItem(`${LOCAL_SECRET_PREFIX}guest`)),
+    hasKey,
     hasTavilyKey: Boolean(trimmedTavily || appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`)),
     hasFishAudioKey: Boolean(trimmedFishAudio || appStorage.getItem(`${LOCAL_SECRET_PREFIX}fish_audio`)),
     fishAudioVoiceId: typeof input.fishAudioVoiceId === 'string' ? input.fishAudioVoiceId.trim() : (prevLocal.fishAudioVoiceId ?? ''),
-    fishAudioEnabled: typeof input.fishAudioEnabled === 'boolean' ? input.fishAudioEnabled : (prevLocal.fishAudioEnabled !== false)
+    fishAudioEnabled: typeof input.fishAudioEnabled === 'boolean' ? input.fishAudioEnabled : (prevLocal.fishAudioEnabled !== false),
+    customApi: {
+      presetId,
+      baseUrl,
+      apiMode,
+      model,
+      fastModel,
+      classifierModel,
+      embeddingModel,
+      hasKey,
+      models: prevProfile?.models ?? [],
+      presetProfiles: nextProfiles
+    }
   }
   appStorage.setItem(ROUTER_FALLBACK_KEY, JSON.stringify(next))
   return emitProviderChanged(next)
@@ -467,10 +578,15 @@ export async function saveVoiceModel(voiceModel: string): Promise<ProviderStatus
   return saveRouterSettings({ ...prev, voiceModel })
 }
 
-export async function importRouterModels(baseUrl?: string, apiKey?: string): Promise<ProviderStatus> {
+export async function importRouterModels(
+  baseUrl?: string,
+  apiKey?: string,
+  mode?: AuthMode,
+  presetId?: ApiPresetId
+): Promise<ProviderStatus> {
   const api = typeof window !== 'undefined' ? window.api?.provider : undefined
   if (api?.importModels) {
-    return emitProviderChanged(await api.importModels(baseUrl, apiKey))
+    return emitProviderChanged(await api.importModels(baseUrl, apiKey, mode, presetId))
   }
   return loadLocalRouterStatus()
 }

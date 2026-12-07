@@ -373,13 +373,11 @@ export class WebFetchTool extends ToolBase {
       },
       offset: {
         type: 'number',
-        description: 'Char offset.',
         minimum: 0,
         default: 0
       },
       max_chars: {
         type: 'number',
-        description: 'Max chars (500-30000).',
         minimum: 500,
         maximum: MAX_ALLOWED_CHARS,
         default: DEFAULT_MAX_CHARS

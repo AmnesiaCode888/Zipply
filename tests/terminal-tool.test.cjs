@@ -227,14 +227,14 @@ test('TerminalTool executes real PTY PowerShell commands immediately without >> 
   }
 })
 
-test('TerminalTool isolates escalated sandbox sessions, emits exit diagnostics, and surfaces sandbox in RuntimeContextProvider', async () => {
+test('TerminalTool isolates escalated sandbox sessions, emits exit diagnostics, and surfaces sandbox in EnvironmentProvider', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const { TerminalTool } = load('src/main/agent/tools/TerminalTool.ts')
-  const { RuntimeContextProvider } = load('src/main/agent/core/PromptProviders.ts')
+  const { EnvironmentProvider } = load('src/main/agent/core/PromptProviders.ts')
 
-  const ctxBlock = RuntimeContextProvider.render({ workspacePath: process.cwd() }, { accessMode: 'confirm', planMode: false })
-  assert.match(ctxBlock, /Песочница терминала:/)
-  assert.match(ctxBlock, /сеть: ограничена/)
+  const ctxBlock = EnvironmentProvider.render({ workspacePath: process.cwd() }, { accessMode: 'confirm', planMode: false })
+  assert.match(ctxBlock, /Sandbox:/)
+  assert.match(ctxBlock, /net=off/)
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-terminal-sandbox-'))
   const mgr = new TerminalSessionManager({ forceSpawnFallback: true })

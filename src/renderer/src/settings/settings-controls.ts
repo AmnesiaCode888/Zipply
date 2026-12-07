@@ -3,6 +3,10 @@ export type SettingsStatusState = 'neutral' | 'success' | 'error'
 export interface SelectOptionItem {
   value: string
   label: string
+  group?: string
+  badge?: string
+  title?: string
+  disabled?: boolean
 }
 
 export interface CustomSelectHandle {
@@ -23,7 +27,7 @@ export function bindSegmentGroup(group: HTMLElement | null, onSelect: (value: st
   group.addEventListener('click', event => {
     const target = (event.target as Element | null)?.closest<HTMLButtonElement>('[role="radio"]')
     const value = target?.dataset.value
-    if (!target || !value || !group.contains(target)) return
+    if (!target || target.disabled || target.getAttribute('aria-disabled') === 'true' || !value || !group.contains(target)) return
     onSelect(value)
   })
 }
@@ -36,7 +40,8 @@ export function closeAllSettingsDropdowns(): void {
 
 export function bindCustomSelect(
   root: HTMLElement | null,
-  onChange: (value: string) => void
+  onChange: (value: string) => void,
+  onOpenChange?: (open: boolean) => void
 ): CustomSelectHandle | null {
   if (!root) return null
   const trigger = root.querySelector<HTMLButtonElement>('.zipply-select-trigger')
@@ -45,9 +50,11 @@ export function bindCustomSelect(
   if (!trigger || !valueEl || !menu) return null
 
   const close = (): void => {
+    if (menu.hidden) return
     menu.hidden = true
     trigger.setAttribute('aria-expanded', 'false')
     openDropdownMenus.delete(close)
+    onOpenChange?.(false)
   }
 
   const open = (): void => {
@@ -55,6 +62,7 @@ export function bindCustomSelect(
     menu.hidden = false
     trigger.setAttribute('aria-expanded', 'true')
     openDropdownMenus.add(close)
+    onOpenChange?.(true)
     const selected = menu.querySelector<HTMLButtonElement>('[aria-selected="true"]')
     selected?.scrollIntoView({ block: 'nearest' })
   }
@@ -63,23 +71,54 @@ export function bindCustomSelect(
     root.dataset.value = value
     let matchedLabel = ''
     for (const opt of menu.querySelectorAll<HTMLButtonElement>('[role="option"]')) {
-      const selected = opt.dataset.value === value
+      const locked = opt.dataset.locked === 'true' || opt.getAttribute('aria-disabled') === 'true'
+      const selected = !locked && opt.dataset.value === value
       opt.setAttribute('aria-selected', String(selected))
-      if (selected) matchedLabel = opt.textContent?.trim() || ''
+      if (selected) {
+        matchedLabel =
+          opt.querySelector('.zipply-dropdown-option-label')?.textContent?.trim() ||
+          opt.textContent?.trim() ||
+          ''
+      }
     }
-    if (matchedLabel) valueEl.textContent = matchedLabel
+    valueEl.textContent = matchedLabel || value
   }
 
   const setOptions = (items: readonly SelectOptionItem[], selectedValue?: string): void => {
-    const nodes = items.map(item => {
+    let lastGroup = ''
+    const nodes: HTMLElement[] = []
+    for (const item of items) {
+      if (item.group && item.group !== lastGroup) {
+        lastGroup = item.group
+        const groupEl = document.createElement('div')
+        groupEl.className = 'zipply-dropdown-group'
+        groupEl.setAttribute('role', 'presentation')
+        groupEl.textContent = item.group
+        nodes.push(groupEl)
+      }
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'zipply-dropdown-option'
       btn.setAttribute('role', 'option')
       btn.dataset.value = item.value
-      btn.textContent = item.label
-      return btn
-    })
+      if (item.disabled) {
+        btn.dataset.locked = 'true'
+        btn.setAttribute('aria-disabled', 'true')
+      }
+      if (item.title) btn.title = item.title
+      if (item.badge) {
+        const textSpan = document.createElement('span')
+        textSpan.className = 'zipply-dropdown-option-label'
+        textSpan.textContent = item.label
+        const badgeSpan = document.createElement('span')
+        badgeSpan.className = 'zipply-dropdown-badge'
+        badgeSpan.textContent = item.badge
+        btn.append(textSpan, badgeSpan)
+      } else {
+        btn.textContent = item.label
+      }
+      nodes.push(btn)
+    }
     menu.replaceChildren(...nodes)
     syncSelection(selectedValue ?? root.dataset.value ?? items[0]?.value ?? '')
   }
@@ -93,7 +132,7 @@ export function bindCustomSelect(
   menu.addEventListener('click', event => {
     const opt = (event.target as Element | null)?.closest<HTMLButtonElement>('[role="option"]')
     const val = opt?.dataset.value
-    if (!opt || val === undefined) return
+    if (!opt || val === undefined || opt.dataset.locked === 'true' || opt.getAttribute('aria-disabled') === 'true') return
     syncSelection(val)
     close()
     onChange(val)

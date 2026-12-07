@@ -7,6 +7,7 @@ export interface UpdateState {
   releaseName: string | null
   releaseUrl: string
   releaseNotes: string | null
+  releaseImages: string[]
   publishedAt: string | null
   checkedAt: number | null
   error: string | null

@@ -61,31 +61,71 @@ test('automatic confirms recognized risky commands while unrestricted executes t
   }
 })
 
-test('unrestricted still asks before reading an external file', async () => {
+test('unrestricted reads external files without confirmation while automatic still asks', async () => {
   const { ToolExecutor } = load('src/main/agent/core/ToolExecutor.ts')
   const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-external-access-'))
   const workspace = path.join(root, 'workspace')
   const outside = path.join(root, 'outside.txt')
+  const outside2 = path.join(root, 'outside2.txt')
   await fs.mkdir(workspace)
   await fs.writeFile(outside, 'external')
+  await fs.writeFile(outside2, 'external-2')
   let approvals = 0
-  let executed = false
+  let executed = 0
   const tool = {
     name: 'read_file',
     validate: () => null,
     getExecutionPolicy: () => ({ mutates: false, cacheable: false, parallelSafe: false, domain: 'read' }),
-    getTargetPaths: args => [{ path: args.path, mode: 'read' }],
-    execute: async () => { executed = true; return { formattedContent: 'read', success: true } }
+    getTargetPaths: args => Array.isArray(args.paths)
+      ? args.paths.map(p => ({ path: p, mode: 'read' }))
+      : [{ path: args.path, mode: 'read' }],
+    execute: async () => { executed++; return { formattedContent: 'read', success: true } }
   }
   try {
     const board = new Blackboard()
     board.setArtifact('config', { accessMode: 'unrestricted', workspacePath: workspace, confirmAction: async () => { approvals++; return true } })
     await ToolExecutor.executeCalls({ getHandler: name => name === 'read_file' ? tool : undefined }, [
-      { id: 'outside', name: 'read_file', argumentsJson: JSON.stringify({ path: outside }) }
+      { id: 'outside', name: 'read_file', argumentsJson: JSON.stringify({ path: outside }) },
+      { id: 'outside-batch', name: 'read_file', argumentsJson: JSON.stringify({ paths: [outside, outside2] }) }
+    ], [], board, () => {})
+    assert.equal(approvals, 0)
+    assert.equal(executed, 2)
+
+    board.setArtifact('config', { accessMode: 'automatic', workspacePath: workspace, confirmAction: async () => { approvals++; return true } })
+    await ToolExecutor.executeCalls({ getHandler: name => name === 'read_file' ? tool : undefined }, [
+      { id: 'outside-auto', name: 'read_file', argumentsJson: JSON.stringify({ path: outside }) }
     ], [], board, () => {})
     assert.equal(approvals, 1)
-    assert.equal(executed, true)
+    assert.equal(executed, 3)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('StageMessageTool attaches external files without confirmation in unrestricted mode', async () => {
+  const { StageMessageTool } = load('src/main/agent/tools/StageMessageTool.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-stage-unrestricted-'))
+  const workspace = path.join(root, 'workspace')
+  const outside = path.join(root, 'outside.txt')
+  await fs.mkdir(workspace)
+  await fs.writeFile(outside, 'attachment-data')
+  let approvals = 0
+  try {
+    const board = new Blackboard()
+    board.setArtifact('config', {
+      accessMode: 'unrestricted',
+      workspacePath: workspace,
+      confirmAction: async () => { approvals++; return false }
+    })
+    const tool = new StageMessageTool()
+    const res = await tool.execute(
+      JSON.stringify({ action: 'attach', target: 'reply', attachments: [outside] }),
+      board
+    )
+    assert.equal(res.error, undefined)
+    assert.equal(approvals, 0)
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }

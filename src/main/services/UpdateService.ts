@@ -16,7 +16,10 @@ interface ZipplyAppUpdateResponse {
   displayName?: string
   latestVersion?: string
   downloadUrl?: string
+  downloadUrlWindows?: string | null
+  downloadUrlLinux?: string | null
   releaseNotes?: string | null
+  releaseImageUrls?: string[] | null
   hasUpdate?: boolean
   updatedAtUtc?: string | null
 }
@@ -28,6 +31,7 @@ export interface UpdateServiceDeps {
   fetchFn?: typeof fetch
   updateApiUrl?: string
   downloadUrl?: string
+  platform?: string
   checkIntervalMs?: number
   initialDelayMs?: number
 }
@@ -42,6 +46,24 @@ function safeHttpsUrl(candidate: unknown, fallback: string): string {
   }
 }
 
+function sanitizeHttpsImageUrls(candidates: unknown): string[] {
+  if (!Array.isArray(candidates)) return []
+  const result: string[] = []
+  for (const item of candidates) {
+    if (typeof item !== 'string' || !item.trim()) continue
+    try {
+      const parsed = new URL(item.trim())
+      if (parsed.protocol === 'https:') {
+        const normalized = parsed.toString()
+        if (!result.includes(normalized)) result.push(normalized)
+      }
+    } catch {
+      // Ignore invalid image URLs.
+    }
+  }
+  return result
+}
+
 export class UpdateService extends EventEmitter {
   private state: UpdateState
   private inflight: Promise<UpdateState> | null = null
@@ -50,6 +72,7 @@ export class UpdateService extends EventEmitter {
   private readonly fetchFn: typeof fetch
   private readonly updateApiUrl: string
   private readonly downloadUrl: string
+  private readonly platform: string
   private readonly checkIntervalMs: number
   private readonly initialDelayMs: number
 
@@ -58,6 +81,7 @@ export class UpdateService extends EventEmitter {
     this.fetchFn = deps.fetchFn ?? fetch
     this.updateApiUrl = deps.updateApiUrl ?? ZIPPLY_UPDATE_API_URL
     this.downloadUrl = deps.downloadUrl ?? ZIPPLY_DOWNLOAD_URL
+    this.platform = deps.platform ?? process.platform
     this.checkIntervalMs = deps.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS
     this.initialDelayMs = deps.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS
     this.state = {
@@ -67,6 +91,7 @@ export class UpdateService extends EventEmitter {
       releaseName: null,
       releaseUrl: this.downloadUrl,
       releaseNotes: null,
+      releaseImages: [],
       publishedAt: null,
       checkedAt: null,
       error: null
@@ -119,6 +144,7 @@ export class UpdateService extends EventEmitter {
     try {
       const url = new URL(this.updateApiUrl)
       url.searchParams.set('currentVersion', this.state.currentVersion)
+      url.searchParams.set('platform', this.platform)
       const response = await this.fetchFn(url.toString(), {
         method: 'GET',
         headers: {
@@ -134,6 +160,7 @@ export class UpdateService extends EventEmitter {
           latestVersion: this.state.currentVersion,
           releaseName: null,
           releaseNotes: null,
+          releaseImages: [],
           publishedAt: null,
           checkedAt: Date.now(),
           error: null
@@ -144,13 +171,20 @@ export class UpdateService extends EventEmitter {
       const payload = (await response.json()) as ZipplyAppUpdateResponse
       const latestVersion = payload.latestVersion ? normalizeVersion(payload.latestVersion) : this.state.currentVersion
       const available = Boolean(payload.hasUpdate) || (Boolean(payload.latestVersion) && isUpdateAvailable(this.state.currentVersion, latestVersion))
+      const platformDownload =
+        this.platform === 'win32'
+          ? payload.downloadUrlWindows
+          : this.platform === 'linux'
+            ? payload.downloadUrlLinux
+            : null
       return this.setState({
         ...this.state,
         status: available ? 'available' : 'up-to-date',
         latestVersion,
         releaseName: payload.displayName?.trim() || null,
-        releaseUrl: safeHttpsUrl(payload.downloadUrl, this.downloadUrl),
+        releaseUrl: safeHttpsUrl(platformDownload || payload.downloadUrl, this.downloadUrl),
         releaseNotes: typeof payload.releaseNotes === 'string' && payload.releaseNotes.trim() ? payload.releaseNotes.trim() : null,
+        releaseImages: sanitizeHttpsImageUrls(payload.releaseImageUrls),
         publishedAt: payload.updatedAtUtc || null,
         checkedAt: Date.now(),
         error: null

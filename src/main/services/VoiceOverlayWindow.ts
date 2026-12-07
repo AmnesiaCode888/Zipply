@@ -1,6 +1,7 @@
 import { app, BrowserWindow, screen } from 'electron'
 import { readFileSync } from 'fs'
 import { join } from 'path'
+import type { AppSection } from '../../shared/tray'
 import type { VoiceOverlayStatePayload } from '../../shared/voiceAssistant'
 
 const OVERLAY_WIDTH = 520
@@ -558,7 +559,7 @@ export function shouldShowVoiceOverlay(
 
 export function shouldExposeVoiceOverlay(
   mainWindow: BrowserWindow | null,
-  mainSection: 'workspace' | 'voice' | 'settings' = 'voice'
+  mainSection: AppSection = 'voice'
 ): boolean {
   return isMainWindowBackgrounded(mainWindow) || mainSection !== 'voice'
 }
@@ -600,7 +601,7 @@ export class VoiceOverlayWindow {
   constructor(
     private readonly getMainWindow: () => BrowserWindow | null,
     private readonly options: {
-      getMainSection?: () => 'workspace' | 'voice' | 'settings'
+      getMainSection?: () => AppSection
       onOpenApp?: (wasBackgrounded: boolean) => void
     } = {}
   ) {}

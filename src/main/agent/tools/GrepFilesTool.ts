@@ -41,46 +41,39 @@ export class GrepFilesTool extends ToolBase {
       },
       path: {
         type: 'string',
-        description: 'Dir or file.',
         default: '.'
       },
       glob: {
         type: 'string',
-        description: 'Filter (e.g. "*.ts").'
+        description: 'e.g. "*.ts".'
       },
       case_sensitive: {
         type: 'boolean',
-        description: 'Case-sensitive.',
         default: false
       },
       literal: {
         type: 'boolean',
-        description: 'Literal match.',
         default: false
       },
       context_lines: {
         type: 'number',
-        description: 'Context lines (0-5).',
         minimum: 0,
         maximum: 5,
         default: 0
       },
       output_mode: {
         type: 'string',
-        description: 'Result format.',
         enum: ['content', 'files', 'count'],
         default: 'content'
       },
       max_results: {
         type: 'number',
-        description: 'Max matches (1-200).',
         minimum: 1,
         maximum: 200,
         default: 80
       },
       offset: {
         type: 'number',
-        description: 'Match offset.',
         minimum: 0,
         default: 0
       }

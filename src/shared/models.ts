@@ -14,7 +14,7 @@ export const DEFAULT_GUEST_MODELS = {
   fastModel: 'z-ai-glm-5.3-flash',
   classifierModel: 'typesafe/jev-1.14',
   embeddingModel: 'text-embedding-3-small',
-  voiceModel: 'faster-whisper-large-v3-turbo'
+  voiceModel: 'gigaam-v4'
 } as const
 
 export const DEFAULT_ROUTER_MODELS = DEFAULT_GUEST_MODELS

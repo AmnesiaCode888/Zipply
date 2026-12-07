@@ -9,7 +9,7 @@ import {
   finishLiveFileStream,
   upsertLiveFileStream
 } from './services/liveFileStreams'
-import { addTrustedFolder, loadSettings, toChatConfig } from './services/settingsService'
+import { addTrustedFolder, loadSettings, saveActiveModel, toChatConfig } from './services/settingsService'
 import { normalizeToWorkspaceRelative } from './services/workspaceContext'
 import { createSubagentView } from './subagent-view'
 import {
@@ -19,6 +19,7 @@ import {
   createApprovalCard,
   createAssistantAttachmentsReply,
   createAssistantMessageReply,
+  createCybersecuritySwitchCard,
   createPendingPlaceholder,
   createQuestionCard,
   createReplyStream,
@@ -92,10 +93,12 @@ const TOOL_ICON_MAP: Record<string, string> = {
   move_file: 'icon-folder',
   terminal: 'icon-terminal',
   context_search: 'icon-search',
+  project_memory: 'icon-context',
   expand_chunk: 'icon-document',
   related_context: 'icon-branch',
   record_memory: 'icon-edit',
-  session_recall: 'icon-context'
+  session_recall: 'icon-context',
+  tool_search: 'icon-search'
 }
 
 const WORKING_STATUS_PHRASES = [
@@ -115,13 +118,22 @@ function pickNextWorkingPhrase(previous: string, recent: Set<string>): string {
   return chosen
 }
 
+function formatMcpStreamingLabel(toolName: string): string {
+  const rest = toolName.slice(5)
+  const sep = rest.indexOf('__')
+  if (sep <= 0) return 'MCP'
+  return `${rest.slice(0, sep)} · ${rest.slice(sep + 2)}`
+}
+
 function resolveToolIcon(toolName: string, data?: unknown): string {
   const customIcon = (data as { toolIcon?: unknown } | undefined)?.toolIcon
   if (typeof customIcon === 'string' && customIcon.trim()) return `icon-${customIcon.trim()}`
+  if (toolName.startsWith('mcp__')) return 'icon-plugins'
   return TOOL_ICON_MAP[toolName] ?? 'icon-code'
 }
 
 function streamingToolLabel(toolName: string): string {
+  if (toolName.startsWith('mcp__')) return formatMcpStreamingLabel(toolName)
   switch (toolName) {
     case 'write_file': return 'Создаю'
     case 'edit_file': return 'Редактирую'
@@ -136,10 +148,12 @@ function streamingToolLabel(toolName: string): string {
     case 'web_fetch': return 'Читаю страницу'
     case 'ask_user': return 'Уточняю'
     case 'context_search': return 'Ищу по контексту'
+    case 'project_memory': return 'Память проекта'
     case 'expand_chunk': return 'Раскрываю фрагмент'
     case 'related_context': return 'Смотрю связи'
     case 'record_memory': return 'Сохраняю в память'
     case 'session_recall': return 'Читаю память'
+    case 'tool_search': return 'Ищу инструменты MCP'
     default: return toolName || 'Подготовка'
   }
 }
@@ -158,11 +172,18 @@ const TOOL_STATUS: ReadonlyMap<string, string> = new Map([
   ['terminal', 'Выполняет команду…'],
   ['ask_user', 'Уточняет…'],
   ['context_search', 'Ищет по контексту…'],
+  ['project_memory', 'Обращается к памяти проекта…'],
   ['expand_chunk', 'Раскрывает фрагмент…'],
   ['related_context', 'Изучает зависимости…'],
   ['record_memory', 'Сохраняет в память…'],
-  ['session_recall', 'Читает память проекта…']
+  ['session_recall', 'Читает память проекта…'],
+  ['tool_search', 'Ищет инструменты MCP…']
 ])
+
+function resolveToolStatus(toolName: string): string {
+  if (toolName.startsWith('mcp__')) return 'Выполняет MCP…'
+  return TOOL_STATUS.get(toolName) ?? 'Работает…'
+}
 
 export function startLiveTurn({
   list,
@@ -271,10 +292,10 @@ export function startLiveTurn({
     }
     const toolStatuses = new Set<string>()
     for (const tool of streamingTools.values()) {
-      toolStatuses.add(TOOL_STATUS.get(tool.toolName) ?? 'Работает…')
+      toolStatuses.add(resolveToolStatus(tool.toolName))
     }
     for (const { name } of runningTools.values()) {
-      toolStatuses.add(TOOL_STATUS.get(name) ?? 'Работает…')
+      toolStatuses.add(resolveToolStatus(name))
     }
     const status = toolStatuses.size > 1 ? 'Выполняет действия…' : toolStatuses.values().next().value
     setChatLiveStatus(sessionId, true, status ?? livePhaseHint)
@@ -809,14 +830,14 @@ export function startLiveTurn({
       }
       case 'approval_request': {
         resetStageWorkingStatus()
-        const card = createApprovalCard(event, (approved, trustFolder) => {
+        const card = createApprovalCard(event, (approved, trustFolder, remember) => {
           pendingApprovals.delete(event.approvalId)
           resetStageWorkingStatus()
           syncHeaderStatus()
           if (approved && trustFolder) {
             addTrustedFolder(trustFolder)
           }
-          agent.approve?.(requestId, event.approvalId, approved, trustFolder)
+          agent.approve?.(requestId, event.approvalId, approved, trustFolder, remember)
         })
         pendingApprovals.set(event.approvalId, card)
         consumePendingInto(card.element)
@@ -920,6 +941,19 @@ export function startLiveTurn({
       case 'reminder_schedule': {
         if (event.runAt === undefined) reminders.delete(event.taskId)
         else reminders.set(event.taskId, event.runAt)
+        break
+      }
+      case 'cybersecurity_model_required': {
+        const card = createCybersecuritySwitchCard({
+          message: event.message,
+          currentModel: event.currentModel,
+          suggestedModels: event.suggestedModels,
+          onSelectModel: async (modelId) => {
+            await saveActiveModel(modelId)
+          }
+        })
+        const stamp = createTime()
+        consumePendingInto(card, stamp, card)
         break
       }
       case 'error': {

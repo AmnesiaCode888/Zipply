@@ -4,7 +4,7 @@ import { extractDocument } from '../../../services/DocumentUploads'
 import { ContextCompactor, type OpenAiMessage } from '../../core/ContextCompactor'
 import { AttachmentResolver } from '../../core/AttachmentResolver'
 import { resolveSystemRole } from './systemRole'
-import { usesResponsesApi, type ChatConfig } from './types'
+import { usesAnthropicApi, usesResponsesApi, type ChatConfig } from './types'
 
 const MAX_RECENT_IMAGE_MESSAGES = 2
 const MAX_RECENT_USER_TURNS_FOR_MEDIA = 2
@@ -82,6 +82,7 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
 
   const lastRealUserPos = nonSystemMessages.findLastIndex(message => ContextCompactor.isRealUserMessage(message))
   const keepResponsesOutput = usesResponsesApi(config)
+  const keepAnthropicBlocks = usesAnthropicApi(config)
 
   let activeToolCallMap: Map<string, string> = new Map()
   const realUserSet = new Set<number>()
@@ -94,6 +95,7 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
       const keepReasoning = lastRealUserPos === -1 || i > lastRealUserPos
       const reasoning = keepReasoning ? rawMsg.reasoning_content : undefined
       const responsesOutput = keepResponsesOutput && rawMsg.responsesOutput?.length ? rawMsg.responsesOutput : undefined
+      const anthropicBlocks = keepAnthropicBlocks && rawMsg.anthropicBlocks?.length ? rawMsg.anthropicBlocks : undefined
       const hasToolCalls = Array.isArray(rawMsg.tool_calls) && rawMsg.tool_calls.length > 0
       let content = rawMsg.content
       if (typeof content === 'string') content = content.trim()
@@ -119,13 +121,22 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
           content: content || null,
           tool_calls: validToolCalls,
           ...(reasoning ? { reasoning_content: reasoning } : {}),
-          ...(responsesOutput ? { responsesOutput } : {})
+          ...(responsesOutput ? { responsesOutput } : {}),
+          ...(anthropicBlocks ? { anthropicBlocks } : {})
         })
       } else {
         activeToolCallMap = new Map()
-        const safeContent = content || (responsesOutput ? null : '(empty response)')
+        const safeContent = content || (responsesOutput || anthropicBlocks ? null : '(empty response)')
         const prev = result[result.length - 1]
-        if (prev?.role === 'assistant' && !prev.tool_calls && !prev.responsesOutput && !responsesOutput && typeof prev.content === 'string') {
+        if (
+          prev?.role === 'assistant' &&
+          !prev.tool_calls &&
+          !prev.responsesOutput &&
+          !responsesOutput &&
+          !prev.anthropicBlocks &&
+          !anthropicBlocks &&
+          typeof prev.content === 'string'
+        ) {
           prev.content = `${prev.content}\n\n${safeContent}`
           if (reasoning) {
             prev.reasoning_content = prev.reasoning_content
@@ -137,7 +148,8 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
             role: 'assistant',
             content: safeContent,
             ...(reasoning ? { reasoning_content: reasoning } : {}),
-            ...(responsesOutput ? { responsesOutput } : {})
+            ...(responsesOutput ? { responsesOutput } : {}),
+            ...(anthropicBlocks ? { anthropicBlocks } : {})
           })
         }
       }

@@ -83,7 +83,14 @@ export async function resolveAuthAvatarUrl(state: ZipplyAuthState): Promise<stri
   cachedAvatarVersion = targetVersion
   avatarLoadPromise = (async () => {
     const payload = await window.api!.auth!.getAvatar()
-    if (!payload?.bytes?.length) return null
+    if (!payload?.bytes?.length) {
+      if (cachedBlobUrl) {
+        URL.revokeObjectURL(cachedBlobUrl)
+        cachedBlobUrl = null
+      }
+      cachedAvatarVersion = targetVersion
+      return null
+    }
     const nextUrl = URL.createObjectURL(
       new Blob([new Uint8Array(payload.bytes)], { type: payload.mimeType || 'image/png' })
     )

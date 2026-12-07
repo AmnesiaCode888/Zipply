@@ -41,6 +41,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
 }
 
 .auth-gate {
+  --settings-motion: 180ms cubic-bezier(0.36, 0.04, 0.25, 1);
   position: relative;
   z-index: 1;
   grid-row: 1 / -1;
@@ -205,6 +206,10 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   inline-size: 100%;
   overflow: clip;
   transition: block-size 240ms cubic-bezier(0.36, 0.04, 0.25, 1);
+}
+
+.auth-gate-stage[data-dropdown-open='true'] {
+  overflow: visible;
 }
 
 .auth-gate-pane {
@@ -435,6 +440,30 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
 .auth-gate-input:focus {
   background: var(--surface);
   box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 75%, transparent);
+}
+
+.auth-gate-select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: none;
+}
+
+.auth-gate-select .zipply-select-trigger {
+  min-block-size: 42px;
+  padding: 10px 12px 10px 14px;
+  border-radius: 14px;
+  background: #171717;
+  box-shadow: inset 0 0 0 0.4px var(--control-outline);
+  color: #f4f4f4;
+  font: 400 13.5px/18px Inter, system-ui, sans-serif;
+}
+
+.auth-gate-select .zipply-select-trigger:hover {
+  background: var(--surface);
+}
+
+.auth-gate-select .zipply-dropdown-menu {
+  max-block-size: 220px;
 }
 
 .auth-gate-form-actions {

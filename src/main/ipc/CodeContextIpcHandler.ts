@@ -72,10 +72,11 @@ export class CodeContextIpcHandler {
       return this.codeContext.updateSettings(safePatch)
     })
 
-    ipcMain.handle('codeContext:clearCache', async (event, workspacePath?: unknown) => {
+    ipcMain.handle('codeContext:clearCache', async (event, workspacePath?: unknown, dbFileName?: unknown) => {
       requireMainFrame(event)
       const target = typeof workspacePath === 'string' && workspacePath.trim() ? workspacePath : undefined
-      return this.codeContext.clearCache(target)
+      const targetDb = typeof dbFileName === 'string' && dbFileName.trim() ? dbFileName : undefined
+      return this.codeContext.clearCache(target, targetDb)
     })
 
     ipcMain.handle('codeContext:search', async (event, workspacePath: unknown, query: unknown, options?: unknown): Promise<CodeContextSearchResponse> => {

@@ -40,16 +40,16 @@ export class AskUserTool extends ToolBase {
     return {
       question: {
         type: 'string',
-        description: 'Clarifying question (for single-question mode).'
+        description: 'Single question.'
       },
       options: {
         type: 'array',
-        description: '2-4 short answer choices for single question.',
+        description: '2-4 options.',
         items: { type: 'string' }
       },
       questions: {
         type: 'array',
-        description: 'Batch of 1-3 questions { question, options[] }.',
+        description: 'Batch 1-3 {question, options[]}.',
         items: {
           type: 'object',
           properties: {

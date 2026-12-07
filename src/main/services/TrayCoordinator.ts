@@ -4,6 +4,7 @@ import {
   DEFAULT_TRAY_SETTINGS,
   normalizeTraySettings,
   parseTraySettingsFromJson,
+  type AppSection,
   type TrayAgentChatItem,
   type TrayAgentRendererItem,
   type TrayAgentRunStatus,
@@ -97,7 +98,7 @@ export class TrayCoordinator {
   private rendererChats = new Map<string, TrayAgentRendererItem>()
   private projects: TrayProjectSummary[] = []
   private activeSessionId: string | undefined
-  private activeSection: 'workspace' | 'voice' | 'settings' = 'workspace'
+  private activeSection: AppSection = 'workspace'
   private mainRuns = new Map<string, MainRunTrackedState>()
   private pendingApprovals = new Map<string, { sessionId: string; requestId: string; command: string }>()
   private pendingQuestions = new Map<string, { sessionId: string; requestId: string; title: string }>()
@@ -130,7 +131,7 @@ export class TrayCoordinator {
     return { ...this.settings }
   }
 
-  public getActiveSection(): 'workspace' | 'voice' | 'settings' {
+  public getActiveSection(): AppSection {
     return this.activeSection
   }
 
@@ -259,7 +260,12 @@ export class TrayCoordinator {
       ? payload.projects.filter((p) => Boolean(p?.name && p?.folderPath))
       : []
     this.activeSessionId = payload.activeSessionId?.trim() || undefined
-    if (payload.activeSection === 'workspace' || payload.activeSection === 'voice' || payload.activeSection === 'settings') {
+    if (
+      payload.activeSection === 'workspace'
+      || payload.activeSection === 'voice'
+      || payload.activeSection === 'plugins'
+      || payload.activeSection === 'settings'
+    ) {
       this.activeSection = payload.activeSection
     }
 

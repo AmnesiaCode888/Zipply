@@ -287,3 +287,113 @@ test('ZipplyAuthService caches /api/code/models for TTL and refreshes on force o
     await fs.rm(userDataDir, { recursive: true, force: true })
   }
 })
+
+test('buildCompletionsBody enables prompt_cache_key for openai-gpt-6*, cache_control for Anthropic/Gemini on zipply & openrouter, and session_id on openrouter', () => {
+  const { buildCompletionsBody } = load('src/main/agent/services/chat/completionsProtocol.ts')
+  const messages = [
+    { role: 'system', content: 'System rules' },
+    { role: 'user', content: 'Turn 1' },
+    { role: 'assistant', content: 'Reply 1' },
+    { role: 'user', content: 'Turn 2' }
+  ]
+
+  const gpt6 = buildCompletionsBody({
+    cleanModel: 'openai-gpt-62-astra',
+    messages,
+    tools: undefined,
+    config: { authMode: 'zipply' },
+    isStreaming: true,
+    isOpenAI: false,
+    isOpenRouter: false,
+    cacheSeed: 'seed-1'
+  })
+  assert.equal(gpt6.prompt_cache_key, 'seed-1')
+  assert.equal(gpt6.session_id, undefined)
+
+  const zipplyClaude = buildCompletionsBody({
+    cleanModel: 'anthropic-claude-opus-5.5',
+    messages,
+    tools: undefined,
+    config: { authMode: 'zipply', sessionId: 'sess-9' },
+    isStreaming: true,
+    isOpenAI: false,
+    isOpenRouter: false,
+    cacheSeed: 'seed-2'
+  })
+  assert.equal(zipplyClaude.messages[0].content[0].cache_control.type, 'ephemeral')
+  assert.equal(zipplyClaude.messages[2].content[0].cache_control.type, 'ephemeral')
+  assert.equal(zipplyClaude.session_id, undefined)
+
+  const orGemini = buildCompletionsBody({
+    cleanModel: 'google/gemini-2.5-pro',
+    messages,
+    tools: undefined,
+    config: { sessionId: 'sess-or' },
+    isStreaming: true,
+    isOpenAI: false,
+    isOpenRouter: true,
+    cacheSeed: 'seed-3'
+  })
+  assert.equal(orGemini.session_id, 'sess-or')
+  assert.equal(orGemini.messages[0].content[0].cache_control.type, 'ephemeral')
+})
+
+test('SystemPromptPipeline keeps master and subagent prefixes compact and omits runtimeSuffix on standard turns', () => {
+  const { SystemPromptPipeline } = load('src/main/agent/core/SystemPromptPipeline.ts')
+  const {
+    IdentityProvider, InteractionContractProvider, ToolStrategyProvider,
+    CodeEditingRulesProvider, VerificationHonestyProvider, OutputStyleProvider,
+    EnvironmentProvider, UserRulesProvider, ProjectRulesProvider,
+    RoleInstructionsProvider, RuntimeContextProvider
+  } = load('src/main/agent/core/PromptProviders.ts')
+
+  ;[
+    IdentityProvider, InteractionContractProvider, ToolStrategyProvider,
+    CodeEditingRulesProvider, VerificationHonestyProvider, OutputStyleProvider,
+    EnvironmentProvider, UserRulesProvider, ProjectRulesProvider,
+    RoleInstructionsProvider, RuntimeContextProvider
+  ].forEach(p => SystemPromptPipeline.registerProvider(p))
+
+  const master = SystemPromptPipeline.compile('zipply', {
+    agentId: 'zipply',
+    isSubagent: false,
+    workspacePath: 'C:/project',
+    userPromptPath: 'C:/Users/u/.zipply/user_prompt.md',
+    hasVerificationTools: true
+  }, { accessMode: 'confirm', planMode: false, terminalShell: 'powershell' })
+
+  assert.ok(master.systemPromptPrefix.length < 4400, `Master prefix too large: ${master.systemPromptPrefix.length}`)
+  assert.equal(master.dynamicSuffix, '')
+
+  const sub = SystemPromptPipeline.compile('subagent_explorer', {
+    agentId: 'subagent_explorer',
+    isSubagent: true,
+    role: 'explorer',
+    roleInstructions: 'Role: Zipply Researcher (read-only).',
+    workspacePath: 'C:/project',
+    hasVerificationTools: false
+  }, { accessMode: 'read-only', planMode: false })
+
+  assert.ok(sub.systemPromptPrefix.length < 1000, `Subagent prefix too large: ${sub.systemPromptPrefix.length}`)
+})
+
+test('AgentRunner detects Russian time-sensitive prompts for runtime Time injection without leaking into standard turns', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const originalFetch = global.fetch
+  const bodies = []
+  global.fetch = async (_url, options) => {
+    bodies.push(JSON.parse(options.body))
+    return Response.json({ choices: [{ message: { content: 'Ок.' } }] })
+  }
+  const agent = new ZipplyAgent()
+  try {
+    await AgentRunner.run(agent, [{ role: 'user', content: 'Напомни через 10 минут проверить сборку' }], { model: 'test', stream: false }, () => {})
+    await AgentRunner.run(agent, [{ role: 'user', content: 'Проверь tsconfig.json' }], { model: 'test', stream: false }, () => {})
+  } finally {
+    global.fetch = originalFetch
+  }
+  assert.equal(bodies.length, 2)
+  assert.match(bodies[0].messages.at(-1).content, /Time: \d{4}-\d{2}-\d{2} \d{2}:\d{2}/)
+  assert.doesNotMatch(bodies[1].messages.at(-1).content, /Time:/)
+})

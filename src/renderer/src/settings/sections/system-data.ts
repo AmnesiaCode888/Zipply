@@ -1,3 +1,4 @@
+import type { WorkspaceVectorStorageItem } from '../../../../shared/codeContext'
 import {
   calculateAppStorageBytes,
   calculateStorageSize,
@@ -7,6 +8,9 @@ import {
 } from '../../services/settingsService'
 import { formatByteSize } from '../../services/workspaceContext'
 import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
+
+const FALLBACK_APP_VERSION =
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.0'
 
 export interface SystemDataContext {
   root: HTMLElement
@@ -35,11 +39,15 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   const appStorageSizeEl = root.querySelector<HTMLOutputElement>('#settings-app-storage-size')
   const vectorStorageSizeEl = root.querySelector<HTMLOutputElement>('#settings-vector-storage-size')
   const vectorStorageDescEl = root.querySelector<HTMLElement>('#settings-vector-storage-desc')
+  const vectorListEl = root.querySelector<HTMLElement>('#settings-vector-list')
   const vectorClearButton = root.querySelector<HTMLButtonElement>('#settings-vector-clear')
   const resetButton = root.querySelector<HTMLButtonElement>('#settings-reset')
+  const appVersionEl = root.querySelector<HTMLElement>('#settings-app-version')
+  const appVersionStatusEl = root.querySelector<HTMLElement>('#settings-app-version-status')
   const updateButton = root.querySelector<HTMLButtonElement>('#settings-update-check')
   const updateDetailsEl = root.querySelector<HTMLElement>('#settings-update-details')
   const updateNotesEl = root.querySelector<HTMLElement>('#settings-update-notes')
+  const updateImagesEl = root.querySelector<HTMLElement>('#settings-update-images')
   const updateDownloadBtn = root.querySelector<HTMLButtonElement>('#settings-update-download')
 
   const developerModeSwitch = root.querySelector<HTMLButtonElement>('[data-setting="developerMode"]')
@@ -49,6 +57,71 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   const debugDevToolsBtn = root.querySelector<HTMLButtonElement>('#settings-debug-devtools')
 
   let storageRefreshSeq = 0
+
+  const renderVectorList = (items: readonly WorkspaceVectorStorageItem[]): void => {
+    if (!vectorListEl) return
+    if (items.length === 0) {
+      vectorListEl.hidden = true
+      vectorListEl.replaceChildren()
+      return
+    }
+    vectorListEl.hidden = false
+    const rows = items.map(item => {
+      const row = document.createElement('div')
+      row.className = 'settings-vector-item'
+
+      const info = document.createElement('div')
+      info.className = 'settings-vector-item-info'
+
+      const name = document.createElement('span')
+      name.className = 'settings-vector-item-name'
+      name.textContent = item.projectName
+
+      const meta = document.createElement('span')
+      meta.className = 'settings-vector-item-meta'
+      const locationText = item.workspacePath || item.dbFileName
+      const parts = [locationText, `${item.chunkCount} фрагм.`]
+      if (item.embeddedChunkCount > 0) parts.push(`${item.embeddedChunkCount} вект.`)
+      meta.textContent = parts.join(' · ')
+      meta.title = locationText
+
+      info.append(name, meta)
+
+      const actions = document.createElement('div')
+      actions.className = 'settings-vector-item-actions'
+
+      const sizeTag = document.createElement('output')
+      sizeTag.className = 'settings-value-tag'
+      sizeTag.textContent = formatByteSize(item.sizeBytes)
+
+      const removeBtn = document.createElement('button')
+      removeBtn.type = 'button'
+      removeBtn.className = 'settings-action-btn settings-action-subtle settings-action-danger'
+      removeBtn.textContent = 'Удалить'
+      removeBtn.dataset.confirmLabel = 'Удалить?'
+      removeBtn.setAttribute('aria-label', `Удалить векторный индекс ${item.projectName}`)
+
+      bindConfirmButton(removeBtn, async () => {
+        const api = window.api?.codeContext
+        if (!api) return
+        removeBtn.disabled = true
+        try {
+          await api.clearCache(item.workspacePath ?? undefined, item.dbFileName)
+          await onCodeContextCleared()
+          refreshStorageSize()
+          showStatus(`Индекс проекта «${item.projectName}» очищен`, 'success')
+        } catch (error) {
+          removeBtn.disabled = false
+          showStatus(error instanceof Error ? error.message : 'Не удалось удалить индекс проекта', 'error')
+        }
+      })
+
+      actions.append(sizeTag, removeBtn)
+      row.append(info, actions)
+      return row
+    })
+    vectorListEl.replaceChildren(...rows)
+  }
 
   const refreshStorageSize = (): void => {
     const seq = ++storageRefreshSeq
@@ -61,6 +134,7 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       if (vectorStorageSizeEl) vectorStorageSizeEl.textContent = '0 Б'
       if (vectorStorageDescEl) vectorStorageDescEl.textContent = 'Доступно только в приложении Zipply'
       if (vectorClearButton) vectorClearButton.disabled = true
+      renderVectorList([])
       return
     }
 
@@ -70,22 +144,18 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
         if (storageSize) storageSize.textContent = formatByteSize(appBytes + stats.totalBytes)
         if (vectorStorageSizeEl) vectorStorageSizeEl.textContent = formatByteSize(stats.totalBytes)
         if (vectorStorageDescEl) {
-          if (stats.workspaceCount === 0) {
-            vectorStorageDescEl.textContent = 'Нет сохранённых векторных индексов'
-          } else {
-            const preview = stats.workspaces
-              .slice(0, 2)
-              .map(item => `${item.projectName} (${formatByteSize(item.sizeBytes)})`)
-              .join(', ')
-            const more = stats.workspaceCount > 2 ? ` и ещё ${stats.workspaceCount - 2}` : ''
-            vectorStorageDescEl.textContent = `Проектов: ${stats.workspaceCount} · ${preview}${more}`
-          }
+          vectorStorageDescEl.textContent =
+            stats.workspaceCount === 0
+              ? 'Нет сохранённых векторных индексов'
+              : `Проектов в индексе: ${stats.workspaceCount}`
         }
         if (vectorClearButton) vectorClearButton.disabled = stats.workspaceCount === 0
+        renderVectorList(stats.workspaces)
       })
       .catch(() => {
         if (seq !== storageRefreshSeq) return
         if (vectorStorageDescEl) vectorStorageDescEl.textContent = 'Не удалось определить размер индексов'
+        renderVectorList([])
       })
   }
 
@@ -167,13 +237,53 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     currentVersion?: string
     latestVersion?: string | null
     releaseNotes?: string | null
+    releaseImages?: string[]
     releaseUrl?: string
+    error?: string | null
   }): void => {
+    const version = state.currentVersion?.trim() || FALLBACK_APP_VERSION
+    if (appVersionEl) {
+      appVersionEl.textContent = `Zipply ${version}`
+    }
+    if (appVersionStatusEl) {
+      if (state.status === 'checking') {
+        appVersionStatusEl.textContent = 'Проверка обновлений…'
+      } else if (state.status === 'available') {
+        appVersionStatusEl.textContent = `Доступна новая версия ${state.latestVersion || ''}`.trim()
+      } else if (state.status === 'up-to-date') {
+        appVersionStatusEl.textContent = `Установлена актуальная версия ${version}`
+      } else if (state.status === 'error') {
+        appVersionStatusEl.textContent = state.error || 'Не удалось проверить обновления'
+      } else {
+        appVersionStatusEl.textContent = window.api?.updates ? 'Нажмите «Проверить» для поиска обновлений' : 'Веб-предпросмотр'
+      }
+    }
+
     if (state.status === 'available') {
       const notes = state.releaseNotes?.trim() || ''
       if (updateDetailsEl) updateDetailsEl.hidden = false
       if (updateNotesEl) {
         updateNotesEl.textContent = notes || `Доступна новая сборка ${state.latestVersion || ''}`.trim()
+      }
+      if (updateImagesEl) {
+        updateImagesEl.replaceChildren()
+        const validImages = (state.releaseImages ?? []).filter((src) => {
+          try {
+            return new URL(src).protocol === 'https:'
+          } catch {
+            return false
+          }
+        })
+        for (const src of validImages) {
+          const img = document.createElement('img')
+          img.className = 'settings-update-image'
+          img.src = src
+          img.alt = ''
+          img.loading = 'lazy'
+          img.decoding = 'async'
+          updateImagesEl.append(img)
+        }
+        updateImagesEl.hidden = validImages.length === 0
       }
       if (updateDownloadBtn) {
         let validHttps = false
@@ -188,8 +298,14 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     }
     if (updateDetailsEl) updateDetailsEl.hidden = true
     if (updateNotesEl) updateNotesEl.textContent = ''
+    if (updateImagesEl) {
+      updateImagesEl.replaceChildren()
+      updateImagesEl.hidden = true
+    }
     if (updateDownloadBtn) updateDownloadBtn.hidden = true
   }
+
+  applyUpdateState({ status: 'idle', currentVersion: FALLBACK_APP_VERSION })
 
   updateDownloadBtn?.addEventListener('click', () => {
     void window.api?.updates?.openDownload?.()
@@ -216,7 +332,7 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       } else if (state.status === 'error') {
         showStatus(state.error || 'Не удалось проверить обновления', 'error')
       } else {
-        showStatus(`Установлена актуальная версия ${state.currentVersion || '0.1.0'}`, 'success')
+        showStatus(`Установлена актуальная версия ${state.currentVersion || FALLBACK_APP_VERSION}`, 'success')
       }
     } catch (error) {
       showStatus(error instanceof Error ? error.message : 'Не удалось проверить обновления', 'error')

@@ -65,7 +65,7 @@ test('AgentRunner completes edits cleanly without bogus verification loops or an
     assert.equal(events.some(e => e.type === 'round_discard'), false)
     const tokens = events.filter(e => e.type === 'token').map(e => e.content).join('')
     assert.equal(tokens, 'Файл app.py создан.')
-    assert.equal(seenSystemPrompt.includes('У тебя нет терминала'), true)
+    assert.equal(seenSystemPrompt.includes('You have no terminal'), true)
   } finally {
     global.fetch = originalFetch
     await fs.rm(dir, { recursive: true, force: true })
@@ -200,6 +200,68 @@ test('AgentRunner preserves readFileHashes across turns for the same sessionId w
       () => {}
     )
     assert.equal(seenStaleError, true)
+  } finally {
+    global.fetch = originalFetch
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('isVerificationCommand accepts chained verification commands and rejects unsafe shell operators', () => {
+  const { isVerificationCommand } = load('src/main/agent/core/VerificationEvidence.ts')
+  assert.equal(isVerificationCommand('npm test'), true)
+  assert.equal(isVerificationCommand('cd packages/app && npm test'), true)
+  assert.equal(isVerificationCommand('npm run typecheck && npm test'), true)
+  assert.equal(isVerificationCommand('cd sub; pytest'), true)
+  assert.equal(isVerificationCommand('npm test | cat'), false)
+  assert.equal(isVerificationCommand('npm test && echo done'), false)
+  assert.equal(isVerificationCommand('npm test & echo done'), false)
+})
+
+test('AgentRunner injects a soft reminder after 4 consecutive edits to the same file without verification', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-edit-churn-'))
+  await fs.writeFile(path.join(dir, 'counter.txt'), '0\n', 'utf8')
+
+  const sseTool = (id, name, args) => new Response(
+    `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }] })}\n\n` +
+    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n` +
+    'data: [DONE]\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } }
+  )
+  const sseText = text => new Response(
+    `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n` +
+    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n` +
+    'data: [DONE]\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } }
+  )
+
+  const originalFetch = global.fetch
+  let round = 0
+  let sawChurnReminder = false
+  global.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    const lastContent = body.messages.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n')
+    if (lastContent.includes('подряд редактируешь один и тот же файл')) {
+      sawChurnReminder = true
+    }
+    round++
+    if (round === 1) return sseTool('c1', 'read_file', { path: 'counter.txt' })
+    if (round >= 2 && round <= 5) {
+      return sseTool(`c${round}`, 'write_file', { path: 'counter.txt', content: `${round - 1}\n` })
+    }
+    return sseText('Готово')
+  }
+
+  try {
+    await AgentRunner.run(
+      new ZipplyAgent(),
+      [{ role: 'user', content: 'Обнови counter.txt' }],
+      { model: 'test', stream: true, workspacePath: dir, accessMode: 'automatic' },
+      () => {}
+    )
+    assert.equal(sawChurnReminder, true)
   } finally {
     global.fetch = originalFetch
     await fs.rm(dir, { recursive: true, force: true })

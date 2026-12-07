@@ -143,6 +143,7 @@ test('window close hides to tray, background coding agent finishes while hidden,
 
   // Verify settings changes sync to main TrayCoordinator
   await page.locator('#sidebar-profile').click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
   await page.locator('[data-setting="minimizeToTray"]').click()
   await delay(100)
   const updatedSettings = await page.evaluate(() => window.api.tray.getSettings())

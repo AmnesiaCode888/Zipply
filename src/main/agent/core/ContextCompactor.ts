@@ -6,6 +6,7 @@ import { AttachmentResolver, type AttachmentResolutionMap } from './AttachmentRe
 import { DEFAULT_MODEL_CONTEXT_LENGTH } from '../../../shared/models'
 
 export type ResponsesOutputItem = Record<string, unknown> & { type: string }
+export type AnthropicContentBlock = Record<string, unknown> & { type: string }
 
 export interface OpenAiMessage {
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool'
@@ -18,6 +19,8 @@ export interface OpenAiMessage {
   reasoning_content?: string
   /** Provider-native context for the current run only. */
   responsesOutput?: readonly ResponsesOutputItem[]
+  /** Provider-native Anthropic blocks (including thinking signatures) for the current run only. */
+  anthropicBlocks?: readonly AnthropicContentBlock[]
   tool_call_id?: string
   name?: string
 }
@@ -71,11 +74,29 @@ export class ContextCompactor {
       && !(content.startsWith('<system_reminder>\n') && content.endsWith('\n</system_reminder>'))
   }
 
-  private static withTaskState(messages: OpenAiMessage[], state?: AgentTaskState): OpenAiMessage[] {
+  static hasSignificantTaskState(state?: AgentTaskState): boolean {
+    if (!state) return false
+    return Boolean(
+      state.constraints.length ||
+      state.acceptanceCriteria.length ||
+      state.confirmedFacts.length ||
+      state.checksSummary?.length ||
+      state.nextStep.trim()
+    )
+  }
+
+  static shouldEmitTaskState(state: AgentTaskState | undefined, compacted = false): boolean {
+    if (!state) return false
+    return this.hasSignificantTaskState(state) || compacted
+  }
+
+  private static withTaskState(messages: OpenAiMessage[], state?: AgentTaskState, compacted = false): OpenAiMessage[] {
     const result = messages.map(message => ({ ...message }))
     if (!state) return result
 
-    const block = this.taskStateBlock(state)
+    const hasExistingSummary = result.some(m => m.name === this.SUMMARY_NAME)
+    const emitBlock = this.shouldEmitTaskState(state, compacted || hasExistingSummary)
+    const block = emitBlock ? this.taskStateBlock(state) : ''
     let runtimeIdx = -1
 
     // Never mutate messages[0] (system/developer) — preserve KV-cache prefix byte-for-byte.
@@ -87,6 +108,14 @@ export class ContextCompactor {
       if (typeof message.content === 'string' && message.content.includes(this.TASK_STATE_OPEN)) {
         message.content = message.content.replace(this.TASK_STATE_PATTERN, '').trim()
       }
+    }
+
+    if (!emitBlock) {
+      const existingRuntimeContent = runtimeIdx >= 0 ? result[runtimeIdx].content : undefined
+      if (runtimeIdx >= 0 && typeof existingRuntimeContent === 'string' && !existingRuntimeContent.trim()) {
+        result.splice(runtimeIdx, 1)
+      }
+      return result
     }
 
     if (runtimeIdx >= 0) {
@@ -168,6 +197,23 @@ export class ContextCompactor {
     return anchoredMessages
   }
 
+  private static countMaskableToolOutputs(messages: OpenAiMessage[], keepRecentTools = 6): number {
+    const toolIndices: number[] = []
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === 'tool' && messages[i].name !== 'stage_message') toolIndices.push(i)
+    }
+    if (toolIndices.length <= keepRecentTools) return 0
+    const cutoff = toolIndices.length - keepRecentTools
+    let count = 0
+    for (let i = 0; i < cutoff; i++) {
+      const msg = messages[toolIndices[i]]
+      if (typeof msg.content !== 'string' || msg.content.length <= 350) continue
+      if (msg.content.startsWith('[Результат ') && msg.content.includes('скрыт')) continue
+      count++
+    }
+    return count
+  }
+
   private static maskStaleToolOutputs(messages: OpenAiMessage[], keepRecentTools = 4): OpenAiMessage[] {
     const result = messages.map(m => ({ ...m }))
     const toolIndices: number[] = []
@@ -196,7 +242,15 @@ export class ContextCompactor {
     const schemaTokens = typeof options.toolSchemaTokens === 'number' ? options.toolSchemaTokens : 0
     const baseBudget = Math.max(1, limit - reserve - schemaTokens)
     const initialTokens = this._estimateTokens(messages, meta)
-    if (!options.force && initialTokens <= baseBudget) return messages.map(m => ({ ...m }))
+    const softMaskThreshold = Math.min(baseBudget, 80_000)
+    if (!options.force && initialTokens <= softMaskThreshold) return messages.map(m => ({ ...m }))
+
+    // For large context windows (e.g. 500k-1M), mask stale tool bodies in batches of >= 8
+    // once over 80k tokens to cut redundant input costs while amortizing KV-cache rebuilds.
+    if (!options.force && initialTokens <= baseBudget) {
+      if (this.countMaskableToolOutputs(messages, 6) < 8) return messages.map(m => ({ ...m }))
+      return this.maskStaleToolOutputs(messages, 6)
+    }
 
     // When forced after a provider context-limit rejection, target a tighter budget
     // so compaction actually shrinks the payload even if our token estimate was optimistic.
@@ -413,7 +467,7 @@ export class ContextCompactor {
         }
       }
     }
-    result = this.withTaskState(result, options.taskState)
+    result = this.withTaskState(result, options.taskState, true)
     if (this._estimateTokens(result, meta) > budget) throw new Error('Контекст слишком велик даже после резюмирования. История сохранена.')
     return result
   }

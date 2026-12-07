@@ -40,6 +40,7 @@ test('UpdateService checks Zipply OAuth update API, preserves releaseNotes & dow
   const service = new UpdateService({
     currentVersion: '0.1.0',
     isPackaged: false,
+    platform: 'win32',
     openExternal: async (url) => { opened.push(url) },
     fetchFn: async (url) => {
       seenUrls.push(String(url))
@@ -50,6 +51,7 @@ test('UpdateService checks Zipply OAuth update API, preserves releaseNotes & dow
           latestVersion: '0.1.0',
           downloadUrl: 'https://zipply.my/download',
           releaseNotes: null,
+          releaseImageUrls: [],
           hasUpdate: false
         })
       }
@@ -59,7 +61,10 @@ test('UpdateService checks Zipply OAuth update API, preserves releaseNotes & dow
           displayName: 'Zipply Code 0.2.0',
           latestVersion: '0.2.0',
           downloadUrl: 'https://zipply.my/releases/0.2.0',
+          downloadUrlWindows: 'https://zipply.my/releases/0.2.0/win.exe',
+          downloadUrlLinux: 'https://zipply.my/releases/0.2.0/linux.AppImage',
           releaseNotes: 'Поддержка OAuth и динамических моделей.',
+          releaseImageUrls: ['https://zipply.my/img/0.2.0.png', 'http://insecure.example/x.png'],
           hasUpdate: true
         })
       }
@@ -68,16 +73,18 @@ test('UpdateService checks Zipply OAuth update API, preserves releaseNotes & dow
   })
 
   const upToDate = await service.checkForUpdates({ manual: true })
-  assert.match(seenUrls[0], /^https:\/\/api\.zipply\.my\/api\/oauth\/apps\/zipply-code\/update\?currentVersion=0\.1\.0$/)
+  assert.match(seenUrls[0], /^https:\/\/api\.zipply\.my\/api\/oauth\/apps\/zipply-code\/update\?currentVersion=0\.1\.0&platform=win32$/)
   assert.equal(upToDate.status, 'up-to-date')
   assert.equal(upToDate.releaseNotes, null)
+  assert.deepEqual(upToDate.releaseImages, [])
 
   mode = 'available'
   const available = await service.checkForUpdates({ manual: true })
   assert.equal(available.status, 'available')
   assert.equal(available.latestVersion, '0.2.0')
-  assert.equal(available.releaseUrl, 'https://zipply.my/releases/0.2.0')
+  assert.equal(available.releaseUrl, 'https://zipply.my/releases/0.2.0/win.exe')
   assert.equal(available.releaseNotes, 'Поддержка OAuth и динамических моделей.')
+  assert.deepEqual(available.releaseImages, ['https://zipply.my/img/0.2.0.png'])
 
   mode = 'error'
   const bgError = await service.checkForUpdates({ manual: false })
@@ -87,5 +94,5 @@ test('UpdateService checks Zipply OAuth update API, preserves releaseNotes & dow
   assert.equal(manualError.status, 'error')
 
   await service.openDownloadPage()
-  assert.deepEqual(opened, ['https://zipply.my/releases/0.2.0'])
+  assert.deepEqual(opened, ['https://zipply.my/releases/0.2.0/win.exe'])
 })

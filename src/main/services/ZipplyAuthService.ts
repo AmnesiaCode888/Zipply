@@ -96,6 +96,30 @@ p{margin:0;color:#a0a0a0}</style></head>
 <body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></main></body></html>`
 }
 
+function resolveImageMimeType(rawMime: string, bytes: Uint8Array): string | null {
+  if (rawMime.startsWith('image/')) return rawMime
+  if (rawMime && rawMime !== 'application/octet-stream' && rawMime !== 'binary/octet-stream') {
+    return null
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png'
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif'
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp'
+  }
+  return null
+}
+
 /**
  * Manages Zipply OAuth 2.0 + PKCE (S256), token rotation, profile/avatar/limits, and model catalog caching.
  */
@@ -428,7 +452,9 @@ export class ZipplyAuthService extends EventEmitter {
           if (!headers.has('Accept-Encoding')) {
             headers.set('Accept-Encoding', 'gzip, br')
           }
-          const reqInput = typeof input === 'string' || input instanceof URL || hop > 0 ? currentUrl.toString() : input
+          const reqInput = typeof input === 'string' || input instanceof URL || hop > 0
+            ? currentUrl.toString()
+            : input.clone()
           const res = await this.fetchFn(reqInput, {
             ...init,
             redirect: 'manual',
@@ -473,7 +499,8 @@ export class ZipplyAuthService extends EventEmitter {
     let nextProfile = this.cachedState.profile
     let nextAvatarVersion = this.cachedState.avatarVersion
     if (meRes.status === 'fulfilled' && meRes.value.ok) {
-      const parsed = mapUserDtoToProfile(await meRes.value.json())
+      const mePayload = await this.readJsonSafely<unknown>(meRes.value, 'profile')
+      const parsed = mePayload ? mapUserDtoToProfile(mePayload) : null
       if (parsed) {
         nextProfile = parsed
         const avatarTarget = parsed.avatarUrl || '/api/auth/me/avatar'
@@ -484,15 +511,16 @@ export class ZipplyAuthService extends EventEmitter {
 
     let nextLimits = this.cachedState.limits
     if (limitsRes.status === 'fulfilled' && limitsRes.value.ok) {
-      const parsedLimits = mapUsageLimitsDtoToSnapshot(await limitsRes.value.json())
+      const limitsPayload = await this.readJsonSafely<unknown>(limitsRes.value, 'limits')
+      const parsedLimits = limitsPayload ? mapUsageLimitsDtoToSnapshot(limitsPayload) : null
       if (parsedLimits) nextLimits = parsedLimits
     }
 
     let nextHistory = this.cachedState.history ?? null
     if (historyRes.status === 'fulfilled' && historyRes.value.ok) {
-      const parsedHistory = await historyRes.value.json().catch(() => null)
-      if (parsedHistory && Array.isArray((parsedHistory as UsageHistory).days)) {
-        nextHistory = parsedHistory as UsageHistory
+      const parsedHistory = await this.readJsonSafely<UsageHistory>(historyRes.value, 'limits-history')
+      if (parsedHistory && Array.isArray(parsedHistory.days)) {
+        nextHistory = parsedHistory
       }
     }
 
@@ -557,33 +585,68 @@ export class ZipplyAuthService extends EventEmitter {
     this.cancelSignIn()
   }
 
+  private async readJsonSafely<T>(res: Response, label: string): Promise<T | null> {
+    if (res.bodyUsed) {
+      console.warn(`[ZipplyAuthService] Response body already used for ${label}`)
+      return null
+    }
+    try {
+      return (await res.json()) as T
+    } catch (error) {
+      console.warn(`[ZipplyAuthService] Failed to parse JSON for ${label}:`, error)
+      return null
+    }
+  }
+
   private async fetchAndCacheAvatar(authedFetch: typeof fetch, avatarPath: string): Promise<boolean> {
     try {
       const apiOrigin = new URL(this.apiBaseUrl).origin
-      const resolved = new URL(avatarPath, this.apiBaseUrl)
-      if (resolved.username || resolved.password) return false
-      const isSameOrigin = resolved.origin === apiOrigin
-      if (!isSameOrigin && resolved.protocol !== 'https:') return false
-      const res = isSameOrigin
-        ? await authedFetch(resolved.toString(), { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
-        : await this.fetchFn(resolved.toString(), { redirect: 'error', signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+      let currentUrl = new URL(avatarPath, this.apiBaseUrl)
+      let res: Response | null = null
+      for (let hop = 0; hop <= 3; hop++) {
+        if (currentUrl.username || currentUrl.password) return false
+        const isSameOrigin = currentUrl.origin === apiOrigin
+        if (!isSameOrigin && currentUrl.protocol !== 'https:') return false
+        res = isSameOrigin
+          ? await authedFetch(currentUrl.toString(), { redirect: 'manual', signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+          : await this.fetchFn(currentUrl.toString(), { redirect: 'manual', signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get('location')
+          if (!location) return false
+          currentUrl = new URL(location, currentUrl)
+          continue
+        }
+        break
+      }
+      if (!res) return false
       if (res.status === 404) {
+        const hadCached = Boolean(this.cachedAvatar) || await this.hasAvatarCacheFiles()
         await this.clearAvatarCache()
-        return false
+        return hadCached
       }
       if (!res.ok) return false
-      const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'image/png'
-      if (!mimeType.startsWith('image/')) return false
+      const rawMime = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
       const contentLength = Number(res.headers.get('content-length') || '0')
       if (Number.isFinite(contentLength) && contentLength > MAX_AVATAR_BYTES) return false
       const bytes = new Uint8Array(await res.arrayBuffer())
       if (bytes.length === 0 || bytes.length > MAX_AVATAR_BYTES) return false
+      const mimeType = resolveImageMimeType(rawMime, bytes)
+      if (!mimeType) return false
       this.cachedAvatar = { bytes, mimeType }
       await fs.mkdir(path.dirname(this.avatarBinPath), { recursive: true })
       await Promise.all([
         fs.writeFile(this.avatarBinPath, bytes),
         fs.writeFile(this.avatarMetaPath, JSON.stringify({ mimeType }), 'utf8')
       ])
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async hasAvatarCacheFiles(): Promise<boolean> {
+    try {
+      await fs.access(this.avatarBinPath)
       return true
     } catch {
       return false

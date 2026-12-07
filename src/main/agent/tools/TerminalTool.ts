@@ -213,31 +213,29 @@ export class TerminalTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Run shell commands (persistent cd/env) or manage terminals; never use for file read/search or web fetch. Actions: run (command; yield_ms=5000; background=true for servers; id for open shell), open, write (id+input, \\n=Enter), read (id), list, stop (id). Prefer --yes/-y.'
+    return 'Run shell commands (persistent cd/env; default action=run; background=true for servers; pass id for open shell) or manage PTYs (open/write/read/list/stop); never for file read/search or web fetch. Prefer --yes/-y.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       action: {
         type: 'string',
-        enum: ['run', 'open', 'write', 'read', 'list', 'stop'],
-        description: 'run|open|write|read|list|stop'
+        enum: ['run', 'open', 'write', 'read', 'list', 'stop']
       },
       command: {
         type: 'string',
-        description: 'Command (run or optional open).'
+        description: 'Command (run/open).'
       },
       id: {
         type: 'string',
-        description: 'Terminal ID/prefix.'
+        description: 'Session ID/prefix.'
       },
       input: {
         type: 'string',
-        description: 'Stdin text (\\n=Enter, \\u0003=Ctrl+C).'
+        description: 'Stdin (\\n=Enter, \\u0003=Ctrl+C).'
       },
       cwd: {
-        type: 'string',
-        description: 'Working dir.'
+        type: 'string'
       },
       yield_ms: {
         type: 'number',
@@ -246,29 +244,25 @@ export class TerminalTool extends ToolBase {
         description: 'Auto-background ms (default 5000).'
       },
       background: {
-        type: 'boolean',
-        description: 'Run in background.'
+        type: 'boolean'
       },
       tail_lines: {
         type: 'number',
         minimum: 1,
-        maximum: 200,
-        description: 'Last N lines.'
+        maximum: 200
       },
       wait_ms: {
         type: 'number',
         minimum: 0,
         maximum: 15000,
-        description: 'Wait ms in read.'
+        description: 'Wait ms (read).'
       },
       signal: {
         type: 'string',
-        enum: ['SIGINT', 'SIGKILL'],
-        description: 'SIGINT or SIGKILL.'
+        enum: ['SIGINT', 'SIGKILL']
       },
       title: {
-        type: 'string',
-        description: 'Tab label.'
+        type: 'string'
       }
     }
   }

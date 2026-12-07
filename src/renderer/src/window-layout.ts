@@ -9,6 +9,7 @@ const sidebar = document.querySelector<HTMLElement>('.sidebar')
 const sidebarBackdrop = sidebar?.querySelector<HTMLElement>('#sidebar-backdrop')
 const sidebarToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-workspace')
 const voiceToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-voice')
+const pluginsToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-plugins')
 const settingsTrigger = sidebar?.querySelector<HTMLButtonElement>('#sidebar-profile')
 const sectionsMain = sidebar?.querySelector<HTMLElement>('.sidebar-sections-main')
 const sectionsSettings = sidebar?.querySelector<HTMLElement>('.sidebar-sections-settings')
@@ -29,6 +30,7 @@ const panel = frame?.querySelector<HTMLElement>('#workspace-panel')
 const tools = frame?.querySelector<HTMLElement>('#workspace-tools')
 const workspaceHandle = frame?.querySelector<HTMLElement>('.workspace-resizer')
 const voiceHost = workspace?.querySelector<HTMLElement>('#voice-workspace')
+const pluginsHost = workspace?.querySelector<HTMLElement>('#plugins-workspace')
 const settingsHost = workspace?.querySelector<HTMLElement>('#settings-workspace')
 const voiceSoonHost = workspace?.querySelector<HTMLElement>('#voice-soon')
 const mobileSettingsNavBtn = settingsHost?.querySelector<HTMLButtonElement>('#settings-mobile-nav')
@@ -50,7 +52,8 @@ const syncBackdrops = (): void => {
 
 if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
   const syncCollapsedControls = (open: boolean): void => {
-    const hideCollapsed = open || document.body.dataset.section === 'voice'
+    const section = document.body.dataset.section
+    const hideCollapsed = open || section === 'voice' || section === 'plugins'
     if (collapsedActions) {
       collapsedActions.hidden = hideCollapsed
       collapsedActions.inert = hideCollapsed
@@ -92,7 +95,7 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
     handle: sidebarHandle,
     side: 'left',
     storageKey: 'zipply_sidebar_width_v1',
-    canToggle: () => document.body.dataset.section !== 'voice',
+    canToggle: () => document.body.dataset.section !== 'voice' && document.body.dataset.section !== 'plugins',
     onOpenChange: open => {
       if (open && mobileLayoutQuery.matches && workspacePanelHandle?.isOpen()) {
         workspacePanelHandle.setOpen(false)
@@ -215,6 +218,8 @@ if (sidebarToggle && voiceToggle && voiceHost) {
     voiceButton: voiceToggle,
     voiceHost,
     voiceSoonHost,
+    pluginsButton: pluginsToggle,
+    pluginsHost,
     settingsButton: settingsTrigger,
     settingsHost,
     sidebarPanel: sidebarPanelHandle,

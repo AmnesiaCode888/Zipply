@@ -119,6 +119,7 @@ export function initChatStatusPill(): void {
   })
 
   const measure = (): void => {
+    if (root.hidden || pill.getClientRects().length === 0) return
     // Measure the active/incoming single-line node so rollText transitions do not inflate width.
     const range = document.createRange()
     range.selectNodeContents(titleEl)
@@ -126,6 +127,7 @@ export function initChatStatusPill(): void {
     const stateTarget = stateEl.querySelector<HTMLElement>('.text-reel-value:last-child') ?? stateEl
     range.selectNodeContents(stateTarget)
     const textWidth = Math.max(titleWidth, range.getBoundingClientRect().width)
+    if (textWidth <= 0) return
     const { paddingInlineStart, paddingInlineEnd } = getComputedStyle(pill)
     const padding = parseFloat(paddingInlineStart) + parseFloat(paddingInlineEnd)
     pill.style.setProperty('--chat-status-width', `${Math.ceil(textWidth + padding)}px`)
@@ -187,6 +189,14 @@ export function initChatStatusPill(): void {
     if (detail?.view) authGateView = detail.view
     if (authGateLocked) showDetails(false)
     render()
+  })
+
+  window.addEventListener('zipply:section-change', event => {
+    const section = (event as CustomEvent<{ section?: string }>).detail?.section
+    if (section === 'workspace') {
+      measure()
+      requestAnimationFrame(() => measure())
+    }
   })
 
   subscribeWorkspaceContext(() => {

@@ -23,8 +23,10 @@ export interface CompletionsBodyOptions {
 
 export function buildCompletionsBody(options: CompletionsBodyOptions): Record<string, unknown> {
   const { cleanModel, messages, tools, config, isStreaming, isOpenAI, isOpenRouter, cacheSeed } = options
-  const supportsPromptCacheKey = isOpenAI || (!isOpenRouter && /^((openai\/)?(gpt-|o[134])|codex)/i.test(cleanModel))
-  const wireMessages = isOpenRouter && /^anthropic\//i.test(cleanModel)
+  const supportsPromptCacheKey = isOpenAI || (!isOpenRouter && /^(?:(?:openai[-/])?(?:gpt-|o[134])|codex)/i.test(cleanModel))
+  const supportsExplicitCacheControl = (isOpenRouter || config.authMode === 'zipply')
+    && /^(?:anthropic[-/]|claude[-/]|google\/gemini|gemini-)/i.test(cleanModel)
+  const wireMessages = supportsExplicitCacheControl
     ? applyAnthropicCacheControl(messages)
     : messages
 
@@ -36,6 +38,9 @@ export function buildCompletionsBody(options: CompletionsBodyOptions): Record<st
 
   if (isStreaming && (isOpenAI || isOpenRouter || config.authMode === 'zipply')) {
     body.stream_options = { include_usage: true }
+  }
+  if (isOpenRouter && typeof config.sessionId === 'string' && config.sessionId.trim()) {
+    body.session_id = config.sessionId.trim()
   }
   if (supportsPromptCacheKey || config.promptCacheKey) {
     body.prompt_cache_key = cacheSeed

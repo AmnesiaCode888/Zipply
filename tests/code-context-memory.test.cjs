@@ -13,8 +13,7 @@ const bundle = buildSync({
       export { CodeContextService } from './src/main/services/context/CodeContextService';
       export { Blackboard } from './src/main/agent/core/Blackboard';
       export { ContextSearchTool } from './src/main/agent/tools/context/ContextSearchTool';
-      export { ExpandChunkTool } from './src/main/agent/tools/context/ExpandChunkTool';
-      export { RecordMemoryTool, SessionRecallTool } from './src/main/agent/tools/context/SessionMemoryTools';
+      export { ProjectMemoryTool } from './src/main/agent/tools/context/SessionMemoryTools';
     `,
     resolveDir: process.cwd()
   },
@@ -32,8 +31,7 @@ const {
   CodeContextService,
   Blackboard,
   ContextSearchTool,
-  RecordMemoryTool,
-  SessionRecallTool
+  ProjectMemoryTool
 } = bundled.exports
 
 test('Cross-session memory persists across service restarts and works via unified tools', async t => {
@@ -47,17 +45,17 @@ test('Cross-session memory persists across service restarts and works via unifie
   const board = new Blackboard()
   const svc1 = new CodeContextService({ userDataDir: userData })
 
-  const recordTool = new RecordMemoryTool(svc1, workspace, 'sess-A')
-  const decRes = await recordTool.execute(JSON.stringify({
-    kind: 'decision',
+  const memoryTool1 = new ProjectMemoryTool(svc1, workspace, 'sess-A')
+  const decRes = await memoryTool1.execute(JSON.stringify({
+    action: 'record_decision',
     title: 'Use sql.js for context index',
     summary: 'Avoid native C++ addon rebuilds across Windows and Linux',
     tags: ['sqlite', 'architecture']
   }), board)
   assert.equal(decRes.success, true)
 
-  const areaRes = await recordTool.execute(JSON.stringify({
-    kind: 'code_area',
+  const areaRes = await memoryTool1.execute(JSON.stringify({
+    action: 'record_area',
     title: 'context-engine',
     paths: ['src/main/services/context/'],
     summary: 'AST chunking, BM25, vector index, and memory'
@@ -70,18 +68,32 @@ test('Cross-session memory persists across service restarts and works via unifie
   const svc2 = new CodeContextService({ userDataDir: userData })
   t.after(() => svc2.dispose())
 
-  const recallTool = new SessionRecallTool(svc2, workspace)
-  const recallRes = await recallTool.execute(JSON.stringify({ query: 'sql.js context' }), board)
+  const memoryTool2 = new ProjectMemoryTool(svc2, workspace, 'sess-B')
+  const recallRes = await memoryTool2.execute(JSON.stringify({ action: 'recall', query: 'sql.js context' }), board)
   assert.equal(recallRes.success, true)
   assert.ok(recallRes.formattedContent.includes('Use sql.js for context index'))
   assert.ok(recallRes.formattedContent.includes('context-engine'))
 
   // Empty query returns latest timeline + decisions
-  const timelineRes = await recallTool.execute(JSON.stringify({ limit: 5 }), board)
+  const timelineRes = await memoryTool2.execute(JSON.stringify({ action: 'recall', limit: 5 }), board)
   assert.ok(timelineRes.formattedContent.includes('Implemented CodeContextService core'))
+
+  // Read-only guard blocks record_* actions
+  const roBoard = new Blackboard()
+  roBoard.setArtifact('config', { accessMode: 'read-only' }, false)
+  const blockedRes = await memoryTool2.execute(JSON.stringify({
+    action: 'record_decision',
+    title: 'Blocked',
+    summary: 'Should fail in read-only'
+  }), roBoard)
+  assert.equal(blockedRes.success, false)
+  assert.equal(blockedRes.error, true)
 
   const searchTool = new ContextSearchTool(svc2, workspace, 'sess-B')
   const searchRes = await searchTool.execute(JSON.stringify({ query: 'boot' }), board)
   assert.equal(searchRes.success, true)
   assert.ok(searchRes.formattedContent.includes('boot'))
+
+  const relatedRes = await searchTool.execute(JSON.stringify({ action: 'related', target: 'main.ts' }), board)
+  assert.equal(relatedRes.success, true)
 })

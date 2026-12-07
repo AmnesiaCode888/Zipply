@@ -161,6 +161,15 @@ test('CodeContextService vectorizes on project open, stays silent on repeat open
   assert.equal(stats.workspaces[0].workspacePath, path.resolve(workspace))
   assert.equal(stats.workspaces[0].projectName, 'MyProject')
   assert.equal(stats.workspaces[0].embeddedChunkCount, returnStatus.chunkCount)
+
+  // Per-item deletion by dbFileName removes only that database
+  const dbName = stats.workspaces[0].dbFileName
+  const clearOne = await service.clearCache(undefined, dbName)
+  assert.equal(clearOne.ok, true)
+  assert.equal(clearOne.removedFiles, 1)
+  const afterClear = await service.getStorageStats()
+  assert.equal(afterClear.workspaceCount, 0)
+  await assert.rejects(service.clearCache(undefined, '../evil.db'), /Некорректное имя файла/)
 })
 
 test('CodeContextService degrades gracefully without API key in auto mode, never blocks on awaiting_confirmation, and detects model changes', async t => {
@@ -230,4 +239,41 @@ test('CodeContextService degrades gracefully without API key in auto mode, never
   assert.equal(reembeddedStatus.embeddingModel, 'text-embedding-3-large')
   assert.equal(reembeddedStatus.embeddingDim, 8)
   assert.equal(reembeddedStatus.embeddedChunkCount, reembeddedStatus.chunkCount)
+})
+
+test('EmbeddingProvider reports unavailable without HTTP calls for presets without embeddings support', () => {
+  const filename = path.resolve('src/main/services/context/EmbeddingProvider.ts')
+  const code = buildSync({
+    entryPoints: [filename],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    packages: 'external',
+    write: false
+  }).outputFiles[0].text
+  const mod = new Module(filename, module)
+  mod.filename = filename
+  mod.paths = module.paths
+  mod._compile(code, filename)
+  const { EmbeddingProvider } = mod.exports
+
+  const antEmbedder = new EmbeddingProvider(() => ({
+    authMode: 'guest',
+    presetId: 'anthropic',
+    apiMode: 'anthropic_messages',
+    baseUrl: 'https://api.anthropic.com/v1',
+    embeddingModel: ''
+  }))
+  assert.equal(antEmbedder.isAvailable('enabled'), false)
+  assert.match(antEmbedder.getUnavailableReason('enabled') || '', /Anthropic|эмбеддинг/i)
+
+  const groqEmbedder = new EmbeddingProvider(() => ({
+    authMode: 'guest',
+    presetId: 'groq',
+    apiMode: 'chat_completions',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    embeddingModel: 'nomic'
+  }))
+  assert.equal(groqEmbedder.isAvailable('enabled'), false)
+  assert.match(groqEmbedder.getUnavailableReason('enabled') || '', /Groq/i)
 })

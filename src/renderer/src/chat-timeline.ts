@@ -1,4 +1,10 @@
-import type { AgentApprovalKind, QuestionAnswer, QuestionItem, QuestionRequest } from '../../shared/agentEvents'
+import type {
+  AgentApprovalKind,
+  CybersecurityModelSuggestion,
+  QuestionAnswer,
+  QuestionItem,
+  QuestionRequest
+} from '../../shared/agentEvents'
 import { isSafeAttachmentRelativePath, isSafeUploadRelativePath, type AttachmentKind, type ChatAttachment, type UserMessageSegment } from '../../shared/attachments'
 import { formatByteSize } from '../../shared/codeContext'
 import { createActivityCounter } from './activity-counter'
@@ -55,6 +61,11 @@ export interface ApprovalCardInput {
   cwd?: string
   details?: string
   trustFolder?: string
+  serverId?: string
+  toolId?: string
+  toolName?: string
+  rememberKey?: string
+  rememberLabel?: string
 }
 
 export interface ApprovalCardController {
@@ -1450,7 +1461,7 @@ function animateLayoutChange(element: HTMLElement, change: () => void): void {
 
 export function createApprovalCard(
   request: ApprovalCardInput,
-  onDecision: (approved: boolean, trustFolder?: string) => void
+  onDecision: (approved: boolean, trustFolder?: string, remember?: boolean) => void
 ): ApprovalCardController {
   const card = document.createElement('div')
   card.className = 'approval-card'
@@ -1463,6 +1474,8 @@ export function createApprovalCard(
   const icon = document.createElement('span')
   const iconClass = request.kind === 'command' ? 'icon-terminal'
     : request.kind === 'network' ? 'icon-preview'
+    : request.kind === 'mcp' ? 'icon-plugins'
+    : request.kind === 'mcp_connection' ? 'icon-link'
     : 'icon-document'
   icon.className = `ui-icon pack-icon ${iconClass} approval-card-icon`
   icon.ariaHidden = 'true'
@@ -1473,9 +1486,13 @@ export function createApprovalCard(
     ? 'Подтвердите запуск команды'
     : request.kind === 'network'
       ? 'Подтвердите сетевой запрос'
-      : request.kind === 'scheduled_task'
-        ? 'Подтвердите действие с отложенной задачей'
-        : 'Подтвердите доступ к файлу'
+      : request.kind === 'mcp'
+        ? 'Подтвердите действие MCP'
+        : request.kind === 'mcp_connection'
+          ? 'Подтвердите подключение MCP'
+          : request.kind === 'scheduled_task'
+            ? 'Подтвердите действие с отложенной задачей'
+            : 'Подтвердите доступ к файлу'
 
   const statusBadge = document.createElement('span')
   statusBadge.className = 'approval-card-status'
@@ -1527,6 +1544,13 @@ export function createApprovalCard(
   const trustFolder = typeof request.trustFolder === 'string' && request.trustFolder.trim()
     ? request.trustFolder.trim()
     : undefined
+  const canRememberMcp = Boolean(
+    !trustFolder &&
+    (request.kind === 'mcp' || request.kind === 'mcp_connection') &&
+    typeof request.rememberKey === 'string' && request.rememberKey.trim() &&
+    typeof request.serverId === 'string' && request.serverId.trim() &&
+    typeof request.toolName === 'string' && request.toolName.trim()
+  )
   let trustBtn: HTMLButtonElement | undefined
   if (trustFolder) {
     trustBtn = document.createElement('button')
@@ -1534,6 +1558,12 @@ export function createApprovalCard(
     trustBtn.className = 'approval-btn approval-btn-trust'
     trustBtn.textContent = 'Доверять папке'
     trustBtn.title = `Не спрашивать подтверждение для папки ${trustFolder}`
+  } else if (canRememberMcp) {
+    trustBtn = document.createElement('button')
+    trustBtn.type = 'button'
+    trustBtn.className = 'approval-btn approval-btn-trust'
+    trustBtn.textContent = request.rememberLabel?.trim() || 'Запомнить инструмент'
+    trustBtn.title = 'Не спрашивать повторно, пока схема и описание инструмента не изменились'
   }
 
   const approveBtn = document.createElement('button')
@@ -1542,7 +1572,11 @@ export function createApprovalCard(
   approveBtn.textContent = 'Разрешить'
 
   let resolved = false
-  const resolve = (state: 'approved' | 'rejected' | 'cancelled', trusted = false): void => {
+  const resolve = (
+    state: 'approved' | 'rejected' | 'cancelled',
+    trusted = false,
+    remembered = false
+  ): void => {
     if (resolved) return
     resolved = true
     card.dataset.status = state
@@ -1551,7 +1585,7 @@ export function createApprovalCard(
     if (trustBtn) trustBtn.disabled = true
     animateLayoutChange(card, () => { actions.hidden = true })
     statusBadge.textContent = state === 'approved'
-      ? (trusted ? 'Разрешено для папки' : 'Разрешено')
+      ? (trusted ? 'Разрешено для папки' : remembered ? 'Запомнено для инструмента' : 'Разрешено')
       : state === 'rejected'
         ? 'Отклонено'
         : 'Отменено'
@@ -1577,9 +1611,16 @@ export function createApprovalCard(
     onDecision(true)
   })
   trustBtn?.addEventListener('click', () => {
-    if (resolved || !trustFolder) return
-    resolve('approved', true)
-    onDecision(true, trustFolder)
+    if (resolved) return
+    if (trustFolder) {
+      resolve('approved', true, false)
+      onDecision(true, trustFolder)
+      return
+    }
+    if (canRememberMcp) {
+      resolve('approved', false, true)
+      onDecision(true, undefined, true)
+    }
   })
   rejectBtn.addEventListener('click', () => {
     if (resolved) return
@@ -1592,6 +1633,99 @@ export function createApprovalCard(
   card.append(header, body, actions)
 
   return { element: card, resolve }
+}
+
+export function createCybersecuritySwitchCard(options: {
+  message: string
+  currentModel?: string
+  suggestedModels: readonly CybersecurityModelSuggestion[]
+  onSelectModel: (modelId: string) => Promise<void> | void
+}): HTMLElement {
+  const card = document.createElement('div')
+  card.className = 'approval-card cybersec-switch-card'
+  card.dataset.status = 'pending'
+
+  const header = document.createElement('div')
+  header.className = 'approval-card-header'
+
+  const icon = document.createElement('span')
+  icon.className = 'ui-icon pack-icon icon-lock approval-card-icon'
+  icon.ariaHidden = 'true'
+
+  const title = document.createElement('span')
+  title.className = 'approval-card-title'
+  title.textContent = 'Требуется модель Cybersec'
+
+  const statusBadge = document.createElement('span')
+  statusBadge.className = 'approval-card-status'
+  statusBadge.textContent = 'Ограничено'
+
+  header.append(icon, title, statusBadge)
+
+  const body = document.createElement('div')
+  body.className = 'approval-card-body'
+
+  const messageEl = document.createElement('div')
+  messageEl.className = 'approval-card-command'
+  messageEl.textContent = options.message
+  body.append(messageEl)
+
+  const hintEl = document.createElement('div')
+  hintEl.className = 'cybersec-switch-hint'
+  hintEl.textContent = options.suggestedModels.length > 0
+    ? 'Выберите одну из моделей Cybersec ниже или переключите модель в панели справа от поля ввода:'
+    : 'Откройте выбор модели справа под полем ввода и переключитесь на модель с меткой Cybersec.'
+  body.append(hintEl)
+
+  if (options.suggestedModels.length > 0) {
+    const choices = document.createElement('div')
+    choices.className = 'cybersec-model-choices'
+    const buttons: HTMLButtonElement[] = []
+
+    for (const model of options.suggestedModels) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'cybersec-model-btn'
+      btn.dataset.modelId = model.id
+      btn.setAttribute('aria-pressed', 'false')
+
+      const label = document.createElement('span')
+      label.className = 'cybersec-model-btn-label'
+      label.textContent = model.displayName
+
+      const badge = document.createElement('span')
+      badge.className = 'model-cyber-badge'
+      badge.textContent = 'Cybersec'
+
+      btn.append(label, badge)
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return
+        void (async () => {
+          for (const b of buttons) b.disabled = true
+          try {
+            await options.onSelectModel(model.id)
+            for (const b of buttons) {
+              b.setAttribute('aria-pressed', b === btn ? 'true' : 'false')
+              b.disabled = false
+            }
+            card.dataset.status = 'approved'
+            statusBadge.textContent = 'Переключено'
+            hintEl.textContent = `Активна модель ${model.displayName}. Отправьте запрос повторно.`
+          } catch {
+            for (const b of buttons) b.disabled = false
+            statusBadge.textContent = 'Ошибка'
+          }
+        })()
+      })
+      buttons.push(btn)
+      choices.append(btn)
+    }
+
+    body.append(choices)
+  }
+
+  card.append(header, body)
+  return card
 }
 
 export function createQuestionCard(

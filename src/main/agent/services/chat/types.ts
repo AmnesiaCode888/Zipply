@@ -1,13 +1,16 @@
 import type { AttachmentResolutionMap } from '../../core/AttachmentResolver'
 import type { AgentTaskState } from '../../core/Blackboard'
-import type { ResponsesOutputItem } from '../../core/ContextCompactor'
+import type { AnthropicContentBlock, ResponsesOutputItem } from '../../core/ContextCompactor'
 import type { JournalToolStart, JournalToolResult, RunJournalCheckpoint } from '../../core/RunJournal'
 import type { AgentSteerPayload, QuestionAnswer, QuestionRequest } from '../../../../shared/agentEvents'
+import type { ApiPresetId } from '../../../../shared/apiPresets'
 import type { AuthMode } from '../../../../shared/auth'
+import type { ApiMode } from '../../../../shared/provider'
 import type { TerminalShellPreference } from '../../../../shared/terminal'
 
 export interface ChatConfig {
   authMode?: AuthMode
+  presetId?: ApiPresetId
   baseUrl?: string
   apiKey?: string
   model?: string
@@ -49,9 +52,10 @@ export interface ChatConfig {
   onMutationStart?: (call: JournalToolStart, checkpoint?: RunJournalCheckpoint) => Promise<string | undefined>
   onMutationResult?: (result: JournalToolResult, checkpoint?: RunJournalCheckpoint) => Promise<void>
   runLimits?: { rounds?: number; tokens?: number; timeMs?: number }
-  apiMode?: 'chat_completions' | 'responses'
+  apiMode?: ApiMode
   promptCacheKey?: string
   codeContextSummary?: string
+  mcpServersSummary?: string
   onModelError?: () => void
   [key: string]: unknown
 }
@@ -78,6 +82,7 @@ export interface ChatResponse {
   reasoningContent: string
   toolCalls: ToolCallChunk[]
   responsesOutput?: readonly ResponsesOutputItem[]
+  anthropicBlocks?: readonly AnthropicContentBlock[]
   usage?: ChatResponseUsage
   status: ChatResponseStatus
   finishReason?: string
@@ -127,4 +132,8 @@ export function normalizeUsage(usage: any): ChatResponseUsage | undefined {
 
 export function usesResponsesApi(config?: ChatConfig): boolean {
   return config?.apiMode === 'responses' || /\/responses\/*$/.test(config?.baseUrl || '')
+}
+
+export function usesAnthropicApi(config?: ChatConfig): boolean {
+  return config?.apiMode === 'anthropic_messages' || /\/messages\/*$/.test(config?.baseUrl || '')
 }

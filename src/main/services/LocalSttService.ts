@@ -9,7 +9,8 @@ import {
 } from '../../shared/localSttModels'
 import type { VoiceTranscribeResult } from '../../shared/wakeWord'
 
-const DEFAULT_LOCAL_STT_MODEL = 'deepdml/faster-whisper-large-v3-turbo-ct2'
+const DEFAULT_LOCAL_STT_MODEL = 'gigaam-v4-e2e-rnnt'
+const WHISPER_TURBO_MODEL = 'deepdml/faster-whisper-large-v3-turbo-ct2'
 const STARTUP_TIMEOUT_MS = 120_000
 const TRANSCRIBE_TIMEOUT_MS = 30_000
 
@@ -26,9 +27,9 @@ const ALIAS_MAP: Record<string, string> = {
   'parakeet-v3': 'nemo-parakeet-tdt-0.6b-v3',
   'nemo-parakeet-tdt-0.6b-v3': 'nemo-parakeet-tdt-0.6b-v3',
   'istupakov/parakeet-tdt-0.6b-v3-onnx': 'nemo-parakeet-tdt-0.6b-v3',
-  'faster-whisper-large-v3-turbo': DEFAULT_LOCAL_STT_MODEL,
-  'whisper-large-v3-turbo': DEFAULT_LOCAL_STT_MODEL,
-  'large-v3-turbo': DEFAULT_LOCAL_STT_MODEL,
+  'faster-whisper-large-v3-turbo': WHISPER_TURBO_MODEL,
+  'whisper-large-v3-turbo': WHISPER_TURBO_MODEL,
+  'large-v3-turbo': WHISPER_TURBO_MODEL,
   'faster-whisper-small': 'Systran/faster-whisper-small',
   'whisper-small': 'Systran/faster-whisper-small',
   'small': 'Systran/faster-whisper-small',

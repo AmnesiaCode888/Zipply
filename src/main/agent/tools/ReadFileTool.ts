@@ -124,18 +124,18 @@ export class ReadFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Read files (LINE#HASH|content), <=6 paths[], images, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP. Always pass path/paths[] and offset/limit for long documents. Never copy LINE#HASH| into edit_file.'
+    return 'Read files (LINE#HASH|content), <=6 paths[], images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP. Pass path/paths[] and offset/limit for long files; strip LINE#HASH| in edit_file.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       path: {
         type: 'string',
-        description: 'File path (required on EVERY call including offset/limit pagination, unless paths[] is given).'
+        description: 'File path (required on EVERY call unless paths[] is given).'
       },
       paths: {
         type: 'array',
-        description: 'Batch 1-6 paths (required unless path given).' ,
+        description: '1-6 file paths.',
         items: { type: 'string' }
       },
       offset: {
@@ -146,7 +146,7 @@ export class ReadFileTool extends ToolBase {
       },
       limit: {
         type: 'number',
-        description: 'Max lines (max 1000).',
+        description: 'Max lines (<=1000).',
         minimum: 1,
         maximum: MAX_LIMIT,
         default: DEFAULT_LIMIT

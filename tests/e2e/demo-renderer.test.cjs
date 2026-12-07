@@ -1033,14 +1033,35 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   assert.equal(uppercaseCount, 0)
   const settingsNav = page.locator('#sidebar-settings-nav')
   const tabLabels = await settingsNav.getByRole('tab').allTextContents()
-  assert.equal(tabLabels.length, 7)
+  assert.equal(tabLabels.length, 8)
   assert.equal(tabLabels[0].trim(), 'Аккаунт')
+  assert.equal(tabLabels[1].trim(), 'Основные')
+  assert.equal(tabLabels[2].trim(), 'Темы')
   assert.equal(await settingsNav.getByRole('tab', { name: 'Аккаунт' }).getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('#settings-panel-account').isVisible(), true)
 
-  await settingsNav.getByRole('tab', { name: 'Основные' }).click()
+  const accountLayout = await page.evaluate(() => {
+    const header = document.querySelector('#settings-panel-account .settings-account-header')
+    const avatar = document.querySelector('#settings-account-avatar')
+    const footer = document.querySelector('#settings-account-footer')
+    return {
+      avatarInCard: Boolean(avatar?.closest('.settings-card')),
+      headerBottom: header?.getBoundingClientRect().bottom ?? 0,
+      footerTop: footer?.getBoundingClientRect().top ?? 0
+    }
+  })
+  assert.equal(accountLayout.avatarInCard, false)
+  assert.ok(accountLayout.footerTop > accountLayout.headerBottom)
+
+  await settingsNav.getByRole('tab', { name: 'Темы' }).click()
+  assert.equal(await settingsView.locator('#settings-panel-themes').isVisible(), true)
+  assert.equal(await settingsView.locator('#settings-themes-stub-card').isVisible(), true)
   await settingsView.locator('button[data-accent="#8b6de9"]').click()
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#8b6de9')
+
+  await settingsNav.getByRole('tab', { name: 'Основные' }).click()
+  assert.equal(await settingsView.locator('#settings-panel-general').isVisible(), true)
+  assert.equal(await settingsView.locator('#settings-panel-general #appearance-picker').count(), 0)
 
   const autoTitleSwitch = settingsView.getByRole('switch', { name: 'Автоматическое название чатов' })
   assert.equal(await autoTitleSwitch.getAttribute('aria-checked'), 'true')
@@ -1051,41 +1072,59 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   const generalTab = settingsNav.getByRole('tab', { name: 'Основные' })
   await generalTab.focus()
   await page.keyboard.press('ArrowDown')
+  const themesTab = settingsNav.getByRole('tab', { name: 'Темы' })
+  assert.equal(await themesTab.getAttribute('aria-selected'), 'true')
+  assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
+  await page.keyboard.press('ArrowDown')
   const providersTab = settingsNav.getByRole('tab', { name: 'Провайдер и модели' })
   assert.equal(await providersTab.getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
   assert.equal(await settingsView.locator('#settings-panel-providers').isVisible(), true)
 
-  const mainModel = settingsView.locator('#settings-model-main')
-  const fastModel = settingsView.locator('#settings-model-fast')
-  const classifierModel = settingsView.locator('#settings-model-classifier')
-  const embeddingModel = settingsView.locator('#settings-model-embedding')
-  assert.equal(await mainModel.inputValue(), 'z-ai-glm-5.3-flash')
-  assert.equal(await fastModel.inputValue(), 'z-ai-glm-5.3-flash')
-  assert.equal(await classifierModel.inputValue(), 'typesafe/jev-1.14')
-  assert.equal(await embeddingModel.inputValue(), 'text-embedding-3-small')
-  assert.equal(await settingsView.locator('#settings-model-voice').count(), 0)
-  assert.equal(await settingsView.getByRole('radiogroup', { name: 'Провайдер' }).count(), 0)
+  const providerGroup = settingsView.getByRole('radiogroup', { name: 'Провайдер' })
+  assert.equal(await providerGroup.isVisible(), true)
+  assert.equal(await settingsView.locator('#settings-provider-mode-custom').getAttribute('aria-checked'), 'true')
+  assert.equal(await settingsView.locator('#settings-provider-mode-zipply').isDisabled(), true)
 
+  const mainSelect = settingsView.locator('#settings-model-main-select')
+  const fastSelect = settingsView.locator('#settings-model-fast-select')
+  const classifierSelect = settingsView.locator('#settings-model-classifier-select')
+  const embeddingSelect = settingsView.locator('#settings-model-embedding-select')
+  assert.equal(await mainSelect.getAttribute('data-value'), 'z-ai-glm-5.3-flash')
+  assert.equal(await fastSelect.getAttribute('data-value'), 'z-ai-glm-5.3-flash')
+  assert.equal(await classifierSelect.getAttribute('data-value'), 'typesafe/jev-1.14')
+  assert.equal(await embeddingSelect.getAttribute('data-value'), 'text-embedding-3-small')
+  assert.equal(await settingsView.locator('#settings-model-voice').count(), 0)
+
+  const baseUrlInput = settingsView.locator('#settings-router-base-url')
+  await baseUrlInput.fill('http://localhost:11434/v1')
   // Selecting text across input boundary must NOT close non-modal settings.
-  const mainBox = await mainModel.boundingBox()
-  assert.ok(mainBox)
-  await page.mouse.move(mainBox.x + 20, mainBox.y + mainBox.height / 2)
+  const baseBox = await baseUrlInput.boundingBox()
+  assert.ok(baseBox)
+  await page.mouse.move(baseBox.x + 20, baseBox.y + baseBox.height / 2)
   await page.mouse.down()
   await page.mouse.move(8, 8)
   await page.mouse.up()
   assert.equal(await settingsView.isVisible(), true)
 
+  const setCustomRoleModel = async (selectLocator, customInputSelector, modelId) => {
+    await selectLocator.locator('.zipply-select-trigger').click()
+    await selectLocator.locator('[role="option"][data-value="__custom__"]').click()
+    await settingsView.locator(customInputSelector).fill(modelId)
+  }
+
   // Configure custom OpenAI-compatible guest API, edit models/URL, and verify persistence across reload.
-  await settingsView.locator('#settings-router-base-url').fill('http://localhost:11434/v1')
-  await mainModel.fill('openai/gpt-5.4')
-  await fastModel.fill('gpt-4.1-mini')
-  await classifierModel.fill('liquid/d1.3-ultra')
-  await embeddingModel.fill('openai/text-embedding-3-small')
-  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Голос' }).click()
-  assert.equal(await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).count(), 0)
+  await setCustomRoleModel(mainSelect, '#settings-model-main-custom', 'openai/gpt-5.4')
+  await setCustomRoleModel(fastSelect, '#settings-model-fast-custom', 'gpt-4.1-mini')
+  await setCustomRoleModel(classifierSelect, '#settings-model-classifier-custom', 'liquid/d1.3-ultra')
+  await setCustomRoleModel(embeddingSelect, '#settings-model-embedding-custom', 'openai/text-embedding-3-small')
   await settingsView.locator('#settings-router-save').click()
   assert.match(await settingsView.locator('.settings-status').textContent(), /Подключения и модели сохранены/)
+
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Голос' }).click()
+  assert.equal(await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).count(), 0)
+  assert.equal(await settingsView.locator('#settings-tts-soon-card').getAttribute('aria-disabled'), 'true')
+  assert.notEqual(await settingsView.locator('#settings-tts-soon-card').getAttribute('inert'), null)
 
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.locator('#settings-panel-agent').isVisible(), true)
@@ -1098,13 +1137,14 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   await profileBtn.click()
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Провайдер и модели' }).click()
   assert.equal(await settingsView.locator('#settings-router-base-url').inputValue(), 'http://localhost:11434/v1')
-  assert.equal(await settingsView.locator('#settings-model-main').inputValue(), 'openai/gpt-5.4')
-  assert.equal(await settingsView.locator('#settings-model-classifier').inputValue(), 'liquid/d1.3-ultra')
+  assert.equal(await settingsView.locator('#settings-model-main-select').getAttribute('data-value'), 'openai/gpt-5.4')
+  assert.equal(await settingsView.locator('#settings-model-classifier-select').getAttribute('data-value'), 'liquid/d1.3-ultra')
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
   assert.equal(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
 
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
+  assert.match(await settingsView.locator('#settings-app-version').textContent(), /Zipply\s+0\.2\.0-beta\.1/)
   await settingsView.locator('#settings-reset').click()
   await settingsView.locator('#settings-reset').click()
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
@@ -1161,35 +1201,48 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   assert.match(topBarLayout.searchShadow, /0\.4px/)
 
   const profileMetrics = await page.evaluate(() => {
-    const hero = document.querySelector('#settings-panel-account .settings-account-hero')
+    const header = document.querySelector('#settings-panel-account .settings-account-header')
+    const card = document.querySelector('#settings-panel-account #settings-account-activity-card')
+    const footer = document.querySelector('#settings-account-footer')
     const btn = document.querySelector('#settings-account-signin')
-    const heroBox = hero.getBoundingClientRect()
-    const heroStyle = getComputedStyle(hero)
+    const headerBox = header.getBoundingClientRect()
+    const cardBox = card.getBoundingClientRect()
+    const footerBox = footer.getBoundingClientRect()
+    const headerStyle = getComputedStyle(header)
+    const cardStyle = getComputedStyle(card)
     const btnStyle = getComputedStyle(btn)
     return {
-      heroWidth: heroBox.width,
-      heroBorder: heroStyle.borderTopWidth,
-      heroShadow: heroStyle.boxShadow,
+      headerBorder: headerStyle.borderTopWidth,
+      headerShadow: headerStyle.boxShadow,
+      headerBottom: headerBox.bottom,
+      cardWidth: cardBox.width,
+      cardBorder: cardStyle.borderTopWidth,
+      cardShadow: cardStyle.boxShadow,
+      footerTop: footerBox.top,
+      cardBottom: cardBox.bottom,
       btnBorder: btnStyle.borderTopWidth,
       btnShadow: btnStyle.boxShadow
     }
   })
-  assert.ok(profileMetrics.heroWidth <= 543)
-  assert.equal(profileMetrics.heroBorder, '0px')
-  assert.match(profileMetrics.heroShadow, /0\.4px/)
+  assert.equal(profileMetrics.headerBorder, '0px')
+  assert.equal(profileMetrics.headerShadow, 'none')
+  assert.ok(profileMetrics.cardWidth <= 543)
+  assert.equal(profileMetrics.cardBorder, '0px')
+  assert.match(profileMetrics.cardShadow, /0\.4px/)
+  assert.ok(profileMetrics.footerTop >= profileMetrics.cardBottom - 1)
   assert.equal(profileMetrics.btnBorder, '0px')
   assert.equal(profileMetrics.btnShadow, 'none')
 
   const searchInput = page.locator('#settings-search')
   await searchInput.fill('Гостевой')
-  assert.equal(await page.locator('#settings-panel-account .settings-account-hero').isVisible(), true)
+  assert.equal(await page.locator('#settings-panel-account .settings-account-header').isVisible(), true)
   assert.equal(await page.locator('#settings-panel-general').isVisible(), false)
   await page.locator('#settings-search-clear').click()
   assert.equal(await page.locator('#settings-panel-account').isVisible(), true)
 
   // Every tab suppresses duplicate in-panel <h2> headings when not searching and keeps .settings-topbar Y stable.
   const initialTopbarTop = await page.evaluate(() => document.querySelector('.settings-topbar').getBoundingClientRect().top)
-  for (const tabName of ['Основные', 'Провайдер и модели', 'Голос', 'Агент', 'Терминал', 'Система', 'Аккаунт']) {
+  for (const tabName of ['Основные', 'Темы', 'Провайдер и модели', 'Голос', 'Агент', 'Терминал', 'Система', 'Аккаунт']) {
     await page.locator('#sidebar-settings-nav').getByRole('tab', { name: tabName }).click()
     const tabMetrics = await page.evaluate(() => {
       const topbar = document.querySelector('.settings-topbar').getBoundingClientRect()
@@ -1268,7 +1321,7 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   await settingsView.waitFor({ state: 'visible' })
   await settingsView.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true }).map(a => a.finished)))
   const cardAxis960 = await page.evaluate(() => {
-    const card = document.querySelector('#settings-panel-account .settings-account-hero').getBoundingClientRect()
+    const card = document.querySelector('#settings-panel-account #settings-account-activity-card').getBoundingClientRect()
     return { left: card.left, width: card.width }
   })
   assert.ok(Math.abs(cardAxis960.left - composerAxis960.left) <= 1.5, `960px axis mismatch: ${cardAxis960.left} vs ${composerAxis960.left}`)
@@ -1277,7 +1330,7 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   // On wider viewports (1280px), Settings matches composer axis (window-centered 542px column).
   await page.setViewportSize({ width: 1280, height: 720 })
   const cardAxis1280 = await page.evaluate(() => {
-    const card = document.querySelector('#settings-panel-account .settings-account-hero').getBoundingClientRect()
+    const card = document.querySelector('#settings-panel-account #settings-account-activity-card').getBoundingClientRect()
     return { left: card.left, width: card.width }
   })
   assert.ok(Math.abs(cardAxis1280.left - 369) <= 1.5, `1280px axis mismatch: ${cardAxis1280.left}`)
@@ -5092,23 +5145,43 @@ rendererTest('project creator creates project by name and optional path, surface
           lastIndexedAt: Date.now()
         }),
         getSavings: async () => ({ totalCalls: 0, baselineTokens: 0, returnedTokens: 0, savedTokens: 0, savingsPercent: 0 }),
-        getStorageStats: async () => window.__vectorCleared > 0
-          ? { totalBytes: 0, workspaceCount: 0, workspaces: [] }
-          : {
-              totalBytes: 1.5 * 1024 * 1024 * 1024,
-              workspaceCount: 1,
-              workspaces: [{
-                dbFileName: 'abc.db',
-                workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\VectorApp',
-                projectName: 'VectorApp',
-                sizeBytes: 1.5 * 1024 * 1024 * 1024,
-                chunkCount: 100,
-                embeddedChunkCount: 40,
-                lastIndexedAt: Date.now()
-              }]
+        getStorageStats: async () => {
+          const all = [
+            {
+              dbFileName: 'abc.db',
+              workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\VectorApp',
+              projectName: 'VectorApp',
+              sizeBytes: 1.0 * 1024 * 1024 * 1024,
+              chunkCount: 100,
+              embeddedChunkCount: 40,
+              lastIndexedAt: Date.now()
             },
-        clearCache: async () => {
-          window.__vectorCleared++
+            {
+              dbFileName: 'def.db',
+              workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\LegacyRepo',
+              projectName: 'LegacyRepo',
+              sizeBytes: 0.5 * 1024 * 1024 * 1024,
+              chunkCount: 40,
+              embeddedChunkCount: 40,
+              lastIndexedAt: Date.now()
+            }
+          ]
+          const removed = window.__removedVectorDbs || []
+          const remaining = window.__vectorCleared > 0 ? [] : all.filter(item => !removed.includes(item.dbFileName))
+          const totalBytes = remaining.reduce((sum, item) => sum + item.sizeBytes, 0)
+          return {
+            totalBytes,
+            workspaceCount: remaining.length,
+            workspaces: remaining
+          }
+        },
+        clearCache: async (_workspacePath, dbFileName) => {
+          window.__removedVectorDbs = window.__removedVectorDbs || []
+          if (dbFileName) {
+            window.__removedVectorDbs.push(dbFileName)
+          } else {
+            window.__vectorCleared++
+          }
           return { ok: true, removedFiles: 1 }
         },
         onStatusChanged: cb => {
@@ -5174,16 +5247,24 @@ rendererTest('project creator creates project by name and optional path, surface
   await page.locator('#project-create-pick').click()
   assert.equal(await page.locator('.sidebar-project-item').count(), 2)
 
-  // 4. Data settings accounts for vector index size in GB and supports clearing
+  // 4. Data settings accounts for vector index size in GB and supports individual + bulk clearing
   await page.locator('#sidebar-profile').click()
   const settingsView = page.locator('#settings-workspace')
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
   await page.waitForFunction(() => /ГБ/.test(document.querySelector('#settings-vector-storage-size')?.textContent || ''))
   assert.match(await page.locator('#settings-storage-size').textContent(), /1\.5\d?\s*ГБ/)
-  assert.match(await page.locator('#settings-vector-storage-desc').textContent(), /VectorApp/)
+  assert.match(await page.locator('#settings-vector-storage-desc').textContent(), /Проектов в индексе:\s*2/)
+  assert.equal(await page.locator('#settings-vector-list .settings-vector-item').count(), 2)
+  const legacyRemoveBtn = page.locator('#settings-vector-list .settings-vector-item', { hasText: 'LegacyRepo' }).locator('button')
+  await legacyRemoveBtn.click()
+  await legacyRemoveBtn.click()
+  await page.waitForFunction(() => document.querySelectorAll('#settings-vector-list .settings-vector-item').length === 1)
+  assert.match(await page.locator('#settings-vector-list').textContent(), /VectorApp/)
   await page.locator('#settings-vector-clear').click()
   await page.locator('#settings-vector-clear').click()
   await page.waitForFunction(() => document.querySelector('#settings-vector-storage-size')?.textContent === '0 Б')
+  assert.equal(await page.locator('#settings-vector-list').isVisible(), false)
+  assert.match(await page.locator('#settings-app-version').textContent(), /Zipply\s+0\.2\.0-beta\.1/)
 })
 
 rendererTest('silent file updates never flicker top status, scratch chats skip activation, and Agent settings sync cleanly without BM25 jargon', async page => {
@@ -6832,4 +6913,286 @@ rendererTest('chunked gigabyte-style CSV paging and inline CSV cell editing with
   const saved = await page.evaluate(() => window.__savedCsv[0])
   assert.equal(saved.rel, 'small.csv')
   assert.equal(saved.content, 'Name,Score\nAlice,42')
+})
+
+rendererTest('plugins MCP section opens cleanly, applies quick preset, tests server, imports JSON, adapts to 400px, and returns to chat', async page => {
+  await page.addInitScript(() => {
+    const store = new Map()
+    window.api = {
+      mcp: {
+        list: async () => ({ servers: [...store.values()] }),
+        saveServer: async (input) => {
+          const id = input.id || String(input.name || 'mcp').toLowerCase().replace(/[^a-z0-9]+/g, '-')
+          const next = {
+            id,
+            name: input.name || 'Context7',
+            enabled: input.enabled ?? true,
+            transport: input.transport,
+            trustPolicy: input.trustPolicy || 'ask',
+            ...(input.url ? { url: input.url } : {}),
+            headers: (input.headers || []).map(h => ({ key: h.key, isSecret: Boolean(h.isSecret), hasValue: Boolean(h.value) })),
+            ...(input.command ? { command: input.command } : {}),
+            args: input.args || [],
+            env: [],
+            createdAt: 1,
+            updatedAt: 2
+          }
+          store.set(id, next)
+          return next
+        },
+        toggleServer: async (id, enabled) => {
+          const cur = store.get(id)
+          cur.enabled = enabled
+          return cur
+        },
+        deleteServer: async (id) => ({ ok: store.delete(id) }),
+        importJson: async (rawJson) => {
+          const parsed = JSON.parse(rawJson)
+          const importedIds = []
+          for (const [name, cfg] of Object.entries(parsed.mcpServers || {})) {
+            const id = name.toLowerCase()
+            store.set(id, {
+              id,
+              name,
+              enabled: true,
+              transport: cfg.url ? 'http' : 'stdio',
+              trustPolicy: 'ask',
+              ...(cfg.url ? { url: cfg.url } : {}),
+              headers: [],
+              ...(cfg.command ? { command: cfg.command } : {}),
+              args: cfg.args || [],
+              env: [],
+              createdAt: 1,
+              updatedAt: 2
+            })
+            importedIds.push(id)
+          }
+          return { snapshot: { servers: [...store.values()] }, importedIds, warnings: [] }
+        },
+        testServer: async (id) => {
+          const cur = store.get(id)
+          cur.lastTest = {
+            status: 'connected',
+            testedAt: Date.now(),
+            serverName: cur.name,
+            toolCount: 2,
+            tools: [
+              { name: 'resolve_library', description: 'Lookup package', readOnlyHint: true },
+              { name: 'query_docs', description: 'Read docs', readOnlyHint: true }
+            ]
+          }
+          return cur
+        }
+      }
+    }
+  })
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto(rendererUrl)
+  await page.evaluate(() => document.fonts.ready)
+
+  const pluginsBtn = page.locator('#sidebar-plugins')
+  await pluginsBtn.click()
+  await page.locator('#plugins-workspace').waitFor({ state: 'visible' })
+  assert.equal(await page.evaluate(() => document.body.dataset.section), 'plugins')
+  assert.equal(await page.locator('#window-workspace').isVisible(), false)
+
+  // Apply Context7 preset & save (check sliding thumb & animated editor reveal)
+  await page.locator('#plugins-empty-state .plugins-preset-btn').first().click()
+  await page.locator('#plugins-mcp-editor').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => document.querySelector('#plugins-mcp-editor .plugins-segments[data-thumb-ready="true"]') !== null)
+  const thumbW = await page.evaluate(() => getComputedStyle(document.querySelector('#plugins-mcp-editor .plugins-segment-thumb')).width)
+  assert.ok(parseFloat(thumbW) > 20)
+  await page.locator('#plugins-form-save').click()
+  await page.locator('.plugins-server-card').first().waitFor({ state: 'visible' })
+
+  // Check design tokens: #171717 surface + zero horizontal overflow
+  const cardBg = await page.locator('.plugins-server-card').first().evaluate(el => getComputedStyle(el).backgroundColor)
+  assert.equal(cardBg, 'rgb(23, 23, 23)')
+
+  // Verify in-place DOM identity across switch toggle & probe
+  await page.evaluate(() => { window.__cardNode = document.querySelector('.plugins-server-card') })
+  await page.locator('.plugins-server-card .settings-switch').first().click()
+  await page.waitForFunction(() => document.querySelector('.plugins-server-card')?.dataset.enabled === 'false')
+  assert.equal(await page.evaluate(() => window.__cardNode === document.querySelector('.plugins-server-card')), true)
+  await page.locator('.plugins-server-card .settings-switch').first().click()
+  await page.waitForFunction(() => document.querySelector('.plugins-server-card')?.dataset.enabled === 'true')
+
+  // Test server and view discovered tools
+  await page.locator('.plugins-server-test').first().click()
+  await page.locator('.plugins-server-tools-toggle').first().waitFor({ state: 'visible' })
+  assert.equal(await page.locator('.plugins-tool-item').count(), 2)
+  assert.equal(await page.evaluate(() => window.__cardNode === document.querySelector('.plugins-server-card')), true)
+
+  // Import JSON config & check sliding thumb shifts
+  await page.locator('#plugins-json-btn').click()
+  await page.locator('#plugins-json-input').fill(JSON.stringify({
+    mcpServers: {
+      linear: { url: 'https://mcp.linear.app/mcp' }
+    }
+  }))
+  await page.locator('#plugins-json-submit').click()
+  await page.waitForFunction(() => document.querySelectorAll('.plugins-server-card').length === 2)
+
+  // Responsive narrow viewport 400x700 should have no horizontal scroll overflow
+  await page.setViewportSize({ width: 400, height: 700 })
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+  assert.equal(overflow, false)
+
+  // Return cleanly to chat workspace
+  await page.locator('#plugins-back').click()
+  await page.locator('.composer-input').waitFor({ state: 'visible' })
+  assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
+})
+
+rendererTest('chat timeline renders tool_search & mcp__* actions with plugin icon and MCP approval with remember button', async page => {
+  await page.addInitScript(() => {
+    const listeners = new Set()
+    window.__chatCalls = []
+    window.__approvalCalls = []
+    window.__emitAgentEvent = evt => {
+      for (const listener of listeners) listener(evt)
+    }
+    window.api = {
+      agent: {
+        chat: (history, settings, requestId, agentId, sessionId) => {
+          window.__chatCalls.push({ history, settings, requestId, agentId, sessionId })
+        },
+        steer: () => {},
+        cancel: () => {},
+        discardSession: () => {},
+        approve: (requestId, approvalId, approved, trustFolder, remember) => {
+          window.__approvalCalls.push({ requestId, approvalId, approved, trustFolder, remember })
+        },
+        generateTitle: async () => null,
+        onEvent: cb => {
+          listeners.add(cb)
+          return () => listeners.delete(cb)
+        },
+        removeListeners: () => listeners.clear()
+      }
+    }
+  })
+
+  await page.goto(rendererUrl)
+  await sendMessage(page, 'Найди и создай задачу в GitHub')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const requestId = await page.evaluate(() => window.__chatCalls[0].requestId)
+
+  // Emit stage + tool_search + mcp__* tool execution + MCP approval request
+  await page.evaluate(id => {
+    window.__emitAgentEvent({
+      type: 'stage_start',
+      stageId: 'mcp-st',
+      label: 'Работаю с GitHub MCP',
+      requestId: id
+    })
+    window.__emitAgentEvent({
+      type: 'tool_start',
+      callId: 'c-search',
+      toolName: 'tool_search',
+      displayLabel: 'Поиск MCP-инструментов',
+      displayTarget: 'github issue',
+      stageId: 'mcp-st',
+      roundId: 'r1',
+      requestId: id
+    })
+    window.__emitAgentEvent({
+      type: 'tool_result',
+      callId: 'c-search',
+      result: 'Подключено MCP-инструментов: 2',
+      data: { toolIcon: 'search' },
+      requestId: id
+    })
+    window.__emitAgentEvent({
+      type: 'tool_start',
+      callId: 'c-mcp',
+      toolName: 'mcp__github__create_issue',
+      displayLabel: 'GitHub · create_issue',
+      displayTarget: 'acme/app',
+      stageId: 'mcp-st',
+      roundId: 'r1',
+      requestId: id
+    })
+    window.__emitAgentEvent({
+      type: 'approval_request',
+      approvalId: 'appr-mcp-1',
+      kind: 'mcp',
+      command: 'GitHub · create_issue',
+      target: 'acme/app',
+      details: 'Создаёт новую задачу в репозитории.',
+      serverId: 'github',
+      toolId: 'mcp__github__create_issue',
+      toolName: 'create_issue',
+      rememberKey: 'sha256-deadbeef',
+      rememberLabel: 'Запомнить инструмент',
+      requestId: id
+    })
+  }, requestId)
+
+  await page.locator('.activity-action').nth(1).waitFor({ state: 'visible' })
+  assert.equal(await page.locator('.activity-action').nth(0).locator('.icon-search').count(), 1)
+  assert.equal(await page.locator('.activity-action').nth(1).locator('.icon-plugins').count(), 1)
+
+  const mcpCard = page.locator('.approval-card').first()
+  await mcpCard.waitFor({ state: 'visible' })
+  assert.equal(await mcpCard.locator('.icon-plugins').count(), 1)
+  assert.equal(await mcpCard.locator('.approval-card-title').textContent(), 'Подтвердите действие MCP')
+  const rememberBtn = mcpCard.locator('.approval-btn-trust')
+  assert.equal(await rememberBtn.textContent(), 'Запомнить инструмент')
+
+  await rememberBtn.click()
+  assert.equal(await mcpCard.getAttribute('data-status'), 'approved')
+  assert.equal(await mcpCard.locator('.approval-card-status').textContent(), 'Запомнено для инструмента')
+  assert.deepEqual(await page.evaluate(() => window.__approvalCalls), [
+    {
+      requestId,
+      approvalId: 'appr-mcp-1',
+      approved: true,
+      trustFolder: undefined,
+      remember: true
+    }
+  ])
+
+  await page.evaluate(id => {
+    window.__emitAgentEvent({
+      type: 'tool_result',
+      callId: 'c-mcp',
+      result: 'Created issue #99',
+      data: { toolIcon: 'plugins' },
+      requestId: id
+    })
+    window.__emitAgentEvent({ type: 'done', requestId: id })
+  }, requestId)
+})
+
+rendererTest('chat status pill keeps non-collapsed width when status updates while settings are open', async page => {
+  await page.goto(rendererUrl)
+  const pill = page.locator('#chat-status-pill')
+  await pill.waitFor({ state: 'visible' })
+  const initialBox = await pill.boundingBox()
+  assert.ok(initialBox && initialBox.width > 80, `expected initial pill width > 80, got ${initialBox?.width}`)
+
+  // Open settings so .chat-status is hidden (display: none)
+  await page.locator('#sidebar-profile').click()
+  await page.locator('#settings-workspace').waitFor({ state: 'visible' })
+
+  // Trigger a status change while settings are open (previously measured 0 text width -> 40px pill)
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('zipply:auth-gate-changed', {
+      detail: { locked: true, view: 'guest' }
+    }))
+    window.dispatchEvent(new CustomEvent('zipply:auth-gate-changed', {
+      detail: { locked: false, view: 'choices' }
+    }))
+  })
+
+  // Close settings and return to workspace
+  await page.locator('#settings-back').click()
+  await pill.waitFor({ state: 'visible' })
+
+  const restoredBox = await pill.boundingBox()
+  const titleBox = await pill.locator('.chat-status-title').boundingBox()
+  assert.ok(restoredBox && restoredBox.width > 80, `expected restored pill width > 80, got ${restoredBox?.width}`)
+  assert.ok(titleBox && titleBox.width > 20, `expected visible title width > 20, got ${titleBox?.width}`)
 })

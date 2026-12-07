@@ -227,3 +227,151 @@ test('ZipplyAuthService single-flight refresh prevents rotating refresh_token ra
     await fs.rm(userDataDir, { recursive: true, force: true })
   }
 })
+
+test('ZipplyAuthService follows avatar redirects without leaking Bearer token and bumps avatarVersion on 404 clear', async () => {
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-auth-avatar-'))
+  try {
+    const secrets = createMemorySecrets()
+    secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+      accessToken: 'secret-token',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() + 3600_000,
+      scope: 'profile:read limits:read code:api'
+    }))
+
+    let return404 = false
+    const seen = []
+    const service = new ZipplyAuthService({
+      userDataDir,
+      secrets,
+      storage: createMemoryStorage(),
+      openExternal: async () => {},
+      fetchFn: async (url, init = {}) => {
+        const u = String(url)
+        seen.push({ url: u, auth: new Headers(init.headers).get('Authorization') })
+        if (u.endsWith('/api/auth/me')) {
+          return Response.json({
+            id: 'u1',
+            email: 'u@zipply.my',
+            hasTelegramLinked: true,
+            telegramProfile: { username: 'u', displayName: 'U', avatarUrl: '/api/auth/me/avatar' }
+          })
+        }
+        if (u.endsWith('/api/auth/me/avatar')) {
+          if (return404) return new Response('', { status: 404 })
+          return new Response('', {
+            status: 302,
+            headers: { location: 'https://cdn.telegram.example/userpic.jpg' }
+          })
+        }
+        if (u === 'https://cdn.telegram.example/userpic.jpg') {
+          return new Response(Uint8Array.from([255, 216, 255, 224]), {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' }
+          })
+        }
+        return new Response('', { status: 404 })
+      }
+    })
+
+    const state1 = await service.refreshProfileAndLimits()
+    assert.equal(state1.avatarVersion, 1)
+    const avatar1 = await service.getAvatar()
+    assert.equal(avatar1?.mimeType, 'image/jpeg')
+    assert.deepEqual(Array.from(avatar1?.bytes || []), [255, 216, 255, 224])
+    const cdnReq = seen.find(r => r.url === 'https://cdn.telegram.example/userpic.jpg')
+    assert.ok(cdnReq)
+    assert.equal(cdnReq.auth, null)
+
+    return404 = true
+    const state2 = await service.refreshProfileAndLimits()
+    assert.equal(state2.avatarVersion, 2)
+    assert.equal(await service.getAvatar(), null)
+    service.dispose()
+  } finally {
+    await fs.rm(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('ZipplyAuthService handles already-consumed response bodies in refreshProfileAndLimits and Request retries in createAuthorizedFetch', async () => {
+  const { ZipplyAuthService } = load(path.join(__dirname, '../src/main/services/ZipplyAuthService.ts'))
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-auth-body-'))
+  try {
+    const secrets = createMemorySecrets()
+    secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+      accessToken: 'at_initial',
+      refreshToken: 'rt_initial',
+      expiresAt: Date.now() + 600_000,
+      scope: 'profile:read limits:read code:api'
+    }))
+
+    let retriedPostBody = null
+    let chatAttempts = 0
+    const service = new ZipplyAuthService({
+      userDataDir,
+      secrets,
+      storage: createMemoryStorage(),
+      openExternal: async () => {},
+      fetchFn: async (input, init = {}) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (u.endsWith('/.well-known/oauth-authorization-server')) {
+          return Response.json({
+            authorization_endpoint: 'https://zipply.my/oauth/authorize',
+            token_endpoint: 'https://api.zipply.my/api/oauth/token',
+            revocation_endpoint: 'https://api.zipply.my/api/oauth/revoke'
+          })
+        }
+        if (u.endsWith('/api/oauth/token')) {
+          return Response.json({
+            access_token: 'at_refreshed',
+            refresh_token: 'rt_refreshed',
+            expires_in: 3600
+          })
+        }
+        if (u.endsWith('/api/auth/me')) {
+          const consumed = Response.json({ id: 'u1' })
+          await consumed.text()
+          return consumed
+        }
+        if (u.endsWith('/api/auth/me/limits')) {
+          return Response.json({
+            fiveHours: { spent: 0.32, reserved: 0, limit: 2, resetsAt: '2026-12-08T00:31:00Z' },
+            week: { spent: 2.1, reserved: 0, limit: 10, resetsAt: '2026-12-13T21:58:00Z' },
+            requiresTelegramLink: false
+          })
+        }
+        if (u.includes('/api/auth/me/limits/history')) {
+          return Response.json({ days: [{ date: '2026-12-07', count: 3 }] })
+        }
+        if (u.endsWith('/api/code/chat')) {
+          chatAttempts += 1
+          if (chatAttempts === 1) {
+            return new Response('', { status: 401 })
+          }
+          retriedPostBody = input instanceof Request ? await input.text() : String(init.body ?? '')
+          return Response.json({ ok: true })
+        }
+        return new Response('', { status: 404 })
+      }
+    })
+
+    const state = await service.refreshProfileAndLimits()
+    assert.equal(state.limits?.fiveHours.limit, 2)
+    assert.equal(state.limits?.week.limit, 10)
+    assert.equal(state.history?.days?.length, 1)
+
+    const authedFetch = service.createAuthorizedFetch()
+    const postRes = await authedFetch(new Request('https://api.zipply.my/api/code/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'hello' })
+    }))
+    assert.equal(postRes.status, 200)
+    assert.equal(chatAttempts, 2)
+    assert.equal(retriedPostBody, JSON.stringify({ prompt: 'hello' }))
+    service.dispose()
+  } finally {
+    await fs.rm(userDataDir, { recursive: true, force: true })
+  }
+})

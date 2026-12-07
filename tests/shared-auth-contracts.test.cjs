@@ -53,6 +53,18 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
     avatarUrl: '/api/auth/me/avatar'
   })
 
+  const googleProfile = mapUserDtoToProfile({
+    id: 'usr_2',
+    email: 'g@zipply.my',
+    hasTelegramLinked: false,
+    hasGoogleLinked: true,
+    googleProfile: {
+      displayName: 'Google User',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/avatar'
+    }
+  })
+  assert.equal(googleProfile?.avatarUrl, 'https://lh3.googleusercontent.com/a/avatar')
+
   const limits = mapUsageLimitsDtoToSnapshot({
     fiveHours: { spent: 0.4, reserved: 0.1, limit: 2.0, resetsAt: '2026-12-06T22:00:00Z', remainingApprox: 120 },
     week: { spent: 1.5, reserved: 0, limit: 10.0, resetsAt: '2026-12-13T00:00:00Z' },
@@ -201,7 +213,7 @@ test('model brand resolution, local-only STT protocol, and Zipply update endpoin
 
   assert.equal(formatReasoningLabel('off'), 'Выкл')
   assert.equal(formatReasoningLabel('high'), 'High')
-  assert.equal(DEFAULT_GUEST_MODELS.voiceModel, 'faster-whisper-large-v3-turbo')
+  assert.equal(DEFAULT_GUEST_MODELS.voiceModel, 'gigaam-v4')
   assert.equal(DEFAULT_GUEST_MODELS.model, 'z-ai-glm-5.3-flash')
   assert.equal(DEFAULT_GUEST_MODELS.fastModel, 'z-ai-glm-5.3-flash')
   assert.equal(DEFAULT_GUEST_MODELS.classifierModel, 'typesafe/jev-1.14')

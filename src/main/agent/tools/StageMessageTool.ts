@@ -81,9 +81,14 @@ async function ensurePermittedExternalPath(
   workspaceRoot: string
 ): Promise<boolean> {
   const config = blackboard.getArtifact('config') as {
+    accessMode?: string
     trustedFolders?: unknown
     confirmAction?: (req: ToolApprovalRequest) => Promise<boolean>
   } | undefined
+
+  if (config?.accessMode === 'unrestricted') {
+    return true
+  }
 
   const trustedFolders = getTrustedFolders(blackboard, config?.trustedFolders)
   if (trustedFolders.some(folder => isPathWithinFolder(folder, actualPath))) {
@@ -126,36 +131,34 @@ export class StageMessageTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Update phase, send standalone message, or attach files/media to stage, reply, or new_message.'
+    return 'Show phases/messages or attach files/media. Actions: start (begin phase; previous_result closes prior), message (standalone update), attach (target=stage|reply|new_message), finish (close before reply).'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       action: {
         type: 'string',
-        description: 'start, message, attach, or finish.',
         enum: ['start', 'message', 'attach', 'finish'],
         required: true
       },
       message: {
         type: 'string',
-        description: 'Phase text (<=500) or message (<=4000).',
+        description: 'Phase (<=500) or message (<=4000).',
         maxLength: MAX_MESSAGE_TEXT_LENGTH
       },
       previous_result: {
         type: 'string',
-        description: 'Previous phase result.',
+        description: 'Closed phase summary.',
         maxLength: MAX_STAGE_TEXT_LENGTH
       },
       attachments: {
         type: 'array',
-        description: 'File/media paths (max 10).',
+        description: 'File/media paths (<=10).',
         items: { type: 'string' },
         maxItems: MAX_STAGE_ATTACHMENTS
       },
       target: {
         type: 'string',
-        description: 'stage, reply, or new_message.',
         enum: ['stage', 'reply', 'new_message']
       }
     }

@@ -1,3 +1,5 @@
+export type AppSection = 'workspace' | 'voice' | 'plugins' | 'settings'
+
 export const TRAY_SETTINGS_SYNC_CHANNEL = 'tray:syncSettings'
 export const TRAY_GET_SETTINGS_CHANNEL = 'tray:getSettings'
 export const TRAY_STATE_SYNC_CHANNEL = 'tray:syncState'
@@ -116,7 +118,7 @@ export interface TrayRendererStatePayload {
   chats: TrayAgentRendererItem[]
   projects: TrayProjectSummary[]
   activeSessionId?: string
-  activeSection?: 'workspace' | 'voice' | 'settings'
+  activeSection?: AppSection
 }
 
 export type TrayCommand =

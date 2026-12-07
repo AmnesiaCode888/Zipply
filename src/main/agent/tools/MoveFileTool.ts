@@ -28,19 +28,16 @@ export class MoveFileTool extends ToolBase {
     return {
       source: {
         type: 'string',
-        description: 'Source path.',
         minLength: 1,
         required: true
       },
       destination: {
         type: 'string',
-        description: 'Destination path.',
         minLength: 1,
         required: true
       },
       overwrite: {
         type: 'boolean',
-        description: 'Overwrite existing destination file.',
         default: false
       }
     }

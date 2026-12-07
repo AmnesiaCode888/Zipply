@@ -684,7 +684,7 @@ test('SpeechQueryRecorder supports Silero vadProb + Smart Turn pause probing and
   const { resolveLocalWhisperModelId } = load('src/main/services/LocalSttService.ts')
   const { isStopCommandText, unwrapIpcErrorMessage } = load('src/renderer/src/voice/voice-audio-wakeword.ts')
 
-  assert.equal(resolveLocalWhisperModelId('x-ai/grok-stt-2.0'), 'deepdml/faster-whisper-large-v3-turbo-ct2')
+  assert.equal(resolveLocalWhisperModelId('x-ai/grok-stt-2.0'), 'gigaam-v4-e2e-rnnt')
   assert.equal(resolveLocalWhisperModelId('faster-whisper-small'), 'Systran/faster-whisper-small')
   assert.equal(isStopCommandText('Стоп!'), true)
   assert.equal(isStopCommandText('открой настройки'), false)

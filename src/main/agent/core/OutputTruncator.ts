@@ -6,10 +6,10 @@
  * - Tail: Final execution status, summary, and stack trace / error messages
  */
 export class OutputTruncator {
-  private static readonly DEFAULT_MAX_LINES = 250
-  private static readonly DEFAULT_HEAD_LINES = 60
-  private static readonly DEFAULT_TAIL_LINES = 140
-  private static readonly DEFAULT_MAX_CHARS = 35000
+  private static readonly DEFAULT_MAX_LINES = 180
+  private static readonly DEFAULT_HEAD_LINES = 50
+  private static readonly DEFAULT_TAIL_LINES = 110
+  private static readonly DEFAULT_MAX_CHARS = 20000
 
   /**
    * Truncates long multi-line tool outputs using a Head/Tail strategy.

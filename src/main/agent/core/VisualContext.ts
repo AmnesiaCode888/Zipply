@@ -27,11 +27,11 @@ export function visualPrompt(text: string, previous?: VisualType): string {
   if (!types.length) return ''
 
   const notes = [
-    'Визуализацию вставь в итоговый ответ. Ниже пример формата. Подставь данные, заголовок и подписи из задачи.',
+    'Include this zipply-visual block in the final answer using task data:',
     ...types.map(type => `\`\`\`zipply-visual\n${examples[type]}\n\`\`\``)
   ]
-  if (types.includes('chart')) notes.push('График показывает горизонтальные столбцы. Длина values каждого ряда равна длине labels. Для демонстрации пометь условные числа как пример; для фактических показателей используй известные данные.')
-  if (types.includes('poll')) notes.push('Один выбор, от 2 до 8 вариантов. Голос подаёт пользователь.')
+  if (types.includes('chart')) notes.push('Chart renders horizontal bars; each series.values length must equal labels length. Label synthetic demo numbers as examples.')
+  if (types.includes('poll')) notes.push('Single-choice poll, 2-8 options.')
   return notes.join('\n')
 }
 

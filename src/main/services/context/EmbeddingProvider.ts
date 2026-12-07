@@ -1,4 +1,5 @@
 import type { EmbeddingMode } from '../../../shared/codeContext'
+import { getApiPreset, matchApiPresetByBaseUrl } from '../../../shared/apiPresets'
 import { DEFAULT_ROUTER_MODELS } from '../../../shared/models'
 import { ChatService, type ChatConfig } from '../../agent/services/ChatService'
 import { debugLogger } from '../DebugLogger'
@@ -62,10 +63,23 @@ export class EmbeddingProvider implements EmbeddingClient {
     if (mode === 'disabled') return null
     const config = this.safeGetConfig()
     if (!config) return 'Подключите аккаунт Zipply или настройте свой API.'
+    if (config.authMode === 'zipply') {
+      if (!config.embeddingModel?.trim()) {
+        return 'Укажите модель векторизации в настройках.'
+      }
+      return null
+    }
+    if (config.apiMode === 'anthropic_messages') {
+      return 'Формат Anthropic Messages не поддерживает API эмбеддингов — используется текстовый поиск по коду.'
+    }
+    const effectivePresetId = config.presetId ?? matchApiPresetByBaseUrl(config.baseUrl)
+    const preset = getApiPreset(effectivePresetId)
+    if (!preset.supportsEmbeddings) {
+      return `Провайдер ${preset.label} не поддерживает API эмбеддингов — используется текстовый поиск по коду.`
+    }
     if (!config.embeddingModel?.trim()) {
       return 'Укажите модель векторизации в настройках.'
     }
-    if (config.authMode === 'zipply') return null
     if (!config.baseUrl?.trim()) {
       return 'Укажите Base URL сервера в настройках для API-векторизации.'
     }

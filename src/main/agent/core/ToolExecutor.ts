@@ -275,7 +275,7 @@ export class ToolExecutor {
         const param = props[key]
         const propDef: Record<string, unknown> = {
           type: param.type,
-          description: param.description
+          ...(param.description ? { description: param.description } : {})
         }
         if (param.enum) propDef.enum = param.enum
         for (const boundKey of ['minimum', 'maximum', 'minLength', 'maxLength', 'minItems', 'maxItems'] as const) {
@@ -583,7 +583,7 @@ export class ToolExecutor {
         try {
           for (const entry of declaredTargets) {
             const inspected = await inspectWorkspacePath(blackboard, entry.path)
-            if (inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isAllowedPersonalPromptTool(blackboard, inspected.actualPath, tool.name)) {
+            if (config?.accessMode !== 'unrestricted' && inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isAllowedPersonalPromptTool(blackboard, inspected.actualPath, tool.name)) {
               const trustFolder = await resolveTrustFolder(inspected.actualPath, workspaceRoot)
               const action = {
                 kind: 'file' as const,
@@ -612,7 +612,7 @@ export class ToolExecutor {
           const inspected = await inspectWorkspacePath(blackboard, actualTarget)
           actualTarget = inspected.actualPath
           isPersonalPrompt = isAllowedPersonalPromptTool(blackboard, inspected.actualPath, tool.name)
-          external = inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isPersonalPrompt
+          external = config?.accessMode !== 'unrestricted' && inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isPersonalPrompt
         }
         catch (err) {
           const result = `Ошибка проверки пути: ${err instanceof Error ? err.message : String(err)}`

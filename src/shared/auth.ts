@@ -113,13 +113,19 @@ export function mapUserDtoToProfile(raw: unknown): ZipplyUserProfile | null {
   const id = asNonEmptyString(dto.id)
   if (!id) return null
   const tg = asRecord(dto.telegramProfile)
+  const google = asRecord(dto.googleProfile)
   const email = asNonEmptyString(dto.email)
   const username = asNonEmptyString(tg?.username)
   const displayName =
     asNonEmptyString(tg?.displayName) ||
+    asNonEmptyString(google?.displayName) ||
     username ||
     email ||
     'Пользователь Zipply'
+  const avatarUrl =
+    asNonEmptyString(tg?.avatarUrl) ||
+    asNonEmptyString(dto.avatarUrl) ||
+    asNonEmptyString(google?.avatarUrl)
   return {
     id,
     displayName,
@@ -127,7 +133,7 @@ export function mapUserDtoToProfile(raw: unknown): ZipplyUserProfile | null {
     email,
     hasTelegramLinked: dto.hasTelegramLinked === true,
     hasGoogleLinked: dto.hasGoogleLinked === true,
-    avatarUrl: asNonEmptyString(tg?.avatarUrl)
+    avatarUrl
   }
 }
 

@@ -5,7 +5,7 @@ export type ToolDomain = 'read' | 'edit' | 'shell' | 'analysis' | 'web' | 'agent
 
 export interface ToolParameterDef {
   type: string
-  description: string
+  description?: string
   required?: boolean
   enum?: string[]
   minimum?: number
@@ -50,6 +50,11 @@ export interface ToolApprovalRequest {
   cwd?: string
   details?: string
   trustFolder?: string
+  serverId?: string
+  toolId?: string
+  toolName?: string
+  rememberKey?: string
+  rememberLabel?: string
 }
 
 export interface ToolDisplayInfo {

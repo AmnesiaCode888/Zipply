@@ -36,8 +36,8 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
           delete panel.dataset.searchHidden
           const label = panel.querySelector<HTMLElement>('.settings-panel-section-label')
           if (label) label.hidden = true
-          for (const card of panel.querySelectorAll<HTMLElement>('.settings-card')) {
-            delete card.dataset.searchHidden
+          for (const block of panel.querySelectorAll<HTMLElement>('.settings-card, [data-search-block]')) {
+            delete block.dataset.searchHidden
           }
           for (const row of panel.querySelectorAll<HTMLElement>('.settings-row')) {
             delete row.dataset.searchHidden
@@ -59,14 +59,14 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
       const panelLabelText = (panel.dataset.panelLabel || '').toLowerCase()
       let panelMatches = 0
 
-      for (const card of panel.querySelectorAll<HTMLElement>('.settings-card')) {
-        if (card.hidden) {
-          delete card.dataset.searchHidden
+      for (const block of panel.querySelectorAll<HTMLElement>('.settings-card, [data-search-block]')) {
+        if (block.hidden) {
+          delete block.dataset.searchHidden
           continue
         }
-        const cardTitle = (card.querySelector('.settings-card-title')?.textContent || '').toLowerCase()
-        const rows = [...card.querySelectorAll<HTMLElement>('.settings-row')]
-        let cardMatches = 0
+        const blockTitle = (block.querySelector('.settings-card-title')?.textContent || '').toLowerCase()
+        const rows = [...block.querySelectorAll<HTMLElement>('.settings-row')]
+        let blockMatches = 0
 
         if (rows.length > 0) {
           for (const row of rows) {
@@ -75,26 +75,26 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
               continue
             }
             const text = (row.textContent || '').toLowerCase()
-            const matched = text.includes(query) || cardTitle.includes(query) || panelLabelText.includes(query)
+            const matched = text.includes(query) || blockTitle.includes(query) || panelLabelText.includes(query)
             if (matched) {
               delete row.dataset.searchHidden
-              cardMatches++
+              blockMatches++
             } else {
               row.dataset.searchHidden = 'true'
             }
           }
         } else {
-          const text = (card.textContent || '').toLowerCase()
-          if (text.includes(query) || cardTitle.includes(query) || panelLabelText.includes(query)) {
-            cardMatches = 1
+          const text = (block.textContent || '').toLowerCase()
+          if (text.includes(query) || blockTitle.includes(query) || panelLabelText.includes(query)) {
+            blockMatches = 1
           }
         }
 
-        if (cardMatches > 0) {
-          delete card.dataset.searchHidden
-          panelMatches += cardMatches
+        if (blockMatches > 0) {
+          delete block.dataset.searchHidden
+          panelMatches += blockMatches
         } else {
-          card.dataset.searchHidden = 'true'
+          block.dataset.searchHidden = 'true'
         }
       }
 

@@ -15,6 +15,7 @@ import { mountSystemDataSection } from './settings/sections/system-data'
 const PANEL_META: Record<string, { title: string }> = {
   account: { title: 'Аккаунт' },
   general: { title: 'Основные' },
+  themes: { title: 'Темы' },
   providers: { title: 'Провайдер и модели' },
   voice: { title: 'Голос' },
   agent: { title: 'Агент' },
@@ -24,7 +25,8 @@ const PANEL_META: Record<string, { title: string }> = {
 
 const PANEL_ALIASES: Record<string, string> = {
   router: 'providers',
-  models: 'providers'
+  models: 'providers',
+  appearance: 'themes'
 }
 
 const workspace = document.querySelector<HTMLElement>('#settings-workspace')
@@ -72,11 +74,12 @@ if (workspace && trigger) {
   initDropdownGlobalDismiss(workspace)
 
   const measureTopbarPill = (): void => {
-    if (!topbar || !topbarLabel) return
+    if (!topbar || !topbarLabel || workspace.hidden || topbar.getClientRects().length === 0) return
     const target = topbarLabel.querySelector<HTMLElement>('.text-reel-value:last-child') ?? topbarLabel
     const range = document.createRange()
     range.selectNodeContents(target)
     const textWidth = range.getBoundingClientRect().width
+    if (textWidth <= 0) return
     const style = getComputedStyle(topbar)
     const padding = parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd)
     const closeWidth = backButton ? backButton.getBoundingClientRect().width || 36 : 0
@@ -119,7 +122,7 @@ if (workspace && trigger) {
     setTopbarLabel(meta.title)
     if (subtitle) subtitle.textContent = ''
     if (routerSaveButton) {
-      routerSaveButton.hidden = panelId !== 'providers' && panelId !== 'voice'
+      routerSaveButton.hidden = panelId !== 'providers'
     }
     if (content) content.scrollTop = 0
   }

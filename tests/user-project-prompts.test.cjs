@@ -260,7 +260,7 @@ test('AgentRunner lets AI read and edit user-prompt.md in confirm mode without p
 
     assert.equal(step, 4)
     assert.equal(seenSystemPrompt.includes(userPromptPath), true)
-    assert.equal(seenSystemPrompt.includes('НЕ спрашивай разрешения'), true)
+    assert.equal(seenSystemPrompt.includes('without asking permission'), true)
     assert.equal(seenSystemPrompt.includes('- Отвечай кратко'), true)
     assert.match(oversizedResult, /не должен превышать 4096 байт/)
     assert.equal(approvals.length, 0)

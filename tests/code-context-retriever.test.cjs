@@ -12,6 +12,8 @@ const bundle = buildSync({
     contents: `
       export { CodeContextService } from './src/main/services/context/CodeContextService';
       export { normalizeVector } from './src/main/services/context/VectorIndex';
+      export { ContextSearchTool } from './src/main/agent/tools/context/ContextSearchTool';
+      export { Blackboard } from './src/main/agent/core/Blackboard';
     `,
     resolveDir: process.cwd()
   },
@@ -25,7 +27,7 @@ const bundled = new Module(filename, module)
 bundled.filename = filename
 bundled.paths = module.paths
 bundled._compile(bundle, filename)
-const { CodeContextService, normalizeVector } = bundled.exports
+const { CodeContextService, normalizeVector, ContextSearchTool, Blackboard } = bundled.exports
 
 function makeMockEmbedder() {
   return {
@@ -100,11 +102,17 @@ export function renderPrimaryButton(label: string): string {
   assert.equal(searchRes.hits[0].chunk.symbolName, 'authenticateUserAccount')
   // Graph expansion should pull in signSessionToken from cryptoUtils.ts
   assert.ok(searchRes.hits.some(h => h.chunk.symbolName === 'signSessionToken'))
-  assert.ok(searchRes.formatted.includes('expand_chunk('))
+  assert.ok(searchRes.formatted.includes('context_search(action="expand"'))
 
-  // Expand chunk returns full source
+  // Expand chunk returns full source via unified ContextSearchTool
   const expanded = await service.expandChunk(workspace, [searchRes.hits[0].chunk.id])
   assert.ok(expanded.includes('const line9 = 9'))
+  const toolExpand = await new ContextSearchTool(service, workspace, 'sess-1').execute(
+    JSON.stringify({ action: 'expand', chunk_id: searchRes.hits[0].chunk.id }),
+    new Blackboard()
+  )
+  assert.equal(toolExpand.success, true)
+  assert.ok(toolExpand.formattedContent.includes('const line9 = 9'))
 
   // Compression level 'max' is shorter than 'off'
   const maxRes = await service.search(workspace, { query: 'authenticateUserAccount', limit: 2, compression: 'max', includeGraph: false }, 'sess-1')

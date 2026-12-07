@@ -6,7 +6,9 @@ import { debugLogger } from '../../services/DebugLogger'
 import { resolveMessageAttachments, sanitizeMessages as sanitizeChatMessages } from './chat/messageSanitizer'
 import { buildResponsesBody, parseResponsesJson, parseResponsesStream } from './chat/responsesProtocol'
 import { buildCompletionsBody, parseCompletionsResponse } from './chat/completionsProtocol'
+import { buildAnthropicBody, parseAnthropicJson, parseAnthropicStream } from './chat/anthropicProtocol'
 import {
+  usesAnthropicApi,
   usesResponsesApi,
   type ChatConfig,
   type ChatResponse,
@@ -24,6 +26,9 @@ export type {
   OpenAiToolDefinition,
   ToolCallChunk
 }
+
+declare const __APP_VERSION__: string | undefined
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.0-beta.1'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -266,7 +271,7 @@ export class ChatService {
       'Accept-Encoding': 'gzip, br',
       'HTTP-Referer': 'https://zipply.my',
       'X-Title': 'Zipply',
-      'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
+      'User-Agent': `Zipply/${APP_VERSION} (https://zipply.my)`
     }
     if (config.apiKey && config.apiKey.trim()) {
       headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
@@ -317,9 +322,12 @@ export class ChatService {
     const defaultBaseUrl = config.authMode === 'zipply' ? ZIPPLY_CODE_API_BASE_URL : 'https://openrouter.ai/api/v1'
     const baseUrl = (config.baseUrl || defaultBaseUrl).replace(/\/+$/, '')
     const useResponsesApi = usesResponsesApi(config)
-    const url = useResponsesApi
-      ? (baseUrl.endsWith('/responses') ? baseUrl : `${baseUrl}/responses`)
-      : (baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`)
+    const useAnthropicApi = !useResponsesApi && usesAnthropicApi(config)
+    const url = useAnthropicApi
+      ? (baseUrl.endsWith('/messages') ? baseUrl : `${baseUrl}/messages`)
+      : useResponsesApi
+        ? (baseUrl.endsWith('/responses') ? baseUrl : `${baseUrl}/responses`)
+        : (baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`)
 
     const isStreaming = config.stream !== false
     const hostname = new URL(url).hostname
@@ -331,18 +339,20 @@ export class ChatService {
     const cacheSeed = config.promptCacheKey
       || createHash('sha256').update(`${cleanModel}:${(config.workspacePath || '').trim()}:${typeof config.sessionId === 'string' ? config.sessionId : ''}`).digest('hex').slice(0, 32)
 
-    const body = useResponsesApi
-      ? buildResponsesBody(cleanModel, sanitizedMessages, tools, config, isStreaming, cacheSeed)
-      : buildCompletionsBody({
-          cleanModel,
-          messages: sanitizedMessages,
-          tools,
-          config,
-          isStreaming,
-          isOpenAI,
-          isOpenRouter,
-          cacheSeed
-        })
+    const body = useAnthropicApi
+      ? buildAnthropicBody(cleanModel, sanitizedMessages, tools, config, isStreaming)
+      : useResponsesApi
+        ? buildResponsesBody(cleanModel, sanitizedMessages, tools, config, isStreaming, cacheSeed)
+        : buildCompletionsBody({
+            cleanModel,
+            messages: sanitizedMessages,
+            tools,
+            config,
+            isStreaming,
+            isOpenAI,
+            isOpenRouter,
+            cacheSeed
+          })
 
     const payloadJson = JSON.stringify(body)
     const payloadBytes = Buffer.byteLength(payloadJson, 'utf8')
@@ -351,22 +361,34 @@ export class ChatService {
       throw new Error(`Размер запроса (${sizeMb} МБ) превышает допустимый лимит (28 МБ). Уменьшите размер или количество вложений.`)
     }
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Accept-Encoding': 'gzip, br',
-      'HTTP-Referer': 'https://zipply.my',
-      'X-Title': 'Zipply',
-      'User-Agent': 'Zipply/0.1.0 (https://zipply.my)'
-    }
+    const headers: Record<string, string> = useAnthropicApi
+      ? {
+          'Content-Type': 'application/json',
+          'Accept-Encoding': 'gzip, br',
+          'anthropic-version': '2023-06-01',
+          'User-Agent': `Zipply/${APP_VERSION} (https://zipply.my)`
+        }
+      : {
+          'Content-Type': 'application/json',
+          'Accept-Encoding': 'gzip, br',
+          'HTTP-Referer': 'https://zipply.my',
+          'X-Title': 'Zipply',
+          'User-Agent': `Zipply/${APP_VERSION} (https://zipply.my)`
+        }
 
     if (config.apiKey && config.apiKey.trim()) {
-      headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
+      if (useAnthropicApi) {
+        headers['x-api-key'] = config.apiKey.trim()
+      } else {
+        headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
+      }
     }
 
     const sessionId = typeof config.sessionId === 'string' ? config.sessionId : undefined
     debugLogger.log('llm', 'request', {
       url,
       useResponsesApi,
+      useAnthropicApi,
       model: cleanModel,
       authMode: config.authMode,
       isStreaming,
@@ -401,17 +423,21 @@ export class ChatService {
         throw createHttpApiError(response, text, 'API error HTTP')
       }
 
-      const result = useResponsesApi
+      const result = useAnthropicApi
         ? (isStreaming
-            ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
-            : await parseResponsesJson(response, onContentChunk, onReasoningChunk))
-        : await parseCompletionsResponse(
-            response,
-            isStreaming,
-            onContentChunk,
-            onReasoningChunk,
-            onToolCallChunk
-          )
+            ? await parseAnthropicStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
+            : parseAnthropicJson(await response.json(), onContentChunk, onReasoningChunk))
+        : useResponsesApi
+          ? (isStreaming
+              ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
+              : await parseResponsesJson(response, onContentChunk, onReasoningChunk))
+          : await parseCompletionsResponse(
+              response,
+              isStreaming,
+              onContentChunk,
+              onReasoningChunk,
+              onToolCallChunk
+            )
 
       debugLogger.log('llm', 'response_done', {
         model: cleanModel,

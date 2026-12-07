@@ -2,6 +2,7 @@ import { loadSettings, SETTINGS_CHANGED_EVENT } from './services/settingsService
 import { initTrayBridge, updateTrayActiveSection, updateTrayVoiceSnapshot } from './tray-bridge'
 import type { AppSection } from './voice/voice-types'
 import type { VoiceWorkspaceHandle } from './voice/voice-view'
+import type { PluginsWorkspaceHandle } from './plugins/plugins-view'
 
 export interface PanelHandle {
   isOpen(): boolean
@@ -14,6 +15,8 @@ export interface SectionSwitcherOptions {
   voiceHost: HTMLElement
   /** When set, the voice section shows this placeholder instead of the real voice view. */
   voiceSoonHost?: HTMLElement | null
+  pluginsButton?: HTMLButtonElement | null
+  pluginsHost?: HTMLElement | null
   settingsButton?: HTMLButtonElement | null
   settingsHost?: HTMLElement | null
   sidebarPanel?: PanelHandle
@@ -46,6 +49,8 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     voiceButton,
     voiceHost,
     voiceSoonHost,
+    pluginsButton,
+    pluginsHost,
     settingsButton,
     settingsHost,
     sidebarPanel,
@@ -59,6 +64,8 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
   let savedPanels = { sidebar: false, workspace: false }
   let voiceHandle: VoiceWorkspaceHandle | undefined
   let voiceLoadPromise: Promise<VoiceWorkspaceHandle> | undefined
+  let pluginsHandle: PluginsWorkspaceHandle | undefined
+  let pluginsLoadPromise: Promise<PluginsWorkspaceHandle> | undefined
   let switchSequence = 0
 
   const workspaceElements = WORKSPACE_VIEW_SELECTORS
@@ -97,8 +104,21 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     return voiceLoadPromise
   }
 
+  const ensurePluginsHandle = (): Promise<PluginsWorkspaceHandle | null> => {
+    if (!pluginsHost) return Promise.resolve(null)
+    if (pluginsHandle) return Promise.resolve(pluginsHandle)
+    if (!pluginsLoadPromise) {
+      pluginsLoadPromise = import('./plugins/plugins-view').then(module => {
+        pluginsHandle = module.mountPluginsWorkspace(pluginsHost)
+        return pluginsHandle
+      })
+    }
+    return pluginsLoadPromise
+  }
+
   const syncSectionButtons = (section: AppSection): void => {
     const isVoice = section === 'voice'
+    const isPlugins = section === 'plugins'
     const isWorkspace = section === 'workspace'
     const isSettings = section === 'settings'
     workspaceButton.toggleAttribute('aria-current', isWorkspace)
@@ -106,6 +126,9 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     voiceButton.toggleAttribute('aria-current', isVoice)
     if (isVoice) voiceButton.setAttribute('aria-current', 'page')
     voiceButton.setAttribute('aria-pressed', String(isVoice))
+    pluginsButton?.toggleAttribute('aria-current', isPlugins)
+    if (isPlugins) pluginsButton?.setAttribute('aria-current', 'page')
+    pluginsButton?.setAttribute('aria-pressed', String(isPlugins))
     settingsButton?.setAttribute('aria-pressed', String(isSettings))
     document.body.dataset.section = section
     updateTrayActiveSection(section)
@@ -161,6 +184,7 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     if (next === 'voice') {
       sidebarPanel?.setOpen(false)
       workspacePanel?.setOpen(false)
+      pluginsHandle?.deactivate()
       setSettingsVisible(false)
       syncSectionButtons('voice')
       syncSidebarContent?.(false, 'voice')
@@ -181,6 +205,26 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     }
 
     setVoiceSoonVisible(false)
+
+    if (next === 'plugins') {
+      voiceHandle?.deactivate({ keepListening: canRunBackgroundVoice() })
+      sidebarPanel?.setOpen(false)
+      workspacePanel?.setOpen(false)
+      setSettingsVisible(false)
+      syncSectionButtons('plugins')
+      syncSidebarContent?.(false, 'plugins')
+      setWorkspaceViewsVisible(false)
+      syncCollapsedActions?.(true)
+      window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: 'plugins' } }))
+      onSectionChange?.('plugins')
+
+      const handle = await ensurePluginsHandle()
+      if (!handle || sequence !== switchSequence || activeSection !== 'plugins') return
+      await handle.activate()
+      return
+    }
+
+    pluginsHandle?.deactivate()
 
     if (next === 'settings') {
       voiceHandle?.deactivate({ keepListening: canRunBackgroundVoice() })
@@ -226,6 +270,10 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
 
   voiceButton.addEventListener('click', () => {
     void setSection(activeSection === 'voice' ? 'workspace' : 'voice')
+  })
+
+  pluginsButton?.addEventListener('click', () => {
+    void setSection(activeSection === 'plugins' ? 'workspace' : 'plugins')
   })
 
   window.addEventListener('zipply:set-section', event => {

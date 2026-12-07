@@ -19,6 +19,21 @@ import { SubagentManager, TeamControlTool, TeamMessageTool } from '../agent/serv
 import type { ToolBase } from '../agent/core/ToolBase'
 import type { CodeContextService } from './context/CodeContextService'
 import type { UserPromptStore } from './UserPromptStore'
+import type { McpConfigStore } from './mcp/McpConfigStore'
+import type { McpRuntimeService } from './mcp/McpRuntimeService'
+import type { McpTrustStore } from './mcp/McpTrustStore'
+import {
+  classifyCybersecurityRequest,
+  CYBERSECURITY_MODEL_REQUIRED_MESSAGE,
+  isCybersecurityChatModel,
+  listAvailableCybersecurityModels
+} from './CybersecurityClassifier'
+
+export interface McpIntegrationServices {
+  store: McpConfigStore
+  runtime: McpRuntimeService
+  trustStore: McpTrustStore
+}
 
 export interface AgentRunObserver {
   onRunStarted?: (params: { sessionId?: string; requestId: string; folderPath?: string }) => void
@@ -42,7 +57,8 @@ export class AgentRunService {
     private readonly onReplyCompleted?: (sender: Electron.WebContents, sessionId?: string) => void,
     private readonly codeContext?: CodeContextService,
     private readonly userPrompt?: UserPromptStore,
-    private readonly observer?: AgentRunObserver
+    private readonly observer?: AgentRunObserver,
+    private readonly mcpServices?: McpIntegrationServices
   ) {}
 
   private activeControllers: Map<string, AbortController> = new Map()
@@ -108,6 +124,7 @@ export class AgentRunService {
       reasoningEffort: _ignoredReasoningEffort,
       requestTransport: _ignoredTransport,
       tavilyKey: _ignoredTavilyKey,
+      mcpServersSummary: _ignoredMcpServersSummary,
       ...safeRendererSettings
     } = (settings && typeof settings === 'object' ? settings : {}) as Record<string, unknown>
     const explicitWorkspace = resume?.record.workspacePath?.trim()
@@ -253,34 +270,69 @@ export class AgentRunService {
     this.teams.set(requestKey, team)
 
     try {
+      if (!scheduled && !resume && providerConfig?.authMode === 'zipply') {
+        const latestUser = (history || []).findLast(message => message?.role === 'user')
+        const latestUserText = this.extractUserText(latestUser).trim()
+        const zipplyCatalog = this.provider?.getStatus?.().models ?? []
+        if (latestUserText && !isCybersecurityChatModel(providerConfig.model, zipplyCatalog)) {
+          const isCybersec = await classifyCybersecurityRequest(latestUserText, providerConfig, {
+            abortSignal: controller.signal
+          })
+          if (controller.signal.aborted || !isCurrent()) {
+            return
+          }
+          if (isCybersec) {
+            send({
+              type: 'cybersecurity_model_required',
+              message: CYBERSECURITY_MODEL_REQUIRED_MESSAGE,
+              currentModel: providerConfig.model,
+              suggestedModels: listAvailableCybersecurityModels(zipplyCatalog)
+            })
+            send({ type: 'done' })
+            return
+          }
+        }
+      }
+
       const tools: ToolBase[] = [new TeamControlTool(team), new TeamMessageTool(team)]
+      let mcpServersSummary: string | undefined
+      if (this.mcpServices) {
+        const enabledMcpServers = this.mcpServices.store.listPublic().servers.filter((s) => s.enabled)
+        if (enabledMcpServers.length > 0) {
+          const [{ formatMcpServersPromptSummary }, { McpToolSearchTool }] = await Promise.all([
+            import('../agent/core/PromptProviders'),
+            import('../agent/mcp/McpToolSearchTool')
+          ])
+          mcpServersSummary = formatMcpServersPromptSummary(enabledMcpServers)
+          tools.push(
+            new McpToolSearchTool({
+              runtime: this.mcpServices.runtime,
+              getTrustPolicy: (serverId) => this.mcpServices?.store.getResolved(serverId)?.trustPolicy ?? 'ask',
+              trustStore: this.mcpServices.trustStore
+            })
+          )
+        }
+      }
       let codeContextSummary: string | undefined
       if (this.codeContext?.getSettings().enabled) {
         void this.codeContext.ensureIndexed(workspacePath).catch(() => {})
         try {
           const status = await this.codeContext.getStatus(workspacePath)
-          if (status.chunkCount > 0) {
-            codeContextSummary = `${status.vectorState || status.state} (файлов: ${status.fileCount}, чанков: ${status.chunkCount}, векторов: ${status.embeddedChunkCount}, сжатие: ${status.compression})`
+          if (status.state === 'indexing') {
+            codeContextSummary = `indexing (${status.fileCount} files)`
           }
         } catch {}
         const [
           { ContextSearchTool },
-          { ExpandChunkTool },
-          { RelatedContextTool },
-          { RecordMemoryTool, SessionRecallTool }
+          { ProjectMemoryTool }
         ] = await Promise.all([
           import('../agent/tools/context/ContextSearchTool'),
-          import('../agent/tools/context/ExpandChunkTool'),
-          import('../agent/tools/context/RelatedContextTool'),
           import('../agent/tools/context/SessionMemoryTools')
         ])
         const sid = sessionId || 'default'
         tools.push(
           new ContextSearchTool(this.codeContext, workspacePath, sid),
-          new ExpandChunkTool(this.codeContext, workspacePath),
-          new RelatedContextTool(this.codeContext, workspacePath, sid),
-          new RecordMemoryTool(this.codeContext, workspacePath, sid),
-          new SessionRecallTool(this.codeContext, workspacePath)
+          new ProjectMemoryTool(this.codeContext, workspacePath, sid)
         )
       }
       if (this.tasks && sessionId && !scheduled) {
@@ -313,6 +365,7 @@ export class AgentRunService {
         resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
         workspacePath,
         codeContextSummary,
+        ...(mcpServersSummary ? { mcpServersSummary } : {}),
         consumeAgentMessages: () => team.consumeParentMessages(),
         beforeTeamFinal: async () => {
           let messages = team.consumeParentMessages()

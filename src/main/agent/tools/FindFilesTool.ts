@@ -40,19 +40,16 @@ export class FindFilesTool extends ToolBase {
       },
       path: {
         type: 'string',
-        description: 'Root dir.',
         default: '.'
       },
       limit: {
         type: 'number',
-        description: 'Max results.',
         minimum: 1,
         maximum: 500,
         default: 100
       },
       sort_by: {
         type: 'string',
-        description: 'mtime or name.',
         enum: ['mtime', 'name'],
         default: 'mtime'
       }

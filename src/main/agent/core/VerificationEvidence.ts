@@ -113,7 +113,17 @@ const verificationCommands = [
 
 export function isVerificationCommand(command: string): boolean {
   const value = command.trim()
-  return !/[\r\n;&|<>`$]/.test(value) && verificationCommands.some(pattern => pattern.test(value))
+  if (!value || /[\r\n|<>`$]/.test(value)) return false
+  if (/(^|[^&])&([^&]|$)/.test(value)) return false
+  const segments = value.split(/\s*(?:&&|;)\s*/).map(s => s.trim()).filter(Boolean)
+  if (segments.length === 0) return false
+  let hasVerification = false
+  for (const segment of segments) {
+    if (/^cd(?:\s+\/d)?\s+\S+/i.test(segment)) continue
+    if (!verificationCommands.some(pattern => pattern.test(segment))) return false
+    hasVerification = true
+  }
+  return hasVerification
 }
 
 export function syncCriterionRecords(prev: readonly CriterionRecord[], nextTexts: readonly string[]): CriterionRecord[] {

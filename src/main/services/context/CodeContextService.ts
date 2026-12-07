@@ -1035,7 +1035,7 @@ export class CodeContextService {
     }
   }
 
-  async clearCache(workspacePath?: string): Promise<CodeContextClearResult> {
+  async clearCache(workspacePath?: string, dbFileName?: string): Promise<CodeContextClearResult> {
     let removedFiles = 0
     if (workspacePath) {
       const resolved = path.resolve(workspacePath)
@@ -1056,6 +1056,36 @@ export class CodeContextService {
         // Ignore missing file
       }
       this.emitStatusPayload(this.createClearedStatus(resolved))
+      return { ok: true, removedFiles }
+    }
+
+    if (dbFileName) {
+      const cleanName = dbFileName.trim()
+      if (!/^[a-z0-9._-]+\.db$/i.test(cleanName) || cleanName.includes('..')) {
+        throw new Error('Некорректное имя файла векторного индекса.')
+      }
+      const indexDir = path.resolve(this.userDataDir, 'context-index')
+      const targetDbPath = path.resolve(indexDir, cleanName)
+      if (path.dirname(targetDbPath) !== indexDir) {
+        throw new Error('Путь к индексу выходит за пределы хранилища.')
+      }
+      for (const [key, runtime] of Array.from(this.runtimes.entries())) {
+        if (path.basename(runtime.db.dbFilePath) === cleanName) {
+          runtime.disposed = true
+          runtime.pendingWatchPaths.clear()
+          runtime.activeAbortController?.abort()
+          runtime.unwatch?.()
+          await runtime.db.close()
+          this.runtimes.delete(key)
+          this.emitStatusPayload(this.createClearedStatus(key))
+        }
+      }
+      try {
+        await fs.rm(targetDbPath, { force: true })
+        removedFiles = 1
+      } catch {
+        // Ignore missing file
+      }
       return { ok: true, removedFiles }
     }
 

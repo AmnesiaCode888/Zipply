@@ -28,6 +28,7 @@ import { isMainWindowBackgrounded, VoiceOverlayWindow } from './services/VoiceOv
 import { TrayCoordinator } from './services/TrayCoordinator'
 import { TrayManager } from './services/TrayManager'
 import { ProviderSettings } from './services/ProviderSettings'
+import { isApiPresetId } from '../shared/apiPresets'
 import { ZipplyAuthService } from './services/ZipplyAuthService'
 import { AuthIpcHandler } from './ipc/AuthIpcHandler'
 import { isMainFrame, requireMainFrame } from './ipc/agentIpcTypes'
@@ -48,6 +49,10 @@ import { CodeContextService } from './services/context/CodeContextService'
 import { CodeContextIpcHandler } from './ipc/CodeContextIpcHandler'
 import { UserPromptStore } from './services/UserPromptStore'
 import { UserPromptIpcHandler } from './ipc/UserPromptIpcHandler'
+import { McpConfigStore } from './services/mcp/McpConfigStore'
+import { McpRuntimeService } from './services/mcp/McpRuntimeService'
+import { McpTrustStore } from './services/mcp/McpTrustStore'
+import { McpIpcHandler } from './ipc/McpIpcHandler'
 import { APPEARANCE_STORAGE_KEY, parseAppearanceSettings } from '../shared/appearanceSettings'
 import { POWER_RESUME_CHANNEL, TRAY_COMMAND_CHANNEL, TRAY_SETTINGS_SYNC_CHANNEL } from '../shared/tray'
 
@@ -204,15 +209,20 @@ app.whenReady().then(async () => {
     requireMainFrame(event)
     return provider.setVoiceModel(typeof payload.voiceModel === 'string' ? payload.voiceModel : '')
   })
-  ipcMain.handle('provider:importModels', async (event, payload: { baseUrl?: unknown; apiKey?: unknown } = {}) => {
+  ipcMain.handle('provider:importModels', async (event, payload: { baseUrl?: unknown; apiKey?: unknown; mode?: unknown; presetId?: unknown } = {}) => {
     requireMainFrame(event)
-    if (authService.getState().authMode === 'zipply') {
+    const forceGuest =
+      payload.mode === 'guest' ||
+      (typeof payload.baseUrl === 'string' && payload.baseUrl.trim().length > 0) ||
+      isApiPresetId(payload.presetId)
+    if (!forceGuest && authService.getState().authMode === 'zipply') {
       await authService.refreshModels({ force: true })
       return provider.getStatus()
     }
     return provider.importGuestModels(
       typeof payload.baseUrl === 'string' ? payload.baseUrl : undefined,
-      typeof payload.apiKey === 'string' ? payload.apiKey : undefined
+      typeof payload.apiKey === 'string' ? payload.apiKey : undefined,
+      isApiPresetId(payload.presetId) ? payload.presetId : undefined
     )
   })
   const updateService = new UpdateService({
@@ -341,6 +351,16 @@ app.whenReady().then(async () => {
   trayManager.start()
 
   new UserPromptIpcHandler(userPromptStore).register()
+  const mcpStore = new McpConfigStore(app.getPath('userData'), secrets)
+  const mcpTrustStore = new McpTrustStore(app.getPath('userData'))
+  const mcpRuntime = new McpRuntimeService(mcpStore, {
+    clientInfo: { name: 'zipply', version: app.getVersion() }
+  })
+  const mcpServices = { store: mcpStore, runtime: mcpRuntime, trustStore: mcpTrustStore }
+  new McpIpcHandler(mcpStore, undefined, {
+    onInvalidateServer: (serverId) => mcpRuntime.invalidateServer(serverId),
+    onRevokeTrust: (serverId) => { mcpTrustStore.revokeServer(serverId) }
+  }).register()
   new AgentIpcHandler(
     provider,
     runJournal,
@@ -357,7 +377,8 @@ app.whenReady().then(async () => {
       onQuestionRequested: (params) => trayCoordinator.onQuestionRequested(params),
       onQuestionResolved: (questionId) => trayCoordinator.onQuestionResolved(questionId),
       onReminderTriggered: (task) => trayCoordinator.onReminderTriggered(task)
-    }
+    },
+    mcpServices
   ).register()
   const workspaceIpcHandler = new WorkspaceIpcHandler(sessions, workspaceChanges, scheduledTasks)
   workspaceIpcHandler.register()
@@ -462,7 +483,7 @@ app.whenReady().then(async () => {
     workspaceIpcHandler.closeAllWatchers()
     workspaceChanges.closeAllWatchers()
     codeContextIpc.dispose()
-    await Promise.allSettled([codeContext.dispose(), sessions.flush()])
+    await Promise.allSettled([mcpRuntime.disposeAll(), codeContext.dispose(), sessions.flush()])
   }
 
   app.on('activate', () => {

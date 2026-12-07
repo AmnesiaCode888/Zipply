@@ -574,7 +574,7 @@ test('ReadFileTool supports odt/rtf/pptx/ods/audio, CSV structure hint, and Prom
   assert.match(tool.description, /ODS/)
 
   const promptHint = ToolStrategyProvider.render({ isSubagent: false })
-  assert.match(promptHint, /PDF.*DOCX.*PPTX.*CSV/i)
+  assert.match(promptHint, /PDF\/Office\/CSV/i)
   const subPromptHint = ToolStrategyProvider.render({ isSubagent: true })
   assert.match(subPromptHint, /read_file/)
 

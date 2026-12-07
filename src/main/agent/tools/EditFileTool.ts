@@ -50,33 +50,31 @@ export class EditFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Edit file (read_file first; prefer over write_file). Use ONE mode: old_string+new_string, edits[], or anchor_edits[]. Never include LINE#HASH|.'
+    return 'Edit file (read_file first; prefer over write_file). Use ONE mode: old_string+new_string, edits[], or anchor_edits[]. Strip LINE#HASH|.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       path: {
         type: 'string',
-        description: 'File path.',
         minLength: 1,
         required: true
       },
       old_string: {
         type: 'string',
-        description: 'Text to find (no LINE#HASH|).'
+        description: 'Target text.'
       },
       new_string: {
         type: 'string',
-        description: 'New text (no LINE#HASH|).'
+        description: 'Replacement.'
       },
       replace_all: {
         type: 'boolean',
-        description: 'Replace all.',
         default: false
       },
       edits: {
         type: 'array',
-        description: 'Sequential {old_string,new_string,replace_all?}.',
+        description: 'Sequential edits.',
         items: {
           type: 'object',
           properties: {
@@ -89,18 +87,18 @@ export class EditFileTool extends ToolBase {
       },
       anchor_edits: {
         type: 'array',
-        description: 'LINE#HASH anchor edits (from read_file).',
+        description: 'Hashline edits from read_file.',
         items: {
           type: 'object',
           properties: {
-            start_anchor: { type: 'string', description: 'Start LINE#HASH (e.g. 12#K9).' },
-            end_anchor: { type: 'string', description: 'Inclusive end LINE#HASH for replace/delete (omit for insert_*).' },
+            start_anchor: { type: 'string', description: 'e.g. 12#K9.' },
+            end_anchor: { type: 'string', description: 'Inclusive end for replace/delete (omit for insert_*).' },
             mode: {
               type: 'string',
               enum: ['replace', 'insert_before', 'insert_after', 'delete'],
-              description: 'replace (default), insert_before, insert_after, or delete.'
+              description: 'Default replace.'
             },
-            new_string: { type: 'string', description: 'Replacement/inserted text (required unless mode=delete).' }
+            new_string: { type: 'string', description: 'Text (required unless delete).' }
           },
           required: ['start_anchor']
         }

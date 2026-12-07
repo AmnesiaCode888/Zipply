@@ -1,3 +1,10 @@
+import {
+  API_PRESETS,
+  getApiPreset,
+  isApiPresetId,
+  matchApiPresetByBaseUrl,
+  type ApiPresetId
+} from '../../shared/apiPresets'
 import type { UsageWindowSnapshot, ZipplyAuthState } from '../../shared/auth'
 import {
   cancelZipplySignIn,
@@ -10,6 +17,11 @@ import {
   subscribeAuthState
 } from './services/authService'
 import { loadRouterStatus, saveRouterSettings } from './services/settingsService'
+import {
+  bindCustomSelect,
+  closeAllSettingsDropdowns,
+  initDropdownGlobalDismiss
+} from './settings/settings-controls'
 import { registerStartupTask } from './startup-loader'
 import defaultAvatarUrl from './assets/sidebar-avatar.png'
 import { rollText } from './text-reel'
@@ -35,6 +47,7 @@ const openGuestBtn = document.getElementById('auth-gate-guest') as HTMLButtonEle
 const cancelAuthBtn = document.getElementById('auth-gate-cancel') as HTMLButtonElement | null
 const authGuestFallbackBtn = document.getElementById('auth-gate-authorizing-guest') as HTMLButtonElement | null
 
+const guestPresetSelectEl = document.getElementById('auth-guest-preset-select')
 const guestBaseUrlInput = document.getElementById('auth-guest-base-url') as HTMLInputElement | null
 const guestApiKeyInput = document.getElementById('auth-guest-api-key') as HTMLInputElement | null
 const guestModelInput = document.getElementById('auth-guest-model') as HTMLInputElement | null
@@ -47,6 +60,8 @@ const sidebarProfileImg = sidebarProfileBtn?.querySelector('img') ?? null
 const sidebarProfileNameEl = sidebarProfileBtn?.querySelector('.sidebar-profile-name') ?? null
 
 let guestFormOpen = false
+let selectedGuestPresetId: ApiPresetId = 'custom'
+let guestModelEditedManually = false
 let avatarSeq = 0
 let busy = false
 let cancelledByUser = false
@@ -111,14 +126,67 @@ function setControlsBusy(nextBusy: boolean): void {
   }
 }
 
+const applyGuestPresetSelection = (presetId: ApiPresetId, updateUrlAndModel: boolean): void => {
+  selectedGuestPresetId = presetId
+  const preset = getApiPreset(presetId)
+  if (guestApiKeyInput) {
+    guestApiKeyInput.placeholder = preset.keyPlaceholder
+  }
+  if (updateUrlAndModel) {
+    if (guestBaseUrlInput) guestBaseUrlInput.value = preset.baseUrl
+    if (guestModelInput && !guestModelEditedManually) {
+      guestModelInput.value = preset.defaultModels.model
+    }
+  }
+}
+
+const guestPresetSelect = bindCustomSelect(
+  guestPresetSelectEl,
+  value => {
+    const nextPreset = isApiPresetId(value) ? value : 'custom'
+    applyGuestPresetSelection(nextPreset, true)
+  },
+  open => {
+    if (stageEl) stageEl.dataset.dropdownOpen = String(open)
+  }
+)
+
+if (guestPresetSelect) {
+  guestPresetSelect.setOptions(
+    API_PRESETS.map(p => ({ value: p.id, label: p.label, group: p.group })),
+    selectedGuestPresetId
+  )
+}
+
+if (gateEl) {
+  initDropdownGlobalDismiss(gateEl)
+}
+
+guestModelInput?.addEventListener('input', () => {
+  guestModelEditedManually = guestModelInput.value.trim().length > 0
+})
+
+guestBaseUrlInput?.addEventListener('input', () => {
+  const matched = matchApiPresetByBaseUrl(guestBaseUrlInput.value)
+  if (matched !== selectedGuestPresetId) {
+    selectedGuestPresetId = matched
+    guestPresetSelect?.setValue(matched)
+    applyGuestPresetSelection(matched, false)
+  }
+})
+
 async function prefillGuestInputs(): Promise<void> {
   try {
     const status = await loadRouterStatus()
     if (guestBaseUrlInput && !guestBaseUrlInput.value.trim() && status.baseUrl && status.authMode === 'guest') {
       guestBaseUrlInput.value = status.baseUrl
+      const matched = isApiPresetId(status.presetId) ? status.presetId : matchApiPresetByBaseUrl(status.baseUrl)
+      selectedGuestPresetId = matched
+      guestPresetSelect?.setValue(matched)
+      applyGuestPresetSelection(matched, false)
     }
     if (guestModelInput && !guestModelInput.value.trim()) {
-      guestModelInput.value = status.model || 'gpt-4.1'
+      guestModelInput.value = status.model || getApiPreset(selectedGuestPresetId).defaultModels.model
     }
   } catch {
     if (guestModelInput && !guestModelInput.value.trim()) {
@@ -193,7 +261,11 @@ function applyGateView(state: ZipplyAuthState): void {
     }))
   }
 
-  if (!visible) return
+  if (!visible) {
+    closeAllSettingsDropdowns()
+    if (stageEl) stageEl.dataset.dropdownOpen = 'false'
+    return
+  }
 
   const isFirstView = prevGateView === null
   if (cardEl) cardEl.dataset.view = viewMode
@@ -267,19 +339,22 @@ async function handleGuestSubmit(event: SubmitEvent): Promise<void> {
 
   const baseUrl = guestBaseUrlInput?.value.trim() || ''
   const apiKey = guestApiKeyInput?.value.trim() || ''
-  const model = guestModelInput?.value.trim() || 'gpt-4.1'
+  const preset = getApiPreset(selectedGuestPresetId)
+  const model = guestModelInput?.value.trim() || preset.defaultModels.model
 
   if (!baseUrl) {
     setErrorMessage('Укажите Base URL OpenAI-совместимого API или нажмите «Настроить позже».')
     return
   }
 
+  closeAllSettingsDropdowns()
   setControlsBusy(true)
   try {
     await saveRouterSettings({
       authMode: 'guest',
+      presetId: selectedGuestPresetId,
       baseUrl,
-      apiMode: 'chat_completions',
+      apiMode: preset.defaultApiMode,
       model,
       ...(apiKey ? { apiKey } : {})
     })
@@ -339,6 +414,7 @@ authGuestFallbackBtn?.addEventListener('click', () => {
 })
 
 guestBackBtn?.addEventListener('click', () => {
+  closeAllSettingsDropdowns()
   guestFormOpen = false
   setErrorMessage(null)
   applyGateView(getCachedAuthState())

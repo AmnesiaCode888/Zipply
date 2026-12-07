@@ -8,6 +8,9 @@ interface PendingApproval {
   requestId: string
   command: string
   onTrustFolder?: (folder: string) => void
+  rememberServerId?: string
+  rememberToolName?: string
+  rememberKey?: string
   resolve: (approved: boolean) => void
 }
 
@@ -52,7 +55,10 @@ export class AgentInteractionBroker {
   private approvals = new Map<string, PendingApproval>()
   private questions = new Map<string, PendingQuestion>()
 
-  constructor(private readonly observer?: InteractionObserver) {}
+  constructor(
+    private readonly observer?: InteractionObserver,
+    private readonly onRememberMcpTrust?: (serverId: string, toolName: string, fingerprint: string) => void
+  ) {}
 
   rejectApprovalsForRequest(senderId: number, requestId: string): void {
     for (const pending of this.approvals.values()) {
@@ -124,6 +130,9 @@ export class AgentInteractionBroker {
         requestId,
         command: action.command,
         onTrustFolder: ctx.onTrustFolder,
+        rememberServerId: action.serverId,
+        rememberToolName: action.toolName,
+        rememberKey: action.rememberKey,
         resolve: finish
       })
       signal.addEventListener('abort', onAbort, { once: true })
@@ -144,12 +153,25 @@ export class AgentInteractionBroker {
   register(): void {
     ipcMain.on('agent:approval', (event, rawPayload: unknown) => {
       if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
-      const { requestId, approvalId, approved, trustFolder } = rawPayload
+      const { requestId, approvalId, approved, trustFolder, remember } = rawPayload
       if (typeof requestId !== 'string' || typeof approvalId !== 'string') return
       const pending = this.approvals.get(approvalId)
       if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
       if (approved === true && typeof trustFolder === 'string' && trustFolder.trim()) {
         pending.onTrustFolder?.(trustFolder.trim())
+      }
+      if (
+        approved === true &&
+        remember === true &&
+        pending.rememberServerId &&
+        pending.rememberToolName &&
+        pending.rememberKey
+      ) {
+        this.onRememberMcpTrust?.(
+          pending.rememberServerId,
+          pending.rememberToolName,
+          pending.rememberKey
+        )
       }
       pending.resolve(approved === true)
     })

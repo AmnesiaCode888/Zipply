@@ -10,7 +10,9 @@ export interface AgentContext {
   userRulesPrompt?: string
   userPromptPath?: string
   projectRules?: string
+  mcpServersSummary?: string
   hasVerificationTools?: boolean
+  isTimeSensitiveTurn?: boolean
   [key: string]: unknown
 }
 

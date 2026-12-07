@@ -27,7 +27,7 @@ function buildStructuralPreview(chunk: CompressibleChunk, maxLines = 10): string
   }
   const head = lines.slice(0, maxLines).map((line, idx) => `${chunk.startLine + idx}: ${line}`).join('\n')
   const omitted = lines.length - maxLines
-  return `${head}\n... (+${omitted} lines; use expand_chunk(chunk_id="${chunk.id}") for full body)`
+  return `${head}\n... (+${omitted} lines; use context_search(action="expand", chunk_id="${chunk.id}") for full body)`
 }
 
 /**
