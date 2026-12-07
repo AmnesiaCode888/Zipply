@@ -3,15 +3,15 @@ import type { ZipplyCodeModel } from './auth'
 export const DEFAULT_MODEL_CONTEXT_LENGTH = 500000
 
 export const DEFAULT_ZIPPLY_MODELS = {
-  model: 'glm-5-3-flash-uncensored',
-  fastModel: 'glm-5-3-flash-uncensored',
+  model: 'z-ai-glm-5.3-flash',
+  fastModel: 'z-ai-glm-5.3-flash',
   classifierModel: 'liquid/d1.3-ultra',
   embeddingModel: 'mongodb/voyage-code-4'
 } as const
 
 export const DEFAULT_GUEST_MODELS = {
-  model: 'gpt-4.1',
-  fastModel: 'gpt-4.1-mini',
+  model: 'z-ai-glm-5.3-flash',
+  fastModel: 'z-ai-glm-5.3-flash',
   classifierModel: 'typesafe/jev-1.14',
   embeddingModel: 'text-embedding-3-small',
   voiceModel: 'faster-whisper-large-v3-turbo'
@@ -20,6 +20,7 @@ export const DEFAULT_GUEST_MODELS = {
 export const DEFAULT_ROUTER_MODELS = DEFAULT_GUEST_MODELS
 
 export const GUEST_TEXT_MODEL_PRESETS: readonly string[] = [
+  'z-ai-glm-5.3-flash',
   'gpt-4.1',
   'gpt-4.1-mini',
   'openai-gpt-62-astra',
@@ -52,7 +53,6 @@ export const REAL_ZIPPLY_FALLBACK_MODELS: readonly ZipplyCodeModel[] = [
     category: 'chat',
     context_length: 1048576,
     is_cybersecurity: true,
-    is_default: true,
     reasoning_levels: ['low', 'high', 'max'],
     default_reasoning_effort: 'high'
   },
@@ -194,7 +194,9 @@ export const REAL_ZIPPLY_FALLBACK_MODELS: readonly ZipplyCodeModel[] = [
     description: 'Быстрая мультимодальная модель Z.ai с контекстом 1M токенов',
     category: 'chat',
     context_length: 1048576,
-    reasoning_levels: ['off', 'low', 'high', 'max']
+    is_default: true,
+    reasoning_levels: ['off', 'low', 'high', 'max'],
+    default_reasoning_effort: 'high'
   },
   {
     id: 'minimax-minimax-m4',

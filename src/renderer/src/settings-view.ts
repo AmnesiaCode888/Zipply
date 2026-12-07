@@ -12,14 +12,14 @@ import { mountAgentTerminalSection } from './settings/sections/agent-terminal'
 import { mountProvidersModelsSection } from './settings/sections/providers-models'
 import { mountSystemDataSection } from './settings/sections/system-data'
 
-const PANEL_META: Record<string, { title: string; subtitle: string }> = {
-  account: { title: 'Аккаунт', subtitle: 'Профиль Zipply, лимиты использования и режим подключения' },
-  general: { title: 'Основные', subtitle: 'Оформление интерфейса и поведение диалогов' },
-  providers: { title: 'Провайдер и модели', subtitle: 'Подключение к API, роли моделей и веб-поиск' },
-  voice: { title: 'Голос', subtitle: 'Распознавание речи с микрофона и озвучка ответов' },
-  agent: { title: 'Агент', subtitle: 'Права действий, личный промпт и индекс кода' },
-  terminal: { title: 'Терминал', subtitle: 'Оболочка, шрифты и поведение встроенного терминала' },
-  data: { title: 'Система', subtitle: 'Локальное хранилище, отладка и обновления' }
+const PANEL_META: Record<string, { title: string }> = {
+  account: { title: 'Аккаунт' },
+  general: { title: 'Основные' },
+  providers: { title: 'Провайдер и модели' },
+  voice: { title: 'Голос' },
+  agent: { title: 'Агент' },
+  terminal: { title: 'Терминал' },
+  data: { title: 'Система' }
 }
 
 const PANEL_ALIASES: Record<string, string> = {
@@ -28,6 +28,7 @@ const PANEL_ALIASES: Record<string, string> = {
 }
 
 const workspace = document.querySelector<HTMLElement>('#settings-workspace')
+const sidebar = document.querySelector<HTMLElement>('.sidebar')
 const settingsNav = document.querySelector<HTMLElement>('#sidebar-settings-nav')
 const trigger = document.querySelector<HTMLButtonElement>('#sidebar-profile')
 
@@ -35,7 +36,7 @@ if (workspace && trigger) {
   const topbar = workspace.querySelector<HTMLElement>('.settings-topbar')
   const backButton = workspace.querySelector<HTMLButtonElement>('#settings-back')
   const topbarLabel = workspace.querySelector<HTMLElement>('#settings-topbar-label')
-  const sidebarBackButton = settingsNav?.querySelector<HTMLButtonElement>('#settings-back-sidebar')
+  const sidebarBackButton = (sidebar ?? document).querySelector<HTMLButtonElement>('#settings-back-sidebar')
   const heading = workspace.querySelector<HTMLElement>('.settings-panel-heading')
   const subtitle = workspace.querySelector<HTMLElement>('#settings-panel-subtitle')
   const content = workspace.querySelector<HTMLElement>('.settings-content')
@@ -43,20 +44,28 @@ if (workspace && trigger) {
   const tabs = [...(settingsNav ?? document).querySelectorAll<HTMLButtonElement>('.settings-tab')]
   const panels = [...workspace.querySelectorAll<HTMLElement>('.settings-panel')]
   const routerSaveButton = workspace.querySelector<HTMLButtonElement>('#settings-router-save')
-  const searchInput = (settingsNav ?? document).querySelector<HTMLInputElement>('#settings-search')
-  const searchClear = (settingsNav ?? document).querySelector<HTMLButtonElement>('#settings-search-clear')
+  const searchInput = (sidebar ?? document).querySelector<HTMLInputElement>('#settings-search')
+  const searchClear = (sidebar ?? document).querySelector<HTMLButtonElement>('#settings-search-clear')
   const searchEmpty = workspace.querySelector<HTMLElement>('#settings-search-empty')
 
   let appSettings: AppSettings = loadSettings()
-  let activePanel = 'general'
-  let pendingPanel = 'general'
+  let activePanel = 'account'
+  let pendingPanel = 'account'
 
   const isOpen = (): boolean => !workspace.hidden
 
+  let statusTimer: number | undefined
   const showStatus = (message: string, state: SettingsStatusState = 'neutral'): void => {
     if (!status) return
+    window.clearTimeout(statusTimer)
     status.textContent = message
     status.dataset.state = state
+    if (message && state !== 'error') {
+      statusTimer = window.setTimeout(() => {
+        status.textContent = ''
+        status.dataset.state = 'neutral'
+      }, 2400)
+    }
   }
 
   bindSecretToggles(workspace)
@@ -70,7 +79,7 @@ if (workspace && trigger) {
     const textWidth = range.getBoundingClientRect().width
     const style = getComputedStyle(topbar)
     const padding = parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd)
-    const closeWidth = backButton ? backButton.getBoundingClientRect().width || 34 : 0
+    const closeWidth = backButton ? backButton.getBoundingClientRect().width || 36 : 0
     const gap = parseFloat(style.columnGap || style.gap || '0') || 0
     const labelStyle = getComputedStyle(topbarLabel)
     const labelPad = parseFloat(labelStyle.paddingInlineEnd) || 0
@@ -93,6 +102,8 @@ if (workspace && trigger) {
     const meta = PANEL_META[panelId]
     if (!meta) return
     activePanel = panelId
+    workspace.dataset.activePanel = panelId
+    delete workspace.dataset.searching
     for (const tab of tabs) {
       const selected = tab.dataset.panel === panelId
       tab.setAttribute('aria-selected', String(selected))
@@ -100,11 +111,13 @@ if (workspace && trigger) {
       if (selected && moveFocus) tab.focus()
     }
     for (const panel of panels) {
-      panel.hidden = panel.id !== `settings-panel-${panelId}`
+      const isActive = panel.id === `settings-panel-${panelId}`
+      panel.hidden = !isActive
+      panel.inert = !isActive
     }
     if (heading) heading.textContent = meta.title
     setTopbarLabel(meta.title)
-    if (subtitle) subtitle.textContent = meta.subtitle
+    if (subtitle) subtitle.textContent = ''
     if (routerSaveButton) {
       routerSaveButton.hidden = panelId !== 'providers' && panelId !== 'voice'
     }
@@ -117,7 +130,10 @@ if (workspace && trigger) {
     panels,
     emptyState: searchEmpty,
     heading,
-    onSearchLabel: label => setTopbarLabel(label),
+    onSearchLabel: label => {
+      workspace.dataset.searching = 'true'
+      setTopbarLabel(label)
+    },
     subtitle,
     onRestoreTab: () => selectTab(activePanel)
   })
@@ -209,11 +225,11 @@ if (workspace && trigger) {
     void accountSection.refresh()
     showStatus('')
     search.clear()
-    selectTab(initialPanel || pendingPanel || 'general')
-    pendingPanel = 'general'
+    selectTab(initialPanel || pendingPanel || 'account')
+    pendingPanel = 'account'
   }
 
-  const openSettings = (panel = 'general'): void => {
+  const openSettings = (panel = 'account'): void => {
     pendingPanel = PANEL_ALIASES[panel] ?? panel
     if (isOpen()) {
       search.clear()
@@ -232,7 +248,7 @@ if (workspace && trigger) {
 
   trigger.addEventListener('click', () => {
     if (isOpen()) closeSettings()
-    else openSettings('general')
+    else openSettings('account')
   })
 
   backButton?.addEventListener('click', closeSettings)
@@ -240,7 +256,7 @@ if (workspace && trigger) {
 
   window.addEventListener('zipply:open-settings', event => {
     const detail = (event as CustomEvent<{ panel?: string }>).detail
-    openSettings(detail?.panel || 'general')
+    openSettings(detail?.panel || 'account')
   })
 
   window.addEventListener('zipply:section-change', event => {

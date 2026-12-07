@@ -12,6 +12,7 @@ import {
   ZIPPLY_OAUTH_CLIENT_ID,
   ZIPPLY_OAUTH_SCOPES,
   type AuthMode,
+  type UsageHistory,
   type ZipplyAuthState,
   type ZipplyAvatarPayload,
   type ZipplyCodeModel,
@@ -48,6 +49,7 @@ interface AuthCachePayload {
   profile?: ZipplyUserProfile | null
   avatarVersion?: number
   limits?: ZipplyLimitsSnapshot | null
+  history?: UsageHistory | null
   models?: ZipplyCodeModel[]
   modelsFetchedAt?: number | null
 }
@@ -137,6 +139,7 @@ export class ZipplyAuthService extends EventEmitter {
       profile: cache.profile ?? null,
       avatarVersion: typeof cache.avatarVersion === 'number' ? cache.avatarVersion : 0,
       limits: cache.limits ?? null,
+      history: cache.history ?? null,
       models: Array.isArray(cache.models) ? normalizeCodeModelsResponse({ data: cache.models }) : [],
       modelsFetchedAt: typeof cache.modelsFetchedAt === 'number' ? cache.modelsFetchedAt : null,
       lastError: null
@@ -318,6 +321,7 @@ export class ZipplyAuthService extends EventEmitter {
       profile: null,
       avatarVersion: this.cachedState.avatarVersion + 1,
       limits: null,
+      history: null,
       models: [],
       modelsFetchedAt: null,
       lastError: null
@@ -458,9 +462,12 @@ export class ZipplyAuthService extends EventEmitter {
   public async refreshProfileAndLimits(): Promise<ZipplyAuthState> {
     if (!this.hasTokens()) return this.getState()
     const authedFetch = this.createAuthorizedFetch()
-    const [meRes, limitsRes] = await Promise.allSettled([
+    const timeZoneId = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+    const historyUrl = `${this.apiBaseUrl}/api/auth/me/limits/history?days=196&timeZoneId=${encodeURIComponent(timeZoneId)}`
+    const [meRes, limitsRes, historyRes] = await Promise.allSettled([
       authedFetch(`${this.apiBaseUrl}/api/auth/me`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) }),
-      authedFetch(`${this.apiBaseUrl}/api/auth/me/limits`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+      authedFetch(`${this.apiBaseUrl}/api/auth/me/limits`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) }),
+      authedFetch(historyUrl, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
     ])
 
     let nextProfile = this.cachedState.profile
@@ -469,10 +476,9 @@ export class ZipplyAuthService extends EventEmitter {
       const parsed = mapUserDtoToProfile(await meRes.value.json())
       if (parsed) {
         nextProfile = parsed
-        if (parsed.avatarUrl) {
-          const updated = await this.fetchAndCacheAvatar(authedFetch, parsed.avatarUrl)
-          if (updated) nextAvatarVersion++
-        }
+        const avatarTarget = parsed.avatarUrl || '/api/auth/me/avatar'
+        const updated = await this.fetchAndCacheAvatar(authedFetch, avatarTarget)
+        if (updated) nextAvatarVersion++
       }
     }
 
@@ -482,10 +488,19 @@ export class ZipplyAuthService extends EventEmitter {
       if (parsedLimits) nextLimits = parsedLimits
     }
 
+    let nextHistory = this.cachedState.history ?? null
+    if (historyRes.status === 'fulfilled' && historyRes.value.ok) {
+      const parsedHistory = await historyRes.value.json().catch(() => null)
+      if (parsedHistory && Array.isArray((parsedHistory as UsageHistory).days)) {
+        nextHistory = parsedHistory as UsageHistory
+      }
+    }
+
     this.updateState({
       profile: nextProfile,
       avatarVersion: nextAvatarVersion,
-      limits: nextLimits
+      limits: nextLimits,
+      history: nextHistory
     })
     return this.getState()
   }
@@ -748,6 +763,7 @@ export class ZipplyAuthService extends EventEmitter {
       profile: state.profile,
       avatarVersion: state.avatarVersion,
       limits: state.limits,
+      history: state.history ?? null,
       models: state.models,
       modelsFetchedAt: state.modelsFetchedAt
     }

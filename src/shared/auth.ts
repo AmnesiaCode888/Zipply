@@ -57,6 +57,25 @@ export interface ZipplyLimitsSnapshot {
   requiresTelegramLink: boolean
 }
 
+export interface UsageHistoryDay {
+  date: string
+  requests: number
+  units: number
+  level: number
+}
+
+export interface UsageHistory {
+  fromDate: string
+  toDate: string
+  timeZoneId: string
+  totalRequests: number
+  totalUnits: number
+  activeDays: number
+  currentStreakDays: number
+  longestStreakDays: number
+  days: UsageHistoryDay[]
+}
+
 export interface ZipplyAvatarPayload {
   bytes: Uint8Array
   mimeType: string
@@ -68,6 +87,7 @@ export interface ZipplyAuthState {
   profile: ZipplyUserProfile | null
   avatarVersion: number
   limits: ZipplyLimitsSnapshot | null
+  history?: UsageHistory | null
   models: ZipplyCodeModel[]
   modelsFetchedAt: number | null
   lastError: string | null

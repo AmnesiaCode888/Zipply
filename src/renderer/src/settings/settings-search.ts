@@ -54,23 +54,39 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
 
     for (const panel of panels) {
       panel.hidden = false
+      panel.inert = false
       const label = panel.querySelector<HTMLElement>('.settings-panel-section-label')
       const panelLabelText = (panel.dataset.panelLabel || '').toLowerCase()
       let panelMatches = 0
 
       for (const card of panel.querySelectorAll<HTMLElement>('.settings-card')) {
+        if (card.hidden) {
+          delete card.dataset.searchHidden
+          continue
+        }
         const cardTitle = (card.querySelector('.settings-card-title')?.textContent || '').toLowerCase()
         const rows = [...card.querySelectorAll<HTMLElement>('.settings-row')]
         let cardMatches = 0
 
-        for (const row of rows) {
-          const text = (row.textContent || '').toLowerCase()
-          const matched = text.includes(query) || cardTitle.includes(query) || panelLabelText.includes(query)
-          if (matched) {
-            delete row.dataset.searchHidden
-            cardMatches++
-          } else {
-            row.dataset.searchHidden = 'true'
+        if (rows.length > 0) {
+          for (const row of rows) {
+            if (row.hidden) {
+              delete row.dataset.searchHidden
+              continue
+            }
+            const text = (row.textContent || '').toLowerCase()
+            const matched = text.includes(query) || cardTitle.includes(query) || panelLabelText.includes(query)
+            if (matched) {
+              delete row.dataset.searchHidden
+              cardMatches++
+            } else {
+              row.dataset.searchHidden = 'true'
+            }
+          }
+        } else {
+          const text = (card.textContent || '').toLowerCase()
+          if (text.includes(query) || cardTitle.includes(query) || panelLabelText.includes(query)) {
+            cardMatches = 1
           }
         }
 

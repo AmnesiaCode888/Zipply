@@ -240,6 +240,19 @@ body:has(#sidebar-workspace[aria-expanded='true']) .window-header::before {
   inset-inline-start: 0;
 }
 
+body[data-section='settings'] .window-header {
+  z-index: 4;
+  pointer-events: none;
+}
+
+body[data-section='settings'] .window-header::before {
+  display: none;
+}
+
+body:is([data-section='voice'], [data-section='settings']) .workspace-toolbar {
+  -webkit-app-region: no-drag;
+}
+
 .window-panel {
   position: relative;
   overflow: clip;
@@ -523,6 +536,8 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
 
 .window-controls {
   --window-control-inset: 3px;
+  position: relative;
+  z-index: 2;
   grid-area: controls;
   box-sizing: border-box;
   display: grid;
@@ -531,6 +546,7 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
   width: var(--controls-width);
   height: var(--controls-height, 38px);
   padding: var(--window-control-inset);
+  pointer-events: auto;
   -webkit-app-region: no-drag;
   transition: width var(--workspace-motion);
 }
@@ -709,11 +725,20 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
   border-radius: 7px;
   color: #b8b8b8;
   background: transparent;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
   transition: background-color 140ms ease, color 140ms ease;
 }
 
+.window-controls button:first-child,
+body:is([data-section='voice'], [data-section='settings'], [data-auth-gate='true']) .window-controls #window-minimize {
+  border-start-start-radius: calc(var(--window-panel-radius) - var(--window-control-inset));
+  border-end-start-radius: calc(var(--window-panel-radius) - var(--window-control-inset));
+}
+
 .window-controls button:last-child {
-  border-start-end-radius: 13px;
+  border-start-end-radius: calc(var(--window-panel-radius) - var(--window-control-inset));
+  border-end-end-radius: calc(var(--window-panel-radius) - var(--window-control-inset));
 }
 
 .window-controls button:enabled {

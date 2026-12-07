@@ -8,6 +8,7 @@ const DEFAULT_BROWSER_STATE: ZipplyAuthState = {
   profile: null,
   avatarVersion: 0,
   limits: null,
+  history: null,
   models: [],
   modelsFetchedAt: null,
   lastError: null
@@ -15,6 +16,7 @@ const DEFAULT_BROWSER_STATE: ZipplyAuthState = {
 
 let cachedBlobUrl: string | null = null
 let cachedAvatarVersion = -1
+let avatarLoadPromise: Promise<string | null> | null = null
 let latestState: ZipplyAuthState | null = null
 
 export function isElectronAuthAvailable(): boolean {
@@ -68,23 +70,33 @@ export async function resolveAuthAvatarUrl(state: ZipplyAuthState): Promise<stri
       cachedBlobUrl = null
     }
     cachedAvatarVersion = -1
+    avatarLoadPromise = null
     return null
   }
   if (cachedBlobUrl && cachedAvatarVersion === state.avatarVersion) {
     return cachedBlobUrl
   }
-  const payload = await window.api!.auth!.getAvatar()
-  if (cachedBlobUrl) {
-    URL.revokeObjectURL(cachedBlobUrl)
-    cachedAvatarVersion = -1
-    cachedBlobUrl = null
+  if (avatarLoadPromise && cachedAvatarVersion === state.avatarVersion) {
+    return avatarLoadPromise
   }
-  cachedAvatarVersion = state.avatarVersion
-  if (!payload?.bytes?.length) return null
-  cachedBlobUrl = URL.createObjectURL(
-    new Blob([new Uint8Array(payload.bytes)], { type: payload.mimeType || 'image/png' })
-  )
-  return cachedBlobUrl
+  const targetVersion = state.avatarVersion
+  cachedAvatarVersion = targetVersion
+  avatarLoadPromise = (async () => {
+    const payload = await window.api!.auth!.getAvatar()
+    if (!payload?.bytes?.length) return null
+    const nextUrl = URL.createObjectURL(
+      new Blob([new Uint8Array(payload.bytes)], { type: payload.mimeType || 'image/png' })
+    )
+    if (cachedBlobUrl && cachedBlobUrl !== nextUrl) {
+      URL.revokeObjectURL(cachedBlobUrl)
+    }
+    cachedBlobUrl = nextUrl
+    cachedAvatarVersion = targetVersion
+    return cachedBlobUrl
+  })().finally(() => {
+    avatarLoadPromise = null
+  })
+  return avatarLoadPromise
 }
 
 export async function startZipplySignIn(): Promise<ZipplyAuthState> {

@@ -183,15 +183,16 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
 
     await page.locator('#sidebar-profile').click()
     const settingsView = page.locator('#settings-workspace')
+    const settingsNav = page.locator('#sidebar-settings-nav')
     await settingsView.waitFor({ state: 'visible' })
-    assert.equal(await settingsView.getByRole('tab').count(), 7)
+    assert.equal(await settingsNav.getByRole('tab').count(), 7)
 
-    await settingsView.getByRole('tab', { name: 'Аккаунт' }).click()
+    await settingsNav.getByRole('tab', { name: 'Аккаунт' }).click()
     assert.equal(await page.locator('#settings-panel-account').isVisible(), true)
     assert.equal(await page.locator('#settings-account-signin').isVisible(), true)
     assert.match(await page.locator('#settings-panel-account').textContent(), /Гостевой режим/)
 
-    await settingsView.getByRole('tab', { name: 'Провайдер и модели' }).click()
+    await settingsNav.getByRole('tab', { name: 'Провайдер и модели' }).click()
     assert.equal(await settingsView.getByRole('radiogroup', { name: 'Провайдер' }).count(), 0)
     assert.equal(await page.locator('#settings-router-base-url').inputValue(), mock.baseUrl)
     assert.equal(await page.locator('#settings-model-main').inputValue(), 'custom-e2e-model')
@@ -209,14 +210,29 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.match(await page.locator('#settings-model-main-meta').textContent(), /Cybersecurity/)
     assert.match(await page.locator('#settings-model-main-meta').textContent(), /Abliterated cybersecurity coding model/)
 
-    await settingsView.getByRole('tab', { name: 'Голос' }).click()
+    await settingsNav.getByRole('tab', { name: 'Голос' }).click()
     assert.equal(await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).count(), 0)
     assert.equal(await page.locator('#settings-model-voice').count(), 0)
 
-    await settingsView.getByRole('tab', { name: 'Система' }).click()
+    await settingsNav.getByRole('tab', { name: 'Система' }).click()
     assert.equal(await page.locator('#settings-update-check').isVisible(), true)
     assert.equal(await page.locator('#settings-update-notes').count(), 1)
     assert.equal(await page.locator('#settings-update-download').count(), 1)
+
+    const wasMaximized = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())
+    await page.locator('#window-maximize').click()
+    for (let i = 0; i < 20; i++) {
+      if ((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())) !== wasMaximized) break
+      await page.waitForTimeout(25)
+    }
+    const afterMaxToggle = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())
+    assert.notEqual(afterMaxToggle, wasMaximized)
+    await page.locator('#window-maximize').click()
+    for (let i = 0; i < 20; i++) {
+      if ((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())) === wasMaximized) break
+      await page.waitForTimeout(25)
+    }
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), wasMaximized)
 
     await page.locator('#settings-back').click()
     await page.locator('.composer-model-trigger').click()

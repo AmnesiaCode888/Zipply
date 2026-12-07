@@ -87,11 +87,17 @@ function hasOriginChanged(prevUrl: string, nextUrl: string): boolean {
   }
 }
 
-function pickDefaultCategoryModel(models: readonly ZipplyCodeModel[], category: ZipplyCodeModel['category']): ZipplyCodeModel | undefined {
+function pickDefaultCategoryModel(
+  models: readonly ZipplyCodeModel[],
+  category: ZipplyCodeModel['category'],
+  preferredId?: string
+): ZipplyCodeModel | undefined {
   const byCategory = models.filter(m => m.category === category)
   const unlocked = byCategory.filter(m => !isModelLocked(m))
   const pool = unlocked.length > 0 ? unlocked : byCategory
-  return pool.find(m => m.is_default) ?? pool[0]
+  return (preferredId ? pool.find(m => m.id === preferredId) : undefined)
+    ?? pool.find(m => m.is_default)
+    ?? pool[0]
 }
 
 function defaultState(): StoredProviderSettingsV2 {
@@ -198,13 +204,13 @@ export class ProviderSettings {
   } {
     const models = this.auth?.getState().models ?? []
     const chatModels = models.filter(m => m.category === 'chat')
-    const defaultChat = pickDefaultCategoryModel(models, 'chat')
+    const defaultChat = pickDefaultCategoryModel(models, 'chat', DEFAULT_ZIPPLY_MODELS.model)
     const savedChat = chatModels.find(m => m.id === saved.zipplyModel)
     const chatModel = (savedChat && !isModelLocked(savedChat) ? savedChat : undefined) ?? defaultChat
-    const model = chatModel?.id || (!isModelLocked(savedChat) ? saved.zipplyModel : '') || 'glm-5-3-flash-uncensored'
+    const model = chatModel?.id || (!isModelLocked(savedChat) ? saved.zipplyModel : '') || DEFAULT_ZIPPLY_MODELS.model
     const fastModel = (saved.zipplyFastModel && chatModels.some(m => m.id === saved.zipplyFastModel && !isModelLocked(m))
       ? saved.zipplyFastModel
-      : defaultChat?.id) || model
+      : defaultChat?.id) || DEFAULT_ZIPPLY_MODELS.fastModel
     const classifierModels = models.filter(m => m.category === 'classifier')
     const defaultClassifier = pickDefaultCategoryModel(models, 'classifier')
     const savedClassifier = classifierModels.find(m => m.id === saved.zipplyClassifierModel)

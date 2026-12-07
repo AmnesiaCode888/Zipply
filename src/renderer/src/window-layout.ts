@@ -10,6 +10,10 @@ const sidebarBackdrop = sidebar?.querySelector<HTMLElement>('#sidebar-backdrop')
 const sidebarToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-workspace')
 const voiceToggle = sidebar?.querySelector<HTMLButtonElement>('#sidebar-voice')
 const settingsTrigger = sidebar?.querySelector<HTMLButtonElement>('#sidebar-profile')
+const sectionsMain = sidebar?.querySelector<HTMLElement>('.sidebar-sections-main')
+const sectionsSettings = sidebar?.querySelector<HTMLElement>('.sidebar-sections-settings')
+const settingsSearchTrigger = sidebar?.querySelector<HTMLButtonElement>('#settings-search-trigger')
+const settingsSearchInput = sidebar?.querySelector<HTMLInputElement>('#settings-search')
 const chats = sidebar?.querySelector<HTMLElement>('#sidebar-chats')
 const settingsNav = sidebar?.querySelector<HTMLElement>('#sidebar-settings-nav')
 const sidebarBody = sidebar?.querySelector<HTMLElement>('.sidebar-body')
@@ -63,6 +67,14 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
     if (!open) {
       sidebarBody.querySelectorAll<HTMLElement>(':popover-open').forEach(popover => popover.hidePopover())
     }
+    if (sectionsMain) {
+      sectionsMain.hidden = isSettings
+      sectionsMain.inert = isSettings
+    }
+    if (sectionsSettings) {
+      sectionsSettings.hidden = !isSettings
+      sectionsSettings.inert = !isSettings
+    }
     chats.hidden = !showChats
     chats.inert = !showChats
     if (settingsNav) {
@@ -96,6 +108,17 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
   syncCollapsedControls(sidebarPanel.isOpen())
   mobileSettingsNavBtn?.addEventListener('click', () => {
     sidebarPanel.setOpen(true)
+  })
+  settingsSearchTrigger?.addEventListener('click', () => {
+    sidebarPanel.setOpen(true)
+    requestAnimationFrame(() => {
+      settingsSearchInput?.focus()
+    })
+  })
+  settingsSearchInput?.addEventListener('focus', () => {
+    if (!sidebarPanel.isOpen()) {
+      sidebarPanel.setOpen(true)
+    }
   })
   sidebarBackdrop?.addEventListener('click', () => {
     sidebarPanel.setOpen(false)

@@ -32,32 +32,69 @@
     <aside class="sidebar" aria-label="Боковая панель">
       <div class="panel-backdrop sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true" hidden></div>
       <nav class="sidebar-sections window-panel" aria-label="Разделы">
-        <button
-          class="sidebar-section"
-          id="sidebar-workspace"
-          type="button"
-          aria-label="Рабочая область"
-          title="Рабочая область"
-          aria-current="page"
-          aria-controls="sidebar-chats"
-          aria-expanded="false"
-        >
-          <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
-        </button>
-        <button
-          class="sidebar-section"
-          id="sidebar-voice"
-          type="button"
-          aria-label="Голосовой агент"
-          title="Голосовой агент"
-          aria-controls="voice-workspace"
-          aria-pressed="false"
-        >
-          <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
-        </button>
-        <button class="sidebar-section" type="button" aria-label="Плагины" title="Плагины" disabled>
-          <span class="ui-icon pack-icon icon-plugins" aria-hidden="true"></span>
-        </button>
+        <div class="sidebar-sections-layer sidebar-sections-main">
+          <button
+            class="sidebar-section"
+            id="sidebar-workspace"
+            type="button"
+            aria-label="Рабочая область"
+            title="Рабочая область"
+            aria-current="page"
+            aria-controls="sidebar-chats"
+            aria-expanded="false"
+          >
+            <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
+          </button>
+          <button
+            class="sidebar-section"
+            id="sidebar-voice"
+            type="button"
+            aria-label="Голосовой агент"
+            title="Голосовой агент"
+            aria-controls="voice-workspace"
+            aria-pressed="false"
+          >
+            <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
+          </button>
+          <button class="sidebar-section" type="button" aria-label="Плагины" title="Плагины" disabled>
+            <span class="ui-icon pack-icon icon-plugins" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div class="sidebar-sections-layer sidebar-sections-settings" hidden inert>
+          <button
+            class="sidebar-section sidebar-settings-exit"
+            id="settings-back-sidebar"
+            type="button"
+            aria-label="Выйти из настроек"
+            title="Выйти из настроек (Esc)"
+          >
+            <span class="ui-icon pack-icon icon-revert" aria-hidden="true"></span>
+          </button>
+          <div class="settings-search-wrap" role="search">
+            <button
+              class="sidebar-section settings-search-mobile-trigger"
+              id="settings-search-trigger"
+              type="button"
+              aria-label="Поиск по настройкам"
+              title="Поиск по настройкам"
+            >
+              <span class="ui-icon pack-icon icon-search" aria-hidden="true"></span>
+            </button>
+            <span class="ui-icon pack-icon icon-search settings-search-icon" aria-hidden="true"></span>
+            <input
+              class="settings-search-input"
+              id="settings-search"
+              type="search"
+              placeholder="Поиск…"
+              aria-label="Поиск по настройкам"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button class="settings-search-clear" id="settings-search-clear" type="button" aria-label="Очистить поиск" hidden>
+              <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
       </nav>
       <div class="sidebar-body window-panel">
         <section class="sidebar-chats" id="sidebar-chats" aria-label="Чаты" hidden inert>
@@ -86,32 +123,15 @@
           <ul class="sidebar-chat-list zipply-scroll" aria-label="Список чатов"></ul>
         </section>
         <section class="sidebar-settings-nav" id="sidebar-settings-nav" aria-label="Разделы настроек" hidden inert>
-          <button class="sidebar-settings-back" id="settings-back-sidebar" type="button">
-            <span class="ui-icon pack-icon icon-revert" aria-hidden="true"></span>
-            Назад к чатам
-          </button>
-          <div class="settings-search-wrap" role="search">
-            <span class="ui-icon pack-icon icon-search settings-search-icon" aria-hidden="true"></span>
-            <input
-              class="settings-search-input"
-              id="settings-search"
-              type="search"
-              placeholder="Поиск…"
-              aria-label="Поиск по настройкам"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button class="settings-search-clear" id="settings-search-clear" type="button" aria-label="Очистить поиск" hidden>×</button>
-          </div>
           <p class="sidebar-group-label">Настройки</p>
           <div class="settings-tablist zipply-scroll" role="tablist" aria-label="Разделы настроек" aria-orientation="vertical">
-            <button class="settings-tab" id="settings-tab-general" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-general" data-panel="general">
-              <span class="ui-icon pack-icon icon-settings" aria-hidden="true"></span>
-              <span>Основные</span>
-            </button>
-            <button class="settings-tab" id="settings-tab-account" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-account" data-panel="account" tabindex="-1">
+            <button class="settings-tab" id="settings-tab-account" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-account" data-panel="account">
               <span class="ui-icon pack-icon icon-scheduled" aria-hidden="true"></span>
               <span>Аккаунт</span>
+            </button>
+            <button class="settings-tab" id="settings-tab-general" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-general" data-panel="general" tabindex="-1">
+              <span class="ui-icon pack-icon icon-settings" aria-hidden="true"></span>
+              <span>Основные</span>
             </button>
             <button class="settings-tab" id="settings-tab-providers" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-providers" data-panel="providers" tabindex="-1">
               <span class="ui-icon pack-icon icon-thinking" aria-hidden="true"></span>
@@ -551,7 +571,7 @@
             >
               <span class="ui-icon model-brand-icon" aria-hidden="true"></span>
               <span class="composer-meta-value text-reel" id="composer-model" data-reel-resize>
-                <span class="text-reel-value">GLM 5.3 Flash Uncensored</span>
+                <span class="text-reel-value">GLM 5.3 Flash</span>
               </span>
             </button>
           </div>
@@ -611,9 +631,9 @@
             <span class="text-reel model-current-level" id="model-level-label" aria-hidden="true">
               <span class="text-reel-value">Pro</span>
             </span>
-            <button class="model-picker-select" type="button" aria-label="Выбрать модель (GLM 5.3 Flash Uncensored)" aria-controls="model-catalog">
+            <button class="model-picker-select" type="button" aria-label="Выбрать модель (GLM 5.3 Flash)" aria-controls="model-catalog">
               <span class="text-reel model-name-reel icon-chevron" id="model-name-label">
-                <span class="text-reel-value">GLM 5.3 Flash Uncensored</span>
+                <span class="text-reel-value">GLM 5.3 Flash</span>
               </span>
               <span class="model-cyber-badge" id="model-active-cyber" hidden>Cybersec</span>
             </button>
@@ -652,9 +672,9 @@
             <div class="model-options zipply-scroll" role="group" aria-label="Доступные модели">
               <div class="model-company" role="group" aria-labelledby="model-company-zai">
                 <h2 class="model-company-name" id="model-company-zai">Z.ai</h2>
-                <button type="button" value="glm-5-3-flash-uncensored" data-model-brand="zai" data-cybersecurity="true" aria-pressed="true"><span class="model-option-label">GLM 5.3 Flash Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
+                <button type="button" value="glm-5-3-flash-uncensored" data-model-brand="zai" data-cybersecurity="true" aria-pressed="false"><span class="model-option-label">GLM 5.3 Flash Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
                 <button type="button" value="z-ai-glm-5.4" data-model-brand="zai" aria-pressed="false">GLM 5.4</button>
-                <button type="button" value="z-ai-glm-5.3-flash" data-model-brand="zai" aria-pressed="false">GLM 5.3 Flash</button>
+                <button type="button" value="z-ai-glm-5.3-flash" data-model-brand="zai" aria-pressed="true">GLM 5.3 Flash</button>
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-openai">
                 <h2 class="model-company-name" id="model-company-openai">OpenAI</h2>
@@ -707,10 +727,10 @@
       <section class="voice-soon" id="voice-soon" aria-label="Голосовой помощник" hidden inert>
         <p class="voice-soon-title">Голосовой помощник скоро</p>
       </section>
-      <section class="settings-workspace" id="settings-workspace" aria-labelledby="settings-title" hidden inert>
+      <section class="settings-workspace" id="settings-workspace" aria-labelledby="settings-title" data-active-panel="account" hidden inert>
         <div class="settings-topbar-wrap">
           <div class="settings-topbar window-panel">
-            <span class="settings-topbar-label text-reel" id="settings-topbar-label">Основные</span>
+            <span class="settings-topbar-label text-reel" id="settings-topbar-label">Аккаунт</span>
             <button class="settings-close" id="settings-back" type="button" aria-label="Закрыть настройки" title="Вернуться в чат (Esc)">
               <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
             </button>
@@ -719,8 +739,8 @@
         <div class="settings-main">
           <header class="settings-header">
             <div class="settings-header-title">
-              <h2 class="settings-panel-heading" id="settings-title">Основные</h2>
-              <p class="settings-stub-note" id="settings-panel-subtitle">Оформление интерфейса и поведение диалогов</p>
+              <h2 class="settings-panel-heading" id="settings-title">Аккаунт</h2>
+              <p class="settings-stub-note" id="settings-panel-subtitle"></p>
             </div>
             <div class="settings-header-actions">
               <button class="settings-action-btn settings-mobile-nav-btn" id="settings-mobile-nav" type="button" aria-label="Разделы настроек" aria-controls="sidebar-settings-nav">
@@ -733,66 +753,88 @@
           <p class="settings-status" role="status" aria-live="polite"></p>
           <div class="settings-content zipply-scroll">
             <div class="settings-content-inner">
-              <section class="settings-panel" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account" data-panel-label="Аккаунт" hidden>
+              <section class="settings-panel" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account" data-panel-label="Аккаунт">
                 <p class="settings-panel-section-label" hidden>Аккаунт</p>
                 <div class="settings-card settings-account-hero">
-                  <div class="settings-row settings-account-hero-top">
-                    <img class="settings-account-avatar" id="settings-account-avatar" src="./src/assets/sidebar-avatar.png" width="68" height="68" alt="" draggable="false" />
-                    <div class="settings-account-hero-info">
-                      <div class="settings-account-name-row">
-                        <span class="settings-row-label" id="settings-account-name">Гость</span>
-                        <span class="settings-value-tag" id="settings-account-mode-badge">Гостевой режим</span>
-                      </div>
-                      <p class="settings-row-desc" id="settings-account-meta">Используется собственный OpenAI-совместимый API</p>
+                  <div class="settings-account-identity">
+                    <div class="settings-account-avatar-frame">
+                      <img class="settings-account-avatar" id="settings-account-avatar" src="./src/assets/sidebar-avatar.png" width="64" height="64" alt="" draggable="false" />
                     </div>
-                    <div class="settings-actions settings-account-actions">
-                      <button class="settings-action-btn settings-action-primary" id="settings-account-signin" type="button">Войти через Zipply</button>
-                      <button class="settings-action-btn" id="settings-account-web" type="button" hidden>Кабинет</button>
-                      <button class="settings-action-btn" id="settings-account-refresh" type="button" hidden>Обновить</button>
-                      <button class="settings-action-btn" id="settings-account-switch-guest" type="button" hidden>Гостевой режим</button>
-                      <button class="settings-action-btn settings-action-danger" id="settings-account-signout" type="button" data-confirm-label="Выйти?" hidden>Выйти</button>
+                    <div class="settings-account-info">
+                      <div class="settings-account-title-row">
+                        <span class="settings-account-name" id="settings-account-name">Гость</span>
+                        <span class="settings-value-tag settings-account-mode-badge" id="settings-account-mode-badge">Гостевой режим</span>
+                      </div>
+                      <p class="settings-account-meta" id="settings-account-meta">Гостевой режим • свой API</p>
                     </div>
                   </div>
                   <div class="settings-account-alert" id="settings-account-telegram-alert" hidden>
-                    <span>Для полного доступа к лимитам привяжите Telegram на web.zipply.my.</span>
+                    <span>Привяжите Telegram на web.zipply.my для полного доступа к лимитам.</span>
+                  </div>
+                  <div class="settings-actions settings-account-actions">
+                    <button class="settings-action-btn settings-action-primary" id="settings-account-signin" type="button">Войти через Zipply</button>
+                    <button class="settings-action-btn" id="settings-account-web" type="button" hidden>Кабинет</button>
+                    <button class="settings-action-btn" id="settings-account-refresh" type="button" hidden>Обновить</button>
+                    <button class="settings-action-btn" id="settings-account-switch-guest" type="button" hidden>Гостевой режим</button>
+                    <button class="settings-action-btn settings-action-danger" id="settings-account-signout" type="button" data-confirm-label="Выйти?" hidden>Выйти</button>
                   </div>
                 </div>
-                <div class="settings-card" id="settings-account-limits-card" hidden>
-                  <div class="settings-limits-grid">
-                    <div class="settings-row settings-row-stacked settings-limit-cell">
-                      <div class="settings-limit-header">
-                        <span class="settings-row-label">5 часов</span>
-                        <span class="settings-limit-value" id="settings-limit-5h-text">Нет данных</span>
-                      </div>
-                      <div class="settings-limit-track" aria-hidden="true">
-                        <div class="settings-limit-fill" id="settings-limit-5h-fill" style="width: 0%"></div>
-                      </div>
-                      <p class="settings-row-desc" id="settings-limit-5h-reset">Сброс: —</p>
+                <div class="settings-card settings-account-card" id="settings-account-limits-card" hidden>
+                  <div class="settings-card-header-row">
+                    <h4 class="settings-card-title">Лимиты использования</h4>
+                    <span class="settings-value-tag settings-account-plan" id="settings-account-plan">Тариф не загружен</span>
+                  </div>
+                  <div class="settings-limit-item">
+                    <div class="settings-limit-header">
+                      <span class="settings-limit-label" id="settings-limit-5h-text">Окно 5 часов · 0%</span>
+                      <span class="settings-limit-reset" id="settings-limit-5h-reset"></span>
                     </div>
-                    <div class="settings-row settings-row-stacked settings-limit-cell">
-                      <div class="settings-limit-header">
-                        <span class="settings-row-label">Неделя</span>
-                        <span class="settings-limit-value" id="settings-limit-week-text">Нет данных</span>
-                      </div>
-                      <div class="settings-limit-track" aria-hidden="true">
-                        <div class="settings-limit-fill" id="settings-limit-week-fill" style="width: 0%"></div>
-                      </div>
-                      <p class="settings-row-desc" id="settings-limit-week-reset">Сброс: —</p>
+                    <div class="settings-limit-track" aria-hidden="true">
+                      <div class="settings-limit-fill" id="settings-limit-5h-fill" style="width: 0%"></div>
                     </div>
                   </div>
-                  <div class="settings-row settings-account-plan-row">
-                    <p class="settings-row-desc" id="settings-account-plan">Лимиты не загружены</p>
+                  <div class="settings-limit-item">
+                    <div class="settings-limit-header">
+                      <span class="settings-limit-label" id="settings-limit-week-text">Неделя · 0%</span>
+                      <span class="settings-limit-reset" id="settings-limit-week-reset"></span>
+                    </div>
+                    <div class="settings-limit-track" aria-hidden="true">
+                      <div class="settings-limit-fill" id="settings-limit-week-fill" style="width: 0%"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="settings-card settings-account-card settings-activity-card" id="settings-account-activity-card">
+                  <div class="settings-card-header-row">
+                    <h4 class="settings-card-title settings-activity-title">Использование по дням</h4>
+                    <div class="settings-activity-legend" aria-hidden="true">
+                      <span class="settings-activity-legend-label">Меньше</span>
+                      <span class="settings-activity-legend-dots">
+                        <span class="settings-activity-dot" data-level="0"></span>
+                        <span class="settings-activity-dot" data-level="1"></span>
+                        <span class="settings-activity-dot" data-level="2"></span>
+                        <span class="settings-activity-dot" data-level="3"></span>
+                        <span class="settings-activity-dot" data-level="4"></span>
+                      </span>
+                      <span class="settings-activity-legend-label">Больше</span>
+                    </div>
+                  </div>
+                  <div class="settings-activity-wrap" id="settings-account-activity-wrap">
+                    <div class="settings-activity-tooltip" id="settings-account-activity-tooltip" role="tooltip" hidden>
+                      <div class="settings-activity-tooltip-title" id="settings-activity-tooltip-date"></div>
+                      <div class="settings-activity-tooltip-meta" id="settings-activity-tooltip-meta"></div>
+                    </div>
+                    <div class="settings-activity-grid" id="settings-account-activity-grid" role="img" aria-label="График использования по дням"></div>
+                    <div class="settings-activity-months" id="settings-account-activity-months"></div>
                   </div>
                 </div>
               </section>
-              <section class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" data-panel-label="Основные">
+              <section class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" data-panel-label="Основные" hidden>
                 <p class="settings-panel-section-label" hidden>Основные</p>
                 <div class="settings-card appearance-picker" id="appearance-picker" aria-labelledby="settings-appearance-heading">
                   <h4 class="settings-card-title" id="settings-appearance-heading">Оформление</h4>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="appearance-scale">Масштаб интерфейса</label>
-                      <p class="settings-row-desc">Размер элементов и текста в окне</p>
                     </div>
                     <div class="appearance-scale">
                       <div class="appearance-scale-row">
@@ -805,7 +847,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label" id="appearance-accent-label">Цвет акцента</span>
-                      <p class="settings-row-desc">Сообщения пользователя, кнопка отправки и переключатели</p>
                     </div>
                     <div class="appearance-swatches" role="group" aria-labelledby="appearance-accent-label">
                       <button class="appearance-swatch" type="button" data-accent="#0088ff" aria-label="Синий" title="Синий" aria-pressed="true"></button>
@@ -826,7 +867,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Автоматическое название чатов</span>
-                      <p class="settings-row-desc">Менять «Новый чат» через дешёвую текстовую модель</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Автоматическое название чатов" data-setting="autoTitle"></button>
                   </div>
@@ -836,35 +876,31 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Сворачивать в трей при закрытии</span>
-                      <p class="settings-row-desc">При нажатии × окно скрывается в системный трей, а Джарвис и кодинг-агенты продолжают работу</p>
+                      <p class="settings-row-desc">Окно скрывается в трей, агенты и Джарвис продолжают работу</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Сворачивать в трей при закрытии" data-setting="closeToTray"></button>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Скрывать в трей при сворачивании</span>
-                      <p class="settings-row-desc">Убирать окно с панели задач при нажатии кнопки сворачивания</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Скрывать в трей при сворачивании" data-setting="minimizeToTray"></button>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Фоновый Джарвис</span>
-                      <p class="settings-row-desc">Постоянно слушать голосовое обращение в трее и во время работы в чатах</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Фоновый Джарвис" data-setting="backgroundVoiceEnabled"></button>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Уведомления о задачах агентов</span>
-                      <p class="settings-row-desc">Системные уведомления при завершении работы, ошибке или запросе подтверждения</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Уведомления о задачах агентов" data-setting="agentTrayNotifications"></button>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Запускать вместе с системой</span>
-                      <p class="settings-row-desc">Автоматически запускать Zipply в трее при входе в систему</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Запускать вместе с системой" data-setting="launchAtStartup"></button>
                   </div>
@@ -906,7 +942,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Формат API</span>
-                      <p class="settings-row-desc">Протокол запросов к текстовым моделям</p>
                     </div>
                     <div class="settings-segments" role="radiogroup" aria-label="Режим API" data-setting="apiMode">
                       <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="chat_completions">Chat Completions</button>
@@ -917,7 +952,6 @@
                     <div class="settings-key-header">
                       <div class="settings-row-info">
                         <label class="settings-row-label" for="settings-router-api-key">API-ключ</label>
-                        <p class="settings-row-desc">Оставьте пустым, чтобы не менять сохранённый ключ</p>
                       </div>
                       <span class="settings-value-tag" id="settings-router-key-badge">Ключ не задан</span>
                     </div>
@@ -942,11 +976,10 @@
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-model-main">Основная модель</label>
-                      <p class="settings-row-desc">Отвечает в чате и выполняет основные задачи</p>
                     </div>
                     <div class="zipply-combobox" data-combobox-presets="text">
                       <div class="zipply-combobox-wrap">
-                        <input class="settings-input" id="settings-model-main" type="text" placeholder="gpt-4.1" autocomplete="off" spellcheck="false" />
+                        <input class="settings-input" id="settings-model-main" type="text" placeholder="z-ai-glm-5.3-flash" autocomplete="off" spellcheck="false" />
                         <button class="zipply-combobox-toggle" type="button" aria-label="Выбрать из пресетов" aria-expanded="false">
                           <span class="ui-icon pack-icon icon-chevron" aria-hidden="true"></span>
                         </button>
@@ -958,11 +991,10 @@
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-model-fast">Быстрая модель</label>
-                      <p class="settings-row-desc">Для автоназваний чатов и коротких фоновых проверок</p>
                     </div>
                     <div class="zipply-combobox" data-combobox-presets="text">
                       <div class="zipply-combobox-wrap">
-                        <input class="settings-input" id="settings-model-fast" type="text" placeholder="gpt-4.1-mini" autocomplete="off" spellcheck="false" />
+                        <input class="settings-input" id="settings-model-fast" type="text" placeholder="z-ai-glm-5.3-flash" autocomplete="off" spellcheck="false" />
                         <button class="zipply-combobox-toggle" type="button" aria-label="Выбрать из пресетов" aria-expanded="false">
                           <span class="ui-icon pack-icon icon-chevron" aria-hidden="true"></span>
                         </button>
@@ -973,7 +1005,6 @@
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-model-classifier">Классификатор</label>
-                      <p class="settings-row-desc">Определяет тип запроса и маршрутизацию инструментов</p>
                     </div>
                     <div class="zipply-combobox" data-combobox-presets="classifier">
                       <div class="zipply-combobox-wrap">
@@ -989,7 +1020,6 @@
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-model-embedding">Эмбеддинги</label>
-                      <p class="settings-row-desc">Для семантического поиска по файлам проекта</p>
                     </div>
                     <div class="zipply-combobox" data-combobox-presets="embedding">
                       <div class="zipply-combobox-wrap">
@@ -1235,7 +1265,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-terminal-font-trigger">Шрифт</label>
-                      <p class="settings-row-desc">Моноширинное семейство для вывода терминала</p>
                     </div>
                     <div class="zipply-select" id="settings-terminal-font-select" data-value="jetbrains">
                       <button class="zipply-select-trigger" id="settings-terminal-font-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
@@ -1254,7 +1283,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-terminal-font-size-trigger">Размер шрифта</label>
-                      <p class="settings-row-desc">Высота символов в пикселях</p>
                     </div>
                     <div class="zipply-select" id="settings-terminal-font-size-select" data-value="13">
                       <button class="zipply-select-trigger" id="settings-terminal-font-size-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
@@ -1275,7 +1303,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-terminal-line-height-trigger">Межстрочный интервал</label>
-                      <p class="settings-row-desc">Плотность строк в терминале</p>
                     </div>
                     <div class="zipply-select" id="settings-terminal-line-height-select" data-value="1.4">
                       <button class="zipply-select-trigger" id="settings-terminal-line-height-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
@@ -1292,7 +1319,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Стиль курсора</span>
-                      <p class="settings-row-desc">Форма курсора в активном терминале</p>
                     </div>
                     <div class="settings-segments" role="radiogroup" aria-label="Стиль курсора" data-setting="terminalCursorStyle">
                       <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="bar">Черта</button>
@@ -1303,14 +1329,12 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Мигание курсора</span>
-                      <p class="settings-row-desc">Плавная анимация курсора при ожидании ввода</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Мигание курсора" data-setting="terminalCursorBlink"></button>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-terminal-scrollback-trigger">Буфер прокрутки</label>
-                      <p class="settings-row-desc">Количество хранимых строк истории вывода</p>
                     </div>
                     <div class="zipply-select" id="settings-terminal-scrollback-select" data-value="5000">
                       <button class="zipply-select-trigger" id="settings-terminal-scrollback-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
@@ -1328,7 +1352,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Копировать при выделении</span>
-                      <p class="settings-row-desc">Автоматически помещать выделенный текст в буфер обмена</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Копировать при выделении" data-setting="terminalCopyOnSelect"></button>
                   </div>
@@ -1342,14 +1365,12 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Занято всего</span>
-                      <p class="settings-row-desc">Настройки, чаты, личный промпт и векторные индексы проектов</p>
                     </div>
                     <output class="settings-value-tag" id="settings-storage-size">0 Б</output>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Настройки и профиль</span>
-                      <p class="settings-row-desc">Локальное состояние интерфейса, чатов и параметров</p>
                     </div>
                     <output class="settings-value-tag" id="settings-app-storage-size">0 Б</output>
                   </div>
@@ -1366,7 +1387,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Сброс параметров</span>
-                      <p class="settings-row-desc">Вернуть оформление, права агента и промпт к исходным значениям</p>
                     </div>
                     <button class="settings-action-btn settings-action-danger" id="settings-reset" type="button" data-confirm-label="Подтвердить сброс">Сбросить всё</button>
                   </div>
@@ -1376,7 +1396,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Подробные логи отладки</span>
-                      <p class="settings-row-desc">Запись запросов к LLM, вызовов инструментов и событий интерфейса на диск</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Подробные логи отладки" data-setting="developerMode"></button>
                   </div>
@@ -1397,7 +1416,6 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Zipply 0.1.0</span>
-                      <p class="settings-row-desc">Проверка актуальной сборки и обновлений</p>
                     </div>
                     <button class="settings-action-btn" id="settings-update-check" type="button">Проверить</button>
                   </div>

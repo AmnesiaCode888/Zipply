@@ -6,6 +6,7 @@ import {
   type ZipplyCodeModel
 } from '../../shared/auth'
 import {
+  DEFAULT_ZIPPLY_MODELS,
   REAL_ZIPPLY_FALLBACK_MODELS,
   formatModelContextCompact,
   formatModelDisplayName,
@@ -555,7 +556,7 @@ if (
       return
     }
 
-    const activeId = selectedModelId || providerStatus?.model || 'gpt-4.1'
+    const activeId = selectedModelId || providerStatus?.model || DEFAULT_ZIPPLY_MODELS.model
     const fallbackMeta = findModelMeta(activeId)
     renderGroupedCatalog([
       fallbackMeta ?? {

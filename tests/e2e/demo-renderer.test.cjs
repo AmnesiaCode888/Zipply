@@ -1032,9 +1032,13 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   )
   assert.equal(uppercaseCount, 0)
   const settingsNav = page.locator('#sidebar-settings-nav')
-  assert.equal(await settingsNav.getByRole('tab').count(), 7)
-  assert.equal(await settingsNav.getByRole('tab', { name: 'Аккаунт' }).count(), 1)
+  const tabLabels = await settingsNav.getByRole('tab').allTextContents()
+  assert.equal(tabLabels.length, 7)
+  assert.equal(tabLabels[0].trim(), 'Аккаунт')
+  assert.equal(await settingsNav.getByRole('tab', { name: 'Аккаунт' }).getAttribute('aria-selected'), 'true')
+  assert.equal(await settingsView.locator('#settings-panel-account').isVisible(), true)
 
+  await settingsNav.getByRole('tab', { name: 'Основные' }).click()
   await settingsView.locator('button[data-accent="#8b6de9"]').click()
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#8b6de9')
 
@@ -1047,7 +1051,6 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   const generalTab = settingsNav.getByRole('tab', { name: 'Основные' })
   await generalTab.focus()
   await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('ArrowDown')
   const providersTab = settingsNav.getByRole('tab', { name: 'Провайдер и модели' })
   assert.equal(await providersTab.getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
@@ -1057,8 +1060,8 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   const fastModel = settingsView.locator('#settings-model-fast')
   const classifierModel = settingsView.locator('#settings-model-classifier')
   const embeddingModel = settingsView.locator('#settings-model-embedding')
-  assert.equal(await mainModel.inputValue(), 'gpt-4.1')
-  assert.equal(await fastModel.inputValue(), 'gpt-4.1-mini')
+  assert.equal(await mainModel.inputValue(), 'z-ai-glm-5.3-flash')
+  assert.equal(await fastModel.inputValue(), 'z-ai-glm-5.3-flash')
   assert.equal(await classifierModel.inputValue(), 'typesafe/jev-1.14')
   assert.equal(await embeddingModel.inputValue(), 'text-embedding-3-small')
   assert.equal(await settingsView.locator('#settings-model-voice').count(), 0)
@@ -1119,11 +1122,170 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   }
   await profileBtn.click()
   assert.equal(await settingsView.isVisible(), true)
-  await settingsNav.locator('#settings-back-sidebar').click()
+  await page.locator('#settings-back-sidebar').click()
   assert.equal(await settingsView.isVisible(), false)
   assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
 
   await page.evaluate(() => localStorage.clear())
+})
+
+rendererTest('settings open smoothly with topbar exit+search, Account first, and micro-thin 0.4px Zipply outlines', async page => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto(rendererUrl)
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+
+  await page.locator('#sidebar-profile').click()
+  const settingsView = page.locator('#settings-workspace')
+  await settingsView.waitFor({ state: 'visible' })
+  await settingsView.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true }).map(a => a.finished)))
+
+  const topBarLayout = await page.evaluate(() => {
+    const sections = document.querySelector('.sidebar-sections').getBoundingClientRect()
+    const exit = document.querySelector('#settings-back-sidebar').getBoundingClientRect()
+    const searchWrap = document.querySelector('.sidebar-sections-settings .settings-search-wrap').getBoundingClientRect()
+    const searchStyle = getComputedStyle(document.querySelector('.sidebar-sections-settings .settings-search-wrap'))
+    return {
+      sections,
+      exit,
+      searchWrap,
+      searchShadow: searchStyle.boxShadow,
+      searchBorder: searchStyle.borderTopWidth
+    }
+  })
+  assert.ok(topBarLayout.exit.left >= topBarLayout.sections.left - 1)
+  assert.ok(topBarLayout.searchWrap.left >= topBarLayout.exit.right)
+  assert.ok(topBarLayout.searchWrap.right <= topBarLayout.sections.right + 1)
+  assert.ok(Math.abs(topBarLayout.exit.top - topBarLayout.searchWrap.top) <= 1)
+  assert.equal(topBarLayout.searchBorder, '0px')
+  assert.match(topBarLayout.searchShadow, /0\.4px/)
+
+  const profileMetrics = await page.evaluate(() => {
+    const hero = document.querySelector('#settings-panel-account .settings-account-hero')
+    const btn = document.querySelector('#settings-account-signin')
+    const heroBox = hero.getBoundingClientRect()
+    const heroStyle = getComputedStyle(hero)
+    const btnStyle = getComputedStyle(btn)
+    return {
+      heroWidth: heroBox.width,
+      heroBorder: heroStyle.borderTopWidth,
+      heroShadow: heroStyle.boxShadow,
+      btnBorder: btnStyle.borderTopWidth,
+      btnShadow: btnStyle.boxShadow
+    }
+  })
+  assert.ok(profileMetrics.heroWidth <= 543)
+  assert.equal(profileMetrics.heroBorder, '0px')
+  assert.match(profileMetrics.heroShadow, /0\.4px/)
+  assert.equal(profileMetrics.btnBorder, '0px')
+  assert.equal(profileMetrics.btnShadow, 'none')
+
+  const searchInput = page.locator('#settings-search')
+  await searchInput.fill('Гостевой')
+  assert.equal(await page.locator('#settings-panel-account .settings-account-hero').isVisible(), true)
+  assert.equal(await page.locator('#settings-panel-general').isVisible(), false)
+  await page.locator('#settings-search-clear').click()
+  assert.equal(await page.locator('#settings-panel-account').isVisible(), true)
+
+  // Every tab suppresses duplicate in-panel <h2> headings when not searching and keeps .settings-topbar Y stable.
+  const initialTopbarTop = await page.evaluate(() => document.querySelector('.settings-topbar').getBoundingClientRect().top)
+  for (const tabName of ['Основные', 'Провайдер и модели', 'Голос', 'Агент', 'Терминал', 'Система', 'Аккаунт']) {
+    await page.locator('#sidebar-settings-nav').getByRole('tab', { name: tabName }).click()
+    const tabMetrics = await page.evaluate(() => {
+      const topbar = document.querySelector('.settings-topbar').getBoundingClientRect()
+      const activePanel = document.querySelector('.settings-panel:not([hidden])')
+      const heading = document.querySelector('#settings-title')
+      return {
+        topbarTop: topbar.top,
+        headingDisplay: heading ? getComputedStyle(heading).display : null,
+        panelOpacity: activePanel ? parseFloat(getComputedStyle(activePanel).opacity) : 0
+      }
+    })
+    assert.ok(Math.abs(tabMetrics.topbarTop - initialTopbarTop) <= 0.5, `${tabName} shifted topbar vertically`)
+    assert.equal(tabMetrics.headingDisplay, 'none', `${tabName} should hide duplicate panel heading when not searching`)
+    assert.ok(tabMetrics.panelOpacity >= 0.7, `${tabName} must never flash blank (opacity=${tabMetrics.panelOpacity})`)
+  }
+  assert.equal(await page.locator('#composer-model .text-reel-value').textContent(), 'GLM 5.3 Flash')
+
+  // Top-center close button (#settings-back) must sit above any drag strip and close settings cleanly.
+  const backHit = await page.evaluate(() => {
+    const btn = document.querySelector('#settings-back')
+    const rect = btn.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    return {
+      width: rect.width,
+      height: rect.height,
+      hitsBackBtn: Boolean(hit && (hit === btn || btn.contains(hit))),
+      hitClass: hit?.className ?? null
+    }
+  })
+  assert.ok(backHit.width >= 30 && backHit.height >= 30)
+  assert.equal(backHit.hitsBackBtn, true, `expected #settings-back hit, got ${backHit.hitClass}`)
+  const controlsAudit = await page.evaluate(() => {
+    const topbarWrap = document.querySelector('.settings-topbar-wrap')
+    const toolbar = document.querySelector('.workspace-toolbar')
+    const buttons = ['#settings-back', '#window-minimize', '#window-maximize', '#window-close'].map(sel => {
+      const el = document.querySelector(sel)
+      const r = el.getBoundingClientRect()
+      const stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      const top = stack[0]
+      const draggingAncestor = stack.some(node => getComputedStyle(node).webkitAppRegion === 'drag')
+      return {
+        sel,
+        hitsTarget: Boolean(top && (top === el || el.contains(top))),
+        draggingAncestor,
+        ownAppRegion: getComputedStyle(el).webkitAppRegion
+      }
+    })
+    return {
+      topbarWrapAppRegion: topbarWrap ? getComputedStyle(topbarWrap).webkitAppRegion : null,
+      toolbarAppRegion: toolbar ? getComputedStyle(toolbar).webkitAppRegion : null,
+      buttons
+    }
+  })
+  assert.notEqual(controlsAudit.topbarWrapAppRegion, 'drag')
+  assert.notEqual(controlsAudit.toolbarAppRegion, 'drag')
+  for (const btn of controlsAudit.buttons) {
+    assert.equal(btn.hitsTarget, true, `${btn.sel} should be top hit element`)
+    assert.equal(btn.draggingAncestor, false, `${btn.sel} must never be overlapped by app-region: drag`)
+    assert.equal(btn.ownAppRegion, 'no-drag', `${btn.sel} must explicitly declare no-drag`)
+  }
+  await page.locator('#settings-back').click()
+  await settingsView.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
+
+  // Match Settings Account card X-axis & width cleanly to chat composer column.
+  const sidebarToggle = page.locator('#sidebar-workspace')
+  if (await sidebarToggle.getAttribute('aria-expanded') !== 'true') {
+    await sidebarToggle.click()
+  }
+  await page.waitForFunction(() => document.querySelector('.sidebar')?.getBoundingClientRect().width >= 215)
+  const composerAxis960 = await page.evaluate(() => {
+    const field = document.querySelector('.composer-field').getBoundingClientRect()
+    return { left: field.left, width: field.width }
+  })
+  await page.locator('#sidebar-profile').click()
+  await settingsView.waitFor({ state: 'visible' })
+  await settingsView.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true }).map(a => a.finished)))
+  const cardAxis960 = await page.evaluate(() => {
+    const card = document.querySelector('#settings-panel-account .settings-account-hero').getBoundingClientRect()
+    return { left: card.left, width: card.width }
+  })
+  assert.ok(Math.abs(cardAxis960.left - composerAxis960.left) <= 1.5, `960px axis mismatch: ${cardAxis960.left} vs ${composerAxis960.left}`)
+  assert.ok(Math.abs(cardAxis960.width - composerAxis960.width) <= 1.5, `960px width mismatch: ${cardAxis960.width} vs ${composerAxis960.width}`)
+
+  // On wider viewports (1280px), Settings matches composer axis (window-centered 542px column).
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const cardAxis1280 = await page.evaluate(() => {
+    const card = document.querySelector('#settings-panel-account .settings-account-hero').getBoundingClientRect()
+    return { left: card.left, width: card.width }
+  })
+  assert.ok(Math.abs(cardAxis1280.left - 369) <= 1.5, `1280px axis mismatch: ${cardAxis1280.left}`)
+  assert.ok(Math.abs(cardAxis1280.width - 542) <= 1.5, `1280px width mismatch: ${cardAxis1280.width}`)
+
+  await page.locator('#settings-back-sidebar').click()
+  await settingsView.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
 })
 
 rendererTest('chat auto-title calls light-model IPC when enabled and skips when autoTitle is off', async page => {
@@ -1158,6 +1320,7 @@ rendererTest('chat auto-title calls light-model IPC when enabled and skips when 
 
   // Disable autoTitle in Settings and verify subsequent chat keeps temporary title.
   await page.locator('#sidebar-profile').click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
   await page.locator('#settings-workspace').getByRole('switch', { name: 'Автоматическое название чатов' }).click()
   await page.locator('#settings-workspace .settings-close').click()
 
@@ -5518,6 +5681,8 @@ rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 acros
   assert.equal(settingsLayout.overflowX, false)
   assert.ok(settingsLayout.viewLeft <= 1 && settingsLayout.viewWidth >= 318)
   assert.ok(settingsLayout.topbarWidth >= 100 && settingsLayout.topbarWidth <= 300)
+  await page.locator('#settings-back').click()
+  await settingsView.waitFor({ state: 'hidden' })
 
   // 5. Locked voice section shows the "coming soon" placeholder inside 320x568 without overflow
   await page.locator('#sidebar-voice').click()
