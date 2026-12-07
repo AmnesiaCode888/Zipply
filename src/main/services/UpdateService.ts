@@ -103,7 +103,7 @@ export class UpdateService extends EventEmitter {
   }
 
   public start(): void {
-    if (!this.deps.isPackaged || this.initialTimer || this.intervalTimer) return
+    if (this.initialTimer || this.intervalTimer) return
     this.initialTimer = setTimeout(() => {
       this.initialTimer = null
       void this.checkForUpdates()

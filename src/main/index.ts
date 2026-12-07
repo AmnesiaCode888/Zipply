@@ -1,5 +1,7 @@
 /// <reference types="electron-vite/node" />
 
+declare const __APP_VERSION__: string | undefined
+
 import { app, BrowserWindow, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
@@ -225,8 +227,12 @@ app.whenReady().then(async () => {
       isApiPresetId(payload.presetId) ? payload.presetId : undefined
     )
   })
+  const appVersion =
+    app.isPackaged
+      ? app.getVersion()
+      : (typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : app.getVersion())
   const updateService = new UpdateService({
-    currentVersion: app.getVersion(),
+    currentVersion: appVersion,
     isPackaged: app.isPackaged,
     openExternal: safeOpenExternal
   })

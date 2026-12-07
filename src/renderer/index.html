@@ -224,15 +224,6 @@
           <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
         </button>
       </header>
-      <div class="update-banner window-panel" id="update-banner" role="status" aria-live="polite" hidden>
-        <button class="update-banner-action" id="update-banner-action" type="button">
-          <span class="update-banner-dot" aria-hidden="true"></span>
-          <span class="update-banner-text" id="update-banner-text">Доступна новая версия — нажмите, чтобы установить</span>
-        </button>
-        <button class="update-banner-dismiss" id="update-banner-dismiss" type="button" aria-label="Скрыть уведомление об обновлении" title="Скрыть">
-          <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
-        </button>
-      </div>
       <form class="project-dialog-form" id="project-create-form">
         <input
           class="project-dialog-input"
@@ -277,6 +268,15 @@
     <div class="chat-workspace">
       <header class="window-header">
         <div class="panel-backdrop workspace-backdrop" id="workspace-backdrop" aria-hidden="true" hidden></div>
+        <div class="update-banner window-panel" id="update-banner" role="status" aria-live="polite" hidden>
+          <button class="update-banner-action" id="update-banner-action" type="button">
+            <span class="update-banner-title" id="update-banner-title">Доступно обновление</span>
+            <span class="update-banner-subtitle" id="update-banner-subtitle">Нажмите, чтобы установить</span>
+          </button>
+          <button class="update-banner-dismiss" id="update-banner-dismiss" type="button" aria-label="Скрыть уведомление об обновлении" title="Скрыть">
+            <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+          </button>
+        </div>
         <div class="chat-status">
           <button type="button" class="chat-status-pill window-panel" id="chat-status-pill"
             aria-expanded="false" aria-controls="chat-status-details" data-state="idle">
@@ -348,15 +348,6 @@
                       <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
                     </button>
                   </header>
-      <div class="update-banner window-panel" id="update-banner" role="status" aria-live="polite" hidden>
-        <button class="update-banner-action" id="update-banner-action" type="button">
-          <span class="update-banner-dot" aria-hidden="true"></span>
-          <span class="update-banner-text" id="update-banner-text">Доступна новая версия — нажмите, чтобы установить</span>
-        </button>
-        <button class="update-banner-dismiss" id="update-banner-dismiss" type="button" aria-label="Скрыть уведомление об обновлении" title="Скрыть">
-          <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
-        </button>
-      </div>
                   <div class="workspace-card-picker zipply-scroll" hidden>
                     <p>Выберите, что открыть</p>
                     <div class="workspace-tool-options" role="group" aria-label="Что открыть во вкладке">
@@ -389,15 +380,22 @@
           </div>
         </div>
       </header>
-      <div class="update-banner window-panel" id="update-banner" role="status" aria-live="polite" hidden>
-        <button class="update-banner-action" id="update-banner-action" type="button">
-          <span class="update-banner-dot" aria-hidden="true"></span>
-          <span class="update-banner-text" id="update-banner-text">Доступна новая версия — нажмите, чтобы установить</span>
-        </button>
-        <button class="update-banner-dismiss" id="update-banner-dismiss" type="button" aria-label="Скрыть уведомление об обновлении" title="Скрыть">
-          <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
-        </button>
-      </div>
+      <dialog class="update-dialog" id="update-dialog" aria-labelledby="update-dialog-title">
+        <header class="update-dialog-header">
+          <h2 class="update-dialog-title" id="update-dialog-title">Доступно обновление</h2>
+          <button class="update-dialog-close" id="update-dialog-close" type="button" aria-label="Закрыть" title="Закрыть">
+            <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+          </button>
+        </header>
+        <div class="update-dialog-body zipply-scroll">
+          <p class="update-dialog-notes" id="update-dialog-notes" hidden></p>
+          <div class="update-dialog-images" id="update-dialog-images" hidden></div>
+        </div>
+        <div class="update-dialog-actions">
+          <button class="update-dialog-later" id="update-dialog-later" type="button">Позже</button>
+          <button class="update-dialog-install" id="update-dialog-install" type="button">Установить</button>
+        </div>
+      </dialog>
       <section class="auth-gate" id="auth-gate" role="dialog" aria-label="Вход в Zipply" hidden>
         <div class="auth-gate-card" data-view="choices">
           <div class="auth-gate-header">
@@ -801,15 +799,6 @@
               <button class="settings-action-btn settings-action-primary" id="settings-router-save" type="button" hidden>Сохранить</button>
             </div>
           </header>
-      <div class="update-banner window-panel" id="update-banner" role="status" aria-live="polite" hidden>
-        <button class="update-banner-action" id="update-banner-action" type="button">
-          <span class="update-banner-dot" aria-hidden="true"></span>
-          <span class="update-banner-text" id="update-banner-text">Доступна новая версия — нажмите, чтобы установить</span>
-        </button>
-        <button class="update-banner-dismiss" id="update-banner-dismiss" type="button" aria-label="Скрыть уведомление об обновлении" title="Скрыть">
-          <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
-        </button>
-      </div>
           <p class="settings-status" role="status" aria-live="polite"></p>
           <div class="settings-content zipply-scroll">
             <div class="settings-content-inner">
