@@ -924,6 +924,10 @@ export class TerminalSessionManager extends EventEmitter {
       const single = clean.replace(/\r?\n/g, ' & ')
       return `${single} & echo __ZDONE_${token}:%ERRORLEVEL%:%CD%__${eol}`
     }
+    if (kind === 'fish') {
+      const lf = usePty ? '\r' : '\n'
+      return `${clean}${lf}printf '\\n__ZDONE_%s:%s:%s__\\n' "${token}" "$status" "$PWD"${lf}`
+    }
     const lf = usePty ? '\r' : '\n'
     return `${clean}${lf}printf '\\n__ZDONE_%s:%s:%s__\\n' "${token}" "$?" "$PWD"${lf}`
   }

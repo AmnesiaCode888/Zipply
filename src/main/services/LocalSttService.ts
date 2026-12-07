@@ -70,7 +70,12 @@ export function resolveLocalWhisperModelId(rawModel?: string): string {
   return trimmed
 }
 
-const STT_PIP_PACKAGES = ['faster-whisper', 'onnx-asr', 'huggingface-hub', 'onnxruntime', 'soundfile']
+const ONNX_ASR_GIT_SPEC =
+  'onnx-asr @ git+https://github.com/istupakov/onnx-asr@0f2e6efc380e4eeef6f63df97fff3f7cc6813cff'
+const ONNX_ASR_ARCHIVE_SPEC =
+  'onnx-asr @ https://github.com/istupakov/onnx-asr/archive/0f2e6efc380e4eeef6f63df97fff3f7cc6813cff.tar.gz'
+const STT_PIP_PACKAGES = ['faster-whisper', ONNX_ASR_GIT_SPEC, 'huggingface-hub', 'onnxruntime', 'soundfile']
+const STT_PIP_PACKAGES_ARCHIVE = ['faster-whisper', ONNX_ASR_ARCHIVE_SPEC, 'huggingface-hub', 'onnxruntime', 'soundfile']
 
 function getManagedVenvDir(userDataDir: string): string {
   return path.join(userDataDir, 'stt-venv')
@@ -99,9 +104,9 @@ function canExecute(exe: string, args: string[] = ['--version'], timeoutMs = 400
 
 function hasRequiredSttPackages(pythonExe: string, isOnnxModel: boolean): boolean {
   const checkCode = isOnnxModel
-    ? 'import onnx_asr, onnxruntime, soundfile'
+    ? "import onnx_asr, onnxruntime, soundfile, numpy as np, onnx_asr.preprocessors; from importlib.resources import files; from onnx_asr.loader import create_asr_resolver; fb = np.load(str(files(onnx_asr.preprocessors).joinpath('data').joinpath('fbanks.npz'))); assert 'gigaam_v4' in fb.keys(); create_asr_resolver('gigaam-v4-e2e-rnnt', offline=True)"
     : 'import faster_whisper, huggingface_hub, soundfile'
-  return canExecute(pythonExe, ['-c', checkCode], 10000)
+  return canExecute(pythonExe, ['-c', checkCode], 12000)
 }
 
 function getSystemPythonCandidates(userDataDir: string): string[] {
@@ -296,10 +301,42 @@ export class LocalSttService {
 
     if (!hasRequiredSttPackages(venvPython, isOnnxModel)) {
       const uv = findUvExecutable()
+      const archiveEnv: NodeJS.ProcessEnv = {
+        ...env,
+        SETUPTOOLS_SCM_PRETEND_VERSION: '0.10.0',
+        SETUPTOOLS_SCM_PRETEND_VERSION_FOR_ONNX_ASR: '0.10.0'
+      }
       if (uv) {
-        await runProcessAsync(uv, ['pip', 'install', '--python', venvPython, ...STT_PIP_PACKAGES], env)
+        try {
+          await runProcessAsync(uv, ['pip', 'install', '--python', venvPython, '--reinstall', ...STT_PIP_PACKAGES], env)
+        } catch {
+          await runProcessAsync(
+            uv,
+            ['pip', 'install', '--python', venvPython, '--reinstall', ...STT_PIP_PACKAGES_ARCHIVE],
+            archiveEnv
+          )
+        }
       } else {
-        await runProcessAsync(venvPython, ['-m', 'pip', 'install', ...STT_PIP_PACKAGES], env)
+        try {
+          await runProcessAsync(
+            venvPython,
+            ['-m', 'pip', 'install', '--force-reinstall', '--no-deps', ONNX_ASR_GIT_SPEC],
+            env
+          )
+        } catch {
+          /* fall through to full install */
+        }
+        if (!hasRequiredSttPackages(venvPython, isOnnxModel)) {
+          try {
+            await runProcessAsync(venvPython, ['-m', 'pip', 'install', '--upgrade', ...STT_PIP_PACKAGES], env)
+          } catch {
+            await runProcessAsync(
+              venvPython,
+              ['-m', 'pip', 'install', '--upgrade', ...STT_PIP_PACKAGES_ARCHIVE],
+              archiveEnv
+            )
+          }
+        }
       }
     }
 
