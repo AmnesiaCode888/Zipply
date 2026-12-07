@@ -1,6 +1,13 @@
 import { arrayBufferToBase64, encodePcm16Wav } from './wav-encoder'
-import { computeHighBandRms, normalizeAudioSliceForStt } from './personal-wake-calibrator'
-import { isLikelyNonVoiceBurst, WAKE_WORD_SAMPLE_RATE } from './wakeword-engine'
+import {
+  computeFrameRms,
+  computeHighBandRms,
+  isLikelyNonVoiceBurst,
+  normalizeAudioSliceForStt,
+  WAKE_WORD_SAMPLE_RATE
+} from './voice-audio-dsp'
+
+export { computeFrameRms }
 
 export type QueryCaptureMode = 'idle' | 'waiting_speech' | 'speaking' | 'ptt'
 
@@ -40,16 +47,6 @@ export interface SpeechQueryRecorderOptions extends SpeechQueryRecorderCallbacks
   smartTurnThreshold?: number
   maxCaptureFrames?: number // hard cap (~60s @ 80ms)
   minSpeechFrames?: number // minimum active speech frames
-}
-
-export function computeFrameRms(frame: Float32Array): number {
-  if (frame.length === 0) return 0
-  let sumSq = 0
-  for (let i = 0; i < frame.length; i++) {
-    const s = frame[i]
-    sumSq += s * s
-  }
-  return Math.sqrt(sumSq / frame.length)
 }
 
 /**

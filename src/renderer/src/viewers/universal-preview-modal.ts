@@ -9,7 +9,7 @@ import type {
   WorkspaceFilesResult
 } from '../../../shared/workspaceFiles'
 import { formatByteSize } from '../services/workspaceContext'
-import { renderPathBadgeIcon } from '../workspace-diff-view'
+import { renderPathBadgeIcon } from './code-preview-helpers'
 import { isFormattedPreviewCapable, renderPreviewContent } from './preview-router'
 
 export interface UniversalPreviewModalOptions {

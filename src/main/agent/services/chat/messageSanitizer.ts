@@ -3,11 +3,12 @@ import { readImage, readWorkspaceImage } from '../../../services/ImageUploads'
 import { extractDocument } from '../../../services/DocumentUploads'
 import { ContextCompactor, type OpenAiMessage } from '../../core/ContextCompactor'
 import { AttachmentResolver } from '../../core/AttachmentResolver'
-import { resolveSystemRole } from '../../core/SystemPromptPipeline'
+import { resolveSystemRole } from './systemRole'
 import { usesResponsesApi, type ChatConfig } from './types'
 
 const MAX_RECENT_IMAGE_MESSAGES = 2
 const MAX_RECENT_USER_TURNS_FOR_MEDIA = 2
+const sanitizedRealUserIndices = new WeakMap<OpenAiMessage[], Set<number>>()
 
 function extractAttachmentLabel(
   url: string,
@@ -83,6 +84,7 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
   const keepResponsesOutput = usesResponsesApi(config)
 
   let activeToolCallMap: Map<string, string> = new Map()
+  const realUserSet = new Set<number>()
 
   for (let i = 0; i < nonSystemMessages.length; i++) {
     const rawMsg = nonSystemMessages[i]
@@ -169,6 +171,7 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
       }
     } else if (role === 'user') {
       const nextContent = rawMsg.content
+      const isRealUser = ContextCompactor.isRealUserMessage(rawMsg)
       const prev = result[result.length - 1]
       if (prev && prev.role === 'user') {
         if (typeof prev.content === 'string' && typeof nextContent === 'string') {
@@ -178,8 +181,10 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
             Array.isArray(val) ? [...val] : (typeof val === 'string' && val.length > 0 ? [{ type: 'text', text: val }] : [])
           prev.content = [...toParts(prev.content), ...toParts(nextContent)]
         }
+        if (isRealUser) realUserSet.add(result.length - 1)
       } else {
         result.push({ role: 'user', content: nextContent })
+        if (isRealUser) realUserSet.add(result.length - 1)
       }
     } else {
       result.push(rawMsg)
@@ -189,20 +194,28 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
   const firstNonSystemIdx = result.findIndex((m) => m.role !== 'system' && m.role !== 'developer')
   if (firstNonSystemIdx !== -1 && result[firstNonSystemIdx].role !== 'user') {
     result.splice(firstNonSystemIdx, 0, { role: 'user', content: 'Continue' })
+    const shifted = new Set<number>()
+    for (const idx of realUserSet) shifted.add(idx >= firstNonSystemIdx ? idx + 1 : idx)
+    realUserSet.clear()
+    for (const idx of shifted) realUserSet.add(idx)
   }
 
+  sanitizedRealUserIndices.set(result, realUserSet)
   return result
 }
 
 export async function resolveMessageAttachments(messages: OpenAiMessage[], config: ChatConfig): Promise<OpenAiMessage[]> {
   const sanitized = sanitizeMessages(messages, config)
+  const sanitizedRealSet = sanitizedRealUserIndices.get(sanitized)
 
   // Keep full base64 images/documents only in the most recent 1-2 user turns & image-bearing messages.
   const realUserIndices: number[] = []
   const imageMsgIndices: number[] = []
   for (let i = 0; i < sanitized.length; i++) {
     const msg = sanitized[i]
-    if (ContextCompactor.isRealUserMessage(msg)) realUserIndices.push(i)
+    if (sanitizedRealSet ? sanitizedRealSet.has(i) : ContextCompactor.isRealUserMessage(msg)) {
+      realUserIndices.push(i)
+    }
     if (Array.isArray(msg.content) && msg.content.some(p => Boolean(p.image_url?.url))) {
       imageMsgIndices.push(i)
     }

@@ -50,6 +50,7 @@ interface ChatSessionsOptions {
   standaloneNewChatButton?: HTMLButtonElement
   hasProjectFolder?: (folderPath: string) => boolean
   onCreateChatInProject?: (folderPath: string) => void
+  onDeleteChat?: (chat: DemoChatSession) => void
   onSessionsChange?: () => void
   onActiveChange: () => void
   onFocusInput: () => void
@@ -110,6 +111,7 @@ export function bindDemoChatSessions({
   standaloneNewChatButton,
   hasProjectFolder,
   onCreateChatInProject,
+  onDeleteChat,
   onSessionsChange,
   onActiveChange,
   onFocusInput
@@ -420,6 +422,7 @@ export function bindDemoChatSessions({
     chats.splice(index, 1)
     clearTitleTimer(chat)
     window.api?.agent?.discardSession?.(chat.id)
+    onDeleteChat?.(chat)
 
     if (chat === activeChat) {
       const chatFolderKey = normalizeProjectFolderKey(chat.folderPath)

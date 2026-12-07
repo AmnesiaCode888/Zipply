@@ -74,6 +74,125 @@ export function createComposerDraftStore<TItem = unknown>() {
   }
 }
 
+export function revokeDraftBlobUrls<TItem extends { previewUrl?: string }>(
+  snapshot: StoredDraftSnapshot<TItem> | undefined
+): void {
+  if (!snapshot) return
+  for (const item of snapshot.items) {
+    if (item.previewUrl?.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(item.previewUrl)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+export function syncDraftSessionTransition<TItem extends { previewUrl?: string }>(options: {
+  mode: 'switch' | 'delete-active'
+  deletedSessionId?: string
+  currentSessionId: string
+  nextSessionId: string
+  draftStore: ReturnType<typeof createComposerDraftStore<TItem>>
+  snapshotActiveDraft: () => StoredDraftSnapshot<TItem>
+  clearEditor: () => void
+  restoreEditor: (snapshot: StoredDraftSnapshot<TItem>) => void
+}): string {
+  const {
+    mode,
+    deletedSessionId,
+    currentSessionId,
+    nextSessionId,
+    draftStore,
+    snapshotActiveDraft,
+    clearEditor,
+    restoreEditor
+  } = options
+  if (mode === 'delete-active') {
+    const targetId = deletedSessionId ?? currentSessionId
+    revokeDraftBlobUrls(draftStore.take(targetId))
+    if (currentSessionId === targetId) {
+      revokeDraftBlobUrls(snapshotActiveDraft())
+      clearEditor()
+      return ''
+    }
+    return currentSessionId
+  }
+
+  if (currentSessionId !== nextSessionId) {
+    if (currentSessionId) {
+      draftStore.save(currentSessionId, snapshotActiveDraft())
+    }
+    const nextDraft = nextSessionId ? draftStore.take(nextSessionId) : undefined
+    if (nextDraft) restoreEditor(nextDraft)
+    else clearEditor()
+  }
+  return nextSessionId
+}
+
+export interface UploadSessionRecord {
+  id: string
+  title: string
+  folderPath?: string
+}
+
+export interface UploadSessionsController<TChat extends UploadSessionRecord = UploadSessionRecord> {
+  getChats: () => readonly TChat[]
+  getActiveChat: () => TChat
+  saveChat: (chat: TChat) => void
+}
+
+export async function resolveSessionUploadTarget<TChat extends UploadSessionRecord>(options: {
+  targetSessionId: string
+  sessions?: UploadSessionsController<TChat>
+  fallbackSessionId?: string
+  fallbackWorkspacePath?: string
+  ensureWorkspaceFolder: (sessionId: string, title?: string) => Promise<string | undefined>
+  onFallbackFolder?: (folderPath: string) => void
+}): Promise<{ sessionId: string; folderPath?: string; isActive: boolean; exists: boolean }> {
+  const { targetSessionId, sessions, ensureWorkspaceFolder } = options
+  if (sessions) {
+    const findChat = (): TChat | undefined =>
+      sessions.getChats().find(c => c.id === targetSessionId)
+      ?? (sessions.getActiveChat().id === targetSessionId ? sessions.getActiveChat() : undefined)
+    const initialChat = findChat()
+    if (!initialChat) {
+      return { sessionId: targetSessionId, folderPath: undefined, isActive: false, exists: false }
+    }
+    let folderPath = initialChat.folderPath
+    if (!folderPath) {
+      folderPath = await ensureWorkspaceFolder(initialChat.id, initialChat.title)
+      const currentChat = findChat()
+      if (!currentChat) {
+        return { sessionId: targetSessionId, folderPath: undefined, isActive: false, exists: false }
+      }
+      if (folderPath && !currentChat.folderPath) {
+        currentChat.folderPath = folderPath
+        sessions.saveChat(currentChat)
+      }
+      folderPath = currentChat.folderPath ?? folderPath
+    }
+    const latestChat = findChat()
+    return {
+      sessionId: initialChat.id,
+      folderPath,
+      isActive: Boolean(latestChat && sessions.getActiveChat() === latestChat),
+      exists: Boolean(latestChat)
+    }
+  }
+  const sessionId = options.fallbackSessionId || targetSessionId
+  let folderPath = options.fallbackWorkspacePath
+  if (!folderPath && sessionId) {
+    const created = await ensureWorkspaceFolder(sessionId, undefined)
+    if (created) {
+      folderPath = created
+      options.onFallbackFolder?.(created)
+    }
+  }
+  return { sessionId, folderPath, isActive: true, exists: true }
+}
+
 function mergeSegments(segments: readonly UserMessageSegment[]): UserMessageSegment[] {
   const merged: UserMessageSegment[] = []
   for (const seg of segments) {

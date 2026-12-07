@@ -63,7 +63,8 @@ export function validateVoiceTurnStartRequest(payload: unknown): VoiceTurnStartR
     workspacePath: typeof candidate.workspacePath === 'string' ? candidate.workspacePath.trim() || undefined : undefined,
     sessionId: typeof candidate.sessionId === 'string' ? candidate.sessionId.trim() || undefined : undefined,
     speakResponse: typeof candidate.speakResponse === 'boolean' ? candidate.speakResponse : undefined,
-    isFollowUp: typeof candidate.isFollowUp === 'boolean' ? candidate.isFollowUp : undefined
+    isFollowUp: typeof candidate.isFollowUp === 'boolean' ? candidate.isFollowUp : undefined,
+    concise: typeof candidate.concise === 'boolean' ? candidate.concise : undefined
   }
 }
 

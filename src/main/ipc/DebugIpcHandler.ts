@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain, shell } from 'electron'
 import * as fs from 'fs'
-import { requireMainFrame } from './agentIpcTypes'
+import { isMainFrame, requireMainFrame } from './agentIpcTypes'
 import { debugLogger } from '../services/DebugLogger'
 
 export class DebugIpcHandler {
@@ -43,7 +43,7 @@ export class DebugIpcHandler {
     })
 
     ipcMain.on('debug:log', (event, payload: unknown) => {
-      requireMainFrame(event)
+      if (!isMainFrame(event)) return
       if (!debugLogger.isEnabled() || !payload || typeof payload !== 'object') return
       const item = payload as { event?: unknown; data?: unknown; level?: unknown }
       const eventName = typeof item.event === 'string' && item.event.trim() ? item.event.trim() : 'renderer_event'

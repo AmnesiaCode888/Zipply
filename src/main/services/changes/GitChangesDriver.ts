@@ -66,6 +66,7 @@ function runGitWithInput(args: string[], cwd: string, input: string): Promise<{ 
       if (code === 0) resolve({ stdout, stderr })
       else reject(new Error((stderr || stdout || `git exited with code ${code}`).trim()))
     })
+    child.stdin.on('error', () => {})
     child.stdin.end(input, 'utf8')
   })
 }

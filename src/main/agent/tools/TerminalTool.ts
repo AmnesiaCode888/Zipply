@@ -22,7 +22,7 @@ import {
   type ToolResult,
   type ToolTargetRef
 } from '../core/ToolBase'
-import { inspectWorkspacePath, resolveWorkspacePath } from '../../services/pathUtils'
+import { inspectWorkspacePath, resolveWorkspacePath } from '../core/agentWorkspacePath'
 import { parseToolArgs } from './fs/fsShared'
 
 type TerminalAction = 'run' | 'open' | 'write' | 'read' | 'list' | 'stop'

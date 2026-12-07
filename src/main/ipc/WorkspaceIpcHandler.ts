@@ -1,6 +1,6 @@
 import { isValidChatSessions } from '../../shared/chatValidation'
 import type { PersistedChatSession } from '../../shared/chatSession'
-import { isMainFrame, requireMainFrame } from './agentIpcTypes'
+import { isMainFrame, isPlainObject, requireMainFrame } from './agentIpcTypes'
 import { ipcMain, dialog, shell, app, BrowserWindow, webContents, clipboard } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
@@ -147,8 +147,17 @@ export class WorkspaceIpcHandler {
 
   register(): void {
     this.sessionStore ||= new SessionStore(app.getPath('userData'))
-    ipcMain.handle('workspace:diagnostics', async (event, { folderPath, relativePath, runServer, sourceText }) => {
+    ipcMain.handle('workspace:diagnostics', async (event, rawPayload: unknown) => {
       requireMainFrame(event)
+      if (!isPlainObject(rawPayload)) return { error: 'Некорректные параметры диагностики.' }
+      const { folderPath, relativePath, runServer, sourceText } = rawPayload
+      if (
+        typeof folderPath !== 'string' ||
+        typeof relativePath !== 'string' ||
+        (sourceText !== undefined && typeof sourceText !== 'string')
+      ) {
+        return { error: 'Некорректные параметры диагностики.' }
+      }
       const key = event.sender.id
       this.diagnostics.get(key)?.abort()
       const controller = new AbortController()
@@ -748,8 +757,10 @@ export class WorkspaceIpcHandler {
     watchers: Map<number, Map<string, SenderWatchEntry>>,
     subscribe?: (folderPath: string, listener: (changedFolder: string) => void) => () => void
   ): void {
-    ipcMain.on(watchChannel, (event, { folderPath }: { folderPath?: string }) => {
-      if (!isMainFrame(event) || !subscribe || typeof folderPath !== 'string' || !folderPath.trim()) return
+    ipcMain.on(watchChannel, (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !subscribe || !isPlainObject(rawPayload)) return
+      const folderPath = rawPayload.folderPath
+      if (typeof folderPath !== 'string' || !folderPath.trim()) return
       const senderId = event.sender.id
       const resolved = path.resolve(folderPath)
       let byFolder = watchers.get(senderId)
@@ -780,8 +791,10 @@ export class WorkspaceIpcHandler {
       })
       byFolder.set(resolved, { refs: 1, unwatch })
     })
-    ipcMain.on(unwatchChannel, (event, { folderPath }: { folderPath?: string }) => {
-      if (!isMainFrame(event) || typeof folderPath !== 'string' || !folderPath.trim()) return
+    ipcMain.on(unwatchChannel, (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const folderPath = rawPayload.folderPath
+      if (typeof folderPath !== 'string' || !folderPath.trim()) return
       const byFolder = watchers.get(event.sender.id)
       if (!byFolder) return
       const resolved = path.resolve(folderPath)

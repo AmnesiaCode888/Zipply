@@ -460,7 +460,7 @@ export async function readUploadedFileBytes(
 export async function saveDocument(workspace: string, name: string, input: Uint8Array): Promise<{ name: string; path: string }> {
   const cleanName = sanitizeFileName(name)
   const ext = safeExtension(cleanName)
-  if (!STRICT_DOC_EXTENSIONS.has(ext) && ext === '') throw new Error('Формат документа не поддерживается.')
+  if (!ext || !STRICT_DOC_EXTENSIONS.has(ext)) throw new Error('Формат документа не поддерживается.')
   if (!(input instanceof Uint8Array) || !input.byteLength || input.byteLength > MAX_ATTACHMENT_BYTES) {
     throw new Error('Размер документа должен быть от 1 байта до 50 МБ.')
   }
@@ -588,6 +588,38 @@ function extractPdfTextFallback(bytes: Buffer): string {
   return texts.join('\n').trim()
 }
 
+let quietPdfConsoleDepth = 0
+let savedConsoleLog: typeof console.log | null = null
+let savedConsoleWarn: typeof console.warn | null = null
+
+async function withQuietPdfConsole<T>(task: () => Promise<T>): Promise<T> {
+  if (quietPdfConsoleDepth === 0) {
+    const origLog = console.log
+    const origWarn = console.warn
+    savedConsoleLog = origLog
+    savedConsoleWarn = origWarn
+    const filterPdfNoise = (fn: (...args: unknown[]) => void) => (...args: unknown[]): void => {
+      const first = typeof args[0] === 'string' ? args[0] : ''
+      if (first.startsWith('Warning: Ignoring invalid character') || first.startsWith('Warning: ')) return
+      fn.apply(console, args)
+    }
+    console.log = filterPdfNoise(origLog)
+    console.warn = filterPdfNoise(origWarn)
+  }
+  quietPdfConsoleDepth++
+  try {
+    return await task()
+  } finally {
+    quietPdfConsoleDepth = Math.max(0, quietPdfConsoleDepth - 1)
+    if (quietPdfConsoleDepth === 0) {
+      if (savedConsoleLog) console.log = savedConsoleLog
+      if (savedConsoleWarn) console.warn = savedConsoleWarn
+      savedConsoleLog = null
+      savedConsoleWarn = null
+    }
+  }
+}
+
 export async function extractDocumentBytes(
   extInput: string,
   bytes: Buffer,
@@ -602,24 +634,11 @@ export async function extractDocumentBytes(
     let lastError: unknown = null
     try {
       const parse = require('pdf-parse') as (input: Buffer, opts?: { version?: string }) => Promise<{ text: string }>
-      const runQuietParse = async (version?: string): Promise<string> => {
-        const origLog = console.log
-        const origWarn = console.warn
-        const filterPdfNoise = (fn: (...args: unknown[]) => void) => (...args: unknown[]): void => {
-          const first = typeof args[0] === 'string' ? args[0] : ''
-          if (first.startsWith('Warning: Ignoring invalid character') || first.startsWith('Warning: ')) return
-          fn.apply(console, args)
-        }
-        console.log = filterPdfNoise(origLog)
-        console.warn = filterPdfNoise(origWarn)
-        try {
+      const runQuietParse = (version?: string): Promise<string> =>
+        withQuietPdfConsole(async () => {
           const parsed = await (version ? parse(bytes, { version }) : parse(bytes))
           return parsed.text || ''
-        } finally {
-          console.log = origLog
-          console.warn = origWarn
-        }
-      }
+        })
       try {
         text = await runQuietParse()
       } catch (err) {

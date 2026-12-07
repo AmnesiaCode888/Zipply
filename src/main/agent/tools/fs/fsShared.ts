@@ -1,13 +1,13 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import type { Blackboard } from '../../core/Blackboard'
+import { walkProject } from '../../../services/pathUtils'
 import {
   assertFileNotStale,
   inspectWorkspacePath,
   recordReadFileState,
-  resolveWorkspacePath,
-  walkProject
-} from '../../../services/pathUtils'
+  resolveWorkspacePath
+} from '../../core/agentWorkspacePath'
 import { diagnoseWorkspaceFile } from '../../../services/WorkspaceFiles'
 import type { WorkspaceDiagnostic } from '../../../../shared/workspaceFiles'
 

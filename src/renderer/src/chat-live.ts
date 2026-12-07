@@ -45,7 +45,7 @@ export interface UserTurnPayloadOptions {
 }
 
 export interface ChatTurnHandle {
-  addToWork: (text: string, options?: UserTurnPayloadOptions) => void
+  addToWork: (text: string, options?: UserTurnPayloadOptions) => boolean
   cancel?: () => void
   finished: Promise<void>
 }
@@ -969,7 +969,7 @@ export function startLiveTurn({
 
   return {
     addToWork: (nextText, workOptions) => {
-      if (settled) return
+      if (settled) return false
       finishStreams(new Date())
       clearInterruptedStreamingTools()
       appendChatEntry(turn, createUserMessageView(nextText, {
@@ -988,6 +988,7 @@ export function startLiveTurn({
         : nextText
       if (started) agent.steer?.(requestId, sessionId, steerPayload)
       else queuedSteers.push(steerPayload)
+      return true
     },
     cancel: () => {
       if (settled) return

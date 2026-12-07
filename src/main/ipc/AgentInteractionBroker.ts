@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron'
 import type { QuestionAnswer, QuestionRequest } from '../../shared/agentEvents'
 import type { ToolApprovalRequest } from '../agent/core/ToolBase'
-import { isMainFrame } from './agentIpcTypes'
+import { isMainFrame, isPlainObject } from './agentIpcTypes'
 
 interface PendingApproval {
   senderId: number
@@ -142,8 +142,10 @@ export class AgentInteractionBroker {
   }
 
   register(): void {
-    ipcMain.on('agent:approval', (event, { requestId, approvalId, approved, trustFolder }) => {
-      if (!isMainFrame(event)) return
+    ipcMain.on('agent:approval', (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const { requestId, approvalId, approved, trustFolder } = rawPayload
+      if (typeof requestId !== 'string' || typeof approvalId !== 'string') return
       const pending = this.approvals.get(approvalId)
       if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
       if (approved === true && typeof trustFolder === 'string' && trustFolder.trim()) {
@@ -152,8 +154,10 @@ export class AgentInteractionBroker {
       pending.resolve(approved === true)
     })
 
-    ipcMain.on('agent:answer', (event, { requestId, questionId, answer }) => {
-      if (!isMainFrame(event)) return
+    ipcMain.on('agent:answer', (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const { requestId, questionId, answer } = rawPayload
+      if (typeof requestId !== 'string' || typeof questionId !== 'string') return
       const pending = this.questions.get(questionId)
       if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
       const validText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 4000

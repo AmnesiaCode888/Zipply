@@ -585,7 +585,8 @@ export class WorkspaceContextDb {
       await fs.writeFile(tmp, bytes)
       await fs.rename(tmp, target)
     }).catch(() => {
-      // Keep runtime resilient on transient IO failures
+      this.dirty = true
+      void fs.rm(tmp, { force: true }).catch(() => {})
     })
     await this.writing
   }

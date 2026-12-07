@@ -88,6 +88,8 @@ function createHttpApiError(response: Response, bodyText: string, prefix = 'API 
 }
 
 function isNonTransientApiError(error: Error): boolean {
+  if (error instanceof TypeError && /Invalid URL/i.test(error.message)) return true
+  if (error.message.startsWith('Некорректный URL')) return true
   if (error.message.startsWith('Не удалось открыть прикреплённ')) return true
   if (error.message.startsWith('Размер запроса')) return true
   if (/^(?:API error HTTP|Embeddings API error HTTP) (?:400|401|402|403|404|413|422):/.test(error.message)) return true

@@ -254,7 +254,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     settingsBtn.className = 'composer-voice-banner-btn'
     settingsBtn.textContent = 'Настройки'
     settingsBtn.addEventListener('click', () => {
-      window.dispatchEvent(new CustomEvent('zipply:open-settings', { detail: { panel: 'router' } }))
+      window.dispatchEvent(new CustomEvent('zipply:open-settings', { detail: { panel: 'voice' } }))
     })
 
     const laterBtn = document.createElement('button')

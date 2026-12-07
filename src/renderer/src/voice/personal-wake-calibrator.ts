@@ -1,8 +1,17 @@
 import { arrayBufferToBase64, encodePcm16Wav } from './wav-encoder'
-import { computeFrameRms } from './speech-query-recorder'
+import {
+  computeFrameRms,
+  computeHighBandRms,
+  computeZeroCrossingRate,
+  cosineSimilarity,
+  normalizeAudioSliceForStt,
+  WAKE_WORD_CHUNK_SAMPLES,
+  WAKE_WORD_SAMPLE_RATE
+} from './voice-audio-dsp'
 import { SileroVadRunner } from './silero-vad-runner'
 import { WakeWordOnnxRunner } from './wakeword-onnx-runner'
-import { WAKE_WORD_CHUNK_SAMPLES, WAKE_WORD_SAMPLE_RATE } from './wakeword-engine'
+
+export { computeHighBandRms, computeZeroCrossingRate, cosineSimilarity, normalizeAudioSliceForStt }
 import {
   editDistance,
   getWakeAgentModelUrl,
@@ -229,81 +238,6 @@ function round4(value: number): number {
 export function rmsToLogLevel(rms: number): number {
   const db = 20 * Math.log10(Math.max(1e-5, rms))
   return clamp((db + 58) / 42, 0, 1)
-}
-
-export function computeHighBandRms(frame: Float32Array): number {
-  if (frame.length < 2) return 0
-  let sumSq = 0
-  for (let i = 1; i < frame.length; i++) {
-    const diff = frame[i] - 0.97 * frame[i - 1]
-    sumSq += diff * diff
-  }
-  return Math.sqrt(sumSq / (frame.length - 1))
-}
-
-export function computeZeroCrossingRate(frame: Float32Array): number {
-  if (frame.length < 2) return 0
-  let crossings = 0
-  let prev = frame[0]
-  for (let i = 1; i < frame.length; i++) {
-    const cur = frame[i]
-    if ((prev >= 0 && cur < 0) || (prev < 0 && cur >= 0)) crossings++
-    prev = cur
-  }
-  return crossings / (frame.length - 1)
-}
-
-export function cosineSimilarity(
-  a: readonly number[] | Float32Array,
-  b: readonly number[] | Float32Array
-): number {
-  const len = Math.min(a.length, b.length)
-  if (len === 0) return 0
-  let dot = 0
-  let normA = 0
-  let normB = 0
-  for (let i = 0; i < len; i++) {
-    const va = a[i]
-    const vb = b[i]
-    dot += va * vb
-    normA += va * va
-    normB += vb * vb
-  }
-  const denom = Math.sqrt(normA * normB)
-  return denom > 1e-8 ? dot / denom : 0
-}
-
-export function normalizeAudioSliceForStt(
-  frames: readonly Float32Array[],
-  targetRms = 0.045,
-  maxGain = 6.5
-): Float32Array[] {
-  if (frames.length === 0) return []
-  let sumSq = 0
-  let count = 0
-  let peakAbs = 0
-  for (const f of frames) {
-    for (let i = 0; i < f.length; i++) {
-      const s = f[i]
-      const abs = Math.abs(s)
-      if (abs > peakAbs) peakAbs = abs
-      sumSq += s * s
-      count++
-    }
-  }
-  if (count === 0 || peakAbs < 1e-5) return frames.slice()
-  const rms = Math.sqrt(sumSq / count)
-  if (rms >= targetRms * 0.7) return frames.slice()
-  const desiredGain = Math.min(maxGain, targetRms / Math.max(1e-4, rms))
-  const clipSafeGain = Math.min(desiredGain, 0.92 / peakAbs)
-  if (clipSafeGain <= 1.15) return frames.slice()
-  return frames.map((f) => {
-    const out = new Float32Array(f.length)
-    for (let i = 0; i < f.length; i++) {
-      out[i] = clamp(f[i] * clipSafeGain, -0.96, 0.96)
-    }
-    return out
-  })
 }
 
 function computeFrameBars(frame: Float32Array, barCount = 24): number[] {

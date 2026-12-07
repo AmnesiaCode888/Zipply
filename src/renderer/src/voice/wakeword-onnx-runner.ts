@@ -1,5 +1,7 @@
 import * as ort from 'onnxruntime-web'
-import { WAKE_WORD_CHUNK_SAMPLES, type WakeWordRunner } from './wakeword-engine'
+import { configureOrtWasm, releaseOrtSessions, resolveVoiceAssetUrl } from './onnx-env'
+import { WAKE_WORD_CHUNK_SAMPLES } from './voice-audio-dsp'
+import type { WakeWordRunner } from './wakeword-engine'
 
 const RAW_OVERLAP_SAMPLES = 480 // 160 * 3 overlap used by openWakeWord AudioFeatures._streaming_melspectrogram
 const MEL_FRAMES_WINDOW = 76
@@ -15,13 +17,6 @@ export interface WakeWordModelUrls {
   embeddingUrl?: string
   classifierUrl?: string
   wasmPaths?: string
-}
-
-function resolveAssetUrl(relativePath: string): string {
-  if (typeof window !== 'undefined' && window.location?.href) {
-    return new URL(relativePath, window.location.href).href
-  }
-  return relativePath
 }
 
 function clampInt16Scale(frame: Float32Array): Float32Array {
@@ -50,22 +45,23 @@ export class WakeWordOnnxRunner implements WakeWordRunner {
   private featureBuffer: Float32Array[] = []
   private validEmbeddings = 0
   private _ready = false
+  private _disposed = false
 
   constructor(urls: WakeWordModelUrls = {}) {
     this.urls = {
-      melspecUrl: urls.melspecUrl ?? resolveAssetUrl('./models/wakeword/melspectrogram.onnx'),
-      embeddingUrl: urls.embeddingUrl ?? resolveAssetUrl('./models/wakeword/embedding_model.onnx'),
-      classifierUrl: urls.classifierUrl ?? resolveAssetUrl('./models/wakeword/zipply.onnx'),
-      wasmPaths: urls.wasmPaths ?? resolveAssetUrl('./ort/')
+      melspecUrl: urls.melspecUrl ?? resolveVoiceAssetUrl('./models/wakeword/melspectrogram.onnx'),
+      embeddingUrl: urls.embeddingUrl ?? resolveVoiceAssetUrl('./models/wakeword/embedding_model.onnx'),
+      classifierUrl: urls.classifierUrl ?? resolveVoiceAssetUrl('./models/wakeword/zipply.onnx'),
+      wasmPaths: urls.wasmPaths ?? resolveVoiceAssetUrl('./ort/')
     }
   }
 
   get ready(): boolean {
-    return this._ready
+    return this._ready && !this._disposed
   }
 
   async init(): Promise<void> {
-    if (this._ready) return
+    if (this._disposed || this._ready) return
     if (this.initPromise) return this.initPromise
 
     this.initPromise = this.loadSessions().catch((err) => {
@@ -76,9 +72,7 @@ export class WakeWordOnnxRunner implements WakeWordRunner {
   }
 
   private async loadSessions(): Promise<void> {
-    ort.env.wasm.wasmPaths = this.urls.wasmPaths
-    ort.env.wasm.numThreads = 1
-    ort.env.wasm.proxy = false
+    configureOrtWasm(this.urls.wasmPaths)
 
     const sessionOpts: ort.InferenceSession.SessionOptions = {
       executionProviders: ['wasm'],
@@ -91,13 +85,24 @@ export class WakeWordOnnxRunner implements WakeWordRunner {
       ort.InferenceSession.create(this.urls.classifierUrl, sessionOpts)
     ])
 
+    if (this._disposed) {
+      await releaseOrtSessions(mel, emb, cls)
+      return
+    }
+
     this.melspecSession = mel
     this.embeddingSession = emb
     this.classifierSession = cls
 
     // Compute baseline embedding once from initial ones(76, 32) mel buffer (matches openWakeWord init without random noise spikes)
     this.resetBuffersOnly()
-    this.baselineEmbedding = await this.computeLatestEmbedding()
+    try {
+      this.baselineEmbedding = await this.computeLatestEmbedding()
+    } catch (err) {
+      if (this._disposed) return
+      throw err
+    }
+    if (this._disposed) return
     this.seedFeatureBuffer()
     this._ready = true
   }
@@ -109,18 +114,25 @@ export class WakeWordOnnxRunner implements WakeWordRunner {
   }
 
   async setClassifierUrl(classifierUrl: string): Promise<void> {
-    const resolved = resolveAssetUrl(classifierUrl)
+    if (this._disposed) return
+    const resolved = resolveVoiceAssetUrl(classifierUrl)
     if (this.urls.classifierUrl === resolved) return
     this.urls.classifierUrl = resolved
     if (!this._ready && !this.initPromise) return
     if (this.initPromise) await this.initPromise
-    const prev = this.classifierSession
-    this.classifierSession = await ort.InferenceSession.create(resolved, {
+    if (this._disposed || this.urls.classifierUrl !== resolved) return
+    const nextSession = await ort.InferenceSession.create(resolved, {
       executionProviders: ['wasm'],
       graphOptimizationLevel: 'all'
     })
+    if (this._disposed || this.urls.classifierUrl !== resolved) {
+      await releaseOrtSessions(nextSession)
+      return
+    }
+    const prev = this.classifierSession
+    this.classifierSession = nextSession
     this.reset()
-    await prev?.release?.().catch(() => {})
+    await releaseOrtSessions(prev)
   }
 
   getLatestEmbedding(): Float32Array | null {
@@ -178,6 +190,7 @@ export class WakeWordOnnxRunner implements WakeWordRunner {
   }
 
   async dispose(): Promise<void> {
+    this._disposed = true
     this._ready = false
     this.initPromise = null
     this.rawTail = new Float32Array(0)
@@ -189,13 +202,7 @@ export class WakeWordOnnxRunner implements WakeWordRunner {
     this.embeddingSession = null
     this.classifierSession = null
 
-    await Promise.all(
-      sessions.map((s) =>
-        s && typeof (s as unknown as { release?: () => Promise<void> }).release === 'function'
-          ? (s as unknown as { release: () => Promise<void> }).release().catch(() => {})
-          : Promise.resolve()
-      )
-    )
+    await releaseOrtSessions(...sessions)
   }
 
   async processFrame(frame1280: Float32Array): Promise<number> {

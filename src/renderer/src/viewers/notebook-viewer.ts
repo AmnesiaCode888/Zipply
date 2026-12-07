@@ -2,7 +2,7 @@ import hljs from 'highlight.js/lib/common'
 import { renderMarkdown } from '../markdown'
 import { handleMarkdownClick } from '../markdown-actions'
 import { ansiToPlainText } from '../terminal-ansi'
-import { resolveHljsLanguage } from '../workspace-diff-view'
+import { resolveHljsLanguage } from './code-preview-helpers'
 
 interface NotebookOutput {
   output_type?: string

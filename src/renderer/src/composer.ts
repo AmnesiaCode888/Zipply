@@ -1,16 +1,21 @@
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
+import { normalizeProjectFolderKey } from '../../shared/chatProject'
 import { openMediaLightbox, type LightboxItem } from './attachment-viewer'
 import { buildLocalPreviewFromBytes, readLocalArchiveEntryFromBytes } from './viewers/browser-preview-decoder'
 import { openUniversalPreviewModal } from './viewers/universal-preview-modal'
 import { addDemoTurn } from './chat-demo'
 import { isLiveAgentAvailable, startLiveTurn, type ChatTurnHandle, type LiveTurnOptions, type UserTurnPayloadOptions } from './chat-live'
 import { bindDemoChatSessions, type DemoChatSession } from './chat-sessions'
+import { revokeFolderPreviewCache } from './chat-timeline'
 import { createComposerEditor, type ComposerAttachmentItem } from './composer-editor'
 import {
   buildContextualModelParts,
   buildRestoredComposerDraft,
   createComposerDraftStore,
-  inferClientAttachmentKind
+  inferClientAttachmentKind,
+  resolveSessionUploadTarget,
+  revokeDraftBlobUrls,
+  syncDraftSessionTransition
 } from './composer-segments'
 import { initComposerVoice } from './composer-voice'
 import { initChatStatusPill } from './chatStatusPill'
@@ -520,13 +525,15 @@ if (form && input && tray && send && field && header && feed && list) {
 
   const syncDraftForActiveSession = (): void => {
     const nextId = sessions ? sessions.getActiveChat().id : fallbackSessionId
-    if (currentDraftSessionId && currentDraftSessionId !== nextId) {
-      draftStore.save(currentDraftSessionId, composerEditor.snapshotDraft())
-      const nextDraft = nextId ? draftStore.take(nextId) : undefined
-      if (nextDraft) composerEditor.restoreDraft(nextDraft, false)
-      else composerEditor.clear(false)
-    }
-    currentDraftSessionId = nextId
+    currentDraftSessionId = syncDraftSessionTransition({
+      mode: 'switch',
+      currentSessionId: currentDraftSessionId,
+      nextSessionId: nextId,
+      draftStore,
+      snapshotActiveDraft: () => composerEditor.snapshotDraft(),
+      clearEditor: () => composerEditor.clear(false),
+      restoreEditor: draft => composerEditor.restoreDraft(draft, false)
+    })
   }
 
   sessions = newChatButton && chatList
@@ -539,6 +546,22 @@ if (form && input && tray && send && field && header && feed && list) {
         standaloneNewChatButton: standaloneNewChatButton ?? undefined,
         hasProjectFolder: projects.hasFolder,
         onCreateChatInProject: folderPath => projects.expandFolder(folderPath),
+        onDeleteChat: deletedChat => {
+          currentDraftSessionId = syncDraftSessionTransition({
+            mode: 'delete-active',
+            deletedSessionId: deletedChat.id,
+            currentSessionId: currentDraftSessionId,
+            nextSessionId: currentDraftSessionId,
+            draftStore,
+            snapshotActiveDraft: () => composerEditor.snapshotDraft(),
+            clearEditor: () => composerEditor.clear(false),
+            restoreEditor: draft => composerEditor.restoreDraft(draft, false)
+          })
+          const deletedKey = normalizeProjectFolderKey(deletedChat.folderPath)
+          if (deletedKey && !sessions?.getChats().some(c => normalizeProjectFolderKey(c.folderPath) === deletedKey)) {
+            revokeFolderPreviewCache(deletedChat.folderPath)
+          }
+        },
         onSessionsChange: () => {
           projects.sync()
           syncActiveWorkspace()
@@ -604,9 +627,11 @@ if (form && input && tray && send && field && header && feed && list) {
     turnPayload?: UserTurnPayloadOptions
   ): 'started' | 'steered' => {
     if (chat.activeTurn) {
-      chat.activeTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)
-      sessions?.saveChat(chat)
-      return 'steered'
+      if (chat.activeTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)) {
+        sessions?.saveChat(chat)
+        return 'steered'
+      }
+      sessions?.setActiveTurn(chat, undefined)
     }
     const container = sessions!.getMessageContainer(chat)
     const turn = isLiveAgentAvailable()
@@ -945,39 +970,35 @@ if (form && input && tray && send && field && header && feed && list) {
     }
   }
 
-  const ensureUploadFolderForActiveChat = async (): Promise<{ sessionId: string; folderPath?: string }> => {
-    if (sessions) {
-      const chat = sessions.getActiveChat()
-      let folderPath = chat.folderPath
-      if (!folderPath) {
-        folderPath = await ensureWorkspaceFolder(chat.id, chat.title)
-        if (folderPath && !chat.folderPath) {
-          chat.folderPath = folderPath
-          sessions.saveChat(chat)
-          if (sessions.getActiveChat() === chat) syncActiveWorkspace()
+  const ensureUploadFolderForSession = async (targetSessionId: string): Promise<{ sessionId: string; folderPath?: string; exists: boolean }> => {
+    const resolved = await resolveSessionUploadTarget({
+      targetSessionId,
+      sessions,
+      fallbackSessionId: fallbackSessionId || currentDraftSessionId,
+      fallbackWorkspacePath,
+      ensureWorkspaceFolder,
+      onFallbackFolder: created => {
+        if (!fallbackWorkspacePath) {
+          fallbackWorkspacePath = created
+          syncActiveWorkspace()
         }
       }
-      return { sessionId: chat.id, folderPath }
+    })
+    if (resolved.isActive && sessions && resolved.folderPath) {
+      syncActiveWorkspace()
     }
-    if (!fallbackSessionId) {
-      fallbackSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `fallback_${Date.now()}`
-      currentDraftSessionId = fallbackSessionId
-    }
-    if (!fallbackWorkspacePath) {
-      const created = await ensureWorkspaceFolder(fallbackSessionId, undefined)
-      if (created && !fallbackWorkspacePath) {
-        fallbackWorkspacePath = created
-        syncActiveWorkspace()
-      }
-    }
-    return { sessionId: fallbackSessionId, folderPath: fallbackWorkspacePath }
+    return { sessionId: resolved.sessionId, folderPath: resolved.folderPath, exists: resolved.exists }
   }
 
   const attachRawEntries = async (entries: readonly RawAttachmentInput[], insertInline: boolean): Promise<void> => {
     if (!entries.length) return
     const saveApi = window.api?.workspace?.saveAttachment
+    if (!sessions && !fallbackSessionId) {
+      fallbackSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `fallback_${Date.now()}`
+      currentDraftSessionId = fallbackSessionId
+    }
     const targetSessionId = sessions ? sessions.getActiveChat().id : fallbackSessionId
 
     const staged: Array<{ item: ComposerAttachmentItem; entry: RawAttachmentInput }> = []
@@ -1008,13 +1029,32 @@ if (form && input && tray && send && field && header && feed && list) {
       return
     }
 
-    const { sessionId, folderPath } = await ensureUploadFolderForActiveChat()
+    const { sessionId, folderPath, exists } = await ensureUploadFolderForSession(targetSessionId)
+    if (!exists) {
+      revokeDraftBlobUrls({ segments: [], items: staged.map(s => s.item) })
+      return
+    }
     const resolvedSessionId = sessionId || targetSessionId
+    const isSessionPresent = (): boolean =>
+      !sessions
+      || sessions.getChats().some(c => c.id === resolvedSessionId)
+      || sessions.getActiveChat().id === resolvedSessionId
     for (const { item, entry } of staged) {
       try {
         if (!folderPath) throw new Error('Рабочая папка недоступна.')
         const bytes = await entry.readBytes()
+        if (!isSessionPresent()) {
+          revokeDraftBlobUrls({ segments: [], items: [item] })
+          continue
+        }
         const res = await saveApi(folderPath, entry.name, bytes)
+        if (!isSessionPresent()) {
+          revokeDraftBlobUrls({ segments: [], items: [item] })
+          if (res.attachment?.path) {
+            void window.api?.workspace?.deleteAttachment?.(folderPath, res.attachment.path).catch(() => {})
+          }
+          continue
+        }
         if (res.error || !res.attachment) {
           throw new Error(res.error || 'Не удалось сохранить файл.')
         }
@@ -1028,6 +1068,10 @@ if (form && input && tray && send && field && header && feed && list) {
           status: 'ready'
         })
       } catch (err) {
+        if (!isSessionPresent()) {
+          revokeDraftBlobUrls({ segments: [], items: [item] })
+          continue
+        }
         updateAttachmentTarget(resolvedSessionId, {
           ...item,
           status: 'error',
@@ -1275,9 +1319,10 @@ if (form && input && tray && send && field && header && feed && list) {
     if (sessions) {
       const chat = sessions.prepareActiveChatForMessage(titleHint)
       startOrSteerChatTurn(chat, rawText, turnPayload)
-    } else if (fallbackTurn) {
-      fallbackTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: fallbackWorkspacePath } : undefined)
+    } else if (fallbackTurn && fallbackTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: fallbackWorkspacePath } : undefined)) {
+      // Steered into live fallback turn.
     } else {
+      fallbackTurn = undefined
       if (!fallbackSessionId) {
         fallbackSessionId = typeof crypto !== 'undefined' && crypto.randomUUID
           ? crypto.randomUUID()

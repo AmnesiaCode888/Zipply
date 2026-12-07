@@ -1,4 +1,4 @@
-import { WAKE_WORD_CHUNK_SAMPLES } from './wakeword-engine'
+import { WAKE_WORD_CHUNK_SAMPLES } from './voice-audio-dsp'
 
 const RNNOISE_FRAME_SIZE = 480 // 10 ms @ 48 kHz
 

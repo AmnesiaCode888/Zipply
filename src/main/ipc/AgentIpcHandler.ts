@@ -7,9 +7,9 @@ import type { RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from '../services/changes/WorkspaceChangesService'
 import { AgentRunService, type AgentRunObserver } from '../services/AgentRunService'
 import { AgentInteractionBroker, type InteractionObserver } from './AgentInteractionBroker'
-import { requireMainFrame } from './agentIpcTypes'
+import { isMainFrame, isPlainObject, requireMainFrame } from './agentIpcTypes'
 import type { ScheduledTaskStore } from '../services/ScheduledTaskStore'
-import type { AgentSteerPayload } from '../../shared/agentEvents'
+import type { AgentHistoryMessage, AgentSteerPayload } from '../../shared/agentEvents'
 import type { AgentContentPart } from '../../shared/attachments'
 import type { NotificationSound } from '../../shared/notificationSounds'
 import type { ScheduledTaskCheck } from '../../shared/scheduledTasks'
@@ -58,7 +58,7 @@ export class AgentIpcHandler {
     this.interactions.register()
 
     ipcMain.on('agent:visibleSession', (event, sessionId: unknown) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
+      if (!isMainFrame(event)) return
       if (typeof sessionId === 'string' && sessionId) this.visibleSessions.set(event.sender, sessionId)
       else this.visibleSessions.delete(event.sender)
     })
@@ -76,27 +76,23 @@ export class AgentIpcHandler {
       return idleSessions.size ? this.tasks.nextDue(idleSessions) : null
     })
 
-    ipcMain.on('agent:chat', async (event, payload) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
-      try { await this.runs.execute(event.sender, payload) }
+    ipcMain.on('agent:chat', async (event, payload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(payload)) return
+      try { await this.runs.execute(event.sender, payload as Parameters<AgentRunService['execute']>[1]) }
       catch (error) {
         if (!event.sender.isDestroyed()) {
           event.sender.send('agent:event', {
             type: 'error',
             message: error instanceof Error ? error.message : String(error),
-            requestId: payload?.requestId
+            requestId: typeof payload.requestId === 'string' ? payload.requestId : undefined
           })
         }
       }
     })
 
-    ipcMain.on('agent:steer', (event, { requestId, sessionId, text, payload }: {
-      requestId?: string
-      sessionId?: string
-      text?: unknown
-      payload?: unknown
-    }) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
+    ipcMain.on('agent:steer', (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const { requestId, sessionId, text, payload } = rawPayload
       if (typeof sessionId !== 'string' || !sessionId || typeof requestId !== 'string' || !requestId) return
       let steerPayload: AgentSteerPayload | undefined
       if (payload && typeof payload === 'object') {
@@ -119,70 +115,88 @@ export class AgentIpcHandler {
       this.runs.steer(event.sender.id, sessionId, requestId, steerPayload)
     })
 
-    ipcMain.handle('agent:getJournal', async (event, { sessionId }) => {
+    ipcMain.handle('agent:getJournal', async (event, rawPayload: unknown) => {
       requireMainFrame(event)
+      if (!isPlainObject(rawPayload)) return null
+      const { sessionId } = rawPayload
       if (!this.journal || typeof sessionId !== 'string' || !sessionId) return null
       const record = await this.journal.load(sessionId)
       const active = this.runs.hasActiveRun(sessionId)
       return record && { ...record, active, canResume: this.journal.isResumable(record) && !active }
     })
 
-    ipcMain.on('agent:resume', async (event, { sessionId, settings, requestId, agentId, fallbackHistory }) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
+    ipcMain.on('agent:resume', async (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const { sessionId, settings, requestId, agentId, fallbackHistory } = rawPayload
+      if (typeof requestId !== 'string' || !requestId) return
       const journal = typeof sessionId === 'string' && sessionId ? this.journal : undefined
-      const record = await journal?.load(sessionId) ?? null
+      const record = typeof sessionId === 'string' && sessionId ? await journal?.load(sessionId) ?? null : null
       const resumeError = (message: string): void => {
         if (!event.sender.isDestroyed()) event.sender.send('agent:event', { type: 'error', message, requestId })
       }
-      if (this.runs.hasActiveRun(sessionId)) return resumeError('Запуск этого чата ещё выполняется.')
+      if (typeof sessionId === 'string' && sessionId && this.runs.hasActiveRun(sessionId)) {
+        return resumeError('Запуск этого чата ещё выполняется.')
+      }
       if (!journal?.isResumable(record)) {
         if (Array.isArray(fallbackHistory) && fallbackHistory.length) {
-          await this.runs.execute(event.sender, { history: fallbackHistory, settings, requestId, agentId, sessionId })
+          await this.runs.execute(event.sender, {
+            history: fallbackHistory as AgentHistoryMessage[],
+            settings: isPlainObject(settings) ? settings : {},
+            requestId,
+            agentId: typeof agentId === 'string' ? agentId : undefined,
+            sessionId: typeof sessionId === 'string' ? sessionId : undefined
+          })
         } else {
           resumeError('Журнал прерванного запуска недоступен.')
         }
         return
       }
       const reconciliation = await journal.reconcileDiskState(record)
-      if (this.runs.hasActiveRun(sessionId)) return resumeError('Запуск этого чата ещё выполняется.')
+      if (typeof sessionId === 'string' && this.runs.hasActiveRun(sessionId)) return resumeError('Запуск этого чата ещё выполняется.')
       await this.runs.execute(event.sender, {
         history: record.history,
-        settings: { ...settings, taskState: record.taskState },
+        settings: { ...(isPlainObject(settings) ? settings : {}), taskState: record.taskState },
         requestId,
         agentId: record.agentId,
-        sessionId,
+        sessionId: typeof sessionId === 'string' ? sessionId : undefined,
         resume: { record, reconciliation }
       })
     })
 
-    ipcMain.on('agent:cancel', (event, { requestId }) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
-      this.runs.cancel(event.sender.id, requestId)
+    ipcMain.on('agent:cancel', (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload) || typeof rawPayload.requestId !== 'string') return
+      this.runs.cancel(event.sender.id, rawPayload.requestId)
     })
 
-    ipcMain.on('agent:setAccessMode', (event, payload: { accessMode?: unknown } | undefined) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
-      const mode = payload?.accessMode
+    ipcMain.on('agent:setAccessMode', (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const mode = rawPayload.accessMode
       if (mode === 'read-only' || mode === 'confirm' || mode === 'automatic' || mode === 'unrestricted') {
         this.runs.setAccessMode(event.sender.id, mode)
       }
     })
 
-    ipcMain.on('agent:cancelSubagent', (event, { requestId, agentId }) => {
-      if (event.senderFrame !== event.sender.mainFrame || typeof requestId !== 'string' || typeof agentId !== 'string') return
+    ipcMain.on('agent:cancelSubagent', (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const { requestId, agentId } = rawPayload
+      if (typeof requestId !== 'string' || typeof agentId !== 'string') return
       this.runs.cancelSubagent(event.sender.id, requestId, agentId)
     })
 
-    ipcMain.on('agent:discardSession', (event, { sessionId }) => {
-      if (event.senderFrame !== event.sender.mainFrame) return
+    ipcMain.on('agent:discardSession', (event, rawPayload: unknown) => {
+      if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
+      const { sessionId } = rawPayload
       if (typeof sessionId === 'string' && sessionId) {
         try { this.runs.discardSession(event.sender.id, sessionId) }
         catch (error) { console.warn('[AgentIpcHandler] Не удалось очистить задачи чата', error) }
       }
     })
 
-    ipcMain.handle('agent:generateTitle', async (event, { userMessage, settings } = {}) => {
-      if (event.senderFrame !== event.sender.mainFrame) return null
+    ipcMain.handle('agent:generateTitle', async (event, rawPayload: unknown) => {
+      if (!isMainFrame(event)) return null
+      const payload = isPlainObject(rawPayload) ? rawPayload : {}
+      const userMessage = payload.userMessage
+      const settings = isPlainObject(payload.settings) ? payload.settings : undefined
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 12_000)
       try {
@@ -277,8 +291,9 @@ export class AgentIpcHandler {
       return null
     })
 
-    ipcMain.handle('agent:polishVoiceText', async (event, { rawText } = {}) => {
-      if (event.senderFrame !== event.sender.mainFrame) return null
+    ipcMain.handle('agent:polishVoiceText', async (event, rawPayload: unknown) => {
+      if (!isMainFrame(event)) return null
+      const rawText = isPlainObject(rawPayload) ? rawPayload.rawText : undefined
       const source = typeof rawText === 'string' ? rawText.trim() : ''
       if (!source || source.length < 3) return source || null
       const titleConfig = this.provider?.getTitleConfig()

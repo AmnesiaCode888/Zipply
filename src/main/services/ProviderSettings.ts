@@ -140,21 +140,31 @@ export class ProviderSettings {
   private load(): StoredProviderSettingsV2 {
     const rawV2 = this.secrets.get(STORAGE_KEY_V2)
     if (rawV2) {
-      const parsed = JSON.parse(rawV2) as Partial<StoredProviderSettingsV2>
-      const base = defaultState()
-      const authMode: AuthMode = parsed.authMode === 'zipply' || parsed.authMode === 'guest'
-        ? parsed.authMode
-        : this.auth?.hasTokens() ? 'zipply' : 'unselected'
-      return {
-        ...base,
-        ...parsed,
-        authMode,
-        guestApiMode: parsed.guestApiMode === 'responses' ? 'responses' : 'chat_completions',
-        guestModels: Array.isArray(parsed.guestModels) ? normalizeCodeModelsResponse({ data: parsed.guestModels }) : [],
-        reasoningByModel: parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {},
-        voiceModel: parsed.voiceModel?.trim() || DEFAULT_GUEST_MODELS.voiceModel,
-        fishAudioVoiceId: typeof parsed.fishAudioVoiceId === 'string' ? parsed.fishAudioVoiceId.trim() : '',
-        fishAudioEnabled: parsed.fishAudioEnabled !== false
+      let parsed: Partial<StoredProviderSettingsV2> | null = null
+      try {
+        const candidate = JSON.parse(rawV2)
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsed = candidate as Partial<StoredProviderSettingsV2>
+        }
+      } catch {
+        parsed = null
+      }
+      if (parsed) {
+        const base = defaultState()
+        const authMode: AuthMode = parsed.authMode === 'zipply' || parsed.authMode === 'guest'
+          ? parsed.authMode
+          : this.auth?.hasTokens() ? 'zipply' : 'unselected'
+        return {
+          ...base,
+          ...parsed,
+          authMode,
+          guestApiMode: parsed.guestApiMode === 'responses' ? 'responses' : 'chat_completions',
+          guestModels: Array.isArray(parsed.guestModels) ? normalizeCodeModelsResponse({ data: parsed.guestModels }) : [],
+          reasoningByModel: parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {},
+          voiceModel: parsed.voiceModel?.trim() || DEFAULT_GUEST_MODELS.voiceModel,
+          fishAudioVoiceId: typeof parsed.fishAudioVoiceId === 'string' ? parsed.fishAudioVoiceId.trim() : '',
+          fishAudioEnabled: parsed.fishAudioEnabled !== false
+        }
       }
     }
 
@@ -307,6 +317,7 @@ export class ProviderSettings {
       ? { ...saved, authMode, zipplyModel: cleanModel, reasoningByModel: nextReasoning }
       : { ...saved, guestModel: cleanModel, reasoningByModel: nextReasoning }
     this.secrets.set(STORAGE_KEY_V2, JSON.stringify(next))
+    this.auth?.setAuthMode?.(next.authMode)
     return this.getStatus()
   }
 
@@ -392,22 +403,22 @@ export class ProviderSettings {
       }
     }
 
+    const incomingTavily = typeof raw.tavilyApiKey === 'string' ? raw.tavilyApiKey.trim() : ''
+    if (incomingTavily && (incomingTavily.length > 1024 || /[^!-~]/.test(incomingTavily))) {
+      throw new Error('Tavily API-ключ содержит недопустимые символы.')
+    }
+    const incomingFish = typeof raw.fishAudioApiKey === 'string' ? raw.fishAudioApiKey.trim() : ''
+    if (incomingFish && (incomingFish.length > 1024 || /[^!-~]/.test(incomingFish))) {
+      throw new Error('Fish Audio API-ключ содержит недопустимые символы.')
+    }
+
     this.secrets.set(STORAGE_KEY_V2, JSON.stringify(next))
     this.auth?.setAuthMode?.(next.authMode)
 
-    if (typeof raw.tavilyApiKey === 'string' && raw.tavilyApiKey.trim()) {
-      const incomingTavily = raw.tavilyApiKey.trim()
-      if (incomingTavily.length > 1024 || /[^!-~]/.test(incomingTavily)) {
-        throw new Error('Tavily API-ключ содержит недопустимые символы.')
-      }
+    if (incomingTavily) {
       this.secrets.set(TAVILY_SECRET_KEY, incomingTavily)
     }
-
-    if (typeof raw.fishAudioApiKey === 'string' && raw.fishAudioApiKey.trim()) {
-      const incomingFish = raw.fishAudioApiKey.trim()
-      if (incomingFish.length > 1024 || /[^!-~]/.test(incomingFish)) {
-        throw new Error('Fish Audio API-ключ содержит недопустимые символы.')
-      }
+    if (incomingFish) {
       this.secrets.set(FISH_AUDIO_SECRET_KEY, incomingFish)
     }
 
@@ -544,6 +555,7 @@ export class ProviderSettings {
       guestModels: imported
     }
     this.secrets.set(STORAGE_KEY_V2, JSON.stringify(next))
+    this.auth?.setAuthMode?.(next.authMode)
     return this.getStatus()
   }
 

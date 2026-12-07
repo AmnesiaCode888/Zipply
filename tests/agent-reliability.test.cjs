@@ -1,0 +1,255 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { buildSync } = require('esbuild')
+const fs = require('node:fs/promises')
+const Module = require('node:module')
+const os = require('node:os')
+const path = require('node:path')
+
+function load(file, mocks = {}) {
+  const result = buildSync({
+    entryPoints: [file],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    packages: 'external'
+  })
+  const mod = new Module(path.resolve(file), module)
+  mod.filename = path.resolve(file)
+  mod.paths = module.paths
+  const origLoad = Module._load
+  Module._load = function (request, parent, isMain) {
+    if (Object.prototype.hasOwnProperty.call(mocks, request)) return mocks[request]
+    return origLoad.call(this, request, parent, isMain)
+  }
+  try {
+    mod._compile(result.outputFiles[0].text, mod.filename)
+  } finally {
+    Module._load = origLoad
+  }
+  return mod.exports
+}
+
+test('TerminalSessionManager.runInSession abort resets entry.busy so session recovers cleanly', async () => {
+  const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
+  const manager = new TerminalSessionManager({ forceSpawnFallback: true })
+  const owner = { senderId: 1, sessionId: 'abort-busy', workspace: process.cwd() }
+  const windows = process.platform === 'win32'
+  try {
+    const started = await manager.openAiShell({
+      owner,
+      cwd: owner.workspace,
+      shellPreference: windows ? 'cmd' : 'sh',
+      sandbox: { profile: 'unrestricted', network: 'off', writableRoots: [] },
+      yieldTimeMs: 600
+    })
+
+    const ac = new AbortController()
+    const runPromise = manager.runInSession(
+      owner,
+      started.session.id,
+      'node -e "setTimeout(() => console.log(\'done\'), 120)"',
+      { yieldTimeMs: 5000 },
+      ac.signal
+    )
+    setTimeout(() => ac.abort(), 30)
+    await assert.rejects(runPromise, /отменена/i)
+
+    await new Promise(resolve => setTimeout(resolve, 180))
+    const next = await manager.runInSession(
+      owner,
+      started.session.id,
+      'node -e "console.log(\'recovered\')"',
+      { yieldTimeMs: 5000 }
+    )
+    assert.equal(next.commandExitCode, 0)
+    assert.match(next.output, /recovered/)
+  } finally {
+    await manager.shutdown()
+  }
+})
+
+test('AgentRunner catches pre-executed stage_message errors cleanly instead of crashing run', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const { StageMessageTool } = load('src/main/agent/tools/StageMessageTool.ts')
+  const originalFetch = global.fetch
+  let step = 0
+  const capturedBodies = []
+  global.fetch = async (_url, init) => {
+    step++
+    capturedBodies.push(JSON.parse(init.body))
+    if (step === 1) {
+      return Response.json({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 's-throw',
+              type: 'function',
+              function: { name: 'stage_message', arguments: JSON.stringify({ action: 'start', message: 'Step 1' }) }
+            }]
+          }
+        }]
+      })
+    }
+    return Response.json({ choices: [{ message: { content: 'Done safely.' } }] })
+  }
+
+  const stageTool = new StageMessageTool()
+  const throwingStageHandler = {
+    name: stageTool.name,
+    description: stageTool.description,
+    parameters: stageTool.parameters,
+    getExecutionPolicy: () => stageTool.getExecutionPolicy(),
+    validate: (raw) => stageTool.validate(raw),
+    execute: async () => {
+      throw new Error('boom stage_message')
+    }
+  }
+  const agent = {
+    id: 'test-agent',
+    name: 'Test',
+    description: 'test',
+    systemPrompt: 'sys',
+    getTools: () => [stageTool],
+    getHandler: (name) => name === 'stage_message' ? throwingStageHandler : undefined
+  }
+  const events = []
+  try {
+    await AgentRunner.run(agent, [{ role: 'user', content: 'Run stage' }], { model: 'test', stream: false }, e => events.push(e))
+  } finally {
+    global.fetch = originalFetch
+  }
+
+  assert.equal(events.some(e => e.type === 'done'), true)
+  const toolMsg = capturedBodies[1].messages.find(m => m.role === 'tool' && m.tool_call_id === 's-throw')
+  assert.ok(toolMsg)
+  assert.match(toolMsg.content, /boom stage_message/)
+})
+
+test('ChatService.chat fails immediately on invalid baseUrl without backoff retries', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const originalFetch = global.fetch
+  let fetchCalls = 0
+  global.fetch = async () => {
+    fetchCalls++
+    throw new Error('fetch should not be called')
+  }
+  const startedAt = Date.now()
+  try {
+    await assert.rejects(
+      () => ChatService.chat(
+        { model: 'test', baseUrl: 'not a valid url', stream: false },
+        [{ role: 'user', content: 'hi' }],
+        []
+      ),
+      /URL/i
+    )
+  } finally {
+    global.fetch = originalFetch
+  }
+  const elapsed = Date.now() - startedAt
+  assert.equal(fetchCalls, 0)
+  assert.ok(elapsed < 500, `expected immediate failure without retry backoff, took ${elapsed}ms`)
+})
+
+test('ContextCompactor.compactAsync does not mutate caller message content or tool_calls during summary truncation', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const longText = 'x'.repeat(3000)
+  const longArgs = JSON.stringify({ payload: 'y'.repeat(3000) })
+  const msg1 = {
+    role: 'user',
+    content: [{ type: 'text', text: longText }]
+  }
+  const msg2 = {
+    role: 'assistant',
+    content: 'calling tool',
+    tool_calls: [{ id: 't1', type: 'function', function: { name: 'read_file', arguments: longArgs } }]
+  }
+  const msg3 = { role: 'user', content: 'recent turn' }
+  const history = [msg1, msg2, msg3]
+
+  await ContextCompactor.compactAsync(history, {
+    force: true,
+    summaryInputBudgetTokens: 180,
+    summarize: async () => 'summary ok'
+  })
+
+  assert.equal(msg1.content[0].text, longText)
+  assert.equal(msg2.tool_calls[0].function.arguments, longArgs)
+})
+
+test('resolveMessageAttachments tracks real user turns across synthetic runtime messages', async () => {
+  const { resolveMessageAttachments } = load('src/main/agent/services/chat/messageSanitizer.ts')
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const { saveAttachment } = load('src/main/services/DocumentUploads.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-sanitizer-turns-'))
+  try {
+    const saved = await saveAttachment(dir, 'notes.txt', Buffer.from('important document content'))
+    const docRel = saved.path
+
+    // Only 2 real user turns overall, plus 2 synthetic runtime context messages (1 merged, 1 standalone or between turns).
+    // Old logic stripped `name` and counted synthetic user messages as real turns, pushing real turn 1 out of the 2-turn media window!
+    const messages = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'turn 1 question' },
+          { type: 'text', text: `zipply-document:${docRel}` }
+        ]
+      },
+      { role: 'assistant', content: 'answer 1' },
+      { role: 'user', name: ContextCompactor.RUNTIME_CONTEXT_NAME, content: '<agent_task_state_json>{}</agent_task_state_json>' },
+      { role: 'assistant', content: 'ack runtime' },
+      { role: 'user', name: ContextCompactor.RESUME_CONTEXT_NAME, content: 'resume ctx' },
+      { role: 'user', content: 'turn 2 follow-up' }
+    ]
+
+    const resolved = await resolveMessageAttachments(messages, {
+      model: 'test',
+      workspacePath: dir
+    })
+
+    const firstTurnTextParts = resolved[0].content.map(p => p.text || '').join('\n')
+    assert.match(firstTurnTextParts, /important document content/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('analyzePython rejects paths outside workspace root even with sourceText', async () => {
+  const { analyzePython } = load('src/main/agent/services/PythonAnalysis.ts')
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-py-root-'))
+  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-py-outside-'))
+  try {
+    const outsideFile = path.join(outsideDir, 'secret.py')
+    await fs.writeFile(outsideFile, 'x = 1\n')
+
+    const resDisk = await analyzePython({ operation: 'diagnostics', path: outsideFile }, rootDir)
+    assert.match(resDisk.error || '', /вне рабочей папки/i)
+
+    const resSource = await analyzePython({ operation: 'diagnostics', path: path.join(outsideDir, 'virtual.py'), sourceText: 'x = 1\n' }, rootDir)
+    assert.match(resSource.error || '', /вне рабочей папки/i)
+  } finally {
+    await fs.rm(rootDir, { recursive: true, force: true })
+    await fs.rm(outsideDir, { recursive: true, force: true })
+  }
+})
+
+
+test('isPathInsideRoot and resolveWorkspaceAnalysisTarget tolerate Windows drive-letter casing differences', { skip: process.platform !== 'win32' }, async () => {
+  const { resolveWorkspaceAnalysisTarget } = load('src/main/agent/services/LspClient.ts')
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-lsp-case-'))
+  try {
+    const virtualInRoot = path.join(rootDir, 'sub', 'virtual.py')
+    const swappedDrive = /^[A-Z]:/.test(virtualInRoot)
+      ? virtualInRoot[0].toLowerCase() + virtualInRoot.slice(1)
+      : virtualInRoot[0].toUpperCase() + virtualInRoot.slice(1)
+
+    const resolved = await resolveWorkspaceAnalysisTarget(swappedDrive, rootDir, true)
+    assert.equal('error' in resolved, false, `unexpected error: ${resolved.error}`)
+  } finally {
+    await fs.rm(rootDir, { recursive: true, force: true })
+  }
+})

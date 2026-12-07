@@ -1,12 +1,6 @@
 import * as ort from 'onnxruntime-web'
+import { configureOrtWasm, releaseOrtSessions, resolveVoiceAssetUrl } from './onnx-env'
 import { extractWhisperMel8s, SMART_TURN_FRAMES, SMART_TURN_SAMPLES } from './whisper-mel'
-
-function resolveAssetUrl(relativePath: string): string {
-  if (typeof window !== 'undefined' && window.location?.href) {
-    return new URL(relativePath, window.location.href).href
-  }
-  return relativePath
-}
 
 export function concatTailSamples(frames: readonly Float32Array[], maxSamples = SMART_TURN_SAMPLES): Float32Array {
   let total = 0
@@ -43,8 +37,8 @@ export class SmartTurnRunner {
   private _disposed = false
 
   constructor(options: { modelUrl?: string; wasmPaths?: string } = {}) {
-    this.modelUrl = options.modelUrl ?? resolveAssetUrl('./models/wakeword/smart_turn_v3.onnx')
-    this.wasmPaths = options.wasmPaths ?? resolveAssetUrl('./ort/')
+    this.modelUrl = options.modelUrl ?? resolveVoiceAssetUrl('./models/wakeword/smart_turn_v3.onnx')
+    this.wasmPaths = options.wasmPaths ?? resolveVoiceAssetUrl('./ort/')
   }
 
   get ready(): boolean {
@@ -62,14 +56,17 @@ export class SmartTurnRunner {
 
   private async loadInternal(): Promise<boolean> {
     try {
-      ort.env.wasm.wasmPaths = this.wasmPaths
-      ort.env.wasm.numThreads = 1
-      ort.env.wasm.proxy = false
+      configureOrtWasm(this.wasmPaths)
 
-      this.session = await ort.InferenceSession.create(this.modelUrl, {
+      const session = await ort.InferenceSession.create(this.modelUrl, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all'
       })
+      if (this._disposed) {
+        await releaseOrtSessions(session)
+        return false
+      }
+      this.session = session
       this._ready = true
       return true
     } catch (err) {
@@ -99,8 +96,6 @@ export class SmartTurnRunner {
     this.initPromise = null
     const s = this.session
     this.session = null
-    if (s && typeof (s as unknown as { release?: () => Promise<void> }).release === 'function') {
-      await (s as unknown as { release: () => Promise<void> }).release().catch(() => {})
-    }
+    await releaseOrtSessions(s)
   }
 }

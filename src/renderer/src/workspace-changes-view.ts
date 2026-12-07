@@ -335,6 +335,8 @@ export function mountWorkspaceChangesView(
     selectBtn.title = entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path
     selectBtn.addEventListener('click', () => {
       selectedEntryId = entry.id
+      selectedDiff = null
+      diffError = ''
       render()
       void loadDiffForEntry(entry)
     })
@@ -440,14 +442,14 @@ export function mountWorkspaceChangesView(
   const commitMainRender = (children: HTMLElement[]): void => {
     const prevList = mainSlot.querySelector<HTMLElement>('.ws-changes-list')
     const prevListScroll = prevList?.scrollTop ?? 0
-    const prevDiffScrollEl = mainSlot.querySelector<HTMLElement>('.ws-diff-hunks, .ws-changes-diff-pane')
+    const prevDiffScrollEl = mainSlot.querySelector<HTMLElement>('.ws-diff-scroll, .ws-diff-hunks, .ws-changes-diff-pane')
     const prevDiffScroll = prevDiffScrollEl?.scrollTop ?? 0
 
     mainSlot.replaceChildren(...children)
 
     const nextList = mainSlot.querySelector<HTMLElement>('.ws-changes-list')
     if (nextList && prevListScroll > 0) nextList.scrollTop = prevListScroll
-    const nextDiffScrollEl = mainSlot.querySelector<HTMLElement>('.ws-diff-hunks, .ws-changes-diff-pane')
+    const nextDiffScrollEl = mainSlot.querySelector<HTMLElement>('.ws-diff-scroll, .ws-diff-hunks, .ws-changes-diff-pane')
     if (nextDiffScrollEl && prevDiffScroll > 0) nextDiffScrollEl.scrollTop = prevDiffScroll
     syncCommitUi()
   }

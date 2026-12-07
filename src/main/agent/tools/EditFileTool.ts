@@ -8,7 +8,8 @@ import {
   type ToolResult,
   type ToolTargetRef
 } from '../core/ToolBase'
-import { isBinaryFile, isPersonalPromptTarget, writeFileAtomic } from '../../services/pathUtils'
+import { isBinaryFile, writeFileAtomic } from '../../services/pathUtils'
+import { isPersonalPromptTarget } from '../core/agentWorkspacePath'
 import { MAX_USER_PROMPT_BYTES } from '../../../shared/userPrompt'
 import { buildFileDiff } from './fs/diffBuilder'
 import { applyStringEdits, type StringEditInput } from './fs/fuzzyEdit'

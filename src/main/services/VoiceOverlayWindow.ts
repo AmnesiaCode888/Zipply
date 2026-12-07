@@ -360,10 +360,6 @@ const OVERLAY_HTML = `<!doctype html>
       animation: none !important;
     }
     .logo.is-toolkit-running svg,
-    .dots span {
-      animation: none !important;
-    }
-  }
     .logo.is-toolkit-running::after,
     .dots span {
       animation: none !important;
@@ -599,6 +595,7 @@ export class VoiceOverlayWindow {
   private disposed = false
   private dismissed = false
   private interactive = false
+  private detachMainWindow: (() => void) | null = null
 
   constructor(
     private readonly getMainWindow: () => BrowserWindow | null,
@@ -609,6 +606,7 @@ export class VoiceOverlayWindow {
   ) {}
 
   public attachMainWindow(mainWindow: BrowserWindow): void {
+    this.detachMainWindow?.()
     const hideIfVoiceFocused = (): void => {
       const section = this.options.getMainSection?.() ?? 'voice'
       if (!isMainWindowBackgrounded(mainWindow) && section === 'voice') {
@@ -616,12 +614,19 @@ export class VoiceOverlayWindow {
         this.hideImmediately()
       }
     }
+    const onClosed = (): void => {
+      this.dispose()
+    }
     mainWindow.on('focus', hideIfVoiceFocused)
     mainWindow.on('restore', hideIfVoiceFocused)
     mainWindow.on('show', hideIfVoiceFocused)
-    mainWindow.on('closed', () => {
-      this.dispose()
-    })
+    mainWindow.on('closed', onClosed)
+    this.detachMainWindow = () => {
+      mainWindow.removeListener('focus', hideIfVoiceFocused)
+      mainWindow.removeListener('restore', hideIfVoiceFocused)
+      mainWindow.removeListener('show', hideIfVoiceFocused)
+      mainWindow.removeListener('closed', onClosed)
+    }
   }
 
   public syncSectionVisibility(): void {
@@ -804,6 +809,8 @@ export class VoiceOverlayWindow {
 
   public dispose(): void {
     this.disposed = true
+    this.detachMainWindow?.()
+    this.detachMainWindow = null
     if (this.hideTimer) {
       clearTimeout(this.hideTimer)
       this.hideTimer = undefined

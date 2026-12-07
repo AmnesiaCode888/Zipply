@@ -234,20 +234,27 @@ export class ContextCompactor {
         const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
         message.content = `${message.content.slice(0, head)}\n[Содержимое усечено перед резюмированием.]\n${tail ? message.content.slice(-tail) : ''}`
       } else if (Array.isArray(message.content)) {
-        for (const part of message.content) {
+        const keep = Math.max(80, maxContentChars)
+        const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
+        message.content = message.content.map((part) => {
           if (part.type === 'text' && typeof part.text === 'string' && part.text.length > maxContentChars) {
-            const keep = Math.max(80, maxContentChars)
-            const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
-            part.text = `${part.text.slice(0, head)}\n[Содержимое усечено перед резюмированием.]\n${tail ? part.text.slice(-tail) : ''}`
+            return {
+              ...part,
+              text: `${part.text.slice(0, head)}\n[Содержимое усечено перед резюмированием.]\n${tail ? part.text.slice(-tail) : ''}`
+            }
           }
-        }
+          return part
+        })
       }
       if (message.tool_calls?.length) {
-        for (const tc of message.tool_calls) {
-          if (tc.function.arguments && tc.function.arguments.length > maxContentChars) {
-            tc.function = { ...tc.function, arguments: `${tc.function.arguments.slice(0, Math.max(60, maxContentChars))}...` }
-          }
-        }
+        message.tool_calls = message.tool_calls.map((tc) =>
+          tc.function.arguments && tc.function.arguments.length > maxContentChars
+            ? {
+                ...tc,
+                function: { ...tc.function, arguments: `${tc.function.arguments.slice(0, Math.max(60, maxContentChars))}...` }
+              }
+            : tc
+        )
       }
     }
     const callSummarizer = async (chunk: OpenAiMessage[]): Promise<string> => {

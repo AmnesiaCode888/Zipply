@@ -1,15 +1,9 @@
 import * as ort from 'onnxruntime-web'
-import { WAKE_WORD_SAMPLE_RATE } from './wakeword-engine'
+import { configureOrtWasm, releaseOrtSessions, resolveVoiceAssetUrl } from './onnx-env'
+import { WAKE_WORD_SAMPLE_RATE } from './voice-audio-dsp'
 
 const SILERO_CHUNK_SAMPLES = 512 // 32 ms @ 16 kHz (native Silero VAD frame size)
 const STATE_SIZE = 2 * 1 * 64 // [2, 1, 64]
-
-function resolveAssetUrl(relativePath: string): string {
-  if (typeof window !== 'undefined' && window.location?.href) {
-    return new URL(relativePath, window.location.href).href
-  }
-  return relativePath
-}
 
 /**
  * Streaming Silero VAD ONNX runner operating on 16 kHz mono frames via 512-sample
@@ -30,8 +24,8 @@ export class SileroVadRunner {
   private lastProb = 0
 
   constructor(options: { modelUrl?: string; wasmPaths?: string } = {}) {
-    this.modelUrl = options.modelUrl ?? resolveAssetUrl('./models/wakeword/silero_vad.onnx')
-    this.wasmPaths = options.wasmPaths ?? resolveAssetUrl('./ort/')
+    this.modelUrl = options.modelUrl ?? resolveVoiceAssetUrl('./models/wakeword/silero_vad.onnx')
+    this.wasmPaths = options.wasmPaths ?? resolveVoiceAssetUrl('./ort/')
   }
 
   get ready(): boolean {
@@ -50,14 +44,17 @@ export class SileroVadRunner {
   }
 
   private async loadInternal(): Promise<void> {
-    ort.env.wasm.wasmPaths = this.wasmPaths
-    ort.env.wasm.numThreads = 1
-    ort.env.wasm.proxy = false
+    configureOrtWasm(this.wasmPaths)
 
-    this.session = await ort.InferenceSession.create(this.modelUrl, {
+    const session = await ort.InferenceSession.create(this.modelUrl, {
       executionProviders: ['wasm'],
       graphOptimizationLevel: 'all'
     })
+    if (this._disposed) {
+      await releaseOrtSessions(session)
+      return
+    }
+    this.session = session
     this.srTensor = new ort.Tensor('int64', BigInt64Array.from([BigInt(WAKE_WORD_SAMPLE_RATE)]), [])
     this.reset()
     this._ready = true
@@ -128,8 +125,6 @@ export class SileroVadRunner {
     const s = this.session
     this.session = null
     this.srTensor = null
-    if (s && typeof (s as unknown as { release?: () => Promise<void> }).release === 'function') {
-      await (s as unknown as { release: () => Promise<void> }).release().catch(() => {})
-    }
+    await releaseOrtSessions(s)
   }
 }

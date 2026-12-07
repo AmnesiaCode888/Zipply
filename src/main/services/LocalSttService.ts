@@ -115,10 +115,13 @@ export interface LocalSttServiceOptions {
  * offline Russian/English speech recognition stays <300ms with zero API cost.
  */
 export class LocalSttService {
+  private readonly userDataDir: string
   private readonly pythonPath: string
   private readonly scriptPath: string
   private readonly modelsDir: string
   private child: ChildProcess | null = null
+  private downloadChild: ChildProcess | null = null
+  private downloadPoll: NodeJS.Timeout | null = null
   private activeModel = ''
   private activePort = 0
   private activeToken = ''
@@ -129,6 +132,7 @@ export class LocalSttService {
   private disposed = false
 
   constructor(options: LocalSttServiceOptions) {
+    this.userDataDir = options.userDataDir
     this.pythonPath = options.pythonPath ?? findPythonExecutable()
     this.scriptPath = options.scriptPath ?? findScriptPath()
     this.modelsDir = options.modelsDir ?? findModelsDir(options.userDataDir)
@@ -257,7 +261,7 @@ export class LocalSttService {
       const env = {
         ...process.env,
         PYTHONUNBUFFERED: '1',
-        HF_HOME: process.env.HF_HOME || 'D:\\tmp\\hf-cache',
+        HF_HOME: process.env.HF_HOME || path.join(this.userDataDir, 'hf-cache'),
         HF_HUB_DISABLE_TELEMETRY: '1',
         ZIPPLY_STT_MODELS_DIR: this.modelsDir
       }
@@ -268,6 +272,7 @@ export class LocalSttService {
         [this.scriptPath, '--download-only', '--model', runtimeId, '--download-root', this.modelsDir],
         { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
       )
+      this.downloadChild = child
 
       let stderrTail = ''
       const poll = setInterval(() => {
@@ -287,15 +292,22 @@ export class LocalSttService {
           totalMb
         })
       }, 450)
+      this.downloadPoll = poll
 
       child.stderr?.on('data', (c: Buffer) => {
         stderrTail = (stderrTail + c.toString('utf8')).slice(-1200)
       })
 
-      child.on('error', (err) => {
+      const clearDownloadState = (): void => {
         clearInterval(poll)
+        if (this.downloadPoll === poll) this.downloadPoll = null
+        if (this.downloadChild === child) this.downloadChild = null
         this.downloadingRepo = ''
         this.downloadPromise = null
+      }
+
+      child.on('error', (err) => {
+        clearDownloadState()
         onProgress?.({
           modelId,
           repoId,
@@ -309,9 +321,7 @@ export class LocalSttService {
       })
 
       child.on('exit', (code) => {
-        clearInterval(poll)
-        this.downloadingRepo = ''
-        this.downloadPromise = null
+        clearDownloadState()
         if (code === 0 && this.isModelInstalled(modelId)) {
           onProgress?.({
             modelId,
@@ -536,5 +546,17 @@ export class LocalSttService {
   dispose(): void {
     this.disposed = true
     this.stopChild()
+    if (this.downloadPoll) {
+      clearInterval(this.downloadPoll)
+      this.downloadPoll = null
+    }
+    if (this.downloadChild) {
+      try {
+        this.downloadChild.kill()
+      } catch {
+        /* ignore */
+      }
+      this.downloadChild = null
+    }
   }
 }

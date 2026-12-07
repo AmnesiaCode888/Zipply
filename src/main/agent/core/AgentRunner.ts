@@ -1,4 +1,5 @@
 import { AgentBase } from './AgentBase'
+import type { ToolResult } from './ToolBase'
 import { Blackboard, normalizeAgentTaskState, type AgentTaskState } from './Blackboard'
 import { debugLogger } from '../../services/DebugLogger'
 import { ContextCompactor, OpenAiMessage } from './ContextCompactor'
@@ -23,7 +24,8 @@ import { RunBudget } from './RunBudget'
 import type { AgentContentPart, AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentRunReason, AgentRunSummary, AgentSteerPayload, AgentVerificationStatus } from '../../../shared/agentEvents'
 import { RunStages } from './RunStages'
 import type { StageControlPayload } from '../tools/StageMessageTool'
-import { resolveWorkspacePath, inspectWorkspacePath, canonicalPath, isPersonalPromptTarget } from '../../services/pathUtils'
+import { canonicalPath } from '../../services/pathUtils'
+import { resolveWorkspacePath, inspectWorkspacePath, isPersonalPromptTarget } from './agentWorkspacePath'
 import { extractToolTargetPaths } from './ToolPathExtractor'
 import { executionArgumentKey } from './toolArguments'
 import { AttachmentResolver, createAttachmentResolutionMap } from './AttachmentResolver'
@@ -878,12 +880,6 @@ export class AgentRunner {
         return
       }
 
-      for (const toolCall of response.toolCalls) {
-        if (!toolCall.id) {
-          toolCall.id = `call_${Math.random().toString(36).slice(2)}`
-        }
-      }
-
       const batchStart = messages.length
       messages.push({
         role: 'assistant',
@@ -1006,7 +1002,14 @@ export class AgentRunner {
         const hasAttachments = parsedArgs.attachments !== undefined
         if (hasAttachments && seenPrecedingToolEffect) continue
         if (stageHandler.validate(call.argumentsJson || '{}') !== null) continue
-        const preResult = await stageHandler.execute(call.argumentsJson || '{}', blackboard, abortSignal)
+        let preResult: ToolResult
+        try {
+          preResult = await stageHandler.execute(call.argumentsJson || '{}', blackboard, abortSignal)
+        } catch (err) {
+          if (abortSignal?.aborted) throw err
+          const msg = err instanceof Error ? err.message : String(err)
+          preResult = { formattedContent: msg, error: msg }
+        }
         preExecutedResults.set(call.id, preResult)
         if (!preResult.error && preResult.success) {
           const stageControl = (preResult.data as { stageControl?: StageControlPayload } | undefined)?.stageControl

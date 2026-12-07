@@ -4,7 +4,7 @@ import type {
   WorkspaceFilesResult
 } from '../../../shared/workspaceFiles'
 import { formatByteSize } from '../services/workspaceContext'
-import { renderPathBadgeIcon } from '../workspace-diff-view'
+import { renderPathBadgeIcon } from './code-preview-helpers'
 
 type ArchivePreviewData = Extract<WorkspaceFilePreview, { kind: 'archive' }>
 

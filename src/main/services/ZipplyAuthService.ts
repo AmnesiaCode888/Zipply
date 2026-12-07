@@ -643,7 +643,14 @@ export class ZipplyAuthService extends EventEmitter {
           return
         }
         const fullUrl = `http://127.0.0.1${rawPath}`
-        const parsed = new URL(fullUrl)
+        let parsed: URL
+        try {
+          parsed = new URL(fullUrl)
+        } catch {
+          res.writeHead(400)
+          res.end()
+          return
+        }
         const hasError = Boolean(parsed.searchParams.get('error'))
         void this.handleCallbackUrl(fullUrl)
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })

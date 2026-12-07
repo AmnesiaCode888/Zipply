@@ -1,5 +1,5 @@
 import { formatByteSize } from '../services/workspaceContext'
-import { renderPathBadgeIcon } from '../workspace-diff-view'
+import { renderPathBadgeIcon } from './code-preview-helpers'
 
 const WAVEFORM_MAX_BYTES = 15 * 1024 * 1024
 const SPEEDS = [1, 1.25, 1.5, 2]

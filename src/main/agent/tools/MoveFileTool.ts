@@ -9,7 +9,7 @@ import {
   type ToolResult,
   type ToolTargetRef
 } from '../core/ToolBase'
-import { assertFileNotStale } from '../../services/pathUtils'
+import { assertFileNotStale } from '../core/agentWorkspacePath'
 import { formatMissingPathError, parseToolArgs, resolveAndInspectPath } from './fs/fsShared'
 
 /**

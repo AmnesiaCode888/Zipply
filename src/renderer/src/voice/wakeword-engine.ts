@@ -1,13 +1,15 @@
 import type { WakeWordDetectionEvent } from '../../../shared/wakeWord'
-import { computeFrameRms } from './speech-query-recorder'
 import {
+  WAKE_WORD_SAMPLE_RATE,
+  WAKE_WORD_CHUNK_SAMPLES,
+  computeFrameRms,
   computeHighBandRms,
   computeZeroCrossingRate,
-  cosineSimilarity
-} from './personal-wake-calibrator'
+  cosineSimilarity,
+  isLikelyNonVoiceBurst
+} from './voice-audio-dsp'
 
-export const WAKE_WORD_SAMPLE_RATE = 16000
-export const WAKE_WORD_CHUNK_SAMPLES = 1280
+export { WAKE_WORD_SAMPLE_RATE, WAKE_WORD_CHUNK_SAMPLES, isLikelyNonVoiceBurst }
 export const WAKE_WORD_DEFAULT_THRESHOLD = 0.68
 export const WAKE_WORD_DEFAULT_COOLDOWN_MS = 1500
 export const WAKE_WORD_DEFAULT_MIN_CONSECUTIVE_HITS = 2
@@ -17,42 +19,6 @@ export const WAKE_WORD_DEFAULT_MIN_SPEECH_FRAMES = 2
 export const WAKE_WORD_DEFAULT_NOISE_FLOOR_MULTIPLIER = 2.3
 export const WAKE_WORD_RECEPTIVE_FRAMES = 16 // matches zipply.onnx 16-frame (1.28 s) lookback window
 export const WAKE_WORD_DEFAULT_PHRASE = 'Zipply'
-
-export function isLikelyNonVoiceBurst(
-  frame: Float32Array,
-  rms: number,
-  peakAbs: number,
-  vadProb?: number
-): boolean {
-  const crestFactor = peakAbs / Math.max(1e-5, rms)
-  if (crestFactor >= 7.2 && (vadProb === undefined || vadProb < 0.45)) {
-    return true
-  }
-  if (vadProb !== undefined && vadProb < 0.28 && rms >= 0.025) {
-    return true
-  }
-  if (vadProb !== undefined && vadProb < 0.22 && computeZeroCrossingRate(frame) >= 0.48 && rms >= 0.008) {
-    return true
-  }
-  if (vadProb !== undefined && vadProb < 0.40 && rms >= 0.006 && frame.length >= 320) {
-    const subLen = 160 // 10 ms @ 16 kHz
-    let totalEnergy = 0
-    let maxSubEnergy = 0
-    for (let start = 0; start + subLen <= frame.length; start += subLen) {
-      let subEnergy = 0
-      for (let i = start; i < start + subLen; i++) {
-        const s = frame[i]
-        subEnergy += s * s
-      }
-      totalEnergy += subEnergy
-      if (subEnergy > maxSubEnergy) maxSubEnergy = subEnergy
-    }
-    if (totalEnergy > 1e-8 && maxSubEnergy / totalEnergy >= 0.85) {
-      return true
-    }
-  }
-  return false
-}
 
 export interface WakeWordRunner {
   readonly ready: boolean

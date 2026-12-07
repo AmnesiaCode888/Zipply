@@ -133,14 +133,38 @@ function previewCacheKey(relPath: string, folderPath?: string): string {
   return `${folderPath || ''}::${relPath}`
 }
 
-export function getCachedAttachmentPreviewMap(): Map<string, string> {
+export function getCachedAttachmentPreviewMap(folderPath?: string): Map<string, string> {
   const result = new Map<string, string>()
+  const prefix = folderPath ? `${folderPath}::` : ''
   for (const [key, url] of attachmentPreviewCache) {
+    if (folderPath) {
+      if (!key.startsWith(prefix)) continue
+      const relPath = key.slice(prefix.length)
+      if (relPath && !result.has(relPath)) result.set(relPath, url)
+      continue
+    }
     const sep = key.indexOf('::')
     const relPath = sep >= 0 ? key.slice(sep + 2) : key
     if (relPath && !result.has(relPath)) result.set(relPath, url)
   }
   return result
+}
+
+export function revokeFolderPreviewCache(folderPath?: string): void {
+  if (!folderPath) return
+  const prefix = `${folderPath}::`
+  for (const [key, url] of [...attachmentPreviewCache.entries()]) {
+    if (!key.startsWith(prefix)) continue
+    attachmentPreviewCache.delete(key)
+    const stillReferenced = [...attachmentPreviewCache.values()].includes(url)
+    if (!stillReferenced && url.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 }
 
 function decodeDataUrlToBlobUrl(dataUrl: string, fallbackMime = 'image/png'): string | undefined {
@@ -156,9 +180,8 @@ function decodeDataUrlToBlobUrl(dataUrl: string, fallbackMime = 'image/png'): st
   }
 }
 
-function cacheAttachmentPreview(relPath: string, url: string, folderPath?: string): string {
+export function cacheAttachmentPreview(relPath: string, url: string, folderPath?: string): string {
   attachmentPreviewCache.set(previewCacheKey(relPath, folderPath), url)
-  if (!attachmentPreviewCache.has(relPath)) attachmentPreviewCache.set(relPath, url)
   return url
 }
 
@@ -171,7 +194,7 @@ async function resolveAttachmentImageUrl(
     previewUrls?.get(att.path)
     ?? previewUrls?.get(att.id)
     ?? attachmentPreviewCache.get(previewCacheKey(att.path, folderPath))
-    ?? attachmentPreviewCache.get(att.path)
+    ?? (!folderPath ? attachmentPreviewCache.get(att.path) : undefined)
   if (immediate) return cacheAttachmentPreview(att.path, immediate, folderPath)
   if (!att.path || att.path.startsWith('demo://')) return undefined
 
@@ -567,7 +590,7 @@ function createAudioPlayGlyph(playing: boolean): SVGSVGElement {
 
 let activeChatAudio: HTMLAudioElement | null = null
 
-function createAudioAttachmentCard(
+export function createAudioAttachmentCard(
   audioAtt: ChatAttachment,
   folderPath?: string,
   previewUrls?: ReadonlyMap<string, string>
@@ -656,7 +679,10 @@ function createAudioAttachmentCard(
     activeChatAudio = audio
     syncPlayState()
   })
-  audio.addEventListener('pause', syncPlayState)
+  audio.addEventListener('pause', () => {
+    if (activeChatAudio === audio) activeChatAudio = null
+    syncPlayState()
+  })
   audio.addEventListener('ended', () => {
     if (activeChatAudio === audio) activeChatAudio = null
     syncPlayState()

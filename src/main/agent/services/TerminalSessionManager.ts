@@ -951,6 +951,9 @@ export class TerminalSessionManager extends EventEmitter {
     if (entry.busy) {
       throw new Error(`Терминал ${entry.id.slice(0, 8)} сейчас занят выполнением предыдущей команды.`)
     }
+    if (abortSignal?.aborted) {
+      throw new Error('Операция отменена пользователем.')
+    }
 
     const yieldTimeMs = Math.max(0, Math.min(30000, options?.yieldTimeMs ?? 5000))
     const kind = entry.shellKind ?? resolveTerminalShell('auto').kind
@@ -974,6 +977,14 @@ export class TerminalSessionManager extends EventEmitter {
     entry.llmCursor = entry.rawOffset + entry.rawBuffer.length
 
     let finishedInfo: { exitCode: number; cwd?: string } | null = null
+    let cleanupWaiter: (() => void) | undefined
+    const resetAbortedState = (): void => {
+      cleanupWaiter?.()
+      if (entry.activeSentinel?.token === token) entry.activeSentinel = undefined
+      entry.busy = false
+      entry.background = false
+      this.emitState(entry)
+    }
     const sentinelPromise = new Promise<{ exitCode: number; cwd?: string } | null>((resolve) => {
       let promptIdleTimer: NodeJS.Timeout | undefined
       const cleanup = (): void => {
@@ -983,6 +994,7 @@ export class TerminalSessionManager extends EventEmitter {
         entry.events.removeListener('end', onEnd)
         abortSignal?.removeEventListener('abort', onAbort)
       }
+      cleanupWaiter = cleanup
       entry.activeSentinel = {
         token,
         resolve: (info) => {
@@ -1013,8 +1025,14 @@ export class TerminalSessionManager extends EventEmitter {
         resolve({ exitCode: entry.exitCode ?? 1 })
       }
       const onAbort = (): void => {
-        cleanup()
-        if (entry.activeSentinel?.token === token) entry.activeSentinel = undefined
+        if (entry.pty) {
+          try {
+            entry.pty.write('\x03')
+          } catch {
+            /* ignore */
+          }
+        }
+        resetAbortedState()
         resolve(null)
       }
       const timer = setTimeout(() => {
@@ -1035,11 +1053,13 @@ export class TerminalSessionManager extends EventEmitter {
     }
 
     if (abortSignal?.aborted) {
+      resetAbortedState()
       throw new Error('Операция отменена пользователем.')
     }
 
     finishedInfo = await sentinelPromise
     if (abortSignal?.aborted) {
+      resetAbortedState()
       throw new Error('Операция отменена пользователем.')
     }
 

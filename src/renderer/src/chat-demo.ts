@@ -62,7 +62,7 @@ export function addDemoTurn(
   sessionId: string,
   options?: UserTurnPayloadOptions
 ): {
-  addToWork: (text: string, options?: UserTurnPayloadOptions) => void
+  addToWork: (text: string, options?: UserTurnPayloadOptions) => boolean
   finished: Promise<void>
 } {
   const turn = document.createElement('article')
@@ -75,16 +75,22 @@ export function addDemoTurn(
   }))
   list.append(turn)
   setChatLiveStatus(sessionId, true, 'Работает…')
+  let settled = false
   return {
     addToWork: (nextText, workOptions) => {
+      if (settled) return false
       appendChatEntry(turn, createUserMessageView(nextText, {
         attachments: workOptions?.attachments,
         segments: workOptions?.segments,
         folderPath: workOptions?.folderPath ?? options?.folderPath,
         previewUrls: workOptions?.previewUrls
       }))
+      return true
     },
-    finished: playDemo(turn, sessionId).finally(() => setChatLiveStatus(sessionId, false, 'Зипли отдыхает'))
+    finished: playDemo(turn, sessionId).finally(() => {
+      settled = true
+      setChatLiveStatus(sessionId, false, 'Зипли отдыхает')
+    })
   }
 }
 

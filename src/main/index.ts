@@ -70,15 +70,19 @@ let activeTrayManager: TrayManager | undefined
 const extractDeepLink = (argv: readonly string[]): string | undefined =>
   argv.find(arg => typeof arg === 'string' && arg.startsWith('zipplycode://'))
 
-if (!process.env.ZIPPLY_E2E_ROOT && typeof app?.requestSingleInstanceLock === 'function') {
-  if (!app.requestSingleInstanceLock()) {
-    app.quit()
-  }
+const hasSingleInstanceLock =
+  Boolean(process.env.ZIPPLY_E2E_ROOT) ||
+  typeof app?.requestSingleInstanceLock !== 'function' ||
+  app.requestSingleInstanceLock()
+
+if (!hasSingleInstanceLock) {
+  app.quit()
 }
 
 let pendingDeepLinkUrl = extractDeepLink(process.argv)
 let activeAuthService: ZipplyAuthService | undefined
 
+if (hasSingleInstanceLock) {
 app.on('second-instance', (_event, argv) => {
   const url = extractDeepLink(argv)
   if (!argv.includes('--tray')) {
@@ -179,7 +183,6 @@ app.whenReady().then(async () => {
     void authService.handleCallbackUrl(url)
   }
   new AuthIpcHandler(authService, safeOpenExternal).register()
-  app.on('before-quit', () => authService.dispose())
 
   const provider = new ProviderSettings(secrets, authService)
   ipcMain.handle('provider:getStatus', event => {
@@ -220,7 +223,6 @@ app.whenReady().then(async () => {
   new UpdateIpcHandler(updateService).register()
   new DebugIpcHandler().register()
   updateService.start()
-  app.on('before-quit', () => updateService.dispose())
 
   const runJournal = new RunJournalStore(path.join(app.getPath('userData'), 'run-journals'))
   const workspaceChanges = new WorkspaceChangesService(app.getPath('userData'), (absPath) =>
@@ -363,7 +365,6 @@ app.whenReady().then(async () => {
   new TerminalIpcHandler().register()
   const localStt = new LocalSttService({ userDataDir: app.getPath('userData') })
   const speakerModel = new SpeakerModelService({ userDataDir: app.getPath('userData') })
-  app.on('before-quit', () => localStt.dispose())
   const speechRecognition = new SpeechRecognitionService(() => provider.getSpeechConfig(), localStt)
   new WakeWordIpcHandler(speechRecognition, localStt, speakerModel).register(payload => {
     console.info(`[wake-word] "${payload.phrase}" score=${payload.score.toFixed(3)}`)
@@ -394,7 +395,6 @@ app.whenReady().then(async () => {
   trayCoordinator.subscribe(() => {
     voiceOverlay.syncSectionVisibility()
   })
-  app.on('before-quit', () => voiceOverlay.dispose())
   new VoiceAssistantIpcHandler(voiceOrchestrator, (payload) => voiceOverlay.update(payload)).register()
   const allowedPermissions = new Set(['media', 'clipboard-sanitized-write', 'clipboard-read'])
   const isTrustedPermissionTarget = (
@@ -450,7 +450,11 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', onSystemResume)
   scheduledTasks.refresh()
 
-  shutdownServices = () => {
+  shutdownServices = async () => {
+    authService.dispose()
+    updateService.dispose()
+    localStt.dispose()
+    voiceOverlay.dispose()
     trayManager.dispose()
     trayCoordinator.dispose()
     scheduledTasks.stop()
@@ -458,8 +462,7 @@ app.whenReady().then(async () => {
     workspaceIpcHandler.closeAllWatchers()
     workspaceChanges.closeAllWatchers()
     codeContextIpc.dispose()
-    void codeContext.dispose()
-    return sessions.flush()
+    await Promise.allSettled([codeContext.dispose(), sessions.flush()])
   }
 
   app.on('activate', () => {
@@ -496,3 +499,4 @@ app.on('before-quit', (event) => {
     terminalSessionManager.shutdown()
   ]).finally(() => app.quit())
 })
+}

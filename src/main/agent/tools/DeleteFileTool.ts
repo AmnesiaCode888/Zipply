@@ -10,7 +10,8 @@ import {
   type ToolResult,
   type ToolTargetRef
 } from '../core/ToolBase'
-import { assertFileNotStale, isBinaryFile } from '../../services/pathUtils'
+import { isBinaryFile } from '../../services/pathUtils'
+import { assertFileNotStale } from '../core/agentWorkspacePath'
 import { buildFileDiff } from './fs/diffBuilder'
 import {
   detectLineEndingAndBom,

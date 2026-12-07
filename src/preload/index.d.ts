@@ -307,7 +307,7 @@ export interface WindowApi {
     deleteSttModel?: (modelId: string) => Promise<LocalSttModelStatus[]>
     onSttDownloadProgress?: (callback: (progress: LocalSttDownloadProgress) => void) => () => void
     transcribe?: (payload: VoiceTranscribeRequest) => Promise<VoiceTranscribeResult>
-    startTurn?: (payload: VoiceTurnStartRequest) => Promise<void>
+    startTurn?: (payload: VoiceTurnStartRequest) => Promise<{ ok: true; turnId: string }>
     cancelTurn?: (turnId: string) => void
     onTurnEvent?: (callback: (event: VoiceTurnEvent) => void) => () => void
     onTtsChunk?: (callback: (chunk: VoiceTtsChunkEvent) => void) => () => void

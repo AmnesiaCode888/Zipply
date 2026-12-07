@@ -1,4 +1,8 @@
 import * as ort from 'onnxruntime-web'
+import { releaseOrtSessions } from './onnx-env'
+import { cosineSimilarity } from './voice-audio-dsp'
+
+export { cosineSimilarity }
 
 const SAMPLE_RATE = 16_000
 const WIN_LENGTH = 400 // 25 ms
@@ -122,23 +126,6 @@ export function l2Normalize(vec: ArrayLike<number>): number[] {
   return out
 }
 
-export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): number {
-  const len = Math.min(a.length, b.length)
-  if (len === 0) return 0
-  let dot = 0
-  let na = 0
-  let nb = 0
-  for (let i = 0; i < len; i++) {
-    const va = a[i]
-    const vb = b[i]
-    dot += va * vb
-    na += va * va
-    nb += vb * vb
-  }
-  const denom = Math.sqrt(na) * Math.sqrt(nb)
-  return denom > 1e-8 ? dot / denom : 0
-}
-
 /**
  * Computes Kaldi-compatible 80-dim log-mel filterbank features with per-utterance CMVN.
  */
@@ -257,10 +244,15 @@ export class SpeakerVerifier {
       try {
         const bytes = await window.api?.voice?.readSpeakerModelBytes?.()
         if (!bytes || bytes.byteLength < 1000 || this.disposed) return false
-        this.session = await ort.InferenceSession.create(bytes, {
+        const session = await ort.InferenceSession.create(bytes, {
           executionProviders: ['wasm'],
           graphOptimizationLevel: 'all'
         })
+        if (this.disposed) {
+          await releaseOrtSessions(session)
+          return false
+        }
+        this.session = session
         return true
       } catch (err) {
         console.warn('[speaker-verifier] failed to initialize ONNX session:', err)
@@ -302,8 +294,6 @@ export class SpeakerVerifier {
     this.disposed = true
     const sess = this.session
     this.session = null
-    if (sess) {
-      await sess.release().catch(() => {})
-    }
+    await releaseOrtSessions(sess)
   }
 }

@@ -405,7 +405,7 @@ const api = {
     },
     transcribe: (payload: VoiceTranscribeRequest): Promise<VoiceTranscribeResult> =>
       ipcRenderer.invoke(VOICE_TRANSCRIBE_CHANNEL, payload),
-    startTurn: (payload: VoiceTurnStartRequest): Promise<void> =>
+    startTurn: (payload: VoiceTurnStartRequest): Promise<{ ok: true; turnId: string }> =>
       ipcRenderer.invoke(VOICE_TURN_START_CHANNEL, payload),
     cancelTurn: (turnId: string): void => ipcRenderer.send(VOICE_TURN_CANCEL_CHANNEL, turnId),
     onTurnEvent: (callback: (event: VoiceTurnEvent) => void): (() => void) => {

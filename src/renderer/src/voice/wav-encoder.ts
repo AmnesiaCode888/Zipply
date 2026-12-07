@@ -1,4 +1,4 @@
-import { WAKE_WORD_SAMPLE_RATE } from './wakeword-engine'
+import { WAKE_WORD_SAMPLE_RATE } from './voice-audio-dsp'
 
 /**
  * Encodes mono float32 frames ([-1..1]) into a standard 16-bit PCM WAV buffer.

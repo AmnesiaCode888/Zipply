@@ -204,8 +204,17 @@ function getOrCreateDialog(): HTMLDialogElement {
   if (dialog) return dialog
   dialog = document.createElement('dialog')
   dialog.className = 'revert-confirm-dialog'
+  let closeOnBackdrop = false
+  dialog.addEventListener('pointerdown', event => {
+    closeOnBackdrop = event.target === dialog && event.button === 0
+  })
+  dialog.addEventListener('pointercancel', () => {
+    closeOnBackdrop = false
+  })
   dialog.addEventListener('click', event => {
-    if (event.target === dialog) dialog!.close()
+    const shouldClose = closeOnBackdrop && event.target === dialog && event.detail > 0
+    closeOnBackdrop = false
+    if (shouldClose) dialog!.close()
   })
   document.body.append(dialog)
   return dialog
@@ -357,14 +366,14 @@ export function initMessageActions({
         rawAttachmentsJson: userEl.dataset.attachments,
         rawSegmentsJson: userEl.dataset.segments
       })
+      const checkpointId = turn.dataset.checkpointId
+      const ctx = getContext()
       const revertPayload: RevertedUserMessagePayload = {
         rawText: userEl.dataset.rawText ?? userEl.textContent ?? '',
         attachments: parsed.attachments,
         segments: parsed.segments,
-        previewUrls: getCachedAttachmentPreviewMap()
+        previewUrls: getCachedAttachmentPreviewMap(ctx.folderPath)
       }
-      const checkpointId = turn.dataset.checkpointId
-      const ctx = getContext()
 
       void (async () => {
         let preview: CheckpointPreview | undefined
