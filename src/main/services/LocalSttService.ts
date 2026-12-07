@@ -1,6 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {
   LOCAL_STT_MODEL_CATALOG,
@@ -69,18 +70,109 @@ export function resolveLocalWhisperModelId(rawModel?: string): string {
   return trimmed
 }
 
-function findPythonExecutable(): string {
-  const candidates = [
-    process.env.ZIPPLY_STT_PYTHON,
+const STT_PIP_PACKAGES = ['faster-whisper', 'onnx-asr', 'huggingface-hub', 'onnxruntime', 'soundfile']
+
+function getManagedVenvDir(userDataDir: string): string {
+  return path.join(userDataDir, 'stt-venv')
+}
+
+function getVenvPythonPath(venvDir: string): string {
+  return process.platform === 'win32'
+    ? path.join(venvDir, 'Scripts', 'python.exe')
+    : path.join(venvDir, 'bin', 'python')
+}
+
+function isCommandName(p: string): boolean {
+  return !p.includes(path.sep) && !p.includes('/')
+}
+
+function canExecute(exe: string, args: string[] = ['--version'], timeoutMs = 4000): boolean {
+  if (!exe) return false
+  if (!isCommandName(exe) && !existsSync(exe)) return false
+  try {
+    const res = spawnSync(exe, args, { stdio: 'ignore', windowsHide: true, timeout: timeoutMs })
+    return !res.error && res.status === 0
+  } catch {
+    return false
+  }
+}
+
+function hasRequiredSttPackages(pythonExe: string, isOnnxModel: boolean): boolean {
+  const checkCode = isOnnxModel
+    ? 'import onnx_asr, onnxruntime, soundfile'
+    : 'import faster_whisper, huggingface_hub, soundfile'
+  return canExecute(pythonExe, ['-c', checkCode], 10000)
+}
+
+function getSystemPythonCandidates(userDataDir: string): string[] {
+  const localAppData = process.env.LOCALAPPDATA || ''
+  const winExtra =
+    process.platform === 'win32'
+      ? [
+          localAppData ? path.join(localAppData, 'Programs', 'Python', 'Python311', 'python.exe') : '',
+          localAppData ? path.join(localAppData, 'Programs', 'Python', 'Python312', 'python.exe') : '',
+          localAppData ? path.join(localAppData, 'Programs', 'Python', 'Python310', 'python.exe') : '',
+          localAppData ? path.join(localAppData, 'Programs', 'Python', 'Python313', 'python.exe') : '',
+          'C:\\Python311\\python.exe',
+          'C:\\Python312\\python.exe',
+          'python.exe',
+          'python'
+        ]
+      : ['/usr/bin/python3', '/usr/local/bin/python3', 'python3', 'python']
+
+  return [
+    process.env.ZIPPLY_STT_PYTHON || '',
+    getVenvPythonPath(getManagedVenvDir(userDataDir)),
     'D:\\tmp\\zipply-ww-venv\\Scripts\\python.exe',
     path.join(process.cwd(), '.venv', 'Scripts', 'python.exe'),
     path.join(process.cwd(), '.venv', 'bin', 'python'),
-    process.platform === 'win32' ? 'python.exe' : 'python3'
-  ]
+    ...winExtra
+  ].filter(Boolean)
+}
+
+function findUvExecutable(): string | null {
+  const home = os.homedir()
+  const localAppData = process.env.LOCALAPPDATA || ''
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          'uv.exe',
+          'uv',
+          path.join(home, '.local', 'bin', 'uv.exe'),
+          localAppData ? path.join(localAppData, 'hermes', 'bin', 'uv.exe') : '',
+          path.join(home, '.cargo', 'bin', 'uv.exe')
+        ]
+      : [
+          'uv',
+          path.join(home, '.local', 'bin', 'uv'),
+          path.join(home, '.cargo', 'bin', 'uv'),
+          '/usr/local/bin/uv'
+        ]
   for (const c of candidates) {
-    if (!c) continue
-    if (!c.includes(path.sep) && !c.includes('/')) return c
-    if (existsSync(c)) return c
+    if (c && canExecute(c, ['--version'])) return c
+  }
+  return null
+}
+
+function runProcessAsync(exe: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(exe, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    let stderrTail = ''
+    child.stderr?.on('data', (c: Buffer) => {
+      stderrTail = (stderrTail + c.toString('utf8')).slice(-1200)
+    })
+    child.on('error', (err) => reject(err))
+    child.on('exit', (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(stderrTail.trim() || `Код завершения ${code ?? 'unknown'}`))
+    })
+  })
+}
+
+function findPythonExecutable(userDataDir?: string): string {
+  const candidates = getSystemPythonCandidates(userDataDir || '')
+  for (const c of candidates) {
+    if (canExecute(c)) return c
   }
   return process.platform === 'win32' ? 'python' : 'python3'
 }
@@ -117,7 +209,10 @@ export interface LocalSttServiceOptions {
  */
 export class LocalSttService {
   private readonly userDataDir: string
-  private readonly pythonPath: string
+  private readonly explicitPythonPath?: string
+  private pythonPath: string
+  private verifiedPythonPath = ''
+  private bootstrapPromise: Promise<string> | null = null
   private readonly scriptPath: string
   private readonly modelsDir: string
   private child: ChildProcess | null = null
@@ -134,9 +229,87 @@ export class LocalSttService {
 
   constructor(options: LocalSttServiceOptions) {
     this.userDataDir = options.userDataDir
-    this.pythonPath = options.pythonPath ?? findPythonExecutable()
+    this.explicitPythonPath = options.pythonPath
+    this.pythonPath = options.pythonPath ?? findPythonExecutable(options.userDataDir)
     this.scriptPath = options.scriptPath ?? findScriptPath()
     this.modelsDir = options.modelsDir ?? findModelsDir(options.userDataDir)
+  }
+
+  private async ensurePythonReady(isOnnxModel: boolean): Promise<string> {
+    if (this.explicitPythonPath) return this.explicitPythonPath
+
+    if (
+      this.verifiedPythonPath &&
+      canExecute(this.verifiedPythonPath) &&
+      hasRequiredSttPackages(this.verifiedPythonPath, isOnnxModel)
+    ) {
+      this.pythonPath = this.verifiedPythonPath
+      return this.verifiedPythonPath
+    }
+
+    for (const candidate of getSystemPythonCandidates(this.userDataDir)) {
+      if (canExecute(candidate) && hasRequiredSttPackages(candidate, isOnnxModel)) {
+        this.verifiedPythonPath = candidate
+        this.pythonPath = candidate
+        return candidate
+      }
+    }
+
+    if (this.bootstrapPromise) {
+      return this.bootstrapPromise
+    }
+
+    this.bootstrapPromise = this.bootstrapManagedVenv(isOnnxModel).finally(() => {
+      this.bootstrapPromise = null
+    })
+    return this.bootstrapPromise
+  }
+
+  private async bootstrapManagedVenv(isOnnxModel: boolean): Promise<string> {
+    const venvDir = getManagedVenvDir(this.userDataDir)
+    const venvPython = getVenvPythonPath(venvDir)
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONUNBUFFERED: '1',
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    }
+
+    if (!canExecute(venvPython)) {
+      mkdirSync(path.dirname(venvDir), { recursive: true })
+      const uv = findUvExecutable()
+      if (uv) {
+        try {
+          await runProcessAsync(uv, ['venv', '--python', '3.11', venvDir], env)
+        } catch {
+          await runProcessAsync(uv, ['venv', venvDir], env)
+        }
+      } else {
+        const sysPython = getSystemPythonCandidates(this.userDataDir).find((c) => canExecute(c))
+        if (!sysPython) {
+          throw new Error(
+            'Не найден Python 3.10+ или uv для локального распознавания речи. Установите Python (python.org) или uv (astral.sh/uv) и нажмите «Повторить».'
+          )
+        }
+        await runProcessAsync(sysPython, ['-m', 'venv', venvDir], env)
+      }
+    }
+
+    if (!hasRequiredSttPackages(venvPython, isOnnxModel)) {
+      const uv = findUvExecutable()
+      if (uv) {
+        await runProcessAsync(uv, ['pip', 'install', '--python', venvPython, ...STT_PIP_PACKAGES], env)
+      } else {
+        await runProcessAsync(venvPython, ['-m', 'pip', 'install', ...STT_PIP_PACKAGES], env)
+      }
+    }
+
+    if (!canExecute(venvPython) || !hasRequiredSttPackages(venvPython, isOnnxModel)) {
+      throw new Error('Не удалось подготовить Python-окружение для локального распознавания речи.')
+    }
+
+    this.verifiedPythonPath = venvPython
+    this.pythonPath = venvPython
+    return venvPython
   }
 
   private resolveInsideModelsDir(subdir: string): string {
@@ -258,21 +431,50 @@ export class LocalSttService {
     }
 
     this.downloadingRepo = runtimeId
-    this.downloadPromise = new Promise<LocalSttModelStatus[]>((resolve, reject) => {
-      const env = {
-        ...process.env,
-        PYTHONUNBUFFERED: '1',
-        HF_HOME: process.env.HF_HOME || path.join(this.userDataDir, 'hf-cache'),
-        HF_HUB_DISABLE_TELEMETRY: '1',
-        ZIPPLY_STT_MODELS_DIR: this.modelsDir
+    this.downloadPromise = (async () => {
+      onProgress?.({
+        modelId,
+        repoId,
+        status: 'downloading',
+        percent: 1,
+        downloadedMb: 0,
+        totalMb
+      })
+
+      let pythonExe: string
+      try {
+        pythonExe = await this.ensurePythonReady(Boolean(localFolder))
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        this.downloadingRepo = ''
+        this.downloadPromise = null
+        onProgress?.({
+          modelId,
+          repoId,
+          status: 'error',
+          percent: 0,
+          downloadedMb: 0,
+          totalMb,
+          error: message
+        })
+        throw err instanceof Error ? err : new Error(message)
       }
 
-      const baselineBytes = this.getDirSizeBytes(path.join(this.modelsDir, 'blobs'))
-      const child = spawn(
-        this.pythonPath,
-        [this.scriptPath, '--download-only', '--model', runtimeId, '--download-root', this.modelsDir],
-        { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
-      )
+      return new Promise<LocalSttModelStatus[]>((resolve, reject) => {
+        const env = {
+          ...process.env,
+          PYTHONUNBUFFERED: '1',
+          HF_HOME: process.env.HF_HOME || path.join(this.userDataDir, 'hf-cache'),
+          HF_HUB_DISABLE_TELEMETRY: '1',
+          ZIPPLY_STT_MODELS_DIR: this.modelsDir
+        }
+
+        const baselineBytes = this.getDirSizeBytes(path.join(this.modelsDir, 'blobs'))
+        const child = spawn(
+          pythonExe,
+          [this.scriptPath, '--download-only', '--model', runtimeId, '--download-root', this.modelsDir],
+          { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+        )
       this.downloadChild = child
 
       let stderrTail = ''
@@ -309,6 +511,7 @@ export class LocalSttService {
 
       child.on('error', (err) => {
         clearDownloadState()
+        this.verifiedPythonPath = ''
         onProgress?.({
           modelId,
           repoId,
@@ -348,6 +551,7 @@ export class LocalSttService {
         }
       })
     })
+    })()
 
     return this.downloadPromise
   }
@@ -405,23 +609,26 @@ export class LocalSttService {
     return this.startPromise
   }
 
-  private spawnDaemon(model: string): Promise<{ port: number; model: string }> {
+  private async spawnDaemon(model: string): Promise<{ port: number; model: string }> {
     if (!existsSync(this.scriptPath)) {
-      return Promise.reject(new Error(`Не найден скрипт локального STT: ${this.scriptPath}`))
+      throw new Error(`Не найден скрипт локального STT: ${this.scriptPath}`)
     }
+
+    const isOnnxModel = Boolean(findCatalogEntry(model)?.localFolder)
+    const pythonExe = await this.ensurePythonReady(isOnnxModel)
 
     return new Promise((resolve, reject) => {
       const token = randomBytes(32).toString('hex')
       const env = {
         ...process.env,
         PYTHONUNBUFFERED: '1',
-        HF_HOME: process.env.HF_HOME || 'D:\\tmp\\hf-cache',
+        HF_HOME: process.env.HF_HOME || path.join(this.userDataDir, 'hf-cache'),
         ZIPPLY_STT_MODELS_DIR: this.modelsDir,
         ZIPPLY_STT_AUTH_TOKEN: token
       }
 
       const child = spawn(
-        this.pythonPath,
+        pythonExe,
         [this.scriptPath, '--model', model, '--download-root', this.modelsDir],
         { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
       )

@@ -489,7 +489,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     'ask',
     (val) => setTrustPolicy(val as McpTrustPolicy)
   )
-  const trustHint = el('p', 'settings-access-hint text-reel', TRUST_HINTS.ask)
+  const trustHint = el('p', 'settings-access-hint', TRUST_HINTS.ask)
   trustHint.id = 'plugins-trust-hint'
   trustRow.append(trustHead, trustSegments, trustHint)
 
