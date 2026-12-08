@@ -180,6 +180,73 @@ test('ContextCompactor.compactAsync does not mutate caller message content or to
   assert.equal(msg2.tool_calls[0].function.arguments, longArgs)
 })
 
+test('compacted history snapshots replace the old context and retain later turns', () => {
+  const { resolveHistorySnapshots } = load('src/shared/historySnapshots.ts')
+  const saved = [{ role: 'user', content: 'previous question' }, { role: 'assistant', content: 'previous answer' }]
+  const history = [
+    { role: 'user', content: 'obsolete uncompressed history' },
+    { role: 'assistant', name: 'zipply_context_snapshot', content: JSON.stringify(saved) },
+    { role: 'user', content: 'current question' }
+  ]
+  assert.deepEqual(resolveHistorySnapshots(history), [...saved, history[2]])
+  assert.deepEqual(resolveHistorySnapshots([{ role: 'assistant', name: 'zipply_context_snapshot', content: 'broken' }]),
+    [{ role: 'assistant', name: 'zipply_context_snapshot', content: 'broken' }])
+})
+
+test('summary requests do not serialize image data and keep the original history intact', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const image = `data:image/png;base64,${'a'.repeat(50000)}`
+  const history = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: [{ type: 'text', text: 'Describe this' }, { type: 'image_url', image_url: { url: image } }] },
+    { role: 'assistant', content: 'Description' },
+    { role: 'user', content: 'Next question' }
+  ]
+  let called = false
+  await ContextCompactor.compactAsync(history, {
+    force: true, summaryInputBudgetTokens: 300,
+    summarize: async chunk => {
+      called = true
+      assert.ok(!JSON.stringify(chunk).includes(image))
+      assert.match(JSON.stringify(chunk), /прикреплено изображение/)
+      return 'Description of earlier conversation'
+    }
+  })
+  assert.ok(called)
+  assert.equal(history[1].content[1].image_url.url, image)
+})
+
+test('summary failure preserves its cause without changing caller history', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const history = [{ role: 'system', content: 'system' }, { role: 'user', content: 'before' },
+    { role: 'assistant', content: 'answer' }, { role: 'user', content: 'next' }]
+  await assert.rejects(() => ContextCompactor.compactAsync(history, {
+    force: true, summarize: async () => { throw new Error('HTTP 429: лимит исчерпан') }
+  }), /История сохранена.*HTTP 429: лимит исчерпан/)
+  assert.equal(history[1].content, 'before')
+})
+
+test('message-count compaction summarizes older turns instead of silently forgetting them', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const history = [{ role: 'system', content: 'system' }]
+  for (let i = 0; i < 32; i++) {
+    history.push({ role: 'user', content: `question ${i}` }, { role: 'assistant', content: `answer ${i}` })
+  }
+  history.push({ role: 'user', content: 'latest question' })
+  let summarized = false
+  const compacted = await ContextCompactor.compactAsync(history, {
+    contextLength: 100000,
+    summarize: async messages => {
+      assert.ok(messages.some(message => message.content === 'question 0'))
+      summarized = true
+      return 'Earlier discussion includes question 0.'
+    }
+  })
+  assert.ok(summarized)
+  assert.ok(compacted.some(message => String(message.content).includes('question 0')))
+  assert.equal(compacted.at(-1).content, 'latest question')
+})
+
 test('resolveMessageAttachments tracks real user turns across synthetic runtime messages', async () => {
   const { resolveMessageAttachments } = load('src/main/agent/services/chat/messageSanitizer.ts')
   const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')

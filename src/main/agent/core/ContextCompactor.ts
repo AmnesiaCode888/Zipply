@@ -233,8 +233,11 @@ export class ContextCompactor {
   }
 
   static async compactAsync(messages: OpenAiMessage[], options: CompactorOptions = {}): Promise<OpenAiMessage[]> {
-    messages = this.applySlidingWindow(messages, options.maxHistoryMessages)
     messages = this.withTaskState(messages, options.taskState)
+    // Summarize older turns before enforcing a message-count limit; dropping them
+    // here silently erased earlier user requests even when the context still fit.
+    const historyLimit = options.maxHistoryMessages ?? this.DEFAULT_MAX_HISTORY_MESSAGES
+    const overHistoryLimit = historyLimit > 0 && messages.length > historyLimit && !!options.summarize
     const meta = options.attachmentMeta
     const limit = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)
     const reserve = Math.max(Math.floor(limit * 0.2), typeof options.maxTokens === 'number' ? options.maxTokens : 0)
@@ -243,11 +246,11 @@ export class ContextCompactor {
     const baseBudget = Math.max(1, limit - reserve - schemaTokens)
     const initialTokens = this._estimateTokens(messages, meta)
     const softMaskThreshold = Math.min(baseBudget, 80_000)
-    if (!options.force && initialTokens <= softMaskThreshold) return messages.map(m => ({ ...m }))
+    if (!options.force && !overHistoryLimit && initialTokens <= softMaskThreshold) return messages.map(m => ({ ...m }))
 
     // For large context windows (e.g. 500k-1M), mask stale tool bodies in batches of >= 8
     // once over 80k tokens to cut redundant input costs while amortizing KV-cache rebuilds.
-    if (!options.force && initialTokens <= baseBudget) {
+    if (!options.force && !overHistoryLimit && initialTokens <= baseBudget) {
       if (this.countMaskableToolOutputs(messages, 6) < 8) return messages.map(m => ({ ...m }))
       return this.maskStaleToolOutputs(messages, 6)
     }
@@ -260,7 +263,7 @@ export class ContextCompactor {
 
     // Cheap deterministic observation masking first: drop stale tool bodies before paying for LLM summarization.
     const masked = this.maskStaleToolOutputs(messages, 4)
-    if (!options.force && this._estimateTokens(masked, meta) <= budget) {
+    if (!options.force && !overHistoryLimit && this._estimateTokens(masked, meta) <= budget) {
       return masked
     }
 
@@ -272,10 +275,13 @@ export class ContextCompactor {
     let result = masked.map(m => ({ ...m }))
     const expandAttachmentsForSummary = ({ responsesOutput: _responsesOutput, reasoning_content: _reasoningContent, content: originalContent, ...msg }: OpenAiMessage): OpenAiMessage => {
       const summaryContent = AttachmentResolver.withoutGeneratedImages(originalContent)
-      if (!meta || !Array.isArray(summaryContent)) return { ...msg, content: summaryContent }
+      if (!Array.isArray(summaryContent)) return { ...msg, content: summaryContent }
       const content = summaryContent.map((part) => {
+        if (part.type === 'image_url' && part.image_url?.url?.startsWith('data:image/')) {
+          return { type: 'text', text: '[К сообщению было прикреплено изображение; его содержимое недоступно при текстовом резюмировании.]' }
+        }
         if (part.type === 'text' && typeof part.text === 'string' && part.text.startsWith('zipply-document:')) {
-          const resolved = meta.texts.get(part.text)
+          const resolved = meta?.texts.get(part.text)
           if (resolved !== undefined) return { ...part, text: resolved }
         }
         return part
@@ -314,7 +320,10 @@ export class ContextCompactor {
     const callSummarizer = async (chunk: OpenAiMessage[]): Promise<string> => {
       let summary: string
       try { summary = (await options.summarize!(chunk)).trim() }
-      catch { throw new Error('Не удалось выполнить резюмирование контекста. История сохранена; повторите запрос.') }
+      catch (error) {
+        const detail = error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 300) : ''
+        throw new Error(`Не удалось выполнить резюмирование контекста. История сохранена.${detail ? ` Причина: ${detail}` : ' Повторите запрос.'}`)
+      }
       if (!summary) throw new Error('Не удалось выполнить резюмирование контекста: модель вернула пустой ответ.')
       return summary
     }

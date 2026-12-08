@@ -1,4 +1,5 @@
 import { formatDisplayErrorMessage } from '../../shared/apiError'
+import { resolveHistorySnapshots } from '../../shared/historySnapshots'
 import { isSubagentActiveStatus } from '../../shared/subagents'
 import type { AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentSteerPayload } from '../../shared/agentEvents'
 import type { AgentContentPart, ChatAttachment, UserMessageSegment } from '../../shared/attachments'
@@ -935,7 +936,7 @@ export function startLiveTurn({
         break
       }
       case 'history': {
-        onHistory?.([...baseHistory, ...event.messages])
+        onHistory?.(resolveHistorySnapshots([...baseHistory, ...event.messages]))
         break
       }
       case 'reminder_schedule': {

@@ -31,6 +31,7 @@ import { extractToolTargetPaths } from './ToolPathExtractor'
 import { executionArgumentKey } from './toolArguments'
 import { AttachmentResolver, createAttachmentResolutionMap } from './AttachmentResolver'
 import { getModelContextLength } from '../../../shared/models'
+import { resolveHistorySnapshots } from '../../../shared/historySnapshots'
 import { MAX_USER_PROMPT_BYTES, countUtf8Bytes, sliceUtf8ByBytes } from '../../../shared/userPrompt'
 import type { RunJournalCheckpoint } from './RunJournal'
 import { buildStreamingToolPreview } from './StreamingToolParser'
@@ -96,6 +97,7 @@ export class AgentRunner {
     abortSignal?: AbortSignal,
     parentBlackboard: Blackboard | null = null
   ): Promise<void> {
+    history = resolveHistorySnapshots(history)
     const runStartedAt = Date.now()
     const blackboard = parentBlackboard ? parentBlackboard.createChild() : new Blackboard()
     const inheritedBudget = parentBlackboard?.getArtifact('runBudget')

@@ -4,6 +4,28 @@ const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
 
+test('AgentRunner restores saved compaction snapshots before sending history to the model', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const originalFetch = global.fetch
+  let sent
+  global.fetch = async (_url, options) => {
+    sent = JSON.parse(options.body).messages
+    return Response.json({ choices: [{ message: { content: 'Done.' } }] })
+  }
+  const old = [{ role: 'user', content: 'remember this' }, { role: 'assistant', content: 'remembered' }]
+  const history = [{ role: 'user', content: 'discarded duplicate' },
+    { role: 'assistant', name: 'zipply_context_snapshot', content: JSON.stringify(old) },
+    { role: 'user', content: 'what did I say?' }]
+  try {
+    await AgentRunner.run({ id: 'zipply', getTools: () => [], getHandler: () => undefined },
+      history, { model: 'test', stream: false }, () => {})
+  } finally { global.fetch = originalFetch }
+  assert.ok(sent.some(message => message.content === 'remember this'))
+  assert.ok(sent.some(message => message.content === 'remembered'))
+  assert.ok(sent.some(message => message.content === 'what did I say?'))
+  assert.ok(!sent.some(message => message.name === 'zipply_context_snapshot' || message.content === 'discarded duplicate'))
+})
+
 test('AgentRunner sends only requested visual instructions and compacts previous visual blocks', async () => {
   const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
   const originalFetch = global.fetch
