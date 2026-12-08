@@ -11,7 +11,7 @@
   **Autonomous Desktop AI Coding Workspace**
 
   [![Website](https://img.shields.io/badge/Website-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my)
-  [![Version](https://img.shields.io/badge/Version-0.2.0-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
+  [![Version](https://img.shields.io/badge/Version-0.2.1-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
   [![Telegram](https://img.shields.io/badge/Telegram-@zipplyai-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/zipplyai)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Electron](https://img.shields.io/badge/Electron-33-1E293B?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
@@ -33,6 +33,11 @@
 </div>
 
 ---
+
+## What's New in v0.2.1
+
+- **Telegram bot control.** Connect a bot in Settings, pair a Telegram account, and interact with Zipply chats and projects remotely.
+- **Streaming reliability.** Keep completed responses when the connection closes after the model's terminal finish reason.
 
 ## What's New in v0.2.0
 
@@ -58,7 +63,7 @@
 
 ## Downloads
 
-Current version: **`v0.2.0`**. Pre-built packages for **Windows** (`.exe` NSIS installer) and **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) are distributed via:
+Current version: **`v0.2.1`**. Pre-built packages for **Windows** (`.exe` NSIS installer) and **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) are distributed via:
 
 * **Official Website**: [zipply.my](https://zipply.my)
 * **GitHub Releases**: [github.com/AmnesiaCode888/Zipply/releases](https://github.com/AmnesiaCode888/Zipply/releases)

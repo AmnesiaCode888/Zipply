@@ -134,7 +134,7 @@ async function probeHttp(config: McpServerResolvedConfig, timeoutMs: number): Pr
         params: {
           protocolVersion: '2025-03-26',
           capabilities: {},
-          clientInfo: { name: 'Zipply', version: '0.2.0' }
+          clientInfo: { name: 'Zipply', version: '0.2.1' }
         }
       },
       controller.signal
@@ -266,7 +266,7 @@ async function probeStdio(config: McpServerResolvedConfig, timeoutMs: number): P
     const initRes = await callStdioRpc(1, 'initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
-      clientInfo: { name: 'Zipply', version: '0.2.0' }
+      clientInfo: { name: 'Zipply', version: '0.2.1' }
     })
     if (initRes.error) {
       throw new Error(initRes.error.message || 'MCP handshake отклонён сервером.')

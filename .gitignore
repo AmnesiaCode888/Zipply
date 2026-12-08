@@ -9,6 +9,8 @@ build
 !.vscode/extensions.json
 .idea
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
 scratch/
 weppy-project-sync/
 .env

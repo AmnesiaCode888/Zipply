@@ -11,7 +11,7 @@
   **Автономная десктопная AI-среда разработки**
 
   [![Website](https://img.shields.io/badge/Сайт-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my)
-  [![Version](https://img.shields.io/badge/Версия-0.2.0-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
+  [![Version](https://img.shields.io/badge/Версия-0.2.1-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
   [![Telegram](https://img.shields.io/badge/Telegram-@zipplyai-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/zipplyai)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Electron](https://img.shields.io/badge/Electron-33-1E293B?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
@@ -34,6 +34,11 @@
 </div>
 
 ---
+
+## Что нового в v0.2.1
+
+- **Управление через Telegram.** Подключите бота в настройках, привяжите аккаунт и работайте с чатами и проектами Zipply удалённо.
+- **Стабильность потоковых ответов.** Завершённый ответ сохраняется при обрыве соединения после признака завершения модели.
 
 ## Что нового в v0.2.0
 
@@ -59,7 +64,7 @@
 
 ## Скачивание
 
-Текущая версия: **`v0.2.0`**. Готовые сборки для **Windows** (установщик `.exe` NSIS) и **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) доступны на официальных страницах:
+Текущая версия: **`v0.2.1`**. Готовые сборки для **Windows** (установщик `.exe` NSIS) и **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) доступны на официальных страницах:
 
 * **Официальный сайт**: [zipply.my](https://zipply.my)
 * **GitHub Releases**: [github.com/AmnesiaCode888/Zipply/releases](https://github.com/AmnesiaCode888/Zipply/releases)
