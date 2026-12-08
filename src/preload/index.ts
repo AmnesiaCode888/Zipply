@@ -1,5 +1,6 @@
 import type { PersistedChatSession } from '../shared/chatSession'
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
+import { TELEGRAM_CHANNELS, type TelegramBotState, type TelegramSettingsActionResult } from '../shared/telegram'
 import type { AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
 import type { ApiPresetId } from '../shared/apiPresets'
@@ -520,6 +521,24 @@ const api = {
       ipcRenderer.invoke('mcp:importJson', { rawJson }),
     testServer: (id: string): Promise<McpServerPublicView> =>
       ipcRenderer.invoke('mcp:testServer', { id })
+  },
+  telegram: {
+    getState: (): Promise<TelegramBotState> => ipcRenderer.invoke(TELEGRAM_CHANNELS.getState),
+    saveToken: (token: string): Promise<TelegramSettingsActionResult> =>
+      ipcRenderer.invoke(TELEGRAM_CHANNELS.saveToken, { token }),
+    clearToken: (): Promise<TelegramSettingsActionResult> =>
+      ipcRenderer.invoke(TELEGRAM_CHANNELS.clearToken),
+    setEnabled: (enabled: boolean): Promise<TelegramSettingsActionResult> =>
+      ipcRenderer.invoke(TELEGRAM_CHANNELS.setEnabled, { enabled }),
+    generatePairCode: (): Promise<TelegramSettingsActionResult> =>
+      ipcRenderer.invoke(TELEGRAM_CHANNELS.generatePairCode),
+    unlinkUser: (userId: number): Promise<TelegramSettingsActionResult> =>
+      ipcRenderer.invoke(TELEGRAM_CHANNELS.unlinkUser, { userId }),
+    onStateChanged: (callback: (state: TelegramBotState) => void): (() => void) => {
+      const listener = (_: unknown, state: TelegramBotState) => callback(state)
+      ipcRenderer.on(TELEGRAM_CHANNELS.stateChanged, listener)
+      return () => ipcRenderer.removeListener(TELEGRAM_CHANNELS.stateChanged, listener)
+    }
   }
 }
 

@@ -55,6 +55,9 @@ import { McpConfigStore } from './services/mcp/McpConfigStore'
 import { McpRuntimeService } from './services/mcp/McpRuntimeService'
 import { McpTrustStore } from './services/mcp/McpTrustStore'
 import { McpIpcHandler } from './ipc/McpIpcHandler'
+import { TelegramConfigStore } from './services/telegram/TelegramConfigStore'
+import { TelegramBotService } from './services/telegram/TelegramBotService'
+import { TelegramIpcHandler } from './ipc/TelegramIpcHandler'
 import { APPEARANCE_STORAGE_KEY, parseAppearanceSettings } from '../shared/appearanceSettings'
 import { POWER_RESUME_CHANNEL, TRAY_COMMAND_CHANNEL, TRAY_SETTINGS_SYNC_CHANNEL } from '../shared/tray'
 
@@ -367,7 +370,7 @@ app.whenReady().then(async () => {
     onInvalidateServer: (serverId) => mcpRuntime.invalidateServer(serverId),
     onRevokeTrust: (serverId) => { mcpTrustStore.revokeServer(serverId) }
   }).register()
-  new AgentIpcHandler(
+  const agentIpcHandler = new AgentIpcHandler(
     provider,
     runJournal,
     workspaceChanges,
@@ -385,7 +388,30 @@ app.whenReady().then(async () => {
       onReminderTriggered: (task) => trayCoordinator.onReminderTriggered(task)
     },
     mcpServices
-  ).register()
+  )
+  agentIpcHandler.register()
+  const telegramConfig = new TelegramConfigStore(storage, secrets)
+  const telegramBot = new TelegramBotService({
+    config: telegramConfig,
+    sessions,
+    runs: agentIpcHandler.getRunService(),
+    interactions: agentIpcHandler.getInteractionBroker(),
+    getModelLabel: () => {
+      try {
+        return provider.getChatConfig().model || 'Zipply 1 Lite'
+      } catch {
+        return 'Не настроена'
+      }
+    },
+    getProjects: () => trayCoordinator.getSnapshot().projects,
+    getLiveWebContents: () => {
+      const win = windowManager.getMainWindow()
+      return win && !win.isDestroyed() ? win.webContents : undefined
+    }
+  })
+  const telegramIpc = new TelegramIpcHandler(telegramBot, () => windowManager.getMainWindow())
+  telegramIpc.register()
+  void telegramBot.initialize().catch(() => {})
   const workspaceIpcHandler = new WorkspaceIpcHandler(sessions, workspaceChanges, scheduledTasks)
   workspaceIpcHandler.register()
   terminalSessionManager.setLogDirectory(path.join(app.getPath('userData'), 'terminal-logs'))
@@ -489,7 +515,8 @@ app.whenReady().then(async () => {
     workspaceIpcHandler.closeAllWatchers()
     workspaceChanges.closeAllWatchers()
     codeContextIpc.dispose()
-    await Promise.allSettled([mcpRuntime.disposeAll(), codeContext.dispose(), sessions.flush()])
+    telegramIpc.dispose()
+    await Promise.allSettled([telegramBot.stop(), mcpRuntime.disposeAll(), codeContext.dispose(), sessions.flush()])
   }
 
   app.on('activate', () => {

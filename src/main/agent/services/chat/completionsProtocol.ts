@@ -286,7 +286,20 @@ export async function parseCompletionsStream(
 
   try {
     readStream: while (true) {
-      const { done, value } = await reader.read()
+      let next: ReadableStreamReadResult<Uint8Array>
+      try {
+        next = await reader.read()
+      } catch (error) {
+        // A terminal finish reason already makes the response complete (or
+        // explicitly incomplete). A later socket reset must not discard it.
+        // Before that marker, propagate the error so partial tool calls are
+        // never mistaken for a finished response.
+        const terminal = finishReason === 'stop' || finishReason === 'tool_calls' ||
+          finishReason === 'function_call' || finishReason === 'length' || finishReason === 'content_filter'
+        if (terminal && error instanceof TypeError && error.message === 'terminated') break
+        throw error
+      }
+      const { done, value } = next
       if (done) {
         const rest = decoder.decode()
         if (rest) buffer += rest

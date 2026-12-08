@@ -1,0 +1,466 @@
+import type { AgentEvent } from '../../../shared/agentEvents'
+import type { AgentEventSink } from '../../ipc/AgentInteractionBroker'
+import type {
+  TelegramBotClient,
+  TelegramInlineKeyboardButton,
+  TelegramInlineKeyboardMarkup
+} from './TelegramBotClient'
+import {
+  buildExpandableBlockquote,
+  escapeTelegramHtml,
+  markdownToTelegramHtml,
+  splitTelegramMessage
+} from './TelegramHtmlFormatter'
+import { TELEGRAM_BUTTON_ICONS } from './TelegramIcons'
+
+interface ToolLogEntry {
+  id: string
+  label: string
+  status: 'running' | 'completed' | 'error'
+}
+
+export interface TelegramRunBridgeOptions {
+  client: TelegramBotClient
+  chatId: number
+  userId: number
+  requestId: string
+  sessionId: string
+  mirrorSink?: () => AgentEventSink | undefined
+  onCancelRequested: () => void
+  onQuestionSent?: (questionId: string, options: string[]) => void
+  onFinalized: (result: { replyText: string; thinkingText: string; error?: string }) => void | Promise<void>
+}
+
+/**
+ * Bridges a single AgentRunService execution to a Telegram chat using Bot API 9.x draft streaming,
+ * expandable thinking/toolkit cards, colored interactive buttons, and zero chat clutter.
+ */
+export class TelegramRunBridge implements AgentEventSink {
+  readonly id: number
+  private destroyed = false
+  private readonly destroyListeners = new Set<() => void>()
+
+  private readonly draftId: number
+  private draftSupported = true
+  private draftText = ''
+  private thinkingText = ''
+  private currentStage = 'Обработка запроса…'
+  private tools: ToolLogEntry[] = []
+  private toolkitExpanded = false
+  private statusMessageId?: number
+  private fallbackPreviewMessageId?: number
+  private finished = false
+  private errorMessage?: string
+
+  private draftTimer?: ReturnType<typeof setTimeout>
+  private lastDraftSent = ''
+  private statusTimer?: ReturnType<typeof setTimeout>
+  private lastStatusHtml = ''
+  private typingInterval?: ReturnType<typeof setInterval>
+  private pendingOps: Promise<unknown> = Promise.resolve()
+
+  constructor(private readonly opts: TelegramRunBridgeOptions) {
+    this.id = -Math.abs(opts.userId || 1)
+    this.draftId = Math.max(1, (Date.now() ^ Math.floor(Math.random() * 1_000_000)) & 0x7fffffff)
+    this.startTypingPulse()
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+
+  once(event: 'destroyed', listener: () => void): void {
+    if (event === 'destroyed') this.destroyListeners.add(listener)
+  }
+
+  removeListener(event: 'destroyed', listener: () => void): void {
+    if (event === 'destroyed') this.destroyListeners.delete(listener)
+  }
+
+  destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.stopTimers()
+    for (const cb of this.destroyListeners) {
+      try { cb() } catch {}
+    }
+    this.destroyListeners.clear()
+  }
+
+  private stopTimers(): void {
+    if (this.draftTimer) clearTimeout(this.draftTimer)
+    if (this.statusTimer) clearTimeout(this.statusTimer)
+    if (this.typingInterval) clearInterval(this.typingInterval)
+    this.draftTimer = undefined
+    this.statusTimer = undefined
+    this.typingInterval = undefined
+  }
+
+  private startTypingPulse(): void {
+    void this.opts.client.sendChatAction(this.opts.chatId, 'typing').catch(() => {})
+    this.typingInterval = setInterval(() => {
+      if (this.finished || this.destroyed) return
+      void this.opts.client.sendChatAction(this.opts.chatId, 'typing').catch(() => {})
+    }, 4500)
+  }
+
+  private enqueue(fn: () => Promise<unknown>): Promise<unknown> {
+    const next = this.pendingOps.catch(() => {}).then(fn)
+    this.pendingOps = next
+    return next
+  }
+
+  send(_channel: string, payload: unknown): void {
+    const mirror = this.opts.mirrorSink?.()
+    if (mirror && !mirror.isDestroyed()) {
+      try { mirror.send('agent:event', payload) } catch {}
+    }
+
+    if (this.destroyed || !payload || typeof payload !== 'object') return
+    const event = payload as AgentEvent
+
+    switch (event.type) {
+      case 'reasoning': {
+        if (event.content) {
+          this.thinkingText += event.content
+          this.scheduleStatusUpdate()
+        }
+        break
+      }
+      case 'stage_start':
+      case 'stage_rewrite': {
+        if (event.message?.trim()) {
+          this.currentStage = event.message.trim()
+          this.scheduleStatusUpdate()
+        }
+        break
+      }
+      case 'tool_start': {
+        const label = [event.displayLabel || event.toolName, event.displayTarget].filter(Boolean).join(': ') || 'Инструмент'
+        this.tools.push({ id: event.callId, label, status: 'running' })
+        this.scheduleStatusUpdate()
+        break
+      }
+      case 'tool_result': {
+        const found = this.tools.find(t => t.id === event.callId)
+        if (found) {
+          found.status = event.error ? 'error' : 'completed'
+        }
+        this.scheduleStatusUpdate()
+        break
+      }
+      case 'token': {
+        if (event.content) {
+          this.draftText += event.content
+          this.scheduleDraftFlush()
+        }
+        break
+      }
+      case 'approval_request': {
+        void this.enqueue(() => this.sendApprovalPrompt(event))
+        break
+      }
+      case 'question_request': {
+        void this.enqueue(() => this.sendQuestionPrompt(event))
+        break
+      }
+      case 'error': {
+        this.errorMessage = event.message || 'Ошибка выполнения агента.'
+        void this.finalize()
+        break
+      }
+      case 'done': {
+        void this.finalize()
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  private buildStatusHtml(): string {
+    const stateLabel = this.finished
+      ? (this.errorMessage ? 'Ошибка' : 'Выполнено')
+      : 'В работе'
+    const header = `<b>${escapeTelegramHtml(this.currentStage)}</b> · <i>${stateLabel}</i>`
+    const parts: string[] = [header]
+
+    if (this.toolkitExpanded) {
+      const logLines: string[] = []
+      if (this.thinkingText.trim()) {
+        logLines.push(`Размышления:\n${this.thinkingText.trim().slice(-1200)}`)
+      }
+      for (const tool of this.tools.slice(-20)) {
+        const mark = tool.status === 'running' ? '[…]' : tool.status === 'error' ? '[!]' : '[ok]'
+        logLines.push(`${mark} ${tool.label}`)
+      }
+      if (logLines.length > 0) {
+        parts.push(buildExpandableBlockquote('Ход работы и тулкит', logLines.join('\n')))
+      }
+    } else if (this.tools.length > 0) {
+      const active = this.tools.filter(t => t.status === 'running').length
+      const done = this.tools.length - active
+      parts.push(`<i>Инструментов: ${done} из ${this.tools.length}</i>`)
+    }
+
+    if (this.errorMessage) {
+      parts.push(`<blockquote>${escapeTelegramHtml(this.errorMessage)}</blockquote>`)
+    }
+    return parts.join('\n')
+  }
+
+  private buildStatusMarkup(): TelegramInlineKeyboardMarkup | undefined {
+    const row: TelegramInlineKeyboardButton[] = []
+    if (this.tools.length > 0 || this.thinkingText.trim().length > 0) {
+      row.push({
+        text: this.toolkitExpanded
+          ? `Скрыть тулкит (${this.tools.length})`
+          : `Инструменты (${this.tools.length})`,
+        callback_data: `tg:kit:${this.opts.requestId}`,
+        style: 'primary',
+        icon_custom_emoji_id: TELEGRAM_BUTTON_ICONS.toolkit
+      })
+    }
+    if (!this.finished) {
+      row.push({
+        text: 'Стоп',
+        callback_data: `tg:stop:${this.opts.requestId}`,
+        style: 'danger',
+        icon_custom_emoji_id: TELEGRAM_BUTTON_ICONS.stop
+      })
+    }
+    return row.length > 0 ? { inline_keyboard: [row] } : undefined
+  }
+
+  private scheduleStatusUpdate(): void {
+    if (this.statusTimer || this.finished) return
+    this.statusTimer = setTimeout(() => {
+      this.statusTimer = undefined
+      void this.enqueue(() => this.flushStatusMessage())
+    }, 450)
+  }
+
+  private async flushStatusMessage(): Promise<void> {
+    const html = this.buildStatusHtml()
+    if (html === this.lastStatusHtml && this.statusMessageId) return
+    this.lastStatusHtml = html
+    const reply_markup = this.buildStatusMarkup()
+
+    try {
+      if (!this.statusMessageId) {
+        const msg = await this.opts.client.sendMessage({
+          chat_id: this.opts.chatId,
+          text: html,
+          parse_mode: 'HTML',
+          reply_markup
+        })
+        this.statusMessageId = msg.message_id
+      } else {
+        await this.opts.client.editMessageText({
+          chat_id: this.opts.chatId,
+          message_id: this.statusMessageId,
+          text: html,
+          parse_mode: 'HTML',
+          reply_markup
+        })
+      }
+    } catch {}
+  }
+
+  async toggleToolkit(): Promise<void> {
+    this.toolkitExpanded = !this.toolkitExpanded
+    this.lastStatusHtml = ''
+    await this.enqueue(() => this.flushStatusMessage())
+  }
+
+  private scheduleDraftFlush(): void {
+    if (this.finished) return
+    if (!this.lastDraftSent && !this.draftTimer) {
+      void this.enqueue(() => this.flushDraft())
+      return
+    }
+    if (this.draftTimer) return
+    this.draftTimer = setTimeout(() => {
+      this.draftTimer = undefined
+      void this.enqueue(() => this.flushDraft())
+    }, 120)
+  }
+
+  private async flushDraft(): Promise<void> {
+    if (this.finished || !this.draftText.trim()) return
+    const preview = this.draftText.length > 3800
+      ? `…${this.draftText.slice(-3800)}`
+      : this.draftText
+    if (preview === this.lastDraftSent) return
+    this.lastDraftSent = preview
+
+    const html = markdownToTelegramHtml(preview) || escapeTelegramHtml(preview)
+    if (this.draftSupported) {
+      try {
+        await this.opts.client.sendMessageDraft({
+          chat_id: this.opts.chatId,
+          draft_id: this.draftId,
+          text: html.slice(0, 4096),
+          parse_mode: 'HTML',
+          can_stop: true,
+          keep_on_stop: true
+        })
+        return
+      } catch {
+        this.draftSupported = false
+      }
+    }
+
+    try {
+      if (!this.fallbackPreviewMessageId) {
+        const msg = await this.opts.client.sendMessage({
+          chat_id: this.opts.chatId,
+          text: html.slice(0, 4096),
+          parse_mode: 'HTML'
+        })
+        this.fallbackPreviewMessageId = msg.message_id
+      } else {
+        await this.opts.client.editMessageText({
+          chat_id: this.opts.chatId,
+          message_id: this.fallbackPreviewMessageId,
+          text: html.slice(0, 4096),
+          parse_mode: 'HTML'
+        })
+      }
+    } catch {}
+  }
+
+  private async sendApprovalPrompt(event: {
+    approvalId?: string
+    command?: string
+    details?: string
+    target?: string
+    trustFolder?: string
+  }): Promise<void> {
+    if (!event.approvalId) return
+    const command = event.command || event.target || 'Действие агента'
+    const details = event.details ? `\n<blockquote>${escapeTelegramHtml(event.details.slice(0, 600))}</blockquote>` : ''
+    const text = `<b>Требуется подтверждение</b>\n<code>${escapeTelegramHtml(command)}</code>${details}`
+
+    const row1: TelegramInlineKeyboardButton[] = [
+      {
+        text: 'Разрешить',
+        callback_data: `tg:apr:${event.approvalId}:1`,
+        style: 'success',
+        icon_custom_emoji_id: TELEGRAM_BUTTON_ICONS.approve
+      },
+      {
+        text: 'Отклонить',
+        callback_data: `tg:apr:${event.approvalId}:0`,
+        style: 'danger',
+        icon_custom_emoji_id: TELEGRAM_BUTTON_ICONS.reject
+      }
+    ]
+    const inline_keyboard: TelegramInlineKeyboardButton[][] = [row1]
+    if (event.trustFolder) {
+      inline_keyboard.push([{
+        text: 'Доверять папке',
+        callback_data: `tg:apr:${event.approvalId}:trust`,
+        style: 'primary',
+        icon_custom_emoji_id: TELEGRAM_BUTTON_ICONS.trust
+      }])
+    }
+
+    await this.opts.client.sendMessage({
+      chat_id: this.opts.chatId,
+      text,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard }
+    }).catch(() => {})
+  }
+
+  private async sendQuestionPrompt(event: {
+    questionId?: string
+    question?: string
+    options?: string[]
+    questions?: Array<{ question: string; options: string[] }>
+  }): Promise<void> {
+    if (!event.questionId) return
+    const item = event.questions?.[0] || (event.question ? { question: event.question, options: event.options || [] } : undefined)
+    if (!item) return
+    this.opts.onQuestionSent?.(event.questionId, item.options)
+
+    const text = `<b>Вопрос от агента</b>\n${escapeTelegramHtml(item.question)}`
+    const inline_keyboard: TelegramInlineKeyboardButton[][] = item.options.slice(0, 6).map((opt, idx) => [{
+      text: opt.slice(0, 60),
+      callback_data: `tg:ans:${event.questionId}:${idx}`,
+      style: 'primary'
+    }])
+
+    await this.opts.client.sendMessage({
+      chat_id: this.opts.chatId,
+      text,
+      parse_mode: 'HTML',
+      ...(inline_keyboard.length > 0 ? { reply_markup: { inline_keyboard } } : {})
+    }).catch(() => {})
+  }
+
+  async finalize(): Promise<void> {
+    if (this.finished) return
+    this.finished = true
+    this.stopTimers()
+
+    await this.enqueue(async () => {
+      const hasToolkitOrError = this.tools.length > 0 || this.thinkingText.trim().length > 0 || Boolean(this.errorMessage)
+      if (this.statusMessageId && !hasToolkitOrError) {
+        // Delete ephemeral status message when no tools/thinking were used so chat stays clean.
+        await this.opts.client.deleteMessage(this.opts.chatId, this.statusMessageId).catch(() => {})
+        this.statusMessageId = undefined
+      } else if (this.statusMessageId || hasToolkitOrError) {
+        if (!this.errorMessage && this.currentStage === 'Обработка запроса…') {
+          this.currentStage = 'Готово'
+        }
+        this.lastStatusHtml = ''
+        await this.flushStatusMessage()
+      }
+
+      const finalRaw = this.draftText.trim()
+      if (finalRaw) {
+        const html = markdownToTelegramHtml(finalRaw) || escapeTelegramHtml(finalRaw)
+        const chunks = splitTelegramMessage(html, 4096)
+        if (this.fallbackPreviewMessageId && chunks.length === 1) {
+          await this.opts.client.editMessageText({
+            chat_id: this.opts.chatId,
+            message_id: this.fallbackPreviewMessageId,
+            text: chunks[0],
+            parse_mode: 'HTML'
+          }).catch(async () => {
+            await this.opts.client.sendMessage({ chat_id: this.opts.chatId, text: chunks[0], parse_mode: 'HTML' })
+          })
+        } else {
+          if (this.fallbackPreviewMessageId) {
+            await this.opts.client.deleteMessage(this.opts.chatId, this.fallbackPreviewMessageId).catch(() => {})
+            this.fallbackPreviewMessageId = undefined
+          }
+          for (const chunk of chunks) {
+            await this.opts.client.sendMessage({
+              chat_id: this.opts.chatId,
+              text: chunk,
+              parse_mode: 'HTML',
+              disable_web_page_preview: true
+            }).catch(async () => {
+              await this.opts.client.sendMessage({ chat_id: this.opts.chatId, text: finalRaw.slice(0, 4096) })
+            })
+          }
+        }
+      } else if (this.errorMessage && !this.statusMessageId) {
+        await this.opts.client.sendMessage({
+          chat_id: this.opts.chatId,
+          text: `<b>Ошибка</b>\n<blockquote>${escapeTelegramHtml(this.errorMessage)}</blockquote>`,
+          parse_mode: 'HTML'
+        }).catch(() => {})
+      }
+
+      await this.opts.onFinalized({
+        replyText: finalRaw,
+        thinkingText: this.thinkingText.trim(),
+        error: this.errorMessage
+      })
+    })
+  }
+}

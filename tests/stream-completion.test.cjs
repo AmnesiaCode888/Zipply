@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
+const http = require('node:http')
 
 function loadChatService() {
   const file = path.resolve('src/main/agent/services/ChatService.ts')
@@ -29,6 +30,120 @@ test('a completed stream succeeds even if the connection terminates after DONE',
     const response = await ChatService.chat({ model: 'test' }, [{ role: 'user', content: 'hi' }], undefined, () => {})
     assert.equal(response.content, 'Готово')
     assert.equal(response.status, 'completed')
+  } finally { global.fetch = original }
+})
+
+test('a stream that terminates after a terminal finish reason keeps the completed response', async () => {
+  const ChatService = loadChatService()
+  const original = global.fetch
+  global.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(
+        'data: {"choices":[{"delta":{"content":"Готово"}}]}\n\n' +
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+      ))
+      setTimeout(() => controller.error(new TypeError('terminated')), 0)
+    }
+  }))
+  try {
+    const response = await ChatService.chat({ model: 'test', maxAttempts: 1 }, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.content, 'Готово')
+    assert.equal(response.status, 'completed')
+    assert.equal(response.finishReason, 'stop')
+  } finally { global.fetch = original }
+})
+
+test('a real HTTP connection reset after finish reason keeps the response', async () => {
+  const ChatService = loadChatService()
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Content-Length': '99999' })
+    res.write('data: {"choices":[{"delta":{"content":"Готово"}}]}\n\n')
+    res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+    setTimeout(() => res.destroy(), 30)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const port = server.address().port
+    const response = await ChatService.chat(
+      { model: 'test', baseUrl: `http://127.0.0.1:${port}/v1`, maxAttempts: 1 },
+      [{ role: 'user', content: 'hi' }]
+    )
+    assert.equal(response.content, 'Готово')
+    assert.equal(response.status, 'completed')
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('a stream terminated before a terminal finish reason does not execute as a completed response', async () => {
+  const ChatService = loadChatService()
+  const original = global.fetch
+  global.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Part "}}]}\n\n'))
+      setTimeout(() => controller.error(new TypeError('terminated')), 0)
+    }
+  }))
+  try {
+    await assert.rejects(
+      ChatService.chat({ model: 'test', maxAttempts: 1 }, [{ role: 'user', content: 'hi' }]),
+      /terminated/
+    )
+  } finally { global.fetch = original }
+})
+
+test('a reset after the tool_calls finish reason preserves the complete tool call', async () => {
+  const ChatService = loadChatService()
+  const original = global.fetch
+  global.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"list_dir","arguments":"{}"}}]}}]}\n\n' +
+        'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+      ))
+      setTimeout(() => controller.error(new TypeError('terminated')), 0)
+    }
+  }))
+  try {
+    const response = await ChatService.chat({ model: 'test', maxAttempts: 1 }, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.status, 'completed')
+    assert.deepEqual(response.toolCalls.map(({ id, name, argumentsJson }) => ({ id, name, argumentsJson })), [
+      { id: 'c1', name: 'list_dir', argumentsJson: '{}' }
+    ])
+  } finally { global.fetch = original }
+})
+
+test('a reset after a length finish reason remains incomplete', async () => {
+  const ChatService = loadChatService()
+  const original = global.fetch
+  global.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Partial"},"finish_reason":"length"}]}\n\n'))
+      setTimeout(() => controller.error(new TypeError('terminated')), 0)
+    }
+  }))
+  try {
+    const response = await ChatService.chat({ model: 'test', maxAttempts: 1 }, [{ role: 'user', content: 'hi' }])
+    assert.equal(response.status, 'incomplete')
+    assert.equal(response.finishReason, 'length')
+  } finally { global.fetch = original }
+})
+
+test('an aborted stream is not treated as a successful response after finish reason', async () => {
+  const ChatService = loadChatService()
+  const original = global.fetch
+  global.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'))
+      setTimeout(() => controller.error(new DOMException('aborted', 'AbortError')), 0)
+    }
+  }))
+  try {
+    await assert.rejects(
+      ChatService.chat({ model: 'test', maxAttempts: 1 }, [{ role: 'user', content: 'hi' }]),
+      { name: 'AbortError' }
+    )
   } finally { global.fetch = original }
 })
 

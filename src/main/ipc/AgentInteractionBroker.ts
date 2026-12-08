@@ -21,8 +21,16 @@ interface PendingQuestion {
   resolve: (answer: QuestionAnswer) => void
 }
 
+export interface AgentEventSink {
+  readonly id: number
+  isDestroyed(): boolean
+  send(channel: string, payload: unknown): void
+  once(event: 'destroyed', listener: () => void): unknown
+  removeListener(event: 'destroyed', listener: () => void): unknown
+}
+
 export interface InteractionContext {
-  sender: Electron.WebContents
+  sender: AgentEventSink
   requestId: string
   sessionId?: string
   signal: AbortSignal
@@ -150,44 +158,78 @@ export class AgentInteractionBroker {
     })
   }
 
+  resolveApproval(
+    approvalId: string,
+    approved: boolean,
+    options?: { senderId?: number; requestId?: string; trustFolder?: string; remember?: boolean }
+  ): boolean {
+    const pending = this.approvals.get(approvalId)
+    if (!pending) return false
+    if (options?.senderId !== undefined && pending.senderId !== options.senderId) return false
+    if (options?.requestId !== undefined && pending.requestId !== options.requestId) return false
+    if (approved && typeof options?.trustFolder === 'string' && options.trustFolder.trim()) {
+      pending.onTrustFolder?.(options.trustFolder.trim())
+    }
+    if (
+      approved &&
+      options?.remember === true &&
+      pending.rememberServerId &&
+      pending.rememberToolName &&
+      pending.rememberKey
+    ) {
+      this.onRememberMcpTrust?.(
+        pending.rememberServerId,
+        pending.rememberToolName,
+        pending.rememberKey
+      )
+    }
+    pending.resolve(approved)
+    return true
+  }
+
+  resolveQuestion(
+    questionId: string,
+    answer: unknown,
+    options?: { senderId?: number; requestId?: string }
+  ): boolean {
+    const pending = this.questions.get(questionId)
+    if (!pending) return false
+    if (options?.senderId !== undefined && pending.senderId !== options.senderId) return false
+    if (options?.requestId !== undefined && pending.requestId !== options.requestId) return false
+    const validText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 4000
+    if (answer === null) {
+      pending.resolve(null)
+      return true
+    }
+    if (pending.count === null && validText(answer)) {
+      pending.resolve(answer.trim())
+      return true
+    }
+    if (pending.count !== null && Array.isArray(answer) && answer.length === pending.count && answer.every(validText)) {
+      pending.resolve(answer.map((value: string) => value.trim()))
+      return true
+    }
+    return false
+  }
+
   register(): void {
     ipcMain.on('agent:approval', (event, rawPayload: unknown) => {
       if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
       const { requestId, approvalId, approved, trustFolder, remember } = rawPayload
       if (typeof requestId !== 'string' || typeof approvalId !== 'string') return
-      const pending = this.approvals.get(approvalId)
-      if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
-      if (approved === true && typeof trustFolder === 'string' && trustFolder.trim()) {
-        pending.onTrustFolder?.(trustFolder.trim())
-      }
-      if (
-        approved === true &&
-        remember === true &&
-        pending.rememberServerId &&
-        pending.rememberToolName &&
-        pending.rememberKey
-      ) {
-        this.onRememberMcpTrust?.(
-          pending.rememberServerId,
-          pending.rememberToolName,
-          pending.rememberKey
-        )
-      }
-      pending.resolve(approved === true)
+      this.resolveApproval(approvalId, approved === true, {
+        senderId: event.sender.id,
+        requestId,
+        trustFolder: typeof trustFolder === 'string' ? trustFolder : undefined,
+        remember: remember === true
+      })
     })
 
     ipcMain.on('agent:answer', (event, rawPayload: unknown) => {
       if (!isMainFrame(event) || !isPlainObject(rawPayload)) return
       const { requestId, questionId, answer } = rawPayload
       if (typeof requestId !== 'string' || typeof questionId !== 'string') return
-      const pending = this.questions.get(questionId)
-      if (!pending || pending.senderId !== event.sender.id || pending.requestId !== requestId) return
-      const validText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 4000
-      if (answer === null) pending.resolve(null)
-      else if (pending.count === null && validText(answer)) pending.resolve(answer.trim())
-      else if (pending.count !== null && Array.isArray(answer) && answer.length === pending.count && answer.every(validText)) {
-        pending.resolve(answer.map((value: string) => value.trim()))
-      }
+      this.resolveQuestion(questionId, answer, { senderId: event.sender.id, requestId })
     })
   }
 }

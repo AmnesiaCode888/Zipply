@@ -162,6 +162,10 @@
               <span class="ui-icon pack-icon icon-terminal" aria-hidden="true"></span>
               <span>Терминал</span>
             </button>
+            <button class="settings-tab" id="settings-tab-telegram" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-telegram" data-panel="telegram" tabindex="-1">
+              <span class="ui-icon pack-icon icon-agents" aria-hidden="true"></span>
+              <span>Telegram</span>
+            </button>
             <button class="settings-tab" id="settings-tab-data" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-data" data-panel="data" tabindex="-1">
               <span class="ui-icon pack-icon icon-data" aria-hidden="true"></span>
               <span>Система</span>
@@ -1426,6 +1430,70 @@
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Копировать при выделении" data-setting="terminalCopyOnSelect"></button>
                   </div>
+                </div>
+              </section>
+
+              <section class="settings-panel" id="settings-panel-telegram" role="tabpanel" aria-labelledby="settings-tab-telegram" data-panel-label="Telegram" hidden>
+                <p class="settings-panel-section-label" hidden>Telegram</p>
+                <div class="settings-card">
+                  <div class="settings-card-header-row">
+                    <h4 class="settings-card-title">Telegram-бот</h4>
+                    <output class="settings-value-tag" id="settings-telegram-status">Не настроен</output>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-label">Работа в фоне</span>
+                      <p class="settings-row-desc" id="settings-telegram-status-desc">Создайте бота через @BotFather и вставьте токен ниже</p>
+                    </div>
+                    <button class="settings-switch" id="settings-telegram-enabled" type="button" role="switch" aria-checked="false" aria-label="Включить Telegram-бота"></button>
+                  </div>
+                  <div class="settings-field-group">
+                    <div class="settings-row">
+                      <div class="settings-row-info">
+                        <label class="settings-row-label" for="settings-telegram-token">Токен бота</label>
+                      </div>
+                      <span class="settings-value-tag" id="settings-telegram-token-badge">Не задан</span>
+                    </div>
+                    <div class="settings-secret-wrap">
+                      <input
+                        class="settings-input"
+                        id="settings-telegram-token"
+                        type="password"
+                        placeholder="123456789:AA..."
+                        autocomplete="off"
+                        spellcheck="false"
+                      />
+                      <button class="settings-secret-toggle" type="button" data-secret-for="settings-telegram-token">Показать</button>
+                    </div>
+                  </div>
+                  <div class="settings-actions">
+                    <button class="settings-action-btn settings-action-primary" id="settings-telegram-save" type="button">Сохранить и подключить</button>
+                    <button class="settings-action-btn settings-action-danger" id="settings-telegram-clear" type="button" hidden>Удалить токен</button>
+                  </div>
+                </div>
+
+                <div class="settings-card">
+                  <h4 class="settings-card-title">Привязка аккаунта</h4>
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-label">Одноразовый код</span>
+                      <p class="settings-row-desc">Отправьте команду боту в личные сообщения для доступа к Zipply</p>
+                    </div>
+                    <button class="settings-action-btn settings-action-primary" id="settings-telegram-pair-btn" type="button">Создать код</button>
+                  </div>
+                  <div class="settings-row" id="settings-telegram-pair-box" hidden>
+                    <div class="settings-row-info">
+                      <code class="settings-row-label" id="settings-telegram-pair-code">/start CODE</code>
+                      <p class="settings-row-desc" id="settings-telegram-pair-expiry">Действует 5 минут</p>
+                    </div>
+                    <button class="settings-action-btn" id="settings-telegram-pair-copy" type="button">Копировать</button>
+                  </div>
+                </div>
+
+                <div class="settings-card">
+                  <h4 class="settings-card-title">Привязанные аккаунты</h4>
+                  <p class="settings-row-desc" id="settings-telegram-users-empty">Пока нет привязанных пользователей Telegram.</p>
+                  <div id="settings-telegram-users-list"></div>
                 </div>
               </section>
 

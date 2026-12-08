@@ -6,7 +6,7 @@ import type { ChatConfig } from '../agent/services/chat/types'
 import type { RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from '../services/changes/WorkspaceChangesService'
 import { AgentRunService, type AgentRunObserver, type McpIntegrationServices } from '../services/AgentRunService'
-import { AgentInteractionBroker, type InteractionObserver } from './AgentInteractionBroker'
+import { AgentInteractionBroker, type AgentEventSink, type InteractionObserver } from './AgentInteractionBroker'
 import { isMainFrame, isPlainObject, requireMainFrame } from './agentIpcTypes'
 import type { ScheduledTaskStore } from '../services/ScheduledTaskStore'
 import type { AgentHistoryMessage, AgentSteerPayload } from '../../shared/agentEvents'
@@ -46,12 +46,25 @@ export class AgentIpcHandler {
     }, codeContext, userPrompt, observer, mcpServices)
   }
 
-  private playSoundIfBackground(sender: Electron.WebContents, sessionIds: (string | undefined)[], sound: NotificationSound): void {
-    if (!sessionIds.length) return
-    const window = BrowserWindow.fromWebContents(sender)
+  getRunService(): AgentRunService {
+    return this.runs
+  }
+
+  getInteractionBroker(): AgentInteractionBroker {
+    return this.interactions
+  }
+
+  private playSoundIfBackground(sender: AgentEventSink, sessionIds: (string | undefined)[], sound: NotificationSound): void {
+    if (!sessionIds.length || sender.id < 0) return
+    let window: BrowserWindow | null = null
+    try {
+      window = BrowserWindow.fromWebContents(sender as Electron.WebContents)
+    } catch {
+      return
+    }
     if (!window) return
     const windowVisible = window.isVisible() && window.isFocused() && !window.isMinimized()
-    const visibleSession = this.visibleSessions.get(sender)
+    const visibleSession = this.visibleSessions.get(sender as Electron.WebContents)
     if (!windowVisible || sessionIds.some(id => id !== undefined && id !== visibleSession)) {
       sender.send('agent:notificationSound', sound)
     }

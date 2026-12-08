@@ -11,6 +11,7 @@ import { mountAccountSection } from './settings/sections/account'
 import { mountAgentTerminalSection } from './settings/sections/agent-terminal'
 import { mountProvidersModelsSection } from './settings/sections/providers-models'
 import { mountSystemDataSection } from './settings/sections/system-data'
+import { mountTelegramSection } from './settings/sections/telegram'
 
 const PANEL_META: Record<string, { title: string }> = {
   account: { title: 'Аккаунт' },
@@ -20,6 +21,7 @@ const PANEL_META: Record<string, { title: string }> = {
   voice: { title: 'Голос' },
   agent: { title: 'Агент' },
   terminal: { title: 'Терминал' },
+  telegram: { title: 'Telegram' },
   data: { title: 'Система' }
 }
 
@@ -139,6 +141,11 @@ if (workspace && trigger) {
     },
     subtitle,
     onRestoreTab: () => selectTab(activePanel)
+  })
+
+  const telegramSection = mountTelegramSection({
+    root: workspace,
+    showStatus
   })
 
   const systemData = mountSystemDataSection({
@@ -338,6 +345,7 @@ if (workspace && trigger) {
   systemData.refreshStorageSize()
   void systemData.refreshDebugStatus()
   void agentTerminal.syncCodeContext()
+  void telegramSection.refresh()
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

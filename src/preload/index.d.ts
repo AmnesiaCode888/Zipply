@@ -1,4 +1,5 @@
 import type { PersistedChatSession } from '../shared/chatSession'
+import type { TelegramBotState, TelegramSettingsActionResult } from '../shared/telegram'
 import type { AgentEvent, AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
 import type { ApiPresetId } from '../shared/apiPresets'
@@ -362,6 +363,15 @@ export interface WindowApi {
     deleteServer: (id: string) => Promise<{ ok: boolean }>
     importJson: (rawJson: string) => Promise<McpImportResult>
     testServer: (id: string) => Promise<McpServerPublicView>
+  }
+  telegram?: {
+    getState: () => Promise<TelegramBotState>
+    saveToken: (token: string) => Promise<TelegramSettingsActionResult>
+    clearToken: () => Promise<TelegramSettingsActionResult>
+    setEnabled: (enabled: boolean) => Promise<TelegramSettingsActionResult>
+    generatePairCode: () => Promise<TelegramSettingsActionResult>
+    unlinkUser: (userId: number) => Promise<TelegramSettingsActionResult>
+    onStateChanged: (callback: (state: TelegramBotState) => void) => () => void
   }
 }
 

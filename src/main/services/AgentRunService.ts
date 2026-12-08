@@ -13,7 +13,7 @@ import type { SandboxAccessMode } from '../../shared/sandbox'
 import { isAgentProfileId } from '../../shared/agentProfiles'
 import type { JournalReconciliation, RunJournalRecord, RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from './changes/WorkspaceChangesService'
-import type { AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
+import type { AgentEventSink, AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
 import type { ScheduledTaskStore } from './ScheduledTaskStore'
 import { SubagentManager, TeamControlTool, TeamMessageTool } from '../agent/services/SubagentManager'
 import type { ToolBase } from '../agent/core/ToolBase'
@@ -54,7 +54,7 @@ export class AgentRunService {
     private readonly journal?: RunJournalStore,
     private readonly changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,
-    private readonly onReplyCompleted?: (sender: Electron.WebContents, sessionId?: string) => void,
+    private readonly onReplyCompleted?: (sender: AgentEventSink, sessionId?: string) => void,
     private readonly codeContext?: CodeContextService,
     private readonly userPrompt?: UserPromptStore,
     private readonly observer?: AgentRunObserver,
@@ -90,7 +90,7 @@ export class AgentRunService {
   }
 
   async execute(
-    sender: Electron.WebContents,
+    sender: AgentEventSink,
     params: {
       history?: any[]
       settings?: any
