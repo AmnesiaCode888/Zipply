@@ -191,7 +191,9 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     const settingsView = page.locator('#settings-workspace')
     const settingsNav = page.locator('#sidebar-settings-nav')
     await settingsView.waitFor({ state: 'visible' })
-    assert.equal(await settingsNav.getByRole('tab').count(), 8)
+    assert.equal(await settingsNav.getByRole('tab').count(), 9)
+    await settingsNav.getByRole('tab', { name: 'Telegram' }).click()
+    assert.equal(await page.locator('#settings-panel-telegram').isVisible(), true)
 
     await settingsNav.getByRole('tab', { name: 'Аккаунт' }).click()
     assert.equal(await page.locator('#settings-panel-account').isVisible(), true)
@@ -236,7 +238,7 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await page.locator('#settings-tts-soon-card').getAttribute('aria-disabled'), 'true')
 
     await settingsNav.getByRole('tab', { name: 'Система' }).click()
-    assert.match(await page.locator('#settings-app-version').textContent(), /Zipply\s+0\.2\.0-beta\.1/)
+    assert.equal((await page.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').version}`)
     assert.equal(await page.locator('#settings-update-check').isVisible(), true)
     assert.equal(await page.locator('#settings-update-notes').count(), 1)
     assert.equal(await page.locator('#settings-update-download').count(), 1)
