@@ -131,7 +131,7 @@ export class StageMessageTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Show phases/messages or attach files/media. Actions: start (begin phase; previous_result closes prior), message (standalone update), attach (target=stage|reply|new_message), finish (close before reply).'
+    return 'Show phases, updates or attachments. start closes the previous phase. finish is optional.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

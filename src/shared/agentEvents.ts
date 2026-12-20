@@ -48,6 +48,7 @@ export interface AgentRunSummary {
   usage: AgentUsage
   elapsedMs: number
   checks: AgentRunCheck[]
+  filesTouched?: string[]
   verificationStatus: AgentVerificationStatus
   taskOutcome?: AgentTaskOutcome
   unverifiedCriteria: string[]

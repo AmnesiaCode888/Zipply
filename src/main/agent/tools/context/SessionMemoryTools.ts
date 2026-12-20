@@ -41,6 +41,11 @@ export class ProjectMemoryTool extends ToolBase {
     return 'Cross-session architectural decisions, module maps, and timeline. Actions: recall (complex tasks/prior context), record_decision (title+summary), record_area (title+summary+paths; skip trivial edits).'
   }
 
+  getReadOnlyDefinition() {
+    const { query, limit } = this.parameters
+    return { description: 'Recall decisions, code areas and prior sessions.', parameters: { action: { type: 'string', required: true, enum: ['recall'] }, query, limit } }
+  }
+
   get parameters(): Record<string, ToolParameterDef> {
     return {
       action: { type: 'string', enum: ['recall', 'record_decision', 'record_area'], required: true },

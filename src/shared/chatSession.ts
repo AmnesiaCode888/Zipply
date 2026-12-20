@@ -1,3 +1,4 @@
+import type { PlanStep } from './agentPlan'
 import type { AgentContextStatus, AgentHistoryMessage } from './agentEvents'
 import type { ChatAttachment, UserMessageSegment } from './attachments'
 import type { SubagentSnapshot } from './subagents'
@@ -13,6 +14,8 @@ export interface PersistedToolBlock {
   tool: {
     id: string
     type: PersistedToolType
+    icon?: 'plan' | 'branch' | 'code' | 'plugins'
+    terminalSessionId?: string
     label: string
     targetName?: string
     status?: 'running' | 'completed' | 'error'
@@ -25,6 +28,8 @@ export interface PersistedTextBlock {
   id: string
   content: string
   isActivity?: boolean
+  autoStage?: boolean
+  plan?: PlanStep[]
   roundId?: string
   attachments?: ChatAttachment[]
 }

@@ -1,3 +1,4 @@
+import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
 import { resolveHistorySnapshots } from '../../shared/historySnapshots'
 import { isSubagentActiveStatus } from '../../shared/subagents'
@@ -53,6 +54,7 @@ export interface ChatTurnHandle {
 }
 
 export interface LiveTurnOptions {
+  planMode?: boolean
   list: Element
   text?: string
   attachments?: readonly ChatAttachment[]
@@ -93,6 +95,11 @@ const TOOL_ICON_MAP: Record<string, string> = {
   delete_file: 'icon-close',
   move_file: 'icon-folder',
   terminal: 'icon-terminal',
+  code_intel: 'icon-code',
+  workspace_diff: 'icon-branch',
+  update_plan: 'icon-plan',
+  verify: 'icon-terminal',
+  load_skill: 'icon-plugins',
   context_search: 'icon-search',
   project_memory: 'icon-context',
   expand_chunk: 'icon-document',
@@ -145,6 +152,11 @@ function streamingToolLabel(toolName: string): string {
     case 'find_files': return 'Ищу файлы'
     case 'grep_files': return 'Ищу в файлах'
     case 'terminal': return 'Выполняю команду'
+    case 'code_intel': return 'Изучаю код'
+    case 'workspace_diff': return 'Смотрю изменения'
+    case 'update_plan': return 'Обновляю план'
+    case 'verify': return 'Проверяю результат'
+    case 'load_skill': return 'Читаю навык'
     case 'web_search': return 'Ищу в сети'
     case 'web_fetch': return 'Читаю страницу'
     case 'ask_user': return 'Уточняю'
@@ -171,6 +183,11 @@ const TOOL_STATUS: ReadonlyMap<string, string> = new Map([
   ['delete_file', 'Удаляет файл…'],
   ['move_file', 'Перемещает файл…'],
   ['terminal', 'Выполняет команду…'],
+  ['code_intel', 'Изучает код…'],
+  ['workspace_diff', 'Смотрит изменения…'],
+  ['update_plan', 'Обновляет план…'],
+  ['verify', 'Проверяет результат…'],
+  ['load_skill', 'Читает навык…'],
   ['ask_user', 'Уточняет…'],
   ['context_search', 'Ищет по контексту…'],
   ['project_memory', 'Обращается к памяти проекта…'],
@@ -187,6 +204,7 @@ function resolveToolStatus(toolName: string): string {
 }
 
 export function startLiveTurn({
+  planMode,
   list,
   text,
   attachments,
@@ -225,11 +243,12 @@ export function startLiveTurn({
       ? [...history, { role: 'user', content: text }]
       : [...history]
 
-  type StageRecord = { view: StageView; queue: Promise<void>; state: 'working' | 'done' }
+  type StageRecord = { view: StageView; queue: Promise<void>; state: 'working' | 'done'; completedLabel?: string }
   const stages = new Map<string, StageRecord>()
   const subagents = new Map<string, ReturnType<typeof createSubagentView>>()
   let subagentSaveTimer: number | undefined
   const toolRows = new Map<string, { row: TimelineActionRow; label: string; target?: string; toolName: string; stage: StageRecord }>()
+  const pendingVerification = new Map<string, string>()
   const runningTools = new Map<string, { name: string; startedAt: number }>()
   const streamingTools = new Map<string, {
     toolName: string
@@ -378,7 +397,7 @@ export function startLiveTurn({
   const closeWorkingStages = (): void => {
     for (const [stageId, record] of stages) {
       if (record.state === 'working') {
-        enqueueStageRewrite(stageId, undefined, 'done')
+        enqueueStageRewrite(stageId, stageId === '__fallback__' ? record.completedLabel : undefined, 'done')
       }
     }
   }
@@ -547,6 +566,21 @@ export function startLiveTurn({
     ]).then(() => resolveFinished())
   }
 
+  const updateCheck = (callId: string, label: string, failed: boolean, sessionId?: string): void => {
+    const check = toolRows.get(callId)
+    if (!check || check.toolName !== 'verify' || check.row.element.dataset.toolLabel === label) return
+    // Keep distinct failures visible if another command succeeds later in the same stage.
+    const results = [...toolRows.values()].filter(r => r.stage === check.stage && r.toolName === 'verify' && r.target)
+      .map(r => r === check ? label : r.row.element.dataset.toolLabel)
+    check.stage.completedLabel = results.find(text => text?.startsWith('Ошибка:'))
+      ?? results.find(text => text === 'Проверка устарела' || text === 'Нет подтверждения' || text === 'Проверка выполняется')
+      ?? (results.length > 1 ? 'Проверки пройдены' : label)
+    const terminalSessionId = sessionId || check.row.element.dataset.terminalSessionId
+    if (terminalSessionId) check.row.element.dataset.terminalSessionId = terminalSessionId
+    animations.push(check.row.rewrite({ label, target: check.target }, failed ? 'icon-close' : 'icon-terminal')
+      .then(() => check.row.setResultDetails({ terminalSessionId })))
+  }
+
   const handleEvent = (event: AgentEvent): void => {
     if (event.requestId !== requestId || settled) return
 
@@ -562,6 +596,25 @@ export function startLiveTurn({
         subagentSaveTimer = window.setTimeout(() => { subagentSaveTimer = undefined; onSubagentChange?.() }, 500)
         break
       }
+      case 'run_summary': {
+        const fallback = stages.get('__fallback__')
+        let fallbackChecks = 0
+        for (const result of event.summary.checks) {
+          if (!result.sourceCallId || result.toolName !== 'verify') continue
+          const label = result.stale ? 'Проверка устарела' : result.passed ? 'Проверка пройдена' : 'Ошибка: проверка не прошла'
+          updateCheck(result.sourceCallId, label, !result.stale && !result.passed)
+          if (!result.stale && toolRows.get(result.sourceCallId)?.stage === fallback) fallbackChecks++
+        }
+        // Keep individual attempts in the history. The runner resolves retries by command and cwd.
+        if (fallback && fallbackChecks) {
+          if (event.summary.verificationStatus === 'verified') {
+            fallback.completedLabel = fallbackChecks === 1 ? 'Проверка пройдена' : 'Проверки пройдены'
+          } else if (event.summary.verificationStatus === 'failed') {
+            fallback.completedLabel = 'Ошибка: проверка не прошла'
+          }
+        }
+        break
+      }
       case 'context_status': {
         const { estimatedTokens, promptTokens, limit, compacted } = event
         const status = { estimatedTokens, promptTokens, limit, compacted }
@@ -575,6 +628,7 @@ export function startLiveTurn({
         const fallback = stages.get('__fallback__')
         if (fallback && fallback.state === 'working') {
           stages.delete('__fallback__')
+          delete fallback.view.stageItem.dataset.autoStage
           stages.set(event.stageId, fallback)
           lastStageId = event.stageId
           flushPendingCommentaryTo(fallback, roundKey)
@@ -660,6 +714,7 @@ export function startLiveTurn({
           )
           view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
           record = { view, queue: Promise.resolve(), state: 'working' }
+          view.stageItem.dataset.autoStage = 'true'
           stages.set('__fallback__', record)
           lastStageId = '__fallback__'
         }
@@ -715,6 +770,7 @@ export function startLiveTurn({
         if (!record) {
           const fallbackTitle = target ? `${label} ${target}` : label
           const view = createStageView(fallbackTitle, 'working')
+          if (!event.stageId) view.stageItem.dataset.autoStage = 'true'
           view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
           record = { view, queue: Promise.resolve(), state: 'working' }
           stages.set(targetStageId, record)
@@ -794,6 +850,42 @@ export function startLiveTurn({
         tracked.row.setProgressBadge(undefined)
         if (tracked.target && (tracked.toolName === 'write_file' || tracked.toolName === 'edit_file') && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(tracked.target)) {
           finishLiveFileStream(workspacePath, tracked.target, event.error ? 'error' : 'done')
+        }
+        const info = event.data as {
+          plan?: unknown; commandId?: string; terminalSessionId?: string; status?: string; exitCode?: number; checkStatus?: string
+        } | undefined
+        if (tracked.toolName === 'update_plan' && !event.error && showPlanSnapshot(tracked.stage.view.stageItem, info?.plan)) {
+          const { view } = tracked.stage
+          view.removeAction(tracked.row)
+          toolRows.delete(event.callId)
+          if (view.stageItem.dataset.autoStage) {
+            if (!view.actions.childElementCount && !view.card.querySelector('.agent-plan')) {
+              view.entry?.remove()
+              stages.delete('__fallback__')
+              lastStageId = [...stages.keys()].at(-1)
+            } else if (view.card.querySelector('.agent-plan') && view.stageItem.dataset.stageTitle !== 'Ход работы') {
+              enqueueStageRewrite('__fallback__', 'Ход работы', 'working')
+            }
+          }
+          syncHeaderStatus()
+          break
+        }
+        const commandId = info?.commandId
+        const checkId = tracked.toolName === 'verify' ? event.callId
+          : tracked.toolName === 'terminal' && commandId ? pendingVerification.get(commandId) : undefined
+        if (checkId && info) {
+          const running = ['starting', 'running'].includes(info.status ?? info.checkStatus ?? '')
+          if (commandId && running) pendingVerification.set(commandId, checkId)
+          if (commandId && !running) pendingVerification.delete(commandId)
+          const failed = Boolean(event.error || info.checkStatus === 'failed' || info.status === 'stopped' ||
+            (typeof info.exitCode === 'number' && info.exitCode !== 0))
+          const label = failed ? 'Ошибка: проверка не прошла' : running ? 'Проверка выполняется'
+            : info.checkStatus === 'verified' || info.exitCode === 0 ? 'Проверка пройдена' : 'Нет подтверждения'
+          updateCheck(checkId, label, failed, info.terminalSessionId)
+        }
+        if (info && checkId === event.callId) {
+          syncHeaderStatus()
+          break
         }
         if (event.error) {
           void tracked.row.rewrite({ label: `Ошибка: ${tracked.label}`, target: tracked.target }, 'icon-close')
@@ -985,6 +1077,7 @@ export function startLiveTurn({
     unsubscribe = agent.onEvent(handleEvent)
     const chatConfig = {
       ...toChatConfig(loadSettings()),
+      ...(planMode ? { planMode: true } : {}),
       ...(workspacePath ? { workspacePath } : {})
     }
     started = true

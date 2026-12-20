@@ -79,6 +79,9 @@ interface SessionEntry {
   exitSeen: boolean
   stopPromise?: Promise<void>
   closeFallbackTimer?: NodeJS.Timeout
+  commandId?: string
+  commandExitCode?: number
+  previousCommand?: { id: string; exitCode: number }
   activeSentinel?: SentinelWaiter
   sentinelPartial?: string
   inSentinelEcho?: boolean
@@ -113,6 +116,7 @@ export interface CommandStepResult {
   rawCursor: number
   truncated: boolean
   logPath?: string
+  commandId?: string
   commandExitCode?: number | null
   reusedSession?: boolean
 }
@@ -330,6 +334,18 @@ export class TerminalSessionManager extends EventEmitter {
     return this.toSummary(this.getEntry(owner, id))
   }
 
+  /** Read without consuming the output cursor. Undefined means still running, null means stopped or gone. */
+  getCommandExitCode(owner: TerminalOwner, id: string, commandId: string): number | undefined | null {
+    const entry = this.entries.get(id)
+    if (!entry || !this.sameOwner(owner, entry.owner)) return null
+    if ((entry.commandId ?? entry.id) !== commandId) {
+      return entry.previousCommand?.id === commandId ? entry.previousCommand.exitCode : null
+    }
+    if (entry.commandExitCode !== undefined) return entry.commandExitCode
+    if (entry.endedAt === undefined) return undefined
+    return entry.status === 'exited' ? entry.exitCode : null
+  }
+
   private toSummary(entry: SessionEntry): TerminalSessionSummary {
     return {
       id: entry.id,
@@ -439,6 +455,9 @@ export class TerminalSessionManager extends EventEmitter {
           const nextCwd = m[2]?.trim() || undefined
           entry.activeSentinel = undefined
           entry.busy = false
+          entry.commandExitCode = parsedCode
+          entry.background = false
+          entry.events.emit('command_complete')
           if (nextCwd) entry.cwd = nextCwd
           waiter.resolve({
             exitCode: Number.isFinite(parsedCode) ? parsedCode : 0,
@@ -970,6 +989,12 @@ export class TerminalSessionManager extends EventEmitter {
             : `cd '${options.cwd.replace(/'/g, "'\\''")}' && ${command}`)
       : command
 
+    // The previous check can finish between the runner's last poll and actual shell reuse.
+    if (entry.commandId && entry.commandExitCode !== undefined) {
+      entry.previousCommand = { id: entry.commandId, exitCode: entry.commandExitCode }
+    }
+    entry.commandId = randomUUID()
+    entry.commandExitCode = undefined
     entry.busy = true
     entry.background = false
     entry.command = command
@@ -1067,7 +1092,7 @@ export class TerminalSessionManager extends EventEmitter {
       throw new Error('Операция отменена пользователем.')
     }
 
-    if (!finishedInfo && isTerminalLive(entry.status)) {
+    if (!finishedInfo && entry.busy && isTerminalLive(entry.status)) {
       entry.background = true
     }
     this.emitState(entry)
@@ -1076,7 +1101,7 @@ export class TerminalSessionManager extends EventEmitter {
     const result = await this.collectLlmOutput(entry, undefined, options?.maxLines, options?.maxChars, isErr)
     return {
       ...result,
-      commandExitCode: finishedInfo ? finishedInfo.exitCode : null,
+      commandExitCode: finishedInfo?.exitCode ?? result.commandExitCode ?? null,
       reusedSession: options?.reusedSession
     }
   }
@@ -1089,7 +1114,7 @@ export class TerminalSessionManager extends EventEmitter {
   ): Promise<CommandStepResult> {
     const entry = this.getEntry(owner, id)
     const waitMs = Math.max(0, Math.min(15000, options?.waitMs ?? 0))
-    if (!entry.endedAt && waitMs > 0) {
+    if (!entry.endedAt && entry.commandExitCode === undefined && waitMs > 0) {
       const hasUnread = entry.rawOffset + entry.rawBuffer.length > entry.llmCursor
       if (!hasUnread) {
         await this.waitForYield(entry, waitMs, true, abortSignal)
@@ -1113,6 +1138,7 @@ export class TerminalSessionManager extends EventEmitter {
         clearTimeout(maxTimer)
         if (quietTimer) clearTimeout(quietTimer)
         entry.events.removeListener('end', onEnd)
+        entry.events.removeListener('command_complete', onEnd)
         entry.events.removeListener('data', onData)
         abortSignal?.removeEventListener('abort', onAbort)
       }
@@ -1138,6 +1164,7 @@ export class TerminalSessionManager extends EventEmitter {
       }, yieldTimeMs)
 
       entry.events.once('end', onEnd)
+      entry.events.once('command_complete', onEnd)
       if (useQuietWindow) entry.events.on('data', onData)
       abortSignal?.addEventListener('abort', onAbort, { once: true })
     })
@@ -1160,6 +1187,9 @@ export class TerminalSessionManager extends EventEmitter {
       rawSlice = lines.slice(-tailLines).join('\n')
     }
 
+    const session = this.toSummary(entry)
+    const commandId = entry.commandId ?? entry.id
+    const commandExitCode = entry.commandExitCode
     const effectiveMaxLines = maxLines ?? (typeof tailLines === 'number' && tailLines > 0 ? Math.max(220, tailLines) : undefined)
     const effectiveMaxChars = maxChars ?? (typeof tailLines === 'number' && tailLines > 0 ? Math.max(16000, Math.min(34000, tailLines * 120)) : undefined)
     if (entry.cleanupPromise) {
@@ -1172,7 +1202,9 @@ export class TerminalSessionManager extends EventEmitter {
       isError: isError ?? (entry.exitCode !== null && entry.exitCode !== 0)
     })
     return {
-      session: this.toSummary(entry),
+      session,
+      commandId,
+      commandExitCode,
       output: formatted.text,
       rawCursor: entry.rawOffset + entry.rawBuffer.length,
       truncated: formatted.truncated,

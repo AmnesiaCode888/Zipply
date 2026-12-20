@@ -163,6 +163,7 @@ export class AgentRunService {
           .map((item) => path.resolve(item.trim()))
       : []
     const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig, trustedFolders: runTrustedFolders }
+    if (resume?.record.taskState.planMode) runSettings.planMode = true
     if (this.userPrompt) {
       const promptState = await this.userPrompt.readForAgent().catch(() => undefined)
       runSettings.userPromptPath = promptState?.filePath || this.userPrompt.getFilePath()
@@ -213,6 +214,7 @@ export class AgentRunService {
       }
     }
     let lastSummary: AgentRunSummary | undefined
+    let finalReply = ''
     let hadError = false
     let lastErrorMessage = ''
     let terminalEvent: AgentEvent | undefined
@@ -295,6 +297,10 @@ export class AgentRunService {
       }
 
       const tools: ToolBase[] = [new TeamControlTool(team), new TeamMessageTool(team)]
+      if (this.changes && sessionId) {
+        const { WorkspaceDiffTool } = await import('../agent/tools/WorkspaceDiffTool')
+        tools.push(new WorkspaceDiffTool(this.changes, sessionId, workspacePath))
+      }
       let mcpServersSummary: string | undefined
       if (this.mcpServices) {
         const enabledMcpServers = this.mcpServices.store.listPublic().servers.filter((s) => s.enabled)
@@ -350,7 +356,10 @@ export class AgentRunService {
           requestId,
           agentId: selectedAgent,
           workspacePath,
-          taskState: settings?.taskState || { goal, constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' },
+          taskState: {
+            ...(runSettings.taskState ?? { goal, constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' }),
+            ...(runSettings.planMode ? { planMode: true } : {})
+          },
           history: history || [],
           resumeRunId: resume?.record.runId,
           recoveredWrites: resume?.reconciliation.recoveredWrites
@@ -425,6 +434,11 @@ export class AgentRunService {
         history || [],
         liveConfig,
         (agentEvent: AgentEvent) => {
+          if (agentEvent.type === 'history') {
+            const last = agentEvent.messages.at(-1)
+            finalReply = last?.role === 'assistant' && !last.tool_calls?.length && !last.isProgressUpdate &&
+              typeof last.content === 'string' ? last.content.trim().slice(0, 480) : ''
+          }
           if (scheduledInput && agentEvent.type === 'history') {
             send({ ...agentEvent, messages: [scheduledInput, ...agentEvent.messages] })
             return
@@ -495,10 +509,14 @@ export class AgentRunService {
         this.onReplyCompleted?.(sender, sessionId)
       }
       if (this.codeContext?.getSettings().enabled && sessionId && lastSummary) {
-        const latestUser = (history || []).findLast(message => message?.role === 'user')
-        const goalSnippet = this.extractUserText(latestUser).trim().slice(0, 180)
-        const summaryText = lastSummary.message?.trim() || goalSnippet || `Завершён запуск (${lastSummary.reason})`
-        void this.codeContext.recordSessionEvent(workspacePath, sessionId, lastSummary.rounds || 1, summaryText, []).catch(() => {})
+        const turns = (history ?? []).filter(message => message?.role === 'user' && !message.name)
+        const goal = this.extractUserText(turns.at(-1)).trim().slice(0, 180)
+        const outcome = finalStatus === 'completed' && finalReply || lastSummary.message?.trim().slice(0, 480) || finalStatus
+        const checks = lastSummary.checks.slice(-3).map(c =>
+          (c.stale ? 'устарела' : c.passed ? 'успех' : 'ошибка') + ' — ' + (c.command || c.toolName).slice(0, 75))
+        const summaryText = [goal, outcome, lastSummary.verificationStatus, ...checks].filter(Boolean).join('\n')
+        void this.codeContext.recordSessionEvent(workspacePath, sessionId, turns.length || 1, summaryText,
+          lastSummary.filesTouched ?? []).catch(() => {})
       }
       this.tasks?.refresh()
     }

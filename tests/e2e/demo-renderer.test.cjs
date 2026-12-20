@@ -3549,7 +3549,7 @@ rendererTest('Файлы opens images (blob under CSP), videos, and SQLite datab
   await page.waitForFunction(prev => (document.querySelector('.ws-term-sessions')?.scrollLeft ?? 0) > prev, beforeScroll)
 })
 
-rendererTest('intermediate round narration folds into stage details, final answer stays outside, and reload preserves separate bubbles', async page => {
+async function setupPersistentAgent(page) {
   await page.addInitScript(() => {
     const readSaved = () => {
       try {
@@ -3588,7 +3588,7 @@ rendererTest('intermediate round narration folds into stage details, final answe
         }
       },
       agent: {
-        chat: (_h, _s, requestId) => { window.__chatCalls.push({ requestId }) },
+        chat: (_h, settings, requestId) => { window.__chatCalls.push({ requestId, settings }) },
         steer: () => {},
         cancel: () => {},
         discardSession: () => {},
@@ -3604,6 +3604,144 @@ rendererTest('intermediate round narration folds into stage details, final answe
   })
 
   await page.goto(rendererUrl)
+}
+
+rendererTest('plan mode applies once, replaces steps, and persists the plan and verification links', async page => {
+  await setupPersistentAgent(page)
+  page.setDefaultTimeout(4000)
+  const chip = page.locator('#composer-plan-chip')
+  const plan = page.locator('.agent-plan')
+  assert.equal(await chip.isVisible(), false)
+  await page.locator('.composer-add').click()
+  await page.locator('#composer-plan').click()
+  await chip.waitFor()
+  await sendMessage(page, 'Разбери проект')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  assert.equal(await page.evaluate(() => window.__chatCalls[0].settings.planMode), true)
+  assert.equal(await chip.isVisible(), false)
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    const emit = e => window.__emitAgentEvent({ requestId, ...e })
+    for (const n of [1, 2]) {
+      const callId = 'plan-' + n
+      const steps = [{ text: 'Изучить проект', status: n === 1 ? 'in_progress' : 'completed' },
+        { text: 'Перенести обработчик', status: 'pending' }]
+      emit({ type: 'tool_start', callId, toolName: 'update_plan', displayLabel: 'Обновляю план' })
+      emit({ type: 'tool_result', callId, result: 'ok', data: { plan: steps, toolIcon: 'plan' } })
+    }
+    emit({ type: 'token', content: 'План составлен.' })
+    emit({ type: 'done' })
+  })
+  await plan.waitFor()
+  assert.equal(await plan.count(), 1)
+  assert.equal(await plan.locator('summary span').textContent(), '1 из 2')
+  await page.setViewportSize({ width: 360, height: 640 })
+  await plan.locator('li').last().waitFor()
+  assert.ok(await plan.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  await page.setViewportSize({ width: 960, height: 700 })
+  await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('Перенести обработчик'))
+  await sendMessage(page, 'Проверь результат')
+  await page.waitForFunction(() => window.__chatCalls.length === 2)
+  assert.equal(await page.evaluate(() => !!window.__chatCalls[1].settings.planMode), false)
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[1].requestId
+    const emit = e => window.__emitAgentEvent({ requestId, ...e })
+    const check = { commandId: 'cmd-1', terminalSessionId: 'terminal-1', toolIcon: 'terminal' }
+    emit({ type: 'tool_start', toolName: 'verify', callId: 'v1', displayTarget: 'npm test', displayLabel: 'Проверяю' })
+    emit({ type: 'tool_result', callId: 'v1', data: { ...check, status: 'running' }, result: 'running' })
+    emit({ type: 'tool_start', toolName: 'terminal', callId: 'v2', displayLabel: 'Читаю терминал' })
+    emit({ type: 'tool_result', callId: 'v2', data: { ...check, status: 'exited', exitCode: 0 }, result: 'ok' })
+    emit({ type: 'token', content: 'Готово.' })
+    emit({ type: 'done' })
+  })
+  const result = page.locator('[data-tool-label="Проверка пройдена"]')
+  await result.locator('button.activity-action-target').waitFor({ state: 'attached' })
+  await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('Проверка пройдена'))
+  await page.reload()
+  await page.locator('.chat-message-user', { hasText: 'Разбери проект' }).first().waitFor()
+  await plan.waitFor()
+  assert.equal(await plan.count(), 1)
+  assert.equal(await plan.locator('li').count(), 2)
+  assert.equal(await plan.locator('summary span').textContent(), '1 из 2')
+  const owner = page.locator('.activity-stage:has(.agent-plan)')
+  assert.equal(await owner.locator('.activity-actions > li').count(), 0)
+  assert.equal(await owner.locator('.activity-toggle').isVisible(), false)
+  await plan.locator('summary').press('Enter')
+  assert.equal(await plan.locator('ol').isVisible(), false)
+  assert.equal(await result.getAttribute('data-terminal-session-id'), 'terminal-1')
+  assert.equal(await result.locator('button.activity-action-target').textContent(), 'npm test')
+})
+
+rendererTest('plan updates stay in place across stages and show the full command in a narrow chat', async page => {
+  await setupPersistentAgent(page)
+  page.setDefaultTimeout(4000)
+  await page.setViewportSize({ width: 360, height: 770 })
+  await sendMessage(page, 'Запусти проверку по плану')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const plan = page.locator('.agent-plan')
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    const emit = e => window.__emitAgentEvent({ requestId, stageId: 's1', ...e })
+    emit({ type: 'stage_start', message: 'Изучаю проект' })
+    emit({ type: 'tool_start', callId: 'p1', toolName: 'update_plan', displayLabel: 'Обновляю план' })
+    emit({ type: 'tool_result', callId: 'p1', result: 'ok', data: { plan: [{ text: 'Проверить сборку', status: 'in_progress' }] } })
+    emit({ type: 'stage_rewrite', message: 'Проект изучен', state: 'done' })
+  })
+  await plan.locator('summary').click()
+  const command = 'node --test tests/integration/agent/very-long-regression-test-file-name-for-tools.test.cjs'
+  await page.evaluate(command => {
+    const requestId = window.__chatCalls[0].requestId
+    const emit = e => window.__emitAgentEvent({ requestId, stageId: 's2', ...e })
+    emit({ type: 'stage_start', message: 'Запускаю тесты' })
+    emit({ type: 'tool_start', callId: 'v', toolName: 'verify', displayLabel: 'Проверяю', displayTarget: command })
+    emit({ type: 'tool_result', callId: 'v', result: 'ok', data: { terminalSessionId: 't', status: 'exited', exitCode: 0 } })
+    emit({ type: 'tool_start', callId: 'p2', toolName: 'update_plan', displayLabel: 'Обновляю план' })
+    emit({ type: 'tool_result', callId: 'p2', result: 'ok', data: { plan: [{ text: 'Проверить сборку', status: 'completed' }] } })
+    emit({ type: 'done' })
+  }, command)
+  assert.equal(await plan.count(), 1)
+  assert.equal(await page.locator('.activity-stage').first().locator('.agent-plan').count(), 1)
+  assert.equal(await plan.locator('summary span').textContent(), '1 из 1')
+  assert.equal(await plan.locator('ol').isVisible(), false)
+  const stage = page.locator('.activity-stage').last()
+  assert.equal(await stage.locator('.activity-actions > li').count(), 1)
+  await stage.locator('.activity-toggle[aria-expanded="false"]').click()
+  const link = stage.locator('button.activity-action-target')
+  await link.waitFor()
+  assert.equal(await link.textContent(), command)
+  assert.ok(await link.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth &&
+    el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight)))
+})
+
+rendererTest('verification header follows retries while keeping failed attempts in the chat', async page => {
+  await setupPersistentAgent(page)
+  page.setDefaultTimeout(4000)
+  for (const retry of [false, true]) {
+    await sendMessage(page, retry ? 'Повтори тест' : 'Проверь тесты и сборку')
+    await page.waitForFunction(count => window.__chatCalls.length === count, retry ? 2 : 1)
+    await page.evaluate(retry => {
+      const requestId = window.__chatCalls.at(-1).requestId
+      const emit = e => window.__emitAgentEvent({ requestId, ...e })
+      const checks = []
+      for (const [command, passed] of [['npm test', false], [retry ? 'npm test' : 'npm run build', true]]) {
+        const callId = 'c' + checks.length
+        emit({ type: 'tool_start', callId, toolName: 'verify', displayLabel: 'Проверяю', displayTarget: command })
+        emit({ type: 'tool_result', callId, result: 'exit', data: { status: 'exited', exitCode: passed ? 0 : 1 } })
+        checks.push({ sourceCallId: callId, command, toolName: 'verify', passed })
+      }
+      emit({ type: 'run_summary', summary: { checks, verificationStatus: retry ? 'verified' : 'failed' } })
+      emit({ type: 'done' })
+    }, retry)
+    const stage = page.locator('.activity-stage').last()
+    const expected = retry ? 'Проверки пройдены' : 'Ошибка: проверка не прошла'
+    await page.locator('.activity-stage[data-stage-title="' + expected + '"]').waitFor()
+    assert.equal(await stage.locator('.activity-action[data-tool-status="error"]').count(), 1)
+    assert.equal(await stage.locator('.activity-action').count(), 2)
+  }
+})
+
+rendererTest('intermediate round narration folds into stage details, final answer stays outside, and reload preserves separate bubbles', async page => {
+  await setupPersistentAgent(page)
   await sendMessage(page, 'Сделай бота')
   await page.waitForFunction(() => window.__chatCalls.length === 1)
   const requestId = await page.evaluate(() => window.__chatCalls[0].requestId)

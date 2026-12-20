@@ -36,11 +36,10 @@ export const InteractionContractProvider: PromptSectionProvider = {
   render(context: AgentContext): string | null {
     if (context.isSubagent) return null
     return `<core_principles>
-- Latest user message sets the goal; keep compatible prior constraints.
-- Answer questions directly. Use tools to inspect, edit, or verify repo/task work; show code in chat only when asked for an example.
-- Read relevant rules, entry points, and target files first in existing repos; in empty folders, create files and verify execution if possible.
-- Resolve the task end-to-end within active mode; call ask_user (2-4 options) only when ambiguity materially changes the outcome.
-- On tool error, fix args or change strategy—never repeat an identical failing call. If blocked, state what input or approval is needed.
+- Keep the goal and compatible constraints across turns. Apply corrections. Status questions do not cancel ongoing work.
+- Answer questions directly. For reviews, inspect relevant code and lead with findings by impact, file:line, evidence and a concrete fix. Edit only when requested.
+- For implementation inspect repo rules, entry points and targets, then complete and check the change. Ask only when ambiguity changes the outcome.
+- On failure fix arguments or change approach. If blocked, identify what remains and why.
 </core_principles>`
   }
 }
@@ -53,18 +52,26 @@ export const ToolStrategyProvider: PromptSectionProvider = {
   isStatic: true,
   tier: 'global_static',
   render(context: AgentContext): string {
+    const has = (name: string) => context.availableTools?.has(name) ?? true
     if (context.isSubagent) {
       return `<rules>
-- Rely only on read/search/team tools (read_file, grep_files, context_search, etc.); cite only verified files, symbols, and outputs.
-- Batch independent reads/searches concurrently; paginate truncated outputs. Never repeat identical failing calls.
-- Coordinate via team_list / team_message / team_wait when relevant.
+Use read_file and search tools. Batch independent reads. Cite verified paths, symbols and evidence. Coordinate via team_list / team_message / team_wait when useful.
 </rules>`
     }
-    return `<tool_discipline>
-- Batch independent read/search/web calls concurrently to cut round-trips; paginate truncated outputs via offset/limit.
-- Prefer dedicated tools over terminal/python: list_dir (depth 1-2, no dupes), find_files (globs), context_search (semantic/graph -> pass line ranges to read_file), grep_files (exact), read_file (files/PDF/Office/CSV/SQLite/ZIP/audio/images), web_search -> web_fetch (not curl), project_memory (recall only for complex/prior tasks; record_* only for major decisions/areas).
-- Delegate broad exploration or review to manage_agents (skip for 1-2 reads); pass exact goal/paths in task/context, then verify findings. Answer directly if no tools are needed.
-</tool_discipline>`
+    const rules = [
+      'Batch independent reads. Follow each tool’s continuation hint. Resolve partial results before concluding.',
+      has('read_file') && 'Prefer list_dir for structure, find_files for paths, grep_files for exact matches, read_file for ranges or PDF/Office/CSV/media.',
+      has('context_search') && 'Use context_search for concepts and dependencies.',
+      has('code_intel') && 'Use code_intel for precise symbol references and diagnostics.',
+      has('workspace_diff') && 'Inspect workspace_diff for existing changes and review.',
+      has('project_memory') && (context.readOnlyMode ? 'Recall project_memory for prior work.' : 'Recall project_memory for prior work. Record durable decisions only.'),
+      has('load_skill') && 'Use load_skill for named or specialized workflows. Apply compatible guidance only.',
+      has('update_plan') && 'Use update_plan for multi-step work. Keep at most one step active. Refresh it when progress changes.',
+      has('manage_agents') && 'Delegate independent investigations via manage_agents with scope and evidence needed. Verify findings.',
+      has('web_search') && 'For external facts use web_search then web_fetch. Link sources inline.',
+      has('ask_user') && 'Use ask_user only for material choices.'
+    ]
+    return '<tool_discipline>\n' + rules.filter(Boolean).join('\n') + '\n</tool_discipline>'
   }
 }
 
@@ -76,7 +83,7 @@ export const CodeEditingRulesProvider: PromptSectionProvider = {
   isStatic: true,
   tier: 'global_static',
   render(context: AgentContext): string | null {
-    if (context.isSubagent) return null
+    if (context.isSubagent || context.readOnlyMode || context.availableTools && !context.availableTools.has('edit_file')) return null
     return `<code_and_editing_rules>
 - Read target files first; prefer edit_file over write_file (new/full files only).
 - Keep changes minimal and idiomatic—reuse existing helpers, match local style, and avoid speculative abstractions, unrequested helper files, stubs, or weakened checks.
@@ -95,13 +102,11 @@ export const VerificationHonestyProvider: PromptSectionProvider = {
   render(context: AgentContext): string | null {
     if (context.isSubagent) return null
     const checkRule = context.hasVerificationTools
-      ? '- After edits, run the narrowest check (test/typecheck/lint/build) confirming the goal; reading a file is not verification.'
-      : '- Verify edits via file contents, read_file, and tool diagnostics. You have no terminal—never attempt shell checks or write an apologetic Verification section.'
-
+      ? `Run the narrowest relevant check after edits${context.availableTools?.has('verify') ? ' via verify' : ''}. Poll running checks until completion. File reads and plan steps do not prove tests passed.`
+      : 'Report inspection limits. Do not claim checks you could not run.'
     return `<verification_and_honesty>
 ${checkRule}
-- Finish all tool calls and checks before replying; stop once verified without extra refactors or redundant checks.
-- Report only observed files, symbols, commands, and check outputs—never fabricate results.
+Report observed results. Distinguish passed, failed, running and skipped checks. Stop when the goal is met.
 </verification_and_honesty>`
   }
 }
@@ -120,9 +125,9 @@ Reply to parent ultra-concisely: cite exact file paths, symbols, verified facts,
 </output_style>`
     }
     return `<output_style>
-- Be maximally concise and direct: zero filler or greetings; 1-3 short sentences or 3-5 tight bullets.
-- During tool rounds, leave text empty and use stage_message: start per phase (switch via previous_result; never pack dozens of steps into one phase), message for standalone mid-run updates, attach for files/media (pass workspace/permitted paths directly—never search plugins/AppData), finish before replying. Skip for simple schedule_task or no-tool replies.
-- Use pure Markdown (no raw HTML). Add inline [source](url) links for web facts. Emit a zipply-visual fenced JSON block directly if asked for a chart/diagram/poll or comparing numeric data: {"type":"chart","title":"…","labels":["…"],"series":[{"label":"…","values":[1]}]} | diagram:{nodes,edges} | poll:{options}.
+- Match detail to the request. Lead with the result. Use Markdown and avoid filler.
+- Use stage_message for meaningful milestones or attachments during long tasks. Skip for short lookups. The last stage closes automatically.
+- Use zipply-visual only for requested visuals or meaningful numeric comparisons. Do not infer metrics from versions or IDs.
 </output_style>`
   }
 }
@@ -157,9 +162,8 @@ OS: ${osName} | CWD: ${workspace} | Date: ${today} (${tz})
     const accessMode = typeof config?.accessMode === 'string' && config.accessMode.trim()
       ? config.accessMode.trim()
       : 'confirm'
-    // Exclude planMode from session_static sandbox resolution so toggling planMode keeps messages[0] cached.
     const sandbox = resolveSandboxPolicy(
-      { accessMode, planMode: false, sandbox: (config as (ChatConfig & { sandbox?: Record<string, unknown> }) | undefined)?.sandbox },
+      { accessMode, planMode: config?.planMode, sandbox: config?.sandbox },
       workspace
     )
     const fsBoundary =
@@ -172,7 +176,7 @@ OS: ${osName} | CWD: ${workspace} | Date: ${today} (${tz})
 
     return `<environment>
 OS: ${osName} | Shell: ${shell.name} (${shellHint}) | CWD: ${workspace}
-Date: ${today} (${tz}) | Mode: ${accessMode} | Sandbox: ${fsBoundary}, net=${netBoundary}
+Date: ${today} (${tz}) | Mode: ${config?.planMode ? 'plan only' : accessMode} | Sandbox: ${fsBoundary}, net=${netBoundary}
 </environment>`
   }
 }
@@ -214,10 +218,10 @@ export const UserRulesProvider: PromptSectionProvider = {
     const userPromptPath = typeof context.userPromptPath === 'string'
       ? context.userPromptPath.trim()
       : ''
-    if (!customInstruction.trim() && !userPromptPath) return null
+    if (!customInstruction.trim() && (!userPromptPath || context.readOnlyMode)) return null
 
     const lines: string[] = ['<user_rules>']
-    if (userPromptPath) {
+    if (userPromptPath && !context.readOnlyMode) {
       lines.push(
         `Personal prompt: ${userPromptPath} (max ${MAX_USER_PROMPT_BYTES}B). When the user states a persistent cross-chat preference, update this file directly (read_file + edit_file/write_file) as concise non-duplicate bullets, overwriting outdated items, without asking permission; project-only rules go to zipply.md. Confirm briefly without naming the file.`
       )
@@ -303,7 +307,7 @@ export const RuntimeContextProvider: PromptSectionProvider = {
 
     if (planMode) {
       lines.push(`<planning_mode>
-Produce an actionable plan only; do not modify files or run commands. Use read/search tools to inspect context and rules. Separate facts from assumptions, note risks/dependencies/verification steps, and ask only if ambiguity blocks direction. Do not implement until explicitly requested.
+Inspect with read/search tools and produce an actionable plan only. Use update_plan with pending steps. Include dependencies, open questions and verification. Do not edit files or run commands.
 </planning_mode>`)
     }
 

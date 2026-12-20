@@ -30,6 +30,8 @@ const SAFE_TOOLS = new Set([
   'find_files',
   'grep_files',
   'context_search',
+  'code_intel',
+  'workspace_diff',
   'project_memory'
 ])
 

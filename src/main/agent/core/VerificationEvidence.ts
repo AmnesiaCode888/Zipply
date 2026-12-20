@@ -115,10 +115,12 @@ export function isVerificationCommand(command: string): boolean {
   const value = command.trim()
   if (!value || /[\r\n|<>`$]/.test(value)) return false
   if (/(^|[^&])&([^&]|$)/.test(value)) return false
-  const segments = value.split(/\s*(?:&&|;)\s*/).map(s => s.trim()).filter(Boolean)
-  if (segments.length === 0) return false
+  const segments = value.split(/\s*(&&|;)\s*/)
   let hasVerification = false
   for (const segment of segments) {
+    if (segment === '&&') continue
+    // A shell reports only the last exit code after a semicolon. Allow "cd sub; pytest".
+    if (segment === ';' && !hasVerification) continue
     if (/^cd(?:\s+\/d)?\s+\S+/i.test(segment)) continue
     if (!verificationCommands.some(pattern => pattern.test(segment))) return false
     hasVerification = true
@@ -328,6 +330,17 @@ export class VerificationTracker {
   }
 
   computeStatus(): AgentVerificationStatus {
+    // Only a retry of the same command in the same directory can clear its failure.
+    const seen = new Set<string>()
+    for (let i = this.attempts.length - 1; i >= 0; i--) {
+      const attempt = this.attempts[i]
+      if (attempt.stale || !attempt.command || !attempt.workspaceScope || !isVerificationCommand(attempt.command)) continue
+      const cwd = normalizePathKey(attempt.commandCwd || attempt.workspaceScope.root)
+      const key = cwd + '\0' + attempt.command.trim()
+      if (seen.has(key)) continue
+      if (!attempt.passed) return 'failed'
+      seen.add(key)
+    }
     if (this.criteria.length > 0) {
       const missing = this.unverifiedCriteria()
       if (missing.length === 0) return 'verified'

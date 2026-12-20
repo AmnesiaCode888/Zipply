@@ -50,7 +50,7 @@ export class EditFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Edit file (read_file first; prefer over write_file). Use ONE mode: old_string+new_string, edits[], or anchor_edits[]. Strip LINE#HASH|.'
+    return 'After read_file use one of old_string+new_string, edits[], anchor_edits[]. Strip LINE#HASH| from text.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

@@ -32,7 +32,7 @@ export class WriteFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Create/overwrite file (creates parent dirs). Prefer edit_file for existing files; read_file first.'
+    return 'Create or overwrite a whole file. Creates parent dirs.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

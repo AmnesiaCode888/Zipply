@@ -1,3 +1,4 @@
+import { readPlanSnapshot, showPlanSnapshot } from '../agent-plan'
 import type { AgentHistoryMessage } from '../../../shared/agentEvents'
 import { isValidChatSessions } from '../../../shared/chatValidation'
 import { CHAT_STORAGE_KEY } from '../../../shared/chatSession'
@@ -137,11 +138,14 @@ export function serializeContainerToMessages(
           || ''
         ).trim()
         const stageAttachments = normalizeAttachmentList(undefined, stage.dataset.attachments)
-        if (stageTitle || stageAttachments.length) {
+        const plan = readPlanSnapshot(stage)
+        if (stageTitle || stageAttachments.length || plan) {
           assistantBlocks.push({
             type: 'text',
             id: nextId('blk'),
             content: stageTitle || 'Файлы этапа',
+            ...(stage.dataset.autoStage ? { autoStage: true } : {}),
+            ...(plan ? { plan } : {}),
             isActivity: true,
             roundId,
             ...(stageAttachments.length ? { attachments: stageAttachments } : {})
@@ -168,6 +172,7 @@ export function serializeContainerToMessages(
           const label = (actionEl.dataset.toolLabel || actionEl.querySelector('.activity-action-message .activity-message-copy')?.textContent || actionEl.textContent || 'Действие').trim()
           const targetName = actionEl.dataset.toolTarget?.trim()
           const toolType = normalizeToolType(actionEl.dataset.toolIcon, label)
+          const icon = actionEl.dataset.toolIcon?.replace(/^icon-/, '')
           const added = actionEl.dataset.diffAdded !== undefined ? Number(actionEl.dataset.diffAdded) : undefined
           const removed = actionEl.dataset.diffRemoved !== undefined ? Number(actionEl.dataset.diffRemoved) : undefined
           const hasDiff = (Number.isFinite(added) && (added ?? 0) > 0) || (Number.isFinite(removed) && (removed ?? 0) > 0)
@@ -179,6 +184,8 @@ export function serializeContainerToMessages(
             tool: {
               id: toolId,
               type: toolType,
+              ...(icon === 'plan' || icon === 'code' || icon === 'branch' || icon === 'plugins' ? { icon } : {}),
+              ...(actionEl.dataset.terminalSessionId ? { terminalSessionId: actionEl.dataset.terminalSessionId } : {}),
               label,
               ...(targetName ? { targetName } : {}),
               status,
@@ -327,6 +334,8 @@ export function restoreMessagesToContainer(
         appendChatEntry(turn, subView.element, subView.stamp)
       } else if (block.type === 'text' && block.isActivity) {
         const view = createStageView(block.content, 'done')
+        if (block.autoStage) view.stageItem.dataset.autoStage = 'true'
+        if (block.plan) showPlanSnapshot(view.stageItem, block.plan)
         if (block.attachments?.length) {
           view.addAttachments(normalizeAttachmentList(block.attachments), folderPath)
         }
@@ -348,7 +357,7 @@ export function restoreMessagesToContainer(
           label: block.tool.label,
           ...(block.tool.targetName ? { target: block.tool.targetName } : {})
         }
-        const iconClass = restoreToolIconClass(block.tool.type, block.tool.label, block.tool.status)
+        const iconClass = block.tool.icon ? 'icon-' + block.tool.icon : restoreToolIconClass(block.tool.type, block.tool.label, block.tool.status)
         let row
         if (view) {
           row = view.addAction(actionInput, iconClass)
@@ -358,6 +367,7 @@ export function restoreMessagesToContainer(
           fallbackView.entry = appendChatEntry(turn, fallbackView.stageItem, fallbackView.stamp)
           orphanStage = fallbackView
         }
+        if (block.tool.terminalSessionId) row.setResultDetails({ terminalSessionId: block.tool.terminalSessionId })
         if (block.tool.diff) {
           row.setResultDetails({
             diff: {

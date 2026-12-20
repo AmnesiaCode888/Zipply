@@ -33,7 +33,7 @@ export class AskUserTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Ask the user a concise clarifying question with 2-4 ready options (only when ambiguity truly changes implementation).'
+    return 'Clarify a material choice with 2-4 options.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

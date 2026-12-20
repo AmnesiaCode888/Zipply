@@ -1,5 +1,9 @@
 import { AgentBase, AgentContext } from '../core/AgentBase'
 import { SystemPromptPipeline } from '../core/SystemPromptPipeline'
+import { CodeIntelTool } from '../tools/CodeIntelTool'
+import { LoadSkillTool } from '../tools/LoadSkillTool'
+import { UpdatePlanTool } from '../tools/UpdatePlanTool'
+import { VerifyTool } from '../tools/VerifyTool'
 import { AskUserTool } from '../tools/AskUserTool'
 import { DeleteFileTool } from '../tools/DeleteFileTool'
 import { EditFileTool } from '../tools/EditFileTool'
@@ -29,7 +33,12 @@ export class ZipplyAgent extends AgentBase {
     this.addTool(new GrepFilesTool())
     this.addTool(new DeleteFileTool())
     this.addTool(new MoveFileTool())
-    this.addTool(new TerminalTool())
+    const terminal = new TerminalTool()
+    this.addTool(terminal)
+    this.addTool(new VerifyTool(terminal))
+    this.addTool(new CodeIntelTool())
+    this.addTool(new UpdatePlanTool())
+    this.addTool(new LoadSkillTool())
     this.addTool(new TavilySearchTool())
     this.addTool(new WebFetchTool())
     this.addTool(new AskUserTool())

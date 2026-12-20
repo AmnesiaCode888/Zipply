@@ -28,7 +28,7 @@ export class GrepFilesTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Search file contents by regex/literal (skips binaries/.gitignore). Use output_mode="files" first on large codebases.'
+    return 'Regex or literal search. Use output_mode=files for broad searches.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -85,7 +85,8 @@ export class GrepFilesTool extends ToolBase {
       domain: 'read',
       mutates: false,
       parallelSafe: true,
-      cacheable: true
+      // Directory mtimes don't reflect edits inside existing files.
+      cacheable: false
     }
   }
 
@@ -210,63 +211,48 @@ export class GrepFilesTool extends ToolBase {
       }
     }
 
+    // Count only complete units actually returned. Context lines belong to their match.
     const blocks: string[] = []
-    let charsUsed = 0
-    let budgetTruncated = false
-
-    const appendBlock = (block: string): boolean => {
-      const nextCost = charsUsed + (blocks.length > 0 ? 2 : 0) + block.length
-      if (blocks.length > 0 && nextCost > MAX_GREP_OUTPUT_CHARS) {
-        budgetTruncated = true
-        return false
+    let chars = 0
+    let emitted = 0
+    let fileCount = 0
+    let clipped = false
+    files: for (const file of result.files) {
+      if (outputMode !== 'content') {
+        const line = outputMode === 'files' ? file.relativePath : `${file.relativePath}: ${file.totalInFile}`
+        if (emitted && chars + line.length + 1 > MAX_GREP_OUTPUT_CHARS) { clipped = true; break }
+        blocks.push(line)
+        chars += line.length + 1
+        emitted++
+        fileCount++
+        continue
       }
-      blocks.push(block)
-      charsUsed = nextCost
-      return true
-    }
-
-    if (outputMode === 'files') {
-      for (const file of result.files) {
-        if (!appendBlock(file.relativePath)) break
-      }
-    } else if (outputMode === 'count') {
-      for (const file of result.files) {
-        if (!appendBlock(`${file.relativePath}: ${file.totalInFile}`)) break
-      }
-    } else {
-      for (const file of result.files) {
-        const fileLines: string[] = [`${file.relativePath} (${file.totalInFile}):`]
-        for (const match of file.matches) {
-          const beforeStart = match.line - match.before.length
-          match.before.forEach((bText, idx) => {
-            fileLines.push(`  ${beforeStart + idx}- ${bText}`)
-          })
-          fileLines.push(`  ${match.line}: ${match.text}`)
-          match.after.forEach((aText, idx) => {
-            fileLines.push(`  ${match.line + 1 + idx}- ${aText}`)
-          })
-        }
-        if (!appendBlock(fileLines.join('\n'))) break
+      let first = true
+      for (const match of file.matches) {
+        const lines = first ? [`${file.relativePath} (${file.totalInFile}):`] : []
+        match.before.forEach((value, i) => lines.push(`  ${match.line - match.before.length + i}- ${value}`))
+        lines.push(`  ${match.line}: ${match.text}`)
+        match.after.forEach((value, i) => lines.push(`  ${match.line + 1 + i}- ${value}`))
+        const unit = lines.join('\n')
+        if (emitted && chars + unit.length + 1 > MAX_GREP_OUTPUT_CHARS) { clipped = true; break files }
+        blocks.push(unit)
+        chars += unit.length + 1
+        emitted++
+        if (first) fileCount++
+        first = false
       }
     }
-
-    const isTruncated = result.truncated || budgetTruncated
-    const separator = outputMode === 'content' ? '\n\n' : '\n'
-    const offsetHint = result.nextOffset !== undefined ? `; продолжение: offset=${result.nextOffset}` : ''
-    const truncationNote = isTruncated
-      ? `\n\n[Вывод усечён (${blocks.length}/${result.files.length} файл(ов)${offsetHint}); уточните pattern, path, glob или используйте output_mode: "files"]`
-      : ''
+    const truncated = result.truncated || clipped
+    const nextOffset = truncated && emitted ? offset + emitted : undefined
+    const note = nextOffset !== undefined
+      ? `\n\n[Вывод усечён. Продолжение с теми же параметрами: offset=${nextOffset}]`
+      : truncated ? '\n[Обход неполный. Уточните path или glob.]' : ''
     return {
-      formattedContent: `Найдено совпадений: ${result.totalMatches} в ${result.files.length} файл(ах):\n\n${blocks.join(separator)}${truncationNote}`,
+      formattedContent: `Показано: ${emitted} (${fileCount} файл(ов))\n\n${blocks.join('\n')}${note}`,
       success: true,
-      data: {
-        toolIcon: 'search',
-        pattern,
-        totalMatches: result.totalMatches,
-        fileCount: result.files.length,
-        ...(result.nextOffset !== undefined ? { nextOffset: result.nextOffset } : {}),
-        ...(isTruncated ? { truncated: true } : {})
-      }
+      noTruncate: true,
+      data: { toolIcon: 'search', pattern, totalMatches: result.totalMatches, fileCount, emitted,
+        ...(nextOffset !== undefined ? { nextOffset } : {}), ...(truncated ? { truncated } : {}) }
     }
   }
 }

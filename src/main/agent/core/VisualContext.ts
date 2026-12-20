@@ -9,6 +9,7 @@ const examples: Record<VisualType, string> = {
 }
 
 export function visualPrompt(text: string, previous?: VisualType): string {
+  if (/(?:без|не (?:показывай|добавляй|строй|рисуй)|without|no)\s+(?:график|диаграмм|визуализац|опрос|схем|charts?|diagrams?|polls?)/iu.test(text)) return ''
   const quantitativeDiagram = /(?:столбчат\p{L}*|линейн\p{L}*|сравнительн\p{L}*|кругов\p{L}*)\s+диаграмм\p{L}*|bar chart|line chart|pie chart/iu.test(text)
   const explicit: [VisualType, RegExp][] = [
     ['diagram', /(?:^|[^\p{L}])(?:диаграмм\p{L}*|diagrams?|flowcharts?|(?:покажи|нарисуй|набросай|сделай|составь|построй)\s+схем\p{L}*)(?!\p{L})/iu],
@@ -17,12 +18,19 @@ export function visualPrompt(text: string, previous?: VisualType): string {
   ]
   const types = explicit.filter(([type, pattern]) => type === 'chart' && quantitativeDiagram ||
     (type !== 'diagram' || !quantitativeDiagram) && pattern.test(text)).map(([type]) => type)
+  const wantsVisual = /(?:покажи|построй|сделай|создай|нарисуй|набросай|составь|проведи|выведи|визуализируй|добавь|нуж(?:на|ен)|\b(?:show|create|draw|render|make|plot|generate|visuali[sz]e)\b)/iu.test(text)
+  if (!wantsVisual && !quantitativeDiagram && !/^(?:опрос|график|диаграмма|poll|chart|diagram)(?:\s|:|$)/iu.test(text.trim())) types.length = 0
+  if (/опрос\p{L}*\s+(?:сервера|api|эндпоинта|датчика)|\bpoll\s+(?:server|api|endpoint)\b/iu.test(text)) {
+    const poll = types.indexOf('poll')
+    if (poll >= 0) types.splice(poll, 1)
+  }
   if (!types.length && previous &&
       /(?:добавь|измени|поменяй|обнови|переделай|замени|update|change|add)\s+(?:его|её|это|it\b|.{0,24}(?:вариант|столбец|узел|ребро|option|node|series))/iu.test(text)) {
     types.push(previous)
   }
   if (!types.length && /(?:визуализируй|визуализац\p{L}*|visuali[sz]e)/iu.test(text)) types.push('diagram', 'chart')
   if (!types.length && /(?:^|[^\p{L}])(?:сравни|динамик\p{L}*|compare|trend)(?!\p{L})/iu.test(text) &&
+      /(?:\d\s*(?:%|мс|сек|мин|руб|ms|kb|mb|gb|кб|мб|гб)|задержк|выручк|продаж|latency|revenue|sales)/iu.test(text) &&
       (text.match(/-?\d+(?:[.,]\d+)?/gu)?.length ?? 0) >= 2) types.push('chart')
   if (!types.length) return ''
 

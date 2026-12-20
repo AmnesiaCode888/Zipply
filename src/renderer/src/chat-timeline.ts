@@ -16,7 +16,6 @@ import { openUniversalPreviewModal } from './viewers/universal-preview-modal'
 import { normalizeUserEntryPayload } from './composer-segments'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { resolveTargetFileIcon } from './file-icons'
-import { clearHoverMarquee, syncHoverMarquee } from './hover-marquee'
 import { markdownHtmlToFragment, renderInlineMarkdown, renderMarkdown, renderMarkdownBlocks, type MarkdownCodeCache } from './markdown'
 import { handleMarkdownClick } from './markdown-actions'
 import { requestOpenWorkspaceFile, requestOpenWorkspaceTerminal } from './services/workspaceContext'
@@ -1144,7 +1143,7 @@ function createFileBadgeNode(target: string, toolIconClass?: string): HTMLElemen
   return null
 }
 
-const OPENABLE_FILE_ICONS = new Set(['icon-document', 'icon-image', 'icon-edit', 'icon-patch'])
+const OPENABLE_FILE_ICONS = new Set(['icon-document', 'icon-image', 'icon-edit', 'icon-patch', 'icon-code', 'icon-branch'])
 
 function isOpenableFilePathCandidate(candidate: string): boolean {
   return Boolean(candidate) && !/[*?\n\r]/u.test(candidate) && !/^https?:\/\//i.test(candidate)
@@ -1185,38 +1184,43 @@ function createActionFileButton(displayText: string, filePath: string, iconClass
   })
   const fileBadge = createFileBadgeNode(filePath, iconClass)
   if (fileBadge) button.append(fileBadge)
-  button.append(document.createTextNode(displayText))
+  const name = document.createElement('span')
+  // Prefer directory boundaries, keeping the visible and copied path intact.
+  for (const part of displayText.split(/(?<=[\\/])/)) {
+    if (name.childNodes.length) name.append(document.createElement('wbr'))
+    name.append(part)
+  }
+  button.append(name)
   return button
 }
 
 function renderActionContent(action: TimelineActionInput, iconClass: string): HTMLElement {
-  const marquee = document.createElement('span')
-  marquee.className = 'activity-action-marquee'
-  marquee.append(renderInlineMarkdown(action.label))
+  const content = document.createElement('span')
+  content.append(renderInlineMarkdown(action.label))
   if (action.target) {
-    marquee.append(document.createTextNode(' '))
+    content.append(document.createTextNode(' '))
     const openableTargets = resolveOpenableActionTargets(action, iconClass)
     if (openableTargets.length > 1) {
       openableTargets.forEach((filePath, idx) => {
-        if (idx > 0) marquee.append(document.createTextNode(', '))
-        marquee.append(createActionFileButton(filePath, filePath, iconClass))
+        if (idx > 0) content.append(document.createTextNode(', '))
+        content.append(createActionFileButton(filePath, filePath, iconClass))
       })
     } else if (openableTargets.length === 1) {
       const targetPath = openableTargets[0]
       const displayLabel = isUserPromptFilePath(targetPath) || (looksLikeUserPromptFilePath(targetPath) && /^(?:[a-zA-Z]:[\\/]|\/)/.test(targetPath))
         ? USER_PROMPT_FILENAME
         : action.target
-      marquee.append(createActionFileButton(displayLabel, targetPath, iconClass))
+      content.append(createActionFileButton(displayLabel, targetPath, iconClass))
     } else {
       const targetWrap = document.createElement('span')
       targetWrap.className = 'activity-action-target'
       const fileBadge = createFileBadgeNode(action.target, iconClass)
       if (fileBadge) targetWrap.append(fileBadge)
       targetWrap.append(document.createTextNode(action.target))
-      marquee.append(targetWrap)
+      content.append(targetWrap)
     }
   }
-  return marquee
+  return content
 }
 
 export function createActionRow(action: TimelineActionInput, iconClass: string): TimelineActionRow {
@@ -1248,36 +1252,6 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
   const message = createActivityMessage(label, () => renderActionContent(currentAction, currentIcon), { animateResize: false })
   message.element.classList.add('activity-action-message')
   message.setIcon(iconClass)
-
-  const getMarqueeEls = (): { copy: HTMLElement | null; marquee: HTMLElement | null } => ({
-    copy: message.element.querySelector<HTMLElement>('.activity-message-copy:not(.activity-message-previous)'),
-    marquee: message.element.querySelector<HTMLElement>('.activity-message-copy:not(.activity-message-previous) > .activity-action-marquee')
-  })
-
-  const syncMarquee = (): void => {
-    const { copy, marquee } = getMarqueeEls()
-    if (!copy || !marquee) return
-    syncHoverMarquee(item, copy, marquee)
-  }
-
-  const resetMarquee = (): void => {
-    const { marquee } = getMarqueeEls()
-    clearHoverMarquee(item, marquee)
-  }
-
-  const syncMarqueeIfActive = (): void => {
-    if (rowHead.matches(':hover') || (document.activeElement && rowHead.contains(document.activeElement))) {
-      syncMarquee()
-    }
-  }
-
-  rowHead.addEventListener('mouseenter', syncMarquee)
-  rowHead.addEventListener('focusin', syncMarquee)
-  rowHead.addEventListener('mouseleave', resetMarquee)
-  rowHead.addEventListener('focusout', event => {
-    if (event.relatedTarget instanceof Node && rowHead.contains(event.relatedTarget)) return
-    if (!rowHead.matches(':hover')) resetMarquee()
-  })
 
   const badges = document.createElement('span')
   badges.className = 'activity-action-badges'
@@ -1335,7 +1309,6 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
 
   const syncBadgesVisibility = (): void => {
     badges.hidden = badges.childElementCount === 0
-    syncMarqueeIfActive()
   }
   let displayedProgress = ''
 
@@ -1350,7 +1323,6 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       }
       const nextLabel = nextAction.target ? `${nextAction.label} ${nextAction.target}` : nextAction.label
       await message.rewrite(nextLabel, () => message.setIcon(nextIcon))
-      syncMarqueeIfActive()
     },
     setStreaming: streaming => {
       if (streaming) item.dataset.streaming = 'true'
@@ -2318,9 +2290,8 @@ export function createStageView(
   const chevron = document.createElement('span')
   chevron.className = 'ui-icon pack-icon icon-chevron activity-chevron'
   chevron.setAttribute('aria-hidden', 'true')
-  toggle.append(message.element, chevron)
-
   const counter = createActivityCounter()
+  toggle.append(message.element, counter.element, chevron)
   const status = state === 'working' ? document.createElement('span') : undefined
   const statusLabel = status ? document.createElement('span') : undefined
   const statusTimer = status ? document.createElement('span') : undefined
@@ -2346,7 +2317,8 @@ export function createStageView(
   const stamp = createTime(timestamp)
   const footer = document.createElement('div')
   footer.className = 'activity-footer'
-  footer.append(...(status ? [counter.element, status, stamp] : [counter.element, stamp]))
+  if (status) footer.append(status)
+  footer.append(stamp)
 
   const actions = document.createElement('ul')
   actions.className = 'activity-actions'

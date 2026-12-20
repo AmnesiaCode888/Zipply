@@ -169,6 +169,7 @@ function buildStepPayload(
     data: {
       toolIcon: 'terminal',
       terminalSessionId: s.id,
+      commandId: res.commandId ?? s.id,
       status: commandDone ? 'exited' : s.status,
       exitCode: effectiveCode,
       idle,
@@ -213,7 +214,12 @@ export class TerminalTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Run shell commands (persistent cd/env; default action=run; background=true for servers; pass id for open shell) or manage PTYs (open/write/read/list/stop); never for file read/search or web fetch. Prefer --yes/-y.'
+    return 'Persistent shell. Run commands, background=true for servers. Read by id. Use dedicated tools for files and web.'
+  }
+
+  getReadOnlyDefinition() {
+    const { id, wait_ms, tail_lines } = this.parameters
+    return { description: 'List or read existing terminals. Reading requires id.', parameters: { action: { type: 'string', required: true, enum: ['read','list'] }, id, wait_ms, tail_lines } }
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -349,7 +355,7 @@ export class TerminalTool extends ToolBase {
     const id = typeof args.id === 'string' ? args.id.trim().slice(0, 8) : ''
 
     if (action === 'run') {
-      const targetName = cmd ? (cmd.length > 64 ? `${cmd.slice(0, 61)}…` : cmd) : id || undefined
+      const targetName = cmd ? (cmd.length > 500 ? `${cmd.slice(0, 499)}…` : cmd) : id || undefined
       return { label: 'Выполняю команду', ...(targetName ? { targetName } : {}) }
     }
     if (action === 'open') return { label: 'Открываю терминал', ...(title || cmd ? { targetName: title || cmd } : {}) }
@@ -400,6 +406,8 @@ export class TerminalTool extends ToolBase {
 
     const action = resolveAction(args)!
     const ctx = resolveTerminalContext(blackboard)
+    blackboard.setArtifact('terminalExitCode', (sessionId: string, commandId: string) =>
+      this.manager.getCommandExitCode(ctx.owner, sessionId, commandId), false)
     const rawCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '.'
     const shellInfo = resolveTerminalShell(ctx.shellPref)
 
@@ -472,7 +480,7 @@ export class TerminalTool extends ToolBase {
       if (action === 'run') {
         const command = (args.command as string).trim()
         const targetId = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined
-        const explicitCwd = typeof args.cwd === 'string' && args.cwd.trim() && args.cwd.trim() !== '.'
+        const explicitCwd = typeof args.cwd === 'string' && args.cwd.trim()
           ? resolvedCwd
           : undefined
         const yieldTimeMs = clampInt(args.yield_ms, DEFAULT_RUN_YIELD_MS, 0, 30000)

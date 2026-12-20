@@ -505,6 +505,11 @@
       <main class="composer" aria-label="Ввод сообщения">
         <form id="message-form">
           <div class="composer-field">
+            <button type="button" class="composer-plan-chip" id="composer-plan-chip" hidden aria-label="Отключить планирование для следующего запроса">
+              <span class="ui-icon pack-icon icon-plan" aria-hidden="true"></span>
+              Только план
+              <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+            </button>
             <div class="composer-attachments zipply-scroll" aria-label="Прикреплённые файлы"></div>
             <button class="composer-add" type="button" aria-label="Действия" aria-haspopup="dialog" popovertarget="composer-actions">
               <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
@@ -642,9 +647,9 @@
               <span class="ui-icon pack-icon icon-goal" aria-hidden="true"></span>
               Цель
             </button>
-            <button class="composer-action" type="button" disabled>
+            <button class="composer-action" id="composer-plan" type="button" aria-pressed="false" title="Следующий запрос без правок и запуска команд">
               <span class="ui-icon pack-icon icon-plan" aria-hidden="true"></span>
-              План
+              Только план
             </button>
             <button class="composer-action" type="button" disabled>
               <span class="ui-icon pack-icon icon-branch" aria-hidden="true"></span>

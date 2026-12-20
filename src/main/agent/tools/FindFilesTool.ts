@@ -27,7 +27,7 @@ export class FindFilesTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Glob files (.gitignore-aware, mtime desc, limit 100). Use list_dir for tree, grep_files for content.'
+    return 'Glob files, newest first. Respects .gitignore.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

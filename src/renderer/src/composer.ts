@@ -460,9 +460,34 @@ if (form && input && tray && send && field && header && feed && list) {
     syncAccessMode()
   }
 
+  const planButton = document.querySelector<HTMLButtonElement>('#composer-plan')
+  const planChip = document.querySelector<HTMLButtonElement>('#composer-plan-chip')
+  const planningChats = new Set<string>()
+  const draftKey = (): string => sessions?.getActiveChat().id ?? fallbackSessionId ?? ''
+  const syncPlan = (busy: boolean): void => {
+    const enabled = planningChats.has(draftKey()) && !busy
+    if (planButton) {
+      planButton.disabled = busy || !isLiveAgentAvailable()
+      planButton.setAttribute('aria-pressed', String(enabled))
+    }
+    if (planChip) planChip.hidden = !enabled
+  }
+  const togglePlanning = (): void => {
+    const key = draftKey()
+    if (planningChats.has(key)) planningChats.delete(key)
+    else planningChats.add(key)
+    syncPlan(false)
+    const menu = document.querySelector<HTMLElement>('#composer-actions')
+    if (menu?.matches(':popover-open')) menu.hidePopover()
+    input.focus({ preventScroll: true })
+  }
+  planButton?.addEventListener('click', togglePlanning)
+  planChip?.addEventListener('click', togglePlanning)
+
   syncSendButton = (): void => {
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
     const busy = Boolean(activeTurn)
+    syncPlan(busy)
     const hasSendable = (
       Boolean(composerEditor.getPlainText().trim())
       || composerEditor.getItems().some(item => item.status === 'ready')
@@ -626,7 +651,8 @@ if (form && input && tray && send && field && header && feed && list) {
   const startOrSteerChatTurn = (
     chat: DemoChatSession,
     rawText: string,
-    turnPayload?: UserTurnPayloadOptions
+    turnPayload?: UserTurnPayloadOptions,
+    planMode = false
   ): 'started' | 'steered' => {
     if (chat.activeTurn) {
       if (chat.activeTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)) {
@@ -639,6 +665,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const turn = isLiveAgentAvailable()
       ? startLiveTurn({
           ...liveTurnOptions(chat, container, chat.folderPath),
+          planMode,
           ...workspaceOptions(chat.folderPath, chat.id, chat.title, path => {
             if (chat.folderPath) return
             chat.folderPath = path
@@ -1314,13 +1341,15 @@ if (form && input && tray && send && field && header && feed && list) {
         }
       : undefined
 
+    const planMode = planningChats.delete(draftKey())
+    syncPlan(false)
     composerEditor.clear(false)
     send.disabled = true
     feed.scrollTop = 0
 
     if (sessions) {
       const chat = sessions.prepareActiveChatForMessage(titleHint)
-      startOrSteerChatTurn(chat, rawText, turnPayload)
+      startOrSteerChatTurn(chat, rawText, turnPayload, planMode)
     } else if (fallbackTurn && fallbackTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: fallbackWorkspacePath } : undefined)) {
       // Steered into live fallback turn.
     } else {
@@ -1337,6 +1366,7 @@ if (form && input && tray && send && field && header && feed && list) {
             text: rawText,
             ...(turnPayload ?? {}),
             sessionId: fallbackSessionId,
+            planMode,
             ...workspaceOptions(fallbackWorkspacePath, fallbackSessionId, undefined, path => {
               if (fallbackWorkspacePath) return
               fallbackWorkspacePath = path

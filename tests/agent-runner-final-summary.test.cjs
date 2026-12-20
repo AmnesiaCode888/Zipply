@@ -65,7 +65,8 @@ test('AgentRunner completes edits cleanly without bogus verification loops or an
     assert.equal(events.some(e => e.type === 'round_discard'), false)
     const tokens = events.filter(e => e.type === 'token').map(e => e.content).join('')
     assert.equal(tokens, 'Файл app.py создан.')
-    assert.equal(seenSystemPrompt.includes('You have no terminal'), true)
+    assert.doesNotMatch(seenSystemPrompt, /You have no terminal/)
+    assert.equal(events.find(e => e.type === 'run_summary').summary.verificationStatus, 'unverified')
   } finally {
     global.fetch = originalFetch
     await fs.rm(dir, { recursive: true, force: true })

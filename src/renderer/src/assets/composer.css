@@ -81,6 +81,38 @@
   transition: min-height 210ms cubic-bezier(0.36, 0.04, 0.25, 1);
 }
 
+.composer-plan-chip:not([hidden]) {
+  grid-column: 1 / -1;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 4px 8px 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #cecece;
+  font: 500 12.5px/18px Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.composer-plan-chip:hover { background: rgb(255 255 255 / 5%); }
+.composer-plan-chip .icon-plan {
+  width: 16px;
+  height: 16px;
+  color: color-mix(in srgb, var(--accent) 50%, white);
+}
+.composer-plan-chip .icon-close {
+  width: 12px;
+  height: 12px;
+  color: #979797;
+}
+.composer-plan-chip:hover .icon-close { color: white; }
+#composer-plan[aria-pressed="true"] .icon-plan {
+  color: color-mix(in srgb, var(--accent) 50%, white);
+}
+
 .composer-field:focus-within {
   --control-outline: var(--outline);
 }

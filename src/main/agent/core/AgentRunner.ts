@@ -1,5 +1,5 @@
 import { AgentBase } from './AgentBase'
-import type { ToolBase, ToolResult } from './ToolBase'
+import type { ToolBase, ToolExecutionPolicy, ToolResult } from './ToolBase'
 import { Blackboard, normalizeAgentTaskState, type AgentTaskState } from './Blackboard'
 import { debugLogger } from '../../services/DebugLogger'
 import { ContextCompactor, OpenAiMessage } from './ContextCompactor'
@@ -22,7 +22,7 @@ import {
   RuntimeContextProvider
 } from './PromptProviders'
 import { RunBudget } from './RunBudget'
-import type { AgentContentPart, AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentRunReason, AgentRunSummary, AgentSteerPayload, AgentVerificationStatus } from '../../../shared/agentEvents'
+import type { AgentContentPart, AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentRunReason, AgentRunSummary, AgentSteerPayload } from '../../../shared/agentEvents'
 import { RunStages } from './RunStages'
 import type { StageControlPayload } from '../tools/StageMessageTool'
 import { canonicalPath } from '../../services/pathUtils'
@@ -36,11 +36,11 @@ import { MAX_USER_PROMPT_BYTES, countUtf8Bytes, sliceUtf8ByBytes } from '../../.
 import type { RunJournalCheckpoint } from './RunJournal'
 import { buildStreamingToolPreview } from './StreamingToolParser'
 import {
-  VerificationTracker,
   computeWorkspaceSnapshotHash,
   isVerificationCommand,
   UNAVAILABLE_WORKSPACE_SNAPSHOT
 } from './VerificationEvidence'
+import { RunVerification, type WorkspaceCheck } from './RunVerification'
 import { resolveExpectsWorkspaceChange } from './workspaceChangeIntent'
 import { compactVisualHistory, latestVisualType, visualPrompt } from './VisualContext'
 import * as fs from 'fs/promises'
@@ -107,7 +107,7 @@ export class AgentRunner {
       : new RunBudget({ maxTokens: config.runLimits?.tokens, maxTimeMs: config.runLimits?.timeMs, startedAt: runStartedAt })
     blackboard.setArtifact('runBudget', runBudget, false)
     let iteration = 0
-    const verification = new VerificationTracker()
+    const verification = new RunVerification()
     const mutatedPaths = new Set<string>()
     const safeEmit = (evt: AgentEvent): void => ToolExecutor.safeEmit(onEvent, evt)
     const agentRunId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -126,17 +126,25 @@ export class AgentRunner {
     }, { sessionId, runId: agentRunId })
     const stages = new RunStages(agentRunId, safeEmit)
     const unverifiedCriteria = (): string[] => verification.unverifiedCriteria().map((c) => c.text)
-    const verificationStatus = (): AgentVerificationStatus => verification.computeStatus()
     const finish = async (reason: AgentRunReason, message?: string, completedResponse = false, taskOutcome?: AgentRunSummary['taskOutcome']): Promise<void> => {
       stages.close()
-      if (!taskOutcome) await verification.recheckLiveFiles()
+      if (!taskOutcome) {
+        verification.refreshPending(blackboard)
+        await verification.recheckLiveFiles()
+      }
+      const status = verification.computeStatus()
+      const filesTouched = config.workspacePath
+        ? [...mutatedPaths].map(file => path.relative(config.workspacePath!, file).replace(/\\/g, '/'))
+          .filter(file => file && !file.startsWith('../') && !path.isAbsolute(file)).slice(0, 40)
+        : []
       const summary: AgentRunSummary = {
         reason,
         rounds: iteration,
         usage: isChildRun ? runBudget.getUsage() : runBudget.getTreeUsage(),
         elapsedMs: Math.max(0, Date.now() - runStartedAt),
         checks: verification.toRunChecks(),
-        verificationStatus: taskOutcome === 'unverified' && verificationStatus() === 'verified' ? 'unverified' : verificationStatus(),
+        verificationStatus: taskOutcome === 'unverified' && status === 'verified' ? 'unverified' : status,
+        ...(filesTouched.length ? { filesTouched } : {}),
         unverifiedCriteria: unverifiedCriteria(),
         ...(taskOutcome ? { taskOutcome } : {}),
         ...(message ? { message } : {})
@@ -178,6 +186,7 @@ export class AgentRunner {
     const latestGoal = resumed && taskStateValue?.goal ? taskStateValue.goal
       : latestUserMessage ? messageText(latestUserMessage.content) : inheritedTaskState?.goal || ''
     const taskState = normalizeAgentTaskState(taskStateValue || inheritedTaskState, latestGoal)
+    if (config.planMode) taskState.planMode = true
     if (latestUserMessage && latestGoal.trim()) taskState.goal = latestGoal.trim()
     blackboard.setTaskState(taskState, !parentBlackboard)
     verification.syncCriteria(blackboard.getCriterionRecords())
@@ -190,11 +199,18 @@ export class AgentRunner {
       return
     }
 
-    const readOnlyMode = config.planMode === true || config.accessMode === 'read-only'
-    const canVerifyWorkspace = !readOnlyMode && agent.getTools().some(tool => {
-      const domain = tool.getExecutionPolicy().domain
+    const isReadOnly = () => config.planMode === true || config.accessMode === 'read-only' || agent.isReadOnly === true
+    let readOnlyMode = isReadOnly()
+    let toolDefs = ToolExecutor.buildToolDefs(agent, [], readOnlyMode)
+    const hasCheckRunner = agent.getTools().some(tool => {
+      const domain = tool.getExecutionPolicy({ action: 'run' }).domain
       return domain === 'shell' || domain === 'analysis'
     })
+    let canVerifyWorkspace = !readOnlyMode && hasCheckRunner
+    // Standalone notes and snippets may have no test runner. Avoid a futile recovery round.
+    const hasProjectChecks = hasCheckRunner && Boolean(config.workspacePath) && (
+      await fs.readdir(config.workspacePath!).catch((): string[] => [])
+    ).some(file => /^(?:package\.json|tsconfig\.json|pyproject\.toml|pytest\.ini|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|tests?|.+\.(?:sln|csproj))$/i.test(file))
     const roleInfo = typeof agent.getRoleInstructions === 'function' ? agent.getRoleInstructions() : null
     const rawUserPromptPath = !roleInfo && typeof config.userPromptPath === 'string' ? config.userPromptPath.trim() : ''
     let userPromptContent = typeof config.systemPrompt === 'string' ? config.systemPrompt : ''
@@ -232,6 +248,8 @@ export class AgentRunner {
       ...(typeof config.mcpServersSummary === 'string' && config.mcpServersSummary.trim()
         ? { mcpServersSummary: config.mcpServersSummary.trim() }
         : {}),
+      availableTools: new Set(toolDefs.map(t => t.function.name)),
+      readOnlyMode,
       hasVerificationTools: canVerifyWorkspace,
       isTimeSensitiveTurn
     }
@@ -263,7 +281,6 @@ export class AgentRunner {
       messages.push({ role: 'user', name: ContextCompactor.RESUME_CONTEXT_NAME, content: config.resumeContext })
     }
 
-    let historyStart = messages.length
     const toSavedHistory = (input: OpenAiMessage[]): AgentHistoryMessage[] => {
       return input.flatMap(({ responsesOutput: _responsesOutput, anthropicBlocks: _anthropicBlocks, ...message }) => {
       const content = AttachmentResolver.withoutGeneratedImages(message.content)
@@ -275,12 +292,21 @@ export class AgentRunner {
     }
     const isInternalContextMessage = (message: OpenAiMessage): boolean =>
       message.name === 'zipply_task_state_v1' || message.name === ContextCompactor.RUNTIME_CONTEXT_NAME || message.name === ContextCompactor.RESUME_CONTEXT_NAME
-    let historySnapshot: OpenAiMessage[] | null = resumed
-      ? messages.slice(1).filter(message => !isInternalContextMessage(message))
-      : null
-    const historySinceStart = (): AgentHistoryMessage[] => historySnapshot
-      ? [{ role: 'assistant', name: 'zipply_context_snapshot', content: JSON.stringify(toSavedHistory(historySnapshot)) }, ...toSavedHistory(messages.slice(historyStart).filter(message => !isInternalContextMessage(message)))]
-      : toSavedHistory(messages.slice(historyStart).filter(message => !isInternalContextMessage(message)))
+    // Runtime context may be inserted before existing messages when a plan or checks first appear.
+    const visibleHistory = (): OpenAiMessage[] => messages.slice(1).filter(message => !isInternalContextMessage(message))
+    let historyStart = visibleHistory().length
+    let historySnapshot: OpenAiMessage[] | null = resumed ? visibleHistory() : null
+    const historySinceStart = (): AgentHistoryMessage[] => {
+      const current = toSavedHistory(visibleHistory().slice(historyStart))
+      return historySnapshot
+        ? [{ role: 'assistant', name: 'zipply_context_snapshot', content: JSON.stringify(toSavedHistory(historySnapshot)) }, ...current]
+        : current
+    }
+    const taskSnapshot = (): AgentTaskState => {
+      const current = blackboard.getTaskState() ?? taskState
+      const checksSummary = verification.describeChecks()
+      return checksSummary.length ? { ...current, checksSummary } : current
+    }
     const checkpoint = (appliedSteers?: readonly string[], batchStart?: number): RunJournalCheckpoint => {
       let source = messages.slice(1)
       if (batchStart !== undefined) {
@@ -293,7 +319,7 @@ export class AgentRunner {
       }
       return {
         history: toSavedHistory(source.filter(message => !isInternalContextMessage(message))),
-        taskState: blackboard.getTaskState() ?? taskState,
+        taskState: taskSnapshot(),
         appliedSteers
       }
     }
@@ -302,25 +328,41 @@ export class AgentRunner {
       safeEmit({ type: 'history', messages: historySinceStart() })
     }
 
-    const canChangeWorkspace = !readOnlyMode && agent.getTools().some(tool => {
+    const hasWorkspaceTools = agent.getTools().some(tool => {
       const domain = tool.getExecutionPolicy().domain
       return domain === 'edit' || domain === 'shell'
     })
     const expectsWorkspaceChange = (): boolean => {
       const corrections = blackboard.getTaskState()?.userCorrections ?? []
-      return resolveExpectsWorkspaceChange(latestGoal, corrections, canChangeWorkspace)
+      return resolveExpectsWorkspaceChange(latestGoal, corrections, !readOnlyMode && hasWorkspaceTools)
     }
-    let cachedToolSignature = ''
-    let toolDefs: ReturnType<typeof ToolExecutor.buildToolDefs> = []
-    let toolSchemaTokens = 0
+    let registeredTools = agent.getTools()
+    let lastAccessMode = config.accessMode
+    let toolSchemaTokens = Math.ceil(JSON.stringify(toolDefs).length / 3.2)
     const refreshToolDefs = (): void => {
-      const signature = `${readOnlyMode ? 'ro' : 'rw'}:${JSON.stringify(agent.getTools().map(tool => [tool.name, tool.description, tool.getInputSchema?.() ?? tool.parameters, tool.getExecutionPolicy()]))}`
-      if (signature === cachedToolSignature) return
-      cachedToolSignature = signature
+      const current = agent.getTools()
+      const modeChanged = readOnlyMode !== isReadOnly() || lastAccessMode !== config.accessMode
+      if (!modeChanged && current.length === registeredTools.length && current.every((tool, i) => registeredTools[i] === tool)) return
+      registeredTools = current
+      lastAccessMode = config.accessMode
+      readOnlyMode = isReadOnly()
+      canVerifyWorkspace = !readOnlyMode && hasCheckRunner
       toolDefs = ToolExecutor.buildToolDefs(agent, [], readOnlyMode)
       toolSchemaTokens = Math.ceil(JSON.stringify(toolDefs).length / 3.2)
+      if (modeChanged) {
+        const updated = SystemPromptPipeline.compile(agent.id, {
+          ...agentContext, readOnlyMode, hasVerificationTools: canVerifyWorkspace,
+          availableTools: new Set(toolDefs.map(t => t.function.name))
+        }, config)
+        messages[0] = { role: updated.systemRole, content: updated.systemPromptPrefix }
+        for (let i = messages.length - 1; i > 0; i--) {
+          if (messages[i].name !== ContextCompactor.RUNTIME_CONTEXT_NAME) continue
+          messages.splice(i, 1)
+        }
+        const content = [updated.dynamicSuffix, config.extensionRuntimeContext].filter(Boolean).join('\n\n')
+        if (content) messages.push({ role: 'user', name: ContextCompactor.RUNTIME_CONTEXT_NAME, content })
+      }
     }
-    refreshToolDefs()
     const estimateUsage = (requestMessages: OpenAiMessage[], response: { content?: string; reasoningContent?: string; toolCalls?: unknown[] }, includeToolSchema = true): ChatResponseUsage => {
       const promptTokens = ContextCompactor._estimateTokens(requestMessages) + (includeToolSchema && toolDefs.length ? toolSchemaTokens : 0)
       const generated = `${response.content || ''}${response.reasoningContent || ''}${response.toolCalls ? JSON.stringify(response.toolCalls) : ''}`
@@ -331,9 +373,8 @@ export class AgentRunner {
       runBudget.recordUsage(usage, estimate)
     }
     const resultCache = new Map<string, import('./ToolExecutor').CachedToolResult>()
-    type WorkspaceCheck = { command: string; commandCwd: string; scopeHash: string; workspaceScope: { root: string; paths: string[] } }
-    const shellChecks = new Map<string, WorkspaceCheck>()
-    const completedShellChecks = new Set<string>()
+    blackboard.setArtifact('verification', verification, false)
+    blackboard.setArtifact('mutatedPaths', mutatedPaths, false)
     let lastFailedCall = ''
     let repeatedFailures = 0
     let lastFailedRound = -1
@@ -457,7 +498,7 @@ export class AgentRunner {
       }
       const compactOptions = {
         ...effectiveChatConfig,
-        taskState: blackboard.getTaskState(),
+        taskState: taskSnapshot(),
         attachmentMeta,
         toolSchemaTokens,
         summaryInputBudgetTokens: Math.max(1, resolvedContextLength - summaryMaxTokens - 400),
@@ -511,8 +552,8 @@ export class AgentRunner {
       const applyCompaction = async (result: OpenAiMessage[]): Promise<void> => {
         wasCompacted = true
         messages.splice(0, messages.length, ...result)
-        historySnapshot = messages.slice(1).filter(message => !isInternalContextMessage(message))
-        historyStart = messages.length
+        historySnapshot = visibleHistory()
+        historyStart = historySnapshot.length
         await publishHistory()
       }
       const withoutTaskState = (source: OpenAiMessage[]): OpenAiMessage[] => source.flatMap(message => {
@@ -828,20 +869,23 @@ export class AgentRunner {
           }
         }
         config.onFinalizing?.(true)
+        verification.refreshPending(blackboard)
         await verification.recheckLiveFiles()
-        const status = verificationStatus()
+        const status = verification.computeStatus()
         const taskState = blackboard.getTaskState()
         const hasCriteria = Boolean(taskState?.acceptanceCriteria.length)
         const missingChange = expectsWorkspaceChange() && !madeWorkspaceChange && !(hasCriteria && status === 'verified')
         const hasExplicitCriteriaUpdate = Boolean(blackboard.getArtifact('planUpdatedCriteriaInRun'))
-        const needsVerification = missingChange || (hasMutations && canVerifyWorkspace) || hasExplicitCriteriaUpdate || hasCriteria
+        const requiresCheck = hasMutations && canVerifyWorkspace && (hasProjectChecks ||
+          verification.toRunChecks().length > 0 || /тест|проверь|\b(?:test|verify|build|lint|check)\b/i.test(latestGoal))
+        const needsVerification = verification.hasPending || missingChange || requiresCheck || hasExplicitCriteriaUpdate || hasCriteria
         const workUnverified = needsVerification && (missingChange || status !== 'verified')
         const missingCriteria = unverifiedCriteria()
         const missingRecords = verification.unverifiedCriteria()
         const finalOverBudget = responseOverBudget
         const finalOverTime = responseOverTime
         const canRecover = !(missingChange ? attemptedDeliveryRecovery : attemptedVerificationRecovery)
-          && (missingChange || (hasMutations && canVerifyWorkspace) || hasExplicitCriteriaUpdate)
+          && (missingChange || requiresCheck || hasExplicitCriteriaUpdate || verification.hasPending)
           && workUnverified
           && iteration < maxRounds
           && !finalOverBudget
@@ -862,6 +906,8 @@ export class AgentRunner {
             : 'Изменения или критерии ещё не подтверждены актуальной проверкой.'
           const recoveryHint = missingChange
             ? 'Выполни нужные изменения файлов прямо сейчас и не повторяй уже написанный текст целиком.'
+            : verification.hasPending
+            ? 'Дождись результата через terminal read. Активные проверки: ' + JSON.stringify(verification.running)
             : 'У тебя есть одна попытка исправить код или подтвердить результат релевантной проверкой. Не заявляй о готовности без успешной проверки.'
           messages.push({
             role: 'user',
@@ -875,6 +921,8 @@ export class AgentRunner {
         const verificationNote = workUnverified
           ? missingChange
             ? '\n\nЗадача не подтверждена: изменение проекта или доказательство, что оно уже выполнено, отсутствует.'
+            : verification.hasPending
+            ? '\n\nЕщё выполняются проверки: ' + verification.running.map(c => c.command).join(', ')
             : status === 'failed'
             ? `\n\nСтатус проверки: последняя релевантная проверка завершилась ошибкой. Задача не подтверждена как полностью готовая.${missingCriteria.length ? ` Критерии без подтверждения: ${missingCriteria.join('; ')}.` : ''}`
             : `\n\nСтатус проверки: изменения не подтверждены проверкой. Задача не подтверждена как полностью готовая.${missingCriteria.length ? ` Критерии без подтверждения: ${missingCriteria.join('; ')}.` : ''}`
@@ -984,14 +1032,17 @@ export class AgentRunner {
       const toolResults = new Map<string, Extract<AgentEvent, { type: 'tool_result' }>>()
       const workspaceRoot = resolveWorkspacePath(blackboard, '.').absPath
       const startedChecks = new Map<string, WorkspaceCheck>()
+      const callPolicies = new Map<string, ToolExecutionPolicy>()
       const callsById = new Map(response.toolCalls.map(call => [call.id, call]))
       const beforeExecution = async (callId: string, name: string, args: Record<string, unknown>): Promise<void> => {
         const handler = agent.getHandler(name)
-        const execPolicy = handler?.getExecutionPolicy(args)
+        const execPolicy = callPolicies.get(callId)
         const commandSpec = handler?.getCommandSpec?.(args)
-        const command = commandSpec?.command ?? String(args.command || args.cmd || '')
+        const command = name === 'terminal' && args.action === 'write' ? ''
+          : commandSpec?.command ?? String(args.command || args.cmd || '')
         const isShell = execPolicy?.domain === 'shell'
-        const isVerifyCheck = execPolicy?.domain === 'analysis' || execPolicy?.domain === 'web'
+        if (isShell && verification.hasPending) verification.refreshPending(blackboard)
+        const isVerifyCheck = execPolicy?.domain === 'analysis'
         const observesChange = (isShell || execPolicy?.domain === 'agent') && expectsWorkspaceChange() && !madeWorkspaceChange
         if (!isVerifyCheck && !observesChange && !(isShell && isVerificationCommand(command))) return
         const root = await fs.realpath(workspaceRoot).catch(() => workspaceRoot)
@@ -1016,8 +1067,9 @@ export class AgentRunner {
             parsedArgs = parsed as Record<string, unknown>
           }
         } catch { /* validate() handles malformed args during execution */ }
+        const policy = ToolExecutor.getPolicy(agent, call.name, parsedArgs ?? {})
+        callPolicies.set(call.id, policy)
         if (call.name !== 'stage_message') {
-          const policy = ToolExecutor.getPolicy(agent, call.name, parsedArgs ?? {})
           if (policy.mutates || policy.domain === 'shell') {
             seenPrecedingToolEffect = true
           }
@@ -1046,16 +1098,29 @@ export class AgentRunner {
           }
         }
       }
-      const trackFileChanges = (event: Extract<AgentEvent, { type: 'tool_result' }>): void => {
+      // Commit evidence in execution order so a subsequent verify(status) in the same batch sees it.
+      let roundHadPassingVerification = false
+      const observeResult = (event: Extract<AgentEvent, { type: 'tool_result' }>): void => {
         const call = callsById.get(event.callId)
-        if (!call || event.error || (event.data as { changed?: boolean } | undefined)?.changed === false) return
-        const policy = ToolExecutor.getPolicy(agent, call.name)
-        if (policy.domain !== 'edit') return
-        for (const target of extractToolTargetPaths(call.name, call.argumentsJson, agent)) {
-          if (!target.isFile) continue
-          const absTarget = resolveWorkspacePath(blackboard, target.path).absPath
-          if (!isPersonalPromptTarget(blackboard, absTarget)) mutatedPaths.add(absTarget)
+        if (!call) return
+        const data = event.data as { changed?: boolean; planUpdated?: boolean } | undefined
+        if (!event.error && data?.planUpdated) verification.syncCriteria(blackboard.getCriterionRecords())
+        const domain = callPolicies.get(call.id)?.domain
+        const sourceId = streamIds.get(call.id) ?? call.id
+        if (verification.observe(call.name, sourceId, domain, startedChecks.get(call.id), event)) {
+          roundHadPassingVerification = true
         }
+        if (domain !== 'edit' || event.error || data?.changed === false) return
+        const targets = extractToolTargetPaths(call.name, call.argumentsJson, agent)
+        const changed: string[] = []
+        for (const target of targets) {
+          const absTarget = resolveWorkspacePath(blackboard, target.path).absPath
+          if (isPersonalPromptTarget(blackboard, absTarget)) continue
+          changed.push(absTarget)
+          if (target.isFile) mutatedPaths.add(absTarget)
+        }
+        if (changed.length) verification.invalidatePaths(changed, 'file_modified')
+        else if (!targets.length) verification.invalidateAll('file_modified')
       }
       const emitToolEvent = (event: AgentEvent): void => {
         if (event.type === 'tool_result') {
@@ -1067,7 +1132,7 @@ export class AgentRunner {
             error: Boolean(event.error),
             result: typeof event.result === 'string' ? event.result.slice(0, 1000) : event.result
           }, { sessionId, runId: agentRunId, round: iteration, level: event.error ? 'warn' : 'debug' })
-          trackFileChanges(event)
+          observeResult(event)
           const stageControl = (event.data as { stageControl?: StageControlPayload } | undefined)?.stageControl
           if (stageControl && !event.error && !preAppliedStageCalls.has(event.callId)) {
             stages.apply(stageControl, roundId)
@@ -1110,16 +1175,11 @@ export class AgentRunner {
 
       let shouldStopForNoProgress = false
       const roundEditTargets = new Set<string>()
-      let roundHadPassingVerification = false
       for (const call of response.toolCalls) {
         const resultEvent = toolResults.get(call.id)
         if ((resultEvent?.data as { supersededBySteer?: boolean } | undefined)?.supersededBySteer) continue
         const fingerprint = `${call.name}:${executionArgumentKey(call.argumentsJson)}`
-        const parsedArgs = (() => {
-          try { return JSON.parse(call.argumentsJson || '{}') as Record<string, unknown> }
-          catch { return {} }
-        })()
-        const policy = ToolExecutor.getPolicy(agent, call.name, parsedArgs)
+        const policy = callPolicies.get(call.id)!
         const isShell = policy.domain === 'shell'
         const isEdit = policy.domain === 'edit'
         const successfulMutation = resultEvent && !resultEvent.error && (resultEvent.data as { changed?: boolean } | undefined)?.changed !== false
@@ -1134,72 +1194,23 @@ export class AgentRunner {
         if (successfulMutation && !isShell && policy.mutates && policy.modifiesFiles !== false && !personalPromptOnlyMutation) {
           hasMutations = true
         }
-        if ((resultEvent?.data as { planUpdated?: boolean } | undefined)?.planUpdated && !resultEvent?.error) {
-          verification.syncCriteria(blackboard.getCriterionRecords())
-        }
+
         if (successfulMutation && isEdit && !personalPromptOnlyMutation) {
           const absTouched = touchedTargets.map((p) => resolveWorkspacePath(blackboard, p).absPath)
           for (const absPath of absTouched) roundEditTargets.add(absPath)
           if (!madeWorkspaceChange) {
             madeWorkspaceChange = inspectedTouched.length === 0 || inspectedTouched.some(location => !location.external)
           }
-          if (absTouched.length > 0) verification.invalidatePaths(absTouched, 'file_modified')
-          else verification.invalidateAll('file_modified')
         }
-        let isPassiveRunningPoll = false
+        const data = resultEvent?.data as { status?: string; idle?: boolean } | undefined
+        const isPassiveRunningPoll = data?.idle === true && (data.status === 'running' || data.status === 'starting')
         if (resultEvent) {
           const started = startedChecks.get(call.id)
-          const data = resultEvent.data as {
-            sessionId?: unknown
-            terminalSessionId?: unknown
-            status?: unknown
-            exitCode?: unknown
-            idle?: unknown
-            passed?: unknown
-            verified?: unknown
-          } | undefined
-          const isValidationTool = policy.domain === 'analysis' || data?.verified === true
-          const commandCheck = started && isShell && isVerificationCommand(started.command) ? started : undefined
           if (expectsWorkspaceChange() && !madeWorkspaceChange &&
             policy.mutates && started && started.scopeHash !== UNAVAILABLE_WORKSPACE_SNAPSHOT) {
             const current = await computeWorkspaceSnapshotHash(started.workspaceScope.root, started.workspaceScope.paths)
             madeWorkspaceChange = current !== UNAVAILABLE_WORKSPACE_SNAPSHOT && current !== started.scopeHash
             if (madeWorkspaceChange) hasMutations = true
-          }
-          if (isShell) {
-            const sessionKey = typeof data?.terminalSessionId === 'string'
-              ? data.terminalSessionId
-              : typeof data?.sessionId === 'string' ? data.sessionId : ''
-            const status = typeof data?.status === 'string' ? data.status : ''
-            const tracked = (sessionKey ? shellChecks.get(sessionKey) : undefined) ?? commandCheck
-            if (sessionKey && commandCheck) {
-              shellChecks.set(sessionKey, commandCheck)
-              completedShellChecks.delete(sessionKey)
-            }
-            const stillRunning = status === 'running' || status === 'starting'
-            if (stillRunning && data?.idle === true) isPassiveRunningPoll = true
-            if (!stillRunning && tracked && (!sessionKey || !completedShellChecks.has(sessionKey))) {
-              const exitCode = data?.exitCode
-              const passed = !resultEvent.error && (typeof exitCode === 'number'
-                ? exitCode === 0
-                : /\(завершено с кодом 0\b/i.test(resultEvent.result))
-              verification.recordAttempt({ toolName: call.name, ...tracked, passed, sourceCallId: call.id, result: resultEvent.result })
-              if (passed) roundHadPassingVerification = true
-              if (sessionKey) {
-                completedShellChecks.add(sessionKey)
-                shellChecks.delete(sessionKey)
-              }
-            }
-          } else if (isValidationTool) {
-            const passed = !resultEvent.error && (data?.passed === true || data?.verified === true || !resultEvent.error)
-            verification.recordAttempt({
-              toolName: call.name,
-              ...(started ? { ...started } : { scopeHash: '' }),
-              passed,
-              sourceCallId: call.id,
-              result: resultEvent.result
-            })
-            if (passed) roundHadPassingVerification = true
           }
         }
         if (isPassiveRunningPoll) {

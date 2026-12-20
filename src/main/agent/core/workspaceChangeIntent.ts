@@ -49,7 +49,9 @@ function stripPolitePrefixes(text: string): string {
  * Returns true when the user explicitly asks for read-only inspection or forbids edits.
  */
 export function requestsNoEdits(text: string): boolean {
-  return NO_EDITS_EN_RE.test(text) || NO_EDITS_RU_RE.test(text)
+  // A constraint on a public interface still permits the requested implementation.
+  const scope = text.replace(/(?:не\s+(?:меняй|изменяй|трогай)|без\s+изменений(?:\s+в)?|(?:do not|don't|without)\s+(?:change|changing|modify|modifying))\s+(?:(?:the|public|публичн\p{L}*)\s+)*(?:api|апи|контракт\p{L}*|интерфейс\p{L}*)(?![\p{L}\d_])/giu, '')
+  return NO_EDITS_EN_RE.test(scope) || NO_EDITS_RU_RE.test(scope)
 }
 
 /**
@@ -60,6 +62,7 @@ export function requestsWorkspaceChange(text: string): boolean {
   const request = stripPolitePrefixes(text)
   if (!request) return false
   if (QUESTION_OR_EXPLAIN_START_RE.test(request)) return false
+  if (/(?:в|из)\s+(?:(?:мо[её]м|тво[её]м|сво[её]м|прошл\p{L}*|последн\p{L}*|предыдущ\p{L}*|своего|твоего)\s+)*(?:ответ[еа]|сообщени[ия])(?=$|[\s.,!?])|\b(?:your|previous|last)\s+(?:answer|response|reply|message)\b/iu.test(request)) return false
   if (META_OR_REVIEW_REQUEST_RE.test(request)) return false
   if (DIRECT_EDIT_EN_RE.test(request) || DIRECT_EDIT_RU_RE.test(request)) return true
   return ARTIFACT_WRITE_VERB_RE.test(request) && ARTIFACT_TARGET_RE.test(request)

@@ -29,10 +29,10 @@ export function computeLineHashTag(line: string): string {
   return `${first}${second}`
 }
 
-export function formatHashlinedLines(lines: readonly string[], startLine = 1): string[] {
+export function formatHashlinedLines(lines: readonly string[], startLine = 1, display = (line: string) => line): string[] {
   return lines.map((line, idx) => {
     const lineNum = startLine + idx
-    return `${lineNum}#${computeLineHashTag(line)}|${line}`
+    return `${lineNum}#${computeLineHashTag(line)}|${display(line)}`
   })
 }
 

@@ -7,8 +7,9 @@ import type { ApiPresetId } from '../../../../shared/apiPresets'
 import type { AuthMode } from '../../../../shared/auth'
 import type { ApiMode } from '../../../../shared/provider'
 import type { TerminalShellPreference } from '../../../../shared/terminal'
+import type { SandboxPolicyConfigLike } from '../../../../shared/sandbox'
 
-export interface ChatConfig {
+export interface ChatConfig extends SandboxPolicyConfigLike {
   authMode?: AuthMode
   presetId?: ApiPresetId
   baseUrl?: string

@@ -360,7 +360,7 @@ export class WebFetchTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Fetch public http/https URL as text/Markdown (offset/max_chars). Blocks private IPs; prefer over curl.'
+    return 'Fetch a public URL as text or Markdown.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

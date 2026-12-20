@@ -83,6 +83,7 @@ export abstract class ToolBase {
   abstract get description(): string
 
   getInputSchema?(): Record<string, unknown> | undefined
+  getReadOnlyDefinition?(): { description: string; parameters: Record<string, ToolParameterDef> }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {}

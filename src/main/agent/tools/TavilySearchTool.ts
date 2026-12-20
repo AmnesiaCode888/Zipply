@@ -42,7 +42,7 @@ export class TavilySearchTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Web search (concise query; search_depth="advanced" for deep research, time_range/topic="news" for recent). Read URLs with web_fetch.'
+    return 'Search web. Use advanced for research, topic=news for recent facts.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

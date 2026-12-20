@@ -20,7 +20,7 @@ export class ListDirTool extends ToolBase {
   }
 
   get description(): string {
-    return 'List directory tree (.gitignore-aware). Use depth 1-2; use find_files for deep discovery.'
+    return 'List directory tree, respecting .gitignore.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {

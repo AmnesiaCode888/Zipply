@@ -81,7 +81,7 @@ function probeCsvStructure(ext: string, lines: readonly string[]): string | null
 
 function truncateLongLine(line: string): string {
   if (line.length <= MAX_LINE_CHARS) return line
-  return `${line.slice(0, MAX_LINE_CHARS)}… [строка усечена: ${line.length} симв.]`
+  return `${line.slice(0, MAX_LINE_CHARS)}… [строка усечена: ${line.length} симв., продолжение: column=${MAX_LINE_CHARS + 1}]`
 }
 
 function paginateLines(
@@ -93,7 +93,7 @@ function paginateLines(
   const startIdx = Math.max(0, offset - 1)
   const slice = lines.slice(startIdx, startIdx + limit)
   const formatted = useHashlines
-    ? formatHashlinedLines(slice.map(truncateLongLine), offset)
+    ? formatHashlinedLines(slice, offset, truncateLongLine)
     : slice.map((line, i) => `${offset + i}|${truncateLongLine(line)}`)
 
   const kept: string[] = []
@@ -124,7 +124,7 @@ export class ReadFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Read files (LINE#HASH|content), <=6 paths[], images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP. Pass path/paths[] and offset/limit for long files; strip LINE#HASH| in edit_file.'
+    return 'Read path or paths[] with LINE#HASH|. Images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -150,7 +150,9 @@ export class ReadFileTool extends ToolBase {
         minimum: 1,
         maximum: MAX_LIMIT,
         default: DEFAULT_LIMIT
-      }
+      },
+      column: { type: 'integer', minimum: 1, description: 'Single text line at offset, starting column (1-based).' },
+      char_limit: { type: 'integer', minimum: 1, maximum: MAX_LINE_CHARS }
     }
   }
 
@@ -211,6 +213,14 @@ export class ReadFileTool extends ToolBase {
     }
     if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isInteger(args.offset) || args.offset < 1)) {
       return 'Ошибка: offset должен быть целым числом >= 1.'
+    }
+    if (args.column !== undefined || args.char_limit !== undefined) {
+      const column = args.column ?? 1
+      const length = args.char_limit ?? MAX_LINE_CHARS
+      if (!Number.isInteger(column) || Number(column) < 1 || !Number.isInteger(length) ||
+        Number(length) < 1 || Number(length) > MAX_LINE_CHARS || hasPaths) {
+        return 'Для фрагмента строки укажите один path, column от 1 и char_limit от 1 до ' + MAX_LINE_CHARS + '.'
+      }
     }
     if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > MAX_LIMIT)) {
       return `Ошибка: limit должен быть целым числом от 1 до ${MAX_LIMIT}.`
@@ -274,10 +284,13 @@ export class ReadFileTool extends ToolBase {
       }
     }
 
-    return await this.readSingleFile((args.path as string).trim(), offset, limit, blackboard)
+    const range = args.column !== undefined || args.char_limit !== undefined
+      ? { column: Number(args.column ?? 1), length: Number(args.char_limit ?? MAX_LINE_CHARS) } : undefined
+    return await this.readSingleFile((args.path as string).trim(), offset, limit, blackboard, range)
   }
 
-  private async readSingleFile(rawPath: string, offset: number, limit: number, blackboard: Blackboard): Promise<ToolResult> {
+  private async readSingleFile(rawPath: string, offset: number, limit: number, blackboard: Blackboard,
+    range?: { column: number; length: number }): Promise<ToolResult> {
 
     const target = await resolveAndInspectPath(blackboard, rawPath)
     let stat
@@ -480,6 +493,23 @@ export class ReadFileTool extends ToolBase {
       }
     }
 
+    if (range) {
+      const line = lines[offset - 1]
+      const start = range.column - 1
+      if (start >= line.length && start > 0) {
+        return { error: true, formattedContent: 'Выход за границу строки. Длина строки: ' + line.length }
+      }
+      const end = Math.min(line.length, start + range.length)
+      const [fragment] = formatHashlinedLines([line], offset, text => text.slice(start, end))
+      const next = end < line.length ? end + 1 : undefined
+      const hint = next ? '\n[Продолжение: offset=' + offset + ', column=' + next + ']' : ''
+      return {
+        success: true, noTruncate: true,
+        formattedContent: `Фрагмент ${target.displayPath}, строка ${offset}, столбцы ${range.column}–${end} из ${line.length}. Якорь относится ко всей строке.\n${fragment}${hint}`,
+        data: { toolIcon: 'document', filePath: target.displayPath, startLine: offset, endLine: offset,
+          ...(next ? { nextColumn: next } : {}) }
+      }
+    }
     const page = paginateLines(lines, offset, limit, true)
     const metaTags = [
       `строки ${offset}–${page.endLine} из ${lines.length}`,

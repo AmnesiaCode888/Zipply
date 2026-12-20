@@ -41,6 +41,10 @@ export class ScheduleTaskTool extends ToolBase {
     return 'One-time schedules in this chat (runs when open & idle). Actions: remind, create (self-contained prompt), list, cancel (id>=8). Confirm briefly; omit ID.'
   }
 
+  getReadOnlyDefinition() {
+    return { description: 'List scheduled tasks in this chat.', parameters: { action: { type: 'string', required: true, enum: ['list'] } } }
+  }
+
   get parameters(): Record<string, ToolParameterDef> {
     return {
       action: { type: 'string', enum: ['remind', 'create', 'list', 'cancel'], required: true },

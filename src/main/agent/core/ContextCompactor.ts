@@ -57,6 +57,7 @@ export class ContextCompactor {
       confirmedFacts: [...state.confirmedFacts],
       ...(state.userCorrections?.length ? { userCorrections: [...state.userCorrections] } : {}),
       ...(state.checksSummary?.length ? { checksSummary: [...state.checksSummary] } : {}),
+      ...(state.plan?.length ? { plan: state.plan } : {}),
       nextStep: state.nextStep
     }
     return `${this.TASK_STATE_OPEN}\n${JSON.stringify(record)}\n${this.TASK_STATE_CLOSE}`
@@ -80,6 +81,7 @@ export class ContextCompactor {
       state.constraints.length ||
       state.acceptanceCriteria.length ||
       state.confirmedFacts.length ||
+      state.plan?.length ||
       state.checksSummary?.length ||
       state.nextStep.trim()
     )

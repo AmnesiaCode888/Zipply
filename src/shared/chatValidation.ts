@@ -1,3 +1,4 @@
+import { isAgentPlan } from './agentPlan'
 import type { PersistedChatSession } from './chatSession'
 import { isAgentProfileId } from './agentProfiles'
 import type { AgentContextStatus } from './agentEvents'
@@ -39,7 +40,8 @@ function isProcessResult(value: unknown): boolean {
 function isTool(value: unknown): boolean {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.label !== 'string' ||
     !['file_edit', 'terminal', 'file_read', 'search', 'thinking', 'folder'].includes(String(value.type))) return false
-  if (!['targetName', 'baseline', 'streamTarget', 'content', 'activity', 'toolName', 'analysisDetail'].every((key) => optionalType(value[key], 'string')) ||
+  if (value.icon !== undefined && (typeof value.icon !== 'string' || !['plan', 'branch', 'code', 'plugins'].includes(value.icon))) return false
+  if (!['terminalSessionId', 'targetName', 'baseline', 'streamTarget', 'content', 'activity', 'toolName', 'analysisDetail'].every((key) => optionalType(value[key], 'string')) ||
     !isProcessResult(value.processResult) ||
     (value.filePaths !== undefined && (!Array.isArray(value.filePaths) || !value.filePaths.every((path) => typeof path === 'string'))) ||
     (value.patchFiles !== undefined && (!Array.isArray(value.patchFiles) || !value.patchFiles.every((file) => isRecord(file) && typeof file.path === 'string' && typeof file.action === 'string' && typeof file.diff === 'string'))) ||
@@ -73,7 +75,8 @@ function isSubagentMailboxMessage(value: unknown): boolean {
 
 function isBlock(value: unknown): boolean {
   if (!isRecord(value)) return false
-  if (!optionalType(value.roundId, 'string') || !optionalType(value.isActivity, 'boolean')) return false
+  if (!optionalType(value.roundId, 'string') || !optionalType(value.isActivity, 'boolean') ||
+    !optionalType(value.autoStage, 'boolean') || (value.plan !== undefined && !isAgentPlan(value.plan))) return false
   if (value.type === 'subagent') {
     const a = value.agent
     return isRecord(a) && typeof a.id === 'string' && typeof a.name === 'string' && typeof a.task === 'string' &&

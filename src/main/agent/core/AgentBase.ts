@@ -11,6 +11,8 @@ export interface AgentContext {
   userPromptPath?: string
   projectRules?: string
   mcpServersSummary?: string
+  availableTools?: ReadonlySet<string>
+  readOnlyMode?: boolean
   hasVerificationTools?: boolean
   isTimeSensitiveTurn?: boolean
   [key: string]: unknown

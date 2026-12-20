@@ -1,3 +1,4 @@
+import { isAgentPlan, type PlanStep } from '../../../shared/agentPlan'
 import { EventEmitter } from 'events'
 import { syncCriterionRecords, type CriterionRecord } from './VerificationEvidence'
 
@@ -16,6 +17,8 @@ export interface AgentTaskState {
   confirmedFacts: string[]
   userCorrections?: string[]
   checksSummary?: string[]
+  plan?: PlanStep[]
+  planMode?: boolean
   nextStep: string
 }
 
@@ -29,6 +32,8 @@ export function normalizeAgentTaskState(value: Partial<AgentTaskState> | undefin
     acceptanceCriteria: strings(value?.acceptanceCriteria),
     confirmedFacts: strings(value?.confirmedFacts),
     ...(userCorrections.length ? { userCorrections } : {}),
+    ...(value?.planMode === true ? { planMode: true } : {}),
+    ...(isAgentPlan(value?.plan) ? { plan: value.plan.map(({ text, status }) => ({ text: text.trim(), status })) } : {}),
     ...(checksSummary.length ? { checksSummary } : {}),
     nextStep: typeof value?.nextStep === 'string' ? value.nextStep.trim() : ''
   }
