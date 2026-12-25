@@ -1,6 +1,6 @@
 /// <reference types="electron-vite/node" />
 
-import { BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, dialog, shell } from 'electron'
 import { join, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { is } from '@electron-toolkit/utils'
@@ -101,6 +101,7 @@ export class WindowManager {
   }
 
   private syncZoom(window: BrowserWindow): void {
+    if (window.isDestroyed() || window.webContents.isDestroyed()) return
     let zoomPercent = this.interfaceScale
     if (zoomPercent === null) {
       const { width, height } = window.getContentBounds()
@@ -172,28 +173,60 @@ export class WindowManager {
     const rendererRoot = join(__dirname, '../renderer')
     const devRendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
 
+    const openExternal = (url: string): void => {
+      const safeUrl = sanitizeExternalHttpUrl(url)
+      if (safeUrl) void shell.openExternal(safeUrl).catch(error => console.warn('Не удалось открыть ссылку.', error))
+    }
     window.webContents.setWindowOpenHandler((details) => {
-      const safeUrl = sanitizeExternalHttpUrl(details.url)
-      if (safeUrl) void shell.openExternal(safeUrl)
+      openExternal(details.url)
       return { action: 'deny' }
     })
 
     const guardNavigation = (event: Electron.Event, url: string): void => {
       if (isAllowedRendererNavigation(url, rendererRoot, devRendererUrl)) return
       event.preventDefault()
-      const safeUrl = sanitizeExternalHttpUrl(url)
-      if (safeUrl) void shell.openExternal(safeUrl)
+      openExternal(url)
     }
     window.webContents.on('will-navigate', guardNavigation)
     window.webContents.on('will-redirect', guardNavigation)
 
-    if (devRendererUrl) {
-      window.loadURL(devRendererUrl)
-    } else {
-      window.loadFile(join(__dirname, '../renderer/index.html'))
+    let recoveryTimer: NodeJS.Timeout | undefined
+    let lastRecovery = 0
+    let loadId = 0
+    const isActive = (): boolean => !this.quitting && !window.isDestroyed() && !window.webContents.isDestroyed()
+    const recover = (error: unknown): void => {
+      if (!isActive() || recoveryTimer) return
+      console.error('[WindowManager] Сбой интерфейса', error)
+      // Invalidate a pending load when the renderer dies before it resolves.
+      loadId++
+      if (lastRecovery && Date.now() - lastRecovery < 60_000) {
+        dialog.showErrorBox('Не удалось загрузить окно Zipply', error instanceof Error ? error.message : String(error))
+        app.quit()
+        return
+      }
+      lastRecovery = Date.now()
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined
+        if (isActive()) void loadRenderer()
+      }, 750)
     }
+    const loadRenderer = async (): Promise<void> => {
+      const id = ++loadId
+      try {
+        if (devRendererUrl) await window.loadURL(devRendererUrl)
+        else await window.loadFile(join(rendererRoot, 'index.html'))
+      } catch (error) {
+        if (id === loadId) recover(error)
+      }
+    }
+    window.webContents.on('render-process-gone', (_event, details) => {
+      if (details.reason !== 'clean-exit') recover(new Error(`Процесс интерфейса завершён (${details.reason}, код ${details.exitCode}).`))
+    })
+    window.webContents.on('preload-error', (_event, _path, error) => recover(error))
+    void loadRenderer()
 
     window.on('closed', () => {
+      clearTimeout(recoveryTimer)
       this.mainWindow = null
     })
 

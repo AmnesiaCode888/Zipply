@@ -14,16 +14,13 @@ export interface WorkspaceOpenFileRequest {
 type WorkspaceContextListener = (context: ActiveWorkspaceContext) => void
 type OpenFileListener = (req: WorkspaceOpenFileRequest) => void
 type OpenTerminalListener = (terminalId?: string) => void
-type OpenSmartSearchListener = () => void
 
 let currentContext: ActiveWorkspaceContext = { sessionId: '' }
 const listeners = new Set<WorkspaceContextListener>()
 const openFileListeners = new Set<OpenFileListener>()
 const openTerminalListeners = new Set<OpenTerminalListener>()
-const openSmartSearchListeners = new Set<OpenSmartSearchListener>()
 let pendingOpenFileRequest: WorkspaceOpenFileRequest | null = null
 let pendingOpenTerminalId: string | null = null
-let pendingOpenSmartSearch = false
 
 export function getActiveWorkspaceContext(): ActiveWorkspaceContext {
   return currentContext
@@ -123,26 +120,4 @@ export function subscribeOpenWorkspaceTerminal(listener: OpenTerminalListener): 
   return () => openTerminalListeners.delete(listener)
 }
 
-export function requestOpenWorkspaceSmartSearch(): void {
-  pendingOpenSmartSearch = true
-  for (const listener of openSmartSearchListeners) {
-    try {
-      listener()
-    } catch {
-      // ignore listener errors
-    }
-  }
-}
-
-export function consumePendingOpenWorkspaceSmartSearch(): boolean {
-  const next = pendingOpenSmartSearch
-  pendingOpenSmartSearch = false
-  return next
-}
-
-export function subscribeOpenWorkspaceSmartSearch(listener: OpenSmartSearchListener): () => void {
-  openSmartSearchListeners.add(listener)
-  return () => openSmartSearchListeners.delete(listener)
-}
-
-export { formatByteSize } from '../../../shared/codeContext'
+export { formatByteSize } from '../../../shared/formatBytes'

@@ -44,12 +44,15 @@ export class TelegramRunBridge implements AgentEventSink {
   private draftSupported = true
   private draftText = ''
   private thinkingText = ''
+  private committedTextLength = 0
+  private committedThinkingLength = 0
   private currentStage = 'Обработка запроса…'
   private tools: ToolLogEntry[] = []
   private toolkitExpanded = false
   private statusMessageId?: number
   private fallbackPreviewMessageId?: number
   private finished = false
+  private finalization?: Promise<void>
   private errorMessage?: string
 
   private draftTimer?: ReturnType<typeof setTimeout>
@@ -57,7 +60,7 @@ export class TelegramRunBridge implements AgentEventSink {
   private statusTimer?: ReturnType<typeof setTimeout>
   private lastStatusHtml = ''
   private typingInterval?: ReturnType<typeof setInterval>
-  private pendingOps: Promise<unknown> = Promise.resolve()
+  private pendingOps: Promise<void> = Promise.resolve()
 
   constructor(private readonly opts: TelegramRunBridgeOptions) {
     this.id = -Math.abs(opts.userId || 1)
@@ -104,8 +107,12 @@ export class TelegramRunBridge implements AgentEventSink {
     }, 4500)
   }
 
-  private enqueue(fn: () => Promise<unknown>): Promise<unknown> {
-    const next = this.pendingOps.catch(() => {}).then(fn)
+  private enqueue(fn: () => void | Promise<void>): Promise<void> {
+    const next = this.pendingOps.then(fn).catch(() => {
+      // Events are dispatched without awaiting the Telegram API. Keep the queue
+      // usable after a failed delivery, including the final session cleanup.
+      console.warn('[Telegram] Не удалось обработать событие агента.')
+    })
     this.pendingOps = next
     return next
   }
@@ -120,6 +127,18 @@ export class TelegramRunBridge implements AgentEventSink {
     const event = payload as AgentEvent
 
     switch (event.type) {
+      case 'round_end':
+        this.committedTextLength = this.draftText.length
+        this.committedThinkingLength = this.thinkingText.length
+        break
+      case 'round_retry': {
+        this.draftText = this.draftText.slice(0, this.committedTextLength)
+        this.thinkingText = this.thinkingText.slice(0, this.committedThinkingLength)
+        this.lastDraftSent = ''
+        this.scheduleStatusUpdate()
+        this.scheduleDraftFlush()
+        break
+      }
       case 'reasoning': {
         if (event.content) {
           this.thinkingText += event.content
@@ -400,12 +419,13 @@ export class TelegramRunBridge implements AgentEventSink {
     }).catch(() => {})
   }
 
-  async finalize(): Promise<void> {
-    if (this.finished) return
+  finalize(): Promise<void> {
+    if (this.finalization) return this.finalization
     this.finished = true
     this.stopTimers()
 
-    await this.enqueue(async () => {
+    const finalRaw = this.draftText.trim()
+    void this.enqueue(async () => {
       const hasToolkitOrError = this.tools.length > 0 || this.thinkingText.trim().length > 0 || Boolean(this.errorMessage)
       if (this.statusMessageId && !hasToolkitOrError) {
         // Delete ephemeral status message when no tools/thinking were used so chat stays clean.
@@ -419,7 +439,10 @@ export class TelegramRunBridge implements AgentEventSink {
         await this.flushStatusMessage()
       }
 
-      const finalRaw = this.draftText.trim()
+      if (!finalRaw && this.fallbackPreviewMessageId) {
+        await this.opts.client.deleteMessage(this.opts.chatId, this.fallbackPreviewMessageId).catch(() => {})
+        this.fallbackPreviewMessageId = undefined
+      }
       if (finalRaw) {
         const html = markdownToTelegramHtml(finalRaw) || escapeTelegramHtml(finalRaw)
         const chunks = splitTelegramMessage(html, 4096)
@@ -455,12 +478,12 @@ export class TelegramRunBridge implements AgentEventSink {
           parse_mode: 'HTML'
         }).catch(() => {})
       }
-
-      await this.opts.onFinalized({
-        replyText: finalRaw,
-        thinkingText: this.thinkingText.trim(),
-        error: this.errorMessage
-      })
     })
+    this.finalization = this.enqueue(() => this.opts.onFinalized({
+      replyText: finalRaw,
+      thinkingText: this.thinkingText.trim(),
+      error: this.errorMessage
+    }))
+    return this.finalization
   }
 }

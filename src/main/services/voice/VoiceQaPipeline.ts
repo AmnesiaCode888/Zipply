@@ -4,7 +4,7 @@ import { ChatService, type ChatConfig, type ChatResponse } from '../../agent/ser
 import type { AgentEvent } from '../../../shared/agentEvents'
 import type { VoiceHistoryTurn } from '../../../shared/voiceAssistant'
 import { executeWebSearch } from '../WebSearchClient'
-import { normalizeForSpeech, SentenceChunker } from './VoiceTextNormalizer'
+import { createVoiceOutput, normalizeForSpeech, SentenceChunker } from './VoiceTextNormalizer'
 
 export type VoiceChatFn = (
   config: ChatConfig,
@@ -13,7 +13,8 @@ export type VoiceChatFn = (
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (chunk: string) => void,
   onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  onRetry?: () => void
 ) => Promise<ChatResponse>
 
 export interface VoiceAgentTaskParams {
@@ -120,6 +121,8 @@ export function createDefaultVoiceAgentRunner(
 
     let streamedText = ''
     let finalAssistantText = ''
+    let runError = ''
+    let output = createVoiceOutput(params)
 
     await runAgent(
       'zipply',
@@ -132,7 +135,14 @@ export function createDefaultVoiceAgentRunner(
       (evt: AgentEvent) => {
         if (evt.type === 'token' && evt.content) {
           streamedText += evt.content
-          params.onToken?.(evt.content)
+          output.token(evt.content)
+        } else if (evt.type === 'round_retry') {
+          streamedText = ''
+          output.retry()
+        } else if (evt.type === 'round_end') {
+          output = createVoiceOutput(params)
+        } else if (evt.type === 'error') {
+          runError = evt.message
         } else if (evt.type === 'stage_start' && evt.message) {
           params.onStage?.(evt.message)
         } else if (evt.type === 'stage_rewrite' && evt.message) {
@@ -147,6 +157,7 @@ export function createDefaultVoiceAgentRunner(
       params.abortSignal
     )
 
+    if (runError) throw new Error(runError)
     const text = (finalAssistantText || streamedText).trim() || 'Задача выполнена.'
     const normalized = normalizeForSpeech(text)
 
@@ -223,7 +234,8 @@ export class VoiceQaPipeline {
       ? `${VOICE_QA_SYSTEM_PROMPT}${FOLLOWUP_IGNORE_ADDENDUM}`
       : VOICE_QA_SYSTEM_PROMPT
     const messages = buildMessages(systemPrompt, params.transcript, params.history, webContext)
-    const chunker = new SentenceChunker({ fastFirstClause: true })
+    const output = createVoiceOutput(params)
+    let chunker = new SentenceChunker({ fastFirstClause: true })
     let accumulated = ''
     let speechTimer: ReturnType<typeof setTimeout> | undefined
     let ignoreGateResolved = !params.isFollowUp
@@ -232,13 +244,13 @@ export class VoiceQaPipeline {
     const emitSentence = (rawSentence: string): void => {
       const clean = normalizeForSpeech(rawSentence)
       if (clean) {
-        params.onSpeechSentence?.(clean)
+        output.speak(clean)
       }
     }
 
     const flushVisibleChunk = (visibleChunk: string): void => {
       if (!visibleChunk) return
-      params.onToken?.(visibleChunk)
+      output.token(visibleChunk)
       for (const sentence of chunker.push(visibleChunk)) {
         emitSentence(sentence)
       }
@@ -262,6 +274,7 @@ export class VoiceQaPipeline {
           ...params.config,
           model: qaModel,
           stream: true,
+          requireVisibleOutput: true,
           maxTokens: 320,
           reasoningEffort
         },
@@ -289,7 +302,14 @@ export class VoiceQaPipeline {
         },
         undefined,
         undefined,
-        params.abortSignal
+        params.abortSignal,
+        () => {
+          clearSpeechTimer()
+          accumulated = bufferedPrefix = ''
+          ignoreGateResolved = !params.isFollowUp
+          chunker = new SentenceChunker({ fastFirstClause: true })
+          output.retry()
+        }
       )
 
     let response
@@ -315,12 +335,13 @@ export class VoiceQaPipeline {
 
     if (params.abortSignal.aborted) throw new Error('Cancelled by user.')
 
+    if (response.status === 'truncated_stream') throw new Error('Поток ответа модели оборвался до завершения.')
     if (!accumulated && response.content) {
       accumulated = response.content
       if (params.isFollowUp && /^\[IGNORE\]$/i.test(accumulated.trim())) {
         return { text: '', spokenText: '', searchUsed, ignored: true }
       }
-      params.onToken?.(accumulated)
+      output.token(accumulated)
       for (const sentence of chunker.push(accumulated)) {
         emitSentence(sentence)
       }
@@ -333,7 +354,7 @@ export class VoiceQaPipeline {
       ignoreGateResolved = true
       const rem = bufferedPrefix
       bufferedPrefix = ''
-      params.onToken?.(rem)
+      output.token(rem)
       for (const sentence of chunker.push(rem)) {
         emitSentence(sentence)
       }

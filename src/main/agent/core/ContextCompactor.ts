@@ -38,6 +38,7 @@ export interface CompactorOptions {
 
 export class ContextCompactor {
   static readonly DEFAULT_MAX_HISTORY_MESSAGES = 60
+  static readonly KEEP_RECENT_TOKENS = 15_000
   static readonly RUNTIME_CONTEXT_NAME = 'zipply_runtime_context'
   static readonly SYSTEM_REMINDER_NAME = 'zipply_system_reminder'
   static readonly RESUME_CONTEXT_NAME = 'zipply_resume_context_v1'
@@ -199,6 +200,80 @@ export class ContextCompactor {
     return anchoredMessages
   }
 
+  /** Returns a compact delta block for changed task-state fields, or null if unchanged. */
+  static computeTaskStateDelta(prev: AgentTaskState | undefined, next: AgentTaskState): string | null {
+    const diff: Record<string, unknown> = {}
+    if (!prev) return this.hasSignificantTaskState(next) ? this.taskStateBlock(next) : null
+    if (prev.goal !== next.goal) diff.goal = next.goal
+    const eqArr = (a?: readonly unknown[], b?: readonly unknown[]) =>
+      JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
+    if (!eqArr(prev.constraints, next.constraints)) diff.constraints = [...next.constraints]
+    if (!eqArr(prev.acceptanceCriteria, next.acceptanceCriteria)) diff.acceptanceCriteria = [...next.acceptanceCriteria]
+    if (!eqArr(prev.confirmedFacts, next.confirmedFacts)) diff.confirmedFacts = [...next.confirmedFacts]
+    if (!eqArr(prev.userCorrections, next.userCorrections)) diff.userCorrections = [...(next.userCorrections ?? [])]
+    if (!eqArr(prev.checksSummary, next.checksSummary)) diff.checksSummary = [...(next.checksSummary ?? [])]
+    if (!eqArr(prev.plan, next.plan)) diff.plan = next.plan ?? []
+    if (prev.nextStep !== next.nextStep) diff.nextStep = next.nextStep
+    if (Object.keys(diff).length === 0) return null
+    return `<state_delta>\n${JSON.stringify(diff)}\n</state_delta>`
+  }
+
+  /** Large windows (>=200K) tolerate full history far better than frequent mid-history KV-cache invalidations. */
+  static resolveSoftMaskThreshold(limit: number, baseBudget: number): number {
+    if (limit >= 200_000) return Math.floor(baseBudget * 0.65)
+    return Math.min(baseBudget, 80_000)
+  }
+
+  /** Preserve path, line range, exit code, and log path so the model never loses navigation anchors when masked. */
+  static formatMaskedToolResult(msg: OpenAiMessage): string {
+    const toolName = msg.name || 'tool'
+    const text = typeof msg.content === 'string' ? msg.content : ''
+    const parts: string[] = [`tool=${toolName}`]
+    const pathMatch = text.match(/(?:Файл|File|Path):\s*([^\n\r]+)/i)
+      || text.match(/(?:^|\n)([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,10}):\d+/m)
+    if (pathMatch?.[1]) {
+      parts.push(`path="${pathMatch[1].trim().slice(0, 120)}"`)
+    }
+    const lineMatch = text.match(/lines?\s*(\d+)\s*[-–]\s*(\d+)/i)
+      || text.match(/(\d+)#[0-9A-Z]{2}\|[\s\S]*?\n(\d+)#[0-9A-Z]{2}\|/m)
+    if (lineMatch?.[1] && lineMatch?.[2]) {
+      parts.push(`lines=${lineMatch[1]}-${lineMatch[2]}`)
+    }
+    const exitMatch = text.match(/"exitCode"\s*:\s*(-?\d+)/) || text.match(/exit(?:\s+code)?[:=]\s*(-?\d+)/i)
+    if (exitMatch?.[1]) parts.push(`exit=${exitMatch[1]}`)
+    const logMatch = text.match(/(?:Полный лог сохранён|Full log saved):\s*([^\n\r\]—]+)/i)
+    if (logMatch?.[1]) parts.push(`logPath="${logMatch[1].trim().slice(0, 160)}"`)
+    parts.push(`len=${text.length}`)
+    return `[masked ${parts.join(' ')}; re-read if needed]`
+  }
+
+  /** Lightweight structural signature for verifying a precomputed summary still matches its message slice. */
+  static computeSliceSignature(messages: readonly OpenAiMessage[]): string {
+    return `${messages.length}:${messages.map(m => `${m.role}:${m.name || ''}:${m.tool_call_id || ''}:${m.tool_calls?.length || 0}`).join(',')}`
+  }
+
+  /** Finds a safe split index preserving at least keepRecentTokens in the exact tail without splitting tool call/result pairs. */
+  static computeRecentTailSplit(
+    messages: OpenAiMessage[],
+    keepRecentTokens = ContextCompactor.KEEP_RECENT_TOKENS,
+    meta?: AttachmentResolutionMap
+  ): number {
+    if (messages.length <= 2) return -1
+    let tailTokens = 0
+    let split = messages.length
+    for (let i = messages.length - 1; i >= 1; i--) {
+      tailTokens += Math.ceil(this._messageChars(messages[i], meta) / 3.2)
+      split = i
+      if (tailTokens >= keepRecentTokens && messages[i].role !== 'tool') break
+    }
+    while (split > 1 && messages[split].role === 'tool') split--
+    return split > 1 ? split : -1
+  }
+
+  private static isMaskedToolContent(content: string): boolean {
+    return content.startsWith('[masked tool=') || (content.startsWith('[Результат ') && content.includes('скрыт'))
+  }
+
   private static countMaskableToolOutputs(messages: OpenAiMessage[], keepRecentTools = 6): number {
     const toolIndices: number[] = []
     for (let i = 0; i < messages.length; i++) {
@@ -210,7 +285,7 @@ export class ContextCompactor {
     for (let i = 0; i < cutoff; i++) {
       const msg = messages[toolIndices[i]]
       if (typeof msg.content !== 'string' || msg.content.length <= 350) continue
-      if (msg.content.startsWith('[Результат ') && msg.content.includes('скрыт')) continue
+      if (this.isMaskedToolContent(msg.content)) continue
       count++
     }
     return count
@@ -227,15 +302,17 @@ export class ContextCompactor {
     for (let i = 0; i < cutoff; i++) {
       const msg = result[toolIndices[i]]
       if (typeof msg.content !== 'string' || msg.content.length <= 350) continue
-      if (msg.content.startsWith('[Результат ') && msg.content.includes('скрыт')) continue
-      const toolName = msg.name || 'tool'
-      msg.content = `[Результат ${toolName} скрыт из старой истории (${msg.content.length} симв.); при необходимости повторите вызов.]`
+      if (this.isMaskedToolContent(msg.content)) continue
+      msg.content = this.formatMaskedToolResult(msg)
     }
     return result
   }
 
   static async compactAsync(messages: OpenAiMessage[], options: CompactorOptions = {}): Promise<OpenAiMessage[]> {
-    messages = this.withTaskState(messages, options.taskState)
+    const preservePrefix = options.preserveExistingPrefix === true
+    if (!preservePrefix) {
+      messages = this.withTaskState(messages, options.taskState)
+    }
     // Summarize older turns before enforcing a message-count limit; dropping them
     // here silently erased earlier user requests even when the context still fit.
     const historyLimit = options.maxHistoryMessages ?? this.DEFAULT_MAX_HISTORY_MESSAGES
@@ -247,14 +324,17 @@ export class ContextCompactor {
     const schemaTokens = typeof options.toolSchemaTokens === 'number' ? options.toolSchemaTokens : 0
     const baseBudget = Math.max(1, limit - reserve - schemaTokens)
     const initialTokens = this._estimateTokens(messages, meta)
-    const softMaskThreshold = Math.min(baseBudget, 80_000)
+    const softMaskThreshold = this.resolveSoftMaskThreshold(limit, baseBudget)
     if (!options.force && !overHistoryLimit && initialTokens <= softMaskThreshold) return messages.map(m => ({ ...m }))
 
-    // For large context windows (e.g. 500k-1M), mask stale tool bodies in batches of >= 8
-    // once over 80k tokens to cut redundant input costs while amortizing KV-cache rebuilds.
+    // For large context windows, mask stale tool bodies only in larger waves (>= 12)
+    // once over the window-aware threshold to preserve KV/prefix cache across rounds.
     if (!options.force && !overHistoryLimit && initialTokens <= baseBudget) {
-      if (this.countMaskableToolOutputs(messages, 6) < 8) return messages.map(m => ({ ...m }))
+      if (this.countMaskableToolOutputs(messages, 6) < 12) return messages.map(m => ({ ...m }))
       return this.maskStaleToolOutputs(messages, 6)
+    }
+    if (preservePrefix) {
+      messages = this.withTaskState(messages, options.taskState)
     }
 
     // When forced after a provider context-limit rejection, target a tighter budget
@@ -329,7 +409,9 @@ export class ContextCompactor {
       if (!summary) throw new Error('Не удалось выполнить резюмирование контекста: модель вернула пустой ответ.')
       return summary
     }
-    const summarize = async (oldMessages: OpenAiMessage[]): Promise<string> => {
+    const precomputed = options.precomputedSummary as { splitIndex: number; summary: string; sliceSignature?: string } | undefined
+    const summarize = async (oldMessages: OpenAiMessage[], precomputedText?: string): Promise<string> => {
+      if (precomputedText && precomputedText.trim()) return precomputedText.trim()
       if (!options.summarize) throw new Error('Не удалось выполнить резюмирование контекста.')
       // The summarizer is another model request with its own context limit.
       // Shrink tool outputs first, then other oversized messages, and chunk if still above budget.
@@ -395,7 +477,26 @@ export class ContextCompactor {
       }
       return runningSummary
     }
-    if (split !== undefined && split > 1) {
+    const canUsePrecomputed = Boolean(
+      precomputed &&
+      precomputed.splitIndex > 1 &&
+      precomputed.splitIndex < masked.length &&
+      precomputed.summary.trim() &&
+      masked[precomputed.splitIndex].role !== 'tool' &&
+      (!precomputed.sliceSignature ||
+        this.computeSliceSignature(
+          masked.slice(1, precomputed.splitIndex).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+        ) === precomputed.sliceSignature)
+    )
+    if (canUsePrecomputed && precomputed) {
+      const runtimeBeforeSplit = masked.slice(1, precomputed.splitIndex).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
+      result = [
+        masked[0],
+        { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${precomputed.summary.trim()}` },
+        ...(runtimeBeforeSplit ? [{ ...runtimeBeforeSplit }] : []),
+        ...masked.slice(precomputed.splitIndex)
+      ]
+    } else if (split !== undefined && split > 1) {
       const runtimeBeforeSplit = masked.slice(1, split).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
       const oldSlice = masked.slice(1, split).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
       if (oldSlice.length > 0) {

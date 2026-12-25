@@ -72,6 +72,7 @@ test('buildAnthropicBody translates system, base64 images, tools, thinking, and 
     source: { type: 'base64', media_type: 'image/png', data: 'AAAA' }
   })
   assert.deepEqual(body.messages[1].content[0], { type: 'thinking', thinking: 'Need tool', signature: 'sig-123' })
+  assert.deepEqual(body.messages[1].content[1].cache_control, { type: 'ephemeral' })
   assert.deepEqual(body.messages[2], {
     role: 'user',
     content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }]

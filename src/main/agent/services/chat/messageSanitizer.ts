@@ -185,7 +185,9 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
       const nextContent = rawMsg.content
       const isRealUser = ContextCompactor.isRealUserMessage(rawMsg)
       const prev = result[result.length - 1]
-      if (prev && prev.role === 'user') {
+      const prevIsRealUser = prev ? realUserSet.has(result.length - 1) : false
+      const shouldMerge = prev && prev.role === 'user' && !(prevIsRealUser && !isRealUser) && !(!prevIsRealUser && isRealUser)
+      if (shouldMerge) {
         if (typeof prev.content === 'string' && typeof nextContent === 'string') {
           prev.content = [prev.content, nextContent].filter(Boolean).join('\n\n')
         } else {

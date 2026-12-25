@@ -1,10 +1,4 @@
 import { getChatLiveStatus, subscribeChatStatus } from './services/chatStatusStore'
-import {
-  formatHeaderVectorizationText,
-  getWorkspaceVectorStatus,
-  shouldShowHeaderVectorization,
-  subscribeCodeContextStatus
-} from './services/codeContextStore'
 import { getActiveWorkspaceContext, subscribeWorkspaceContext } from './services/workspaceContext'
 import { rollText } from './text-reel'
 
@@ -156,12 +150,8 @@ export function initChatStatusPill(): void {
     const ctx = getActiveWorkspaceContext()
     const title = ctx.title?.trim() || 'Новый чат'
     const status = getChatLiveStatus(ctx.sessionId)
-    const vecStatus = ctx.folderPath ? getWorkspaceVectorStatus(ctx.folderPath) : undefined
-    const showVectorization = !status.busy && shouldShowHeaderVectorization(vecStatus, ctx.isProject)
-    const displayBusy = status.busy || showVectorization
-    const displayText = showVectorization && vecStatus
-      ? formatHeaderVectorizationText(vecStatus)
-      : status.text
+    const displayBusy = status.busy
+    const displayText = status.text
 
     const currentStatus = stateEl.dataset.reelValue ?? stateEl.textContent?.trim() ?? ''
     const titleChanged = titleEl.textContent !== title
@@ -203,7 +193,6 @@ export function initChatStatusPill(): void {
     feedback.textContent = ''
     render()
   })
-  subscribeCodeContextStatus(render)
   subscribeChatStatus(render)
   cardTitle.textContent = titleEl.textContent
   cardState.textContent = stateEl.textContent

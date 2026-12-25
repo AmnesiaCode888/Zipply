@@ -1,0 +1,33 @@
+import { ipcMain } from 'electron'
+import type { BugReportInput } from '../../shared/telemetry'
+import type { TelemetryService } from '../services/TelemetryService'
+import { requireMainFrame } from './agentIpcTypes'
+
+export class TelemetryIpcHandler {
+  constructor(private readonly telemetry: TelemetryService) {}
+
+  public register(): void {
+    ipcMain.handle('telemetry:getStatus', event => {
+      requireMainFrame(event)
+      return this.telemetry.getStatus()
+    })
+    ipcMain.handle('telemetry:setEnabled', (event, payload: { enabled?: unknown } = {}) => {
+      requireMainFrame(event)
+      return this.telemetry.setEnabled(payload.enabled !== false)
+    })
+    ipcMain.handle('telemetry:sendBugReport', async (event, payload: Partial<BugReportInput> = {}) => {
+      requireMainFrame(event)
+      const title = typeof payload.title === 'string' ? payload.title.trim() : ''
+      const message = typeof payload.message === 'string' ? payload.message.trim() : ''
+      if (!title || !message) return { ok: false, error: 'Заполните тему и описание проблемы.' }
+      const ok = await this.telemetry.sendBugReport({
+        kind: 'manual_bug',
+        severity: payload.severity ?? 'medium',
+        title,
+        message,
+        errorCode: typeof payload.errorCode === 'string' ? payload.errorCode : undefined
+      })
+      return { ok }
+    })
+  }
+}

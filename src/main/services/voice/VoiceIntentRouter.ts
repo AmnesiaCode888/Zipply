@@ -311,7 +311,6 @@ export class VoiceIntentRouter {
     }
 
     const classifierModel =
-      params.config.classifierModel?.trim() ||
       params.config.fastModel?.trim() ||
       params.config.model?.trim()
 
@@ -336,7 +335,7 @@ export class VoiceIntentRouter {
 
     try {
       const response = await this.classifyFn(
-        { ...params.config, classifierModel },
+        { ...params.config, fastModel: classifierModel },
         messages,
         { maxTokens: 220, abortSignal: params.abortSignal }
       )

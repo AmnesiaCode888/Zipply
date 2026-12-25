@@ -433,17 +433,13 @@ test('bindCustomSelect renders badges and prevents selecting disabled locked opt
   assert.deepEqual(changes, ['claude-haiku'])
 })
 
-test('mountSystemDataSection lists vector indexes individually, deletes single DB, and renders real app version from updates', async t => {
+test('mountSystemDataSection renders real app version from updates and live update events', async t => {
   const dom = createDomEnv(t)
   const { mountSystemDataSection } = loadSettingsOverhaulBundle()
 
   const panel = dom.el('section', 'settings-panel-data')
   const storageSize = dom.el('output', 'settings-storage-size')
   const appStorageSize = dom.el('output', 'settings-app-storage-size')
-  const vectorStorageSize = dom.el('output', 'settings-vector-storage-size')
-  const vectorStorageDesc = dom.el('p', 'settings-vector-storage-desc')
-  const vectorList = dom.el('div', 'settings-vector-list', 'settings-vector-list', { hidden: true })
-  const vectorClear = dom.el('button', 'settings-vector-clear', '', { 'data-confirm-label': 'Подтвердить очистку' })
   const resetBtn = dom.el('button', 'settings-reset', '', { 'data-confirm-label': 'Подтвердить сброс' })
   const appVersion = dom.el('span', 'settings-app-version')
   const appVersionStatus = dom.el('p', 'settings-app-version-status')
@@ -453,36 +449,14 @@ test('mountSystemDataSection lists vector indexes individually, deletes single D
   const updateDownload = dom.el('button', 'settings-update-download', '', { hidden: true })
 
   panel.append(
-    storageSize, appStorageSize, vectorStorageSize, vectorStorageDesc,
-    vectorList, vectorClear, resetBtn, appVersion, appVersionStatus,
+    storageSize, appStorageSize, resetBtn, appVersion, appVersionStatus,
     updateBtn, updateDetails, updateNotes, updateDownload
   )
   dom.body.append(panel)
 
-  const clearCalls = []
-  let workspaces = [
-    { dbFileName: 'alpha.db', workspacePath: 'C:\\ws\\Alpha', projectName: 'Alpha', sizeBytes: 4096, chunkCount: 30, embeddedChunkCount: 25, lastIndexedAt: 1 },
-    { dbFileName: 'beta.db', workspacePath: 'C:\\ws\\Beta', projectName: 'Beta', sizeBytes: 2048, chunkCount: 10, embeddedChunkCount: 10, lastIndexedAt: 1 }
-  ]
   let onUpdateState = null
 
   dom.windowMock.api = {
-    codeContext: {
-      getStorageStats: async () => ({
-        totalBytes: workspaces.reduce((s, w) => s + w.sizeBytes, 0),
-        workspaceCount: workspaces.length,
-        workspaces
-      }),
-      clearCache: async (workspacePath, dbFileName) => {
-        clearCalls.push({ workspacePath, dbFileName })
-        if (dbFileName) {
-          workspaces = workspaces.filter(w => w.dbFileName !== dbFileName)
-        } else {
-          workspaces = []
-        }
-        return { ok: true, removedFiles: 1 }
-      }
-    },
     updates: {
       getState: async () => ({ status: 'up-to-date', currentVersion: '0.2.0-beta.1', latestVersion: '0.2.0-beta.1', checkedAt: 1 }),
       onStateChanged: cb => { onUpdateState = cb; return () => {} },
@@ -490,37 +464,19 @@ test('mountSystemDataSection lists vector indexes individually, deletes single D
     }
   }
 
-  let clearedNotifications = 0
   const sys = mountSystemDataSection({
     root: dom.body,
     getAppSettings: () => ({ autoTitle: true, closeToTray: true, minimizeToTray: false, launchAtStartup: false, startMinimized: false, permissionMode: 'ask', systemPrompt: '', developerMode: false, terminalShell: 'auto', terminalFontSize: 13, terminalCursorBlink: true, terminalScrollback: 5000, terminalCopyOnSelect: false }),
     setAppSettings: () => {},
     showStatus: () => {},
-    onResetAll: () => {},
-    onCodeContextCleared: async () => { clearedNotifications++ }
+    onResetAll: () => {}
   })
 
   sys.refreshStorageSize()
   await new Promise(resolve => setTimeout(resolve, 20))
 
-  assert.equal(vectorList.hidden, false)
-  const items = vectorList.querySelectorAll('.settings-vector-item')
-  assert.equal(items.length, 2)
-  assert.match(items[0].textContent, /Alpha/)
-  assert.match(items[1].textContent, /Beta/)
   assert.equal(appVersion.textContent, 'Zipply 0.2.0-beta.1')
   assert.match(appVersionStatus.textContent, /Установлена актуальная версия 0\.2\.0-beta\.1/)
-
-  // 2-click individual delete removes only Alpha
-  const alphaRemoveBtn = items[0].querySelector('button')
-  alphaRemoveBtn.click()
-  alphaRemoveBtn.click()
-  await new Promise(resolve => setTimeout(resolve, 20))
-
-  assert.deepEqual(clearCalls, [{ workspacePath: 'C:\\ws\\Alpha', dbFileName: 'alpha.db' }])
-  assert.equal(clearedNotifications, 1)
-  assert.equal(vectorList.querySelectorAll('.settings-vector-item').length, 1)
-  assert.match(vectorList.querySelector('.settings-vector-item').textContent, /Beta/)
 
   // Live update event updates version & status dynamically
   onUpdateState({ status: 'available', currentVersion: '0.2.0-beta.1', latestVersion: '0.3.0', releaseUrl: 'https://zipply.my/dl' })
@@ -878,7 +834,7 @@ test('mountProvidersModelsSection switches between API presets with isolated dra
   assert.match(presetSelect.querySelector('[data-value="openrouter"]').textContent, /Ключ/)
   assert.equal(antSeg.hidden, true)
 
-  // Switch to Anthropic -> URL, native format, placeholder, embedding hint, and starter model update
+  // Switch to Anthropic -> URL, native format, placeholder, and starter model update
   presetSelect.querySelector('[data-value="anthropic"]').click()
   assert.equal(presetSelect.dataset.value, 'anthropic')
   assert.equal(baseUrlInput.value, 'https://api.anthropic.com/v1')
@@ -887,7 +843,6 @@ test('mountProvidersModelsSection switches between API presets with isolated dra
   assert.equal(chatSeg.hidden, true)
   assert.equal(respSeg.hidden, true)
   assert.equal(antSeg.hidden, false)
-  assert.equal(embeddingNote.hidden, false)
   assert.equal(mainSelect.dataset.value, 'claude-sonnet-4-5')
 
   // Unsaved draft preserved across preset switch
@@ -901,7 +856,6 @@ test('mountProvidersModelsSection switches between API presets with isolated dra
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(savePayloads[0].presetId, 'anthropic')
   assert.equal(savePayloads[0].apiMode, 'anthropic_messages')
-  assert.equal(savePayloads[0].embeddingModel, '')
 
   // Typing a custom Base URL auto-switches preset dropdown to 'custom'
   baseUrlInput.value = 'https://proxy.custom.local/v1'

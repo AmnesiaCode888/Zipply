@@ -1,4 +1,5 @@
 import type { AnthropicContentBlock, OpenAiMessage } from '../../core/ContextCompactor'
+import { checkProviderError, parseProviderChunk } from './providerError'
 import type {
   ChatConfig,
   ChatResponse,
@@ -33,6 +34,7 @@ function normalizeAnthropicUsage(raw: unknown): ChatResponseUsage | undefined {
     completionTokens: outputTokens,
     totalTokens: promptTokens + outputTokens,
     ...(cacheReadTokens > 0 ? { cachedTokens: cacheReadTokens } : {}),
+    ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
     complete: u.input_tokens !== undefined && u.output_tokens !== undefined
   }
 }
@@ -157,6 +159,17 @@ export function buildAnthropicBody(
     : 16384
   const maxTokens = budgetTokens ? Math.max(baseMaxTokens, budgetTokens + 4096) : baseMaxTokens
 
+  if (turns.length >= 2) {
+    const penultimate = turns[turns.length - 2]
+    for (let i = penultimate.content.length - 1; i >= 0; i--) {
+      const block = penultimate.content[i]
+      if (block.type !== 'thinking' && block.type !== 'redacted_thinking') {
+        penultimate.content[i] = { ...block, cache_control: { type: 'ephemeral' } }
+        break
+      }
+    }
+  }
+
   const body: Record<string, unknown> = {
     model: cleanModel,
     max_tokens: maxTokens,
@@ -203,10 +216,7 @@ export function parseAnthropicJson(
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void
 ): ChatResponse {
-  if (json?.type === 'error' || json?.error) {
-    const detail = json?.error?.message || (typeof json?.error === 'string' ? json.error : '')
-    throw new Error(`Ошибка провайдера: ${typeof detail === 'string' && detail.trim() ? detail.slice(0, 300) : 'неизвестная ошибка'}`)
-  }
+  checkProviderError(json)
 
   const rawBlocks = Array.isArray(json?.content) ? json.content : []
   const anthropicBlocks: AnthropicContentBlock[] = []
@@ -290,17 +300,7 @@ export async function parseAnthropicStream(
     const payload = trimmed.slice(5).trim()
     if (!payload || payload === '[DONE]') return false
 
-    let event: any
-    try {
-      event = JSON.parse(payload)
-    } catch {
-      return false
-    }
-
-    if (event.type === 'error' || event.error) {
-      const detail = event.error?.message || (typeof event.error === 'string' ? event.error : '')
-      throw new Error(`Ошибка провайдера: ${typeof detail === 'string' && detail.trim() ? detail.slice(0, 300) : 'неизвестная ошибка'}`)
-    }
+    const event = parseProviderChunk(payload)
 
     if (event.type === 'message_start') {
       const u = event.message?.usage
@@ -419,6 +419,9 @@ export async function parseAnthropicStream(
         if (processDataLine(line.trim())) break readStream
       }
     }
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    throw error
   } finally {
     reader.releaseLock()
   }

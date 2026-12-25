@@ -5,6 +5,7 @@ const Module = require('node:module')
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const os = require('node:os')
+const workspaceParent = require('./sandbox-workspace.cjs').createSandboxWorkspace()
 
 function load(file) {
   const r = buildSync({ entryPoints: [file], bundle: true, platform: 'node', format: 'cjs', write: false, packages: 'external' })
@@ -56,7 +57,7 @@ test('resolveSandboxPolicy maps accessMode and explicit overrides deterministica
 
 test('read-only OS sandbox physically blocks writes inside workspace while allowing reads', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-sbx-ro-'))
+  const root = await fs.mkdtemp(path.join(workspaceParent, 'zipply-sbx-ro-'))
   const ws = path.join(root, 'ws')
   await fs.mkdir(ws)
   await fs.writeFile(path.join(ws, 'existing.txt'), 'initial')
@@ -103,7 +104,7 @@ test('read-only OS sandbox physically blocks writes inside workspace while allow
 
 test('workspace-write OS sandbox allows writes inside workspace but blocks writes outside workspace', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-sbx-rw-'))
+  const root = await fs.mkdtemp(path.join(workspaceParent, 'zipply-sbx-rw-'))
   const ws = path.join(root, 'ws')
   const outside = path.join(root, 'outside.txt')
   await fs.mkdir(ws)

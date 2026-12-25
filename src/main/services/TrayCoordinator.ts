@@ -117,8 +117,13 @@ export class TrayCoordinator {
   constructor(private readonly deps: TrayCoordinatorDeps) {
     this.now = deps.now ?? Date.now
     this.notificationsEnabledInEnv = deps.notificationsEnabledInEnv ?? true
-    const stored = deps.storage?.get(APP_SETTINGS_KEY)
-    this.settings = stored?.exists ? parseTraySettingsFromJson(stored.value) : { ...DEFAULT_TRAY_SETTINGS }
+    this.settings = { ...DEFAULT_TRAY_SETTINGS }
+    try {
+      const stored = deps.storage?.get(APP_SETTINGS_KEY)
+      if (stored?.exists) this.settings = parseTraySettingsFromJson(stored.value)
+    } catch {
+      console.warn('[TrayCoordinator] Не удалось прочитать настройки трея.')
+    }
     this.voice = defaultVoiceSnapshot(this.settings.backgroundVoiceEnabled)
     try {
       this.deps.applyLoginItemSettings?.(this.settings.launchAtStartup)
@@ -144,8 +149,8 @@ export class TrayCoordinator {
   }
 
   public subscribe(listener: (snapshot: TrayStateSnapshot) => void): () => void {
-    this.snapshotListeners.add(listener)
     listener(this.getSnapshot())
+    this.snapshotListeners.add(listener)
     return () => this.snapshotListeners.delete(listener)
   }
 

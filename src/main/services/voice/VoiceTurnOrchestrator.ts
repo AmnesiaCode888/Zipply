@@ -333,8 +333,7 @@ export class VoiceTurnOrchestrator {
       const config: ChatConfig = {
         ...baseConfig,
         model: voiceModel,
-        fastModel: voiceModel,
-        classifierModel: voiceModel
+        fastModel: voiceModel
       }
       const qaTranscript = request.concise
         ? `${transcript}\n[Ответь максимально кратко и по делу, 1–2 предложения]`

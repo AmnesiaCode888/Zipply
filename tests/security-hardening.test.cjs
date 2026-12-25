@@ -103,17 +103,23 @@ test('WorkspaceIpcHandler enforces mainFrame, validates openAttachment safely, a
     const subList = await handlers['workspace:listFiles'](badEvent, { folderPath: wsDir, relativePath: '' })
     assert.match(subList.error, /Недопустимый источник/)
 
-    // 2. Non-upload path rejected in openAttachment
-    const nonUpload = await handlers['workspace:openAttachment'](okEvent, { folderPath: wsDir, relativePath: 'run.bat' })
-    assert.match(nonUpload.error, /Недопустимый путь/)
+    // 2. Traversal path rejected in openAttachment; workspace executable only reveals without launching
+    const traversal = await handlers['workspace:openAttachment'](okEvent, { folderPath: wsDir, relativePath: '../run.bat' })
+    assert.match(traversal.error, /Недопустимый путь/)
     assert.equal(openedPaths.length, 0)
+
+    const wsBatRes = await handlers['workspace:openAttachment'](okEvent, { folderPath: wsDir, relativePath: 'run.bat' })
+    assert.equal(wsBatRes.opened, true)
+    assert.equal(wsBatRes.revealed, true)
+    assert.equal(openedPaths.length, 0)
+    assert.equal(revealedPaths.length, 1)
 
     // 3. Executable upload reveals in folder instead of executing via shell.openPath
     const batRes = await handlers['workspace:openAttachment'](okEvent, { folderPath: wsDir, relativePath: batRel })
     assert.equal(batRes.opened, true)
     assert.equal(batRes.revealed, true)
     assert.equal(openedPaths.length, 0)
-    assert.equal(revealedPaths.length, 1)
+    assert.equal(revealedPaths.length, 2)
 
     // 4. Safe upload image opens normally
     const pngRes = await handlers['workspace:openAttachment'](okEvent, { folderPath: wsDir, relativePath: pngRel })

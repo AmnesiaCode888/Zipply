@@ -1,4 +1,3 @@
-import { normalizeCompressionLevel, normalizeEmbeddingMode, type CodeContextIndexStatus, type CompressionLevel, type EmbeddingMode } from '../../../../shared/codeContext'
 import {
   normalizeTerminalCursorStyle,
   normalizeTerminalCwdMode,
@@ -11,7 +10,6 @@ import {
   type DetectedShellInfo
 } from '../../../../shared/terminal'
 import { countUtf8Bytes, MAX_USER_PROMPT_BYTES, type UserPromptState } from '../../../../shared/userPrompt'
-import { activateWorkspaceVectorization, formatVectorStatusSummary } from '../../services/codeContextStore'
 import {
   cacheUserPromptPath,
   loadUserPromptState,
@@ -21,7 +19,6 @@ import {
   type AccessMode,
   type AppSettings
 } from '../../services/settingsService'
-import { getActiveWorkspaceContext } from '../../services/workspaceContext'
 import {
   bindCustomSelect,
   bindSegmentGroup,
@@ -31,18 +28,6 @@ import {
 } from '../settings-controls'
 
 const ACCESS_MODES = new Set<AccessMode>(['read-only', 'confirm', 'automatic', 'unrestricted'])
-
-const COMPRESSION_LABELS: Record<CompressionLevel, string> = {
-  off: 'Нет',
-  lite: 'Лёгкое',
-  standard: 'Среднее',
-  max: 'Сильное'
-}
-
-const EMBEDDING_LABELS: Record<EmbeddingMode, string> = {
-  auto: 'Авто',
-  disabled: 'Выкл'
-}
 
 const ACCESS_MODE_HINTS: Record<AccessMode, string> = {
   'read-only': 'Агент может только читать файлы и анализировать проект, без изменений и команд.',
@@ -61,7 +46,6 @@ export interface AgentTerminalContext {
 
 export interface AgentTerminalHandle {
   sync(): void
-  syncCodeContext(): Promise<void>
   resetPromptDisplay(): void
 }
 
@@ -75,13 +59,6 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
   const promptField = root.querySelector<HTMLTextAreaElement>('#settings-system-prompt')
   const promptCounter = root.querySelector<HTMLOutputElement>('#settings-user-prompt-counter')
   const promptPathEl = root.querySelector<HTMLElement>('#settings-user-prompt-path')
-
-  const codeContextEnabledSwitch = root.querySelector<HTMLButtonElement>('#settings-code-context-enabled')
-  const codeContextCompressionGroup = root.querySelector<HTMLElement>('#settings-code-context-compression')
-  const codeContextEmbeddingGroup = root.querySelector<HTMLElement>('#settings-code-context-embedding')
-  const codeContextStatusEl = root.querySelector<HTMLElement>('#settings-code-context-status')
-  const codeContextReindexBtn = root.querySelector<HTMLButtonElement>('#settings-code-context-reindex')
-  const codeContextClearBtn = root.querySelector<HTMLButtonElement>('#settings-code-context-clear')
 
   const terminalShellDesc = root.querySelector<HTMLElement>('#settings-terminal-shell-desc')
   const customShellRow = root.querySelector<HTMLElement>('#settings-terminal-custom-shell-row')
@@ -277,45 +254,6 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     )
   }
 
-  const renderCodeContextStatus = (status: CodeContextIndexStatus | null, savedTokens = 0, savingsPercent = 0): void => {
-    if (!codeContextStatusEl) return
-    if (!status) {
-      codeContextStatusEl.textContent = 'Откройте папку проекта для индексации'
-      return
-    }
-    const summary = formatVectorStatusSummary(status)
-    const savingsText = savedTokens > 0 ? ` · экономия ${savedTokens} tok (${savingsPercent}%)` : ''
-    const errText = status.vectorState === 'error' && status.lastError ? ` (${status.lastError})` : ''
-    codeContextStatusEl.textContent = `${summary} · ${status.fileCount} файлов, ${status.edgeCount} связей${savingsText}${errText}`
-  }
-
-  const syncCodeContext = async (): Promise<void> => {
-    const api = window.api?.codeContext
-    if (!api) {
-      if (codeContextStatusEl) codeContextStatusEl.textContent = 'Доступно только в приложении Zipply'
-      if (codeContextReindexBtn) codeContextReindexBtn.disabled = true
-      return
-    }
-    try {
-      const cfg = await api.getSettings()
-      codeContextEnabledSwitch?.setAttribute('aria-checked', String(cfg.enabled))
-      selectSegment(codeContextCompressionGroup, cfg.compression)
-      selectSegment(codeContextEmbeddingGroup, cfg.embeddingMode)
-
-      const folder = getActiveWorkspaceContext().folderPath
-      if (!folder) {
-        renderCodeContextStatus(null)
-        if (codeContextReindexBtn) codeContextReindexBtn.disabled = true
-        return
-      }
-      if (codeContextReindexBtn) codeContextReindexBtn.disabled = false
-      const [status, savings] = await Promise.all([api.getStatus(folder), api.getSavings(folder)])
-      renderCodeContextStatus(status, savings.savedTokens, savings.savingsPercent)
-    } catch {
-      renderCodeContextStatus(null)
-    }
-  }
-
   const sync = (): void => {
     const settings = getAppSettings()
     selectSegment(accessGroup, settings.accessMode)
@@ -458,80 +396,6 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     }
   })
 
-  codeContextEnabledSwitch?.addEventListener('click', async () => {
-    const api = window.api?.codeContext
-    if (!api) return
-    const next = codeContextEnabledSwitch.getAttribute('aria-checked') !== 'true'
-    codeContextEnabledSwitch.setAttribute('aria-checked', String(next))
-    await api.updateSettings({ enabled: next })
-    if (next) {
-      const ctx = getActiveWorkspaceContext()
-      if (ctx.folderPath && ctx.isProject !== false) {
-        void activateWorkspaceVectorization(ctx.folderPath)
-      }
-    }
-    showStatus(next ? 'Движок контекста кода включён' : 'Движок контекста кода выключен', 'success')
-  })
-
-  bindSegmentGroup(codeContextCompressionGroup, async value => {
-    const api = window.api?.codeContext
-    if (!api) return
-    const level = normalizeCompressionLevel(value)
-    selectSegment(codeContextCompressionGroup, level)
-    await api.updateSettings({ compression: level })
-    showStatus(`Сжатие контекста: ${COMPRESSION_LABELS[level]}`, 'success')
-  })
-
-  bindSegmentGroup(codeContextEmbeddingGroup, async value => {
-    const api = window.api?.codeContext
-    if (!api) return
-    const mode = normalizeEmbeddingMode(value)
-    selectSegment(codeContextEmbeddingGroup, mode)
-    await api.updateSettings({ embeddingMode: mode })
-    if (mode === 'auto') {
-      const ctx = getActiveWorkspaceContext()
-      if (ctx.folderPath && ctx.isProject !== false) {
-        void activateWorkspaceVectorization(ctx.folderPath)
-      }
-    }
-    showStatus(`Семантический поиск: ${EMBEDDING_LABELS[mode]}`, 'success')
-  })
-
-  codeContextReindexBtn?.addEventListener('click', async () => {
-    const api = window.api?.codeContext
-    const folder = getActiveWorkspaceContext().folderPath
-    if (!api || !folder) return
-    codeContextReindexBtn.disabled = true
-    if (codeContextStatusEl) codeContextStatusEl.textContent = 'Индексация…'
-    try {
-      const status = await api.reindex(folder, true)
-      const savings = await api.getSavings(folder)
-      renderCodeContextStatus(status, savings.savedTokens, savings.savingsPercent)
-      showStatus(`Индекс обновлён: ${status.chunkCount} чанков`, 'success')
-    } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Ошибка переиндексации', 'error')
-    } finally {
-      codeContextReindexBtn.disabled = false
-    }
-  })
-
-  codeContextClearBtn?.addEventListener('click', async () => {
-    const api = window.api?.codeContext
-    const folder = getActiveWorkspaceContext().folderPath
-    if (!api) return
-    codeContextClearBtn.disabled = true
-    try {
-      await api.clearCache(folder)
-      await syncCodeContext()
-      onStorageChanged()
-      showStatus('Кэш индекса контекста очищен', 'success')
-    } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось очистить кэш', 'error')
-    } finally {
-      codeContextClearBtn.disabled = false
-    }
-  })
-
   window.api?.userPrompt?.onChanged((state: UserPromptState) => {
     cacheUserPromptPath(state.filePath)
     lastUserPromptPath = state.filePath
@@ -541,17 +405,8 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     onStorageChanged()
   })
 
-  window.api?.codeContext?.onStatusChanged(status => {
-    const folder = getActiveWorkspaceContext().folderPath
-    if (folder && status.workspacePath.toLowerCase() === folder.toLowerCase()) {
-      renderCodeContextStatus(status)
-    }
-    onStorageChanged()
-  })
-
   return {
     sync,
-    syncCodeContext,
     resetPromptDisplay: () => {
       if (promptField) promptField.value = ''
       applyUserPromptMeta(0, MAX_USER_PROMPT_BYTES, lastUserPromptPath)

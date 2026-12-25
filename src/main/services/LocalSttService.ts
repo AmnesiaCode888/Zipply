@@ -161,8 +161,9 @@ function findUvExecutable(): string | null {
 
 function runProcessAsync(exe: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(exe, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    const child = spawn(exe, args, { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
     let stderrTail = ''
+    child.stderr?.on('error', err => { stderrTail = err.message })
     child.stderr?.on('data', (c: Buffer) => {
       stderrTail = (stderrTail + c.toString('utf8')).slice(-1200)
     })
@@ -172,14 +173,6 @@ function runProcessAsync(exe: string, args: string[], env: NodeJS.ProcessEnv): P
       else reject(new Error(stderrTail.trim() || `Код завершения ${code ?? 'unknown'}`))
     })
   })
-}
-
-function findPythonExecutable(userDataDir?: string): string {
-  const candidates = getSystemPythonCandidates(userDataDir || '')
-  for (const c of candidates) {
-    if (canExecute(c)) return c
-  }
-  return process.platform === 'win32' ? 'python' : 'python3'
 }
 
 function findScriptPath(): string {
@@ -215,7 +208,6 @@ export interface LocalSttServiceOptions {
 export class LocalSttService {
   private readonly userDataDir: string
   private readonly explicitPythonPath?: string
-  private pythonPath: string
   private verifiedPythonPath = ''
   private bootstrapPromise: Promise<string> | null = null
   private readonly scriptPath: string
@@ -235,7 +227,6 @@ export class LocalSttService {
   constructor(options: LocalSttServiceOptions) {
     this.userDataDir = options.userDataDir
     this.explicitPythonPath = options.pythonPath
-    this.pythonPath = options.pythonPath ?? findPythonExecutable(options.userDataDir)
     this.scriptPath = options.scriptPath ?? findScriptPath()
     this.modelsDir = options.modelsDir ?? findModelsDir(options.userDataDir)
   }
@@ -248,14 +239,12 @@ export class LocalSttService {
       canExecute(this.verifiedPythonPath) &&
       hasRequiredSttPackages(this.verifiedPythonPath, isOnnxModel)
     ) {
-      this.pythonPath = this.verifiedPythonPath
       return this.verifiedPythonPath
     }
 
     for (const candidate of getSystemPythonCandidates(this.userDataDir)) {
       if (canExecute(candidate) && hasRequiredSttPackages(candidate, isOnnxModel)) {
         this.verifiedPythonPath = candidate
-        this.pythonPath = candidate
         return candidate
       }
     }
@@ -345,7 +334,6 @@ export class LocalSttService {
     }
 
     this.verifiedPythonPath = venvPython
-    this.pythonPath = venvPython
     return venvPython
   }
 
@@ -437,6 +425,7 @@ export class LocalSttService {
     rawModelId: string,
     onProgress?: (progress: LocalSttDownloadProgress) => void
   ): Promise<LocalSttModelStatus[]> {
+    if (this.disposed) throw new Error('Сервис локального распознавания речи остановлен.')
     const catalogEntry = findCatalogEntry(rawModelId)
     if (!catalogEntry) {
       throw new Error('Указанная модель STT отсутствует в каталоге.')
@@ -459,8 +448,9 @@ export class LocalSttService {
       return this.listModels()
     }
 
-    if (this.downloadPromise && this.downloadingRepo === runtimeId) {
-      return this.downloadPromise
+    if (this.downloadPromise) {
+      if (this.downloadingRepo === runtimeId) return this.downloadPromise
+      throw new Error('Дождитесь завершения загрузки предыдущей модели.')
     }
 
     if (!existsSync(this.scriptPath)) {
@@ -481,6 +471,7 @@ export class LocalSttService {
       let pythonExe: string
       try {
         pythonExe = await this.ensurePythonReady(Boolean(localFolder))
+        if (this.disposed) throw new Error('Сервис локального распознавания речи остановлен.')
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         this.downloadingRepo = ''
@@ -510,7 +501,7 @@ export class LocalSttService {
         const child = spawn(
           pythonExe,
           [this.scriptPath, '--download-only', '--model', runtimeId, '--download-root', this.modelsDir],
-          { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+          { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
         )
       this.downloadChild = child
 
@@ -534,6 +525,7 @@ export class LocalSttService {
       }, 450)
       this.downloadPoll = poll
 
+      child.stderr?.on('error', err => { stderrTail = err.message })
       child.stderr?.on('data', (c: Buffer) => {
         stderrTail = (stderrTail + c.toString('utf8')).slice(-1200)
       })
@@ -653,6 +645,7 @@ export class LocalSttService {
 
     const isOnnxModel = Boolean(findCatalogEntry(model)?.localFolder)
     const pythonExe = await this.ensurePythonReady(isOnnxModel)
+    if (this.disposed) throw new Error('Сервис локального распознавания речи остановлен.')
 
     return new Promise((resolve, reject) => {
       const token = randomBytes(32).toString('hex')
@@ -691,9 +684,13 @@ export class LocalSttService {
         reject(new Error(msg))
       }
 
+      let startupText = ''
+      child.stdout?.on('error', err => finishErr(`Ошибка связи с локальным STT: ${err.message}`))
+      child.stderr?.on('error', err => { stderrTail = err.message })
       child.stdout?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8')
-        const match = text.match(/READY\s+port=(\d+)\s+device=(\S+)\s+model=(\S+)/)
+        if (settled) return
+        startupText = (startupText + chunk.toString('utf8')).slice(-4096)
+        const match = startupText.match(/READY\s+port=(\d+)\s+device=(\S+)\s+model=(\S+)/)
         if (match && !settled) {
           settled = true
           clearTimeout(timer)
@@ -709,7 +706,7 @@ export class LocalSttService {
       })
 
       child.on('error', (err) => {
-        finishErr(`Не удалось запустить Python для локального STT (${this.pythonPath}): ${err.message}`)
+        finishErr(`Не удалось запустить Python для локального STT (${pythonExe}): ${err.message}`)
       })
 
       child.on('exit', (code) => {

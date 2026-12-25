@@ -264,7 +264,12 @@ export class ToolExecutor {
     return handler.getExecutionPolicy(args)
   }
 
-  static buildToolDefs(agent: AgentBase, extraTools: ToolBase[] = [], readOnly = false): OpenAiToolDefinition[] {
+  static buildToolDefs(
+    agent: AgentBase,
+    extraTools: ToolBase[] = [],
+    readOnly = false,
+    options?: { editMode?: 'hybrid' | 'hashline' | 'string' }
+  ): OpenAiToolDefinition[] {
     const allTools = [...agent.getTools(), ...extraTools].filter((tool) => !readOnly || tool.getReadOnlyDefinition || !tool.getExecutionPolicy().mutates)
     const serializeSchemaProperties = (props: Record<string, ToolParameterDef> | undefined): Record<string, unknown> => {
       const result: Record<string, unknown> = {}
@@ -291,7 +296,11 @@ export class ToolExecutor {
     }
 
     return allTools.map((tool) => {
-      const definition = readOnly ? tool.getReadOnlyDefinition?.() ?? tool : tool
+      const baseDef = readOnly ? tool.getReadOnlyDefinition?.() ?? tool : tool
+      const modeDef = options?.editMode && tool.getDefinitionForMode
+        ? tool.getDefinitionForMode(options.editMode)
+        : undefined
+      const definition = modeDef ?? baseDef
       const paramEntries = Object.entries(definition.parameters || {}) as Array<[string, ToolParameterDef]>
       const properties = serializeSchemaProperties(definition.parameters)
       const required = paramEntries

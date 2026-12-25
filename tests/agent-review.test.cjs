@@ -336,20 +336,15 @@ test('A check that exits between tool calls survives reuse without an explicit r
   } finally { await manager.stopSession(owner.senderId, owner.sessionId) }
 })
 
-test('Desktop run registers five tools and saves the outcome and relative paths in project memory', async t => {
+test('Desktop run registers five tools and completes cleanly without code context', async t => {
   const { dir } = await fixture(t)
   const { AgentRunService, AgentInteractionBroker } = mod.exports
   const workspacePath = path.join(dir, 'workspace')
   await fs.mkdir(workspacePath)
   const changes = new WorkspaceChangesService(path.join(dir, 'data'))
   await changes.ensureSessionBaseline('chat', workspacePath)
-  let memory
-  const context = {
-    getSettings: () => ({ enabled: true }), ensureIndexed: async () => {}, getStatus: async () => ({ state: 'ready' }),
-    recordSessionEvent: async (...args) => { memory = args }
-  }
   const service = new AgentRunService(new AgentInteractionBroker(), { getChatConfig: () => ({ model: 'test' }) },
-    undefined, changes, undefined, undefined, context)
+    undefined, changes)
   const events = []
   const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send: (_, e) => events.push(e) }
   let tools
@@ -364,8 +359,4 @@ test('Desktop run registers five tools and saves the outcome and relative paths 
     settings: { accessMode: 'unrestricted', workspacePath } })
   assert.ok(events.some(e => e.type === 'done'), JSON.stringify(events.filter(e => e.type === 'error')))
   for (const name of ['verify', 'workspace_diff', 'load_skill', 'code_intel', 'update_plan']) assert.ok(tools.includes(name), name)
-  assert.equal(memory[2], 1)
-  assert.match(memory[3], /Записал отчёт/)
-  assert.match(memory[3], /unverified/)
-  assert.deepEqual(memory[4], ['report.txt'])
 })

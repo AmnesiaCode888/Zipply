@@ -20,8 +20,55 @@
     <link rel="stylesheet" href="./src/assets/plugins-workspace.css" />
     <link rel="stylesheet" href="./src/assets/icons.css" />
     <link rel="stylesheet" href="./src/assets/auth-gate.css" />
+    <link rel="stylesheet" href="./src/assets/app-status.css" />
   </head>
   <body>
+    <div class="app-status-bar" id="app-status-bar" role="status" aria-live="polite" hidden>
+      <button class="app-status-bar-trigger" id="app-status-bar-trigger" type="button">
+        <span class="app-status-dot" id="app-status-bar-dot" data-level="operational" aria-hidden="true"></span>
+        <span class="app-status-bar-copy" id="app-status-bar-copy"></span>
+        <span class="app-status-bar-meta" id="app-status-bar-meta" hidden></span>
+      </button>
+      <button class="app-status-bar-cta" id="app-status-bar-cta" type="button" hidden></button>
+      <button class="app-status-bar-dismiss" id="app-status-bar-dismiss" type="button" aria-label="Скрыть уведомление" hidden>
+        <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+      </button>
+    </div>
+    <dialog class="app-status-dialog" id="app-status-dialog" aria-labelledby="app-status-dialog-title">
+      <div class="app-status-dialog-inner">
+        <div class="app-status-dialog-head">
+          <div class="app-status-dialog-title-row">
+            <span class="app-status-dot" id="app-status-dialog-dot" data-level="operational" aria-hidden="true"></span>
+            <h3 id="app-status-dialog-title">Статус сервисов Zipply</h3>
+          </div>
+          <button class="app-status-bar-dismiss" id="app-status-dialog-close" type="button" aria-label="Закрыть">
+            <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+          </button>
+        </div>
+        <p class="app-status-dialog-desc" id="app-status-dialog-desc"></p>
+        <div class="app-status-list" id="app-status-dialog-list" hidden></div>
+        <div class="app-status-announcements" id="app-status-dialog-notices" hidden></div>
+        <div class="app-status-dialog-actions">
+          <button class="app-status-btn" id="app-status-dialog-refresh" type="button">Проверить снова</button>
+        </div>
+      </div>
+    </dialog>
+    <div class="maintenance-overlay" id="maintenance-overlay" role="alertdialog" aria-modal="true" aria-labelledby="maintenance-title" hidden>
+      <div class="maintenance-card">
+        <span class="maintenance-badge">
+          <span class="app-status-dot" data-level="maintenance" aria-hidden="true"></span>
+          Технические работы
+        </span>
+        <h2 id="maintenance-title">Идут технические работы</h2>
+        <p id="maintenance-message">Обновляем серверы Zipply. Ваши локальные файлы и проекты в безопасности.</p>
+        <div class="maintenance-eta" id="maintenance-eta" hidden></div>
+        <div class="app-status-list" id="maintenance-services" hidden></div>
+        <div class="maintenance-actions">
+          <button class="app-status-btn app-status-btn-primary" id="maintenance-retry" type="button">Проверить снова</button>
+          <button class="app-status-btn" id="maintenance-bypass" type="button">Продолжить со своим API</button>
+        </div>
+      </div>
+    </div>
     <div class="startup-loader" id="startup-loader" role="status" aria-live="polite" aria-label="Загрузка приложения">
       <div class="startup-loader-content">
         <img class="startup-loader-mark" src="./src/assets/model-icons/zipply.svg" alt="" draggable="false" />
@@ -419,6 +466,9 @@
                 <span class="ui-icon pack-icon icon-bot auth-gate-zipply-icon" aria-hidden="true"></span>
                 <span class="auth-gate-zipply-label" id="auth-gate-zipply-label">Через Zipply</span>
               </button>
+              <button class="auth-gate-btn" id="auth-gate-device" type="button">
+                Войти по коду
+              </button>
               <button class="auth-gate-btn" id="auth-gate-guest" type="button">
                 Своя API
               </button>
@@ -427,8 +477,9 @@
             <div class="auth-gate-pane auth-gate-authorizing" id="auth-gate-authorizing" hidden>
               <div class="auth-gate-wait-row" role="status" aria-live="polite">
                 <span class="auth-gate-spinner" aria-hidden="true"></span>
-                <span class="auth-gate-wait-text">Открыта ссылка на zipply.my<span class="auth-gate-dots" aria-hidden="true"><span class="auth-gate-dot" style="--dot-index: 0">.</span><span class="auth-gate-dot" style="--dot-index: 1">.</span><span class="auth-gate-dot" style="--dot-index: 2">.</span></span></span>
+                <span class="auth-gate-wait-text" id="auth-gate-wait-text">Открыта ссылка на zipply.my<span class="auth-gate-dots" aria-hidden="true"><span class="auth-gate-dot" style="--dot-index: 0">.</span><span class="auth-gate-dot" style="--dot-index: 1">.</span><span class="auth-gate-dot" style="--dot-index: 2">.</span></span></span>
               </div>
+              <div id="auth-gate-device-code" hidden style="text-align:center;font-size:20px;font-weight:600;letter-spacing:0.14em;padding:6px 0"></div>
               <button class="auth-gate-btn" id="auth-gate-cancel" type="button">
                 Отмена
               </button>
@@ -555,20 +606,6 @@
                       <div class="composer-context-bar-fill" id="composer-context-bar-fill"></div>
                     </div>
                     <span class="composer-context-sub" id="composer-context-window">Пока пусто</span>
-                  </div>
-                  <div class="composer-context-row" id="composer-context-index-row" hidden>
-                    <span class="composer-context-label">Проект</span>
-                    <span class="composer-context-val" id="composer-context-index">—</span>
-                  </div>
-                  <div class="composer-context-actions" id="composer-context-actions" hidden>
-                    <button type="button" class="zipply-menu-item composer-context-action" id="composer-context-smart-search">
-                      <span class="ui-icon pack-icon icon-search zipply-menu-icon" aria-hidden="true"></span>
-                      <span>Поиск по коду</span>
-                    </button>
-                    <button type="button" class="zipply-menu-item composer-context-action" id="composer-context-reindex">
-                      <span class="ui-icon pack-icon icon-data zipply-menu-icon" aria-hidden="true"></span>
-                      <span>Обновить</span>
-                    </button>
                   </div>
                 </section>
               </div>
@@ -729,7 +766,7 @@
             <div class="model-options zipply-scroll" role="group" aria-label="Доступные модели">
               <div class="model-company" role="group" aria-labelledby="model-company-zai">
                 <h2 class="model-company-name" id="model-company-zai">Z.ai</h2>
-                <button type="button" value="glm-5-3-flash-uncensored" data-model-brand="zai" data-cybersecurity="true" aria-pressed="false"><span class="model-option-label">GLM 5.3 Flash Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
+                <button type="button" value="glm-5-3-flash-uncensored" data-model-brand="zai" aria-pressed="false">GLM 5.3 Flash Uncensored</button>
                 <button type="button" value="z-ai-glm-5.4" data-model-brand="zai" aria-pressed="false">GLM 5.4</button>
                 <button type="button" value="z-ai-glm-5.3-flash" data-model-brand="zai" aria-pressed="true">GLM 5.3 Flash</button>
               </div>
@@ -755,8 +792,8 @@
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-deepseek">
                 <h2 class="model-company-name" id="model-company-deepseek">DeepSeek</h2>
-                <button type="button" value="deepseek-v4-1-flash-1017-uncensored" data-model-brand="deepseek" data-cybersecurity="true" aria-pressed="false"><span class="model-option-label">DeepSeek V4.1 Flash 1017 Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
-                <button type="button" value="deepseek-v4-1-flash-uncensored" data-model-brand="deepseek" data-cybersecurity="true" aria-pressed="false"><span class="model-option-label">DeepSeek V4.1 Flash Uncensored</span><span class="model-cyber-badge">Cybersec</span></button>
+                <button type="button" value="deepseek-v4-1-flash-1017-uncensored" data-model-brand="deepseek" aria-pressed="false">DeepSeek V4.1 Flash 1017 Uncensored</button>
+                <button type="button" value="deepseek-v4-1-flash-uncensored" data-model-brand="deepseek" aria-pressed="false">DeepSeek V4.1 Flash Uncensored</button>
                 <button type="button" value="deepseek-v4.1-flash-1017" data-model-brand="deepseek" aria-pressed="false">DeepSeek V4.1 Flash 1017</button>
               </div>
               <div class="model-company" role="group" aria-labelledby="model-company-minimax">
@@ -1118,39 +1155,6 @@
                   <div class="settings-model-custom-wrap" id="settings-model-fast-custom-wrap" hidden>
                     <input class="settings-input" id="settings-model-fast-custom" type="text" placeholder="Введите ID быстрой модели…" autocomplete="off" spellcheck="false" aria-label="Свой ID быстрой модели" />
                   </div>
-                  <div class="settings-row" id="settings-model-classifier-row">
-                    <div class="settings-row-info">
-                      <label class="settings-row-label" for="settings-model-classifier-trigger">Классификатор</label>
-                    </div>
-                    <div class="zipply-select settings-model-select" id="settings-model-classifier-select" data-value="typesafe/jev-1.14">
-                      <button class="zipply-select-trigger" id="settings-model-classifier-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
-                        <span class="zipply-select-value">typesafe/jev-1.14</span>
-                        <span class="ui-icon pack-icon icon-chevron zipply-select-chevron" aria-hidden="true"></span>
-                      </button>
-                      <div class="zipply-dropdown-menu zipply-scroll" role="listbox" hidden></div>
-                    </div>
-                  </div>
-                  <div class="settings-model-custom-wrap" id="settings-model-classifier-custom-wrap" hidden>
-                    <input class="settings-input" id="settings-model-classifier-custom" type="text" placeholder="Введите ID классификатора…" autocomplete="off" spellcheck="false" aria-label="Свой ID классификатора" />
-                  </div>
-                  <div class="settings-model-meta" id="settings-model-classifier-meta" hidden></div>
-                  <div class="settings-row" id="settings-model-embedding-row">
-                    <div class="settings-row-info">
-                      <label class="settings-row-label" for="settings-model-embedding-trigger">Эмбеддинги</label>
-                    </div>
-                    <div class="zipply-select settings-model-select" id="settings-model-embedding-select" data-value="text-embedding-3-small">
-                      <button class="zipply-select-trigger" id="settings-model-embedding-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
-                        <span class="zipply-select-value">text-embedding-3-small</span>
-                        <span class="ui-icon pack-icon icon-chevron zipply-select-chevron" aria-hidden="true"></span>
-                      </button>
-                      <div class="zipply-dropdown-menu zipply-scroll" role="listbox" hidden></div>
-                    </div>
-                  </div>
-                  <div class="settings-model-custom-wrap" id="settings-model-embedding-custom-wrap" hidden>
-                    <input class="settings-input" id="settings-model-embedding-custom" type="text" placeholder="Введите ID модели эмбеддингов…" autocomplete="off" spellcheck="false" aria-label="Свой ID модели эмбеддингов" />
-                  </div>
-                  <p class="settings-row-desc settings-model-note" id="settings-model-embedding-note" hidden></p>
-                  <div class="settings-model-meta" id="settings-model-embedding-meta" hidden></div>
                 </div>
                 <div class="settings-card" id="settings-tavily-card">
                   <h4 class="settings-card-title">Веб-поиск</h4>
@@ -1245,48 +1249,6 @@
                       placeholder="Например: отвечай кратко и на русском, пиши код без лишних комментариев..."
                     ></textarea>
                     <p class="settings-row-desc settings-prompt-path" id="settings-user-prompt-path" hidden></p>
-                  </div>
-                </div>
-                <div class="settings-card">
-                  <h4 class="settings-card-title">Индекс контекста кода</h4>
-                  <div class="settings-row">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Локальный движок контекста</span>
-                      <p class="settings-row-desc">Индексирует структуру и зависимости проекта для экономии токенов</p>
-                    </div>
-                    <button class="settings-switch" id="settings-code-context-enabled" type="button" role="switch" aria-checked="true" aria-label="Локальный движок контекста"></button>
-                  </div>
-                  <div class="settings-row">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Сжатие выдачи</span>
-                      <p class="settings-row-desc">Уровень компактности кода при передаче в контекст модели</p>
-                    </div>
-                    <div class="settings-segments" id="settings-code-context-compression" role="radiogroup" aria-label="Сжатие выдачи">
-                      <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="off">Нет</button>
-                      <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="lite">Лёгкое</button>
-                      <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="standard">Среднее</button>
-                      <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="max">Сильное</button>
-                    </div>
-                  </div>
-                  <div class="settings-row">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Семантический поиск</span>
-                      <p class="settings-row-desc">Поиск по смыслу кода при подключённом API</p>
-                    </div>
-                    <div class="settings-segments" id="settings-code-context-embedding" role="radiogroup" aria-label="Семантический поиск">
-                      <button class="settings-segment" type="button" role="radio" aria-checked="true" data-value="auto">Авто</button>
-                      <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="disabled">Выкл</button>
-                    </div>
-                  </div>
-                  <div class="settings-row settings-row-actions">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Состояние индекса</span>
-                      <p class="settings-row-desc" id="settings-code-context-status">Ожидает открытия проекта</p>
-                    </div>
-                    <div class="settings-actions">
-                      <button class="settings-action-btn" id="settings-code-context-reindex" type="button">Переиндексировать</button>
-                      <button class="settings-action-btn" id="settings-code-context-clear" type="button">Очистить кэш</button>
-                    </div>
                   </div>
                 </div>
               </section>
@@ -1520,17 +1482,6 @@
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <span class="settings-row-label">Векторные индексы проектов</span>
-                      <p class="settings-row-desc" id="settings-vector-storage-desc">Локальные базы контекста кода</p>
-                    </div>
-                    <div class="settings-actions">
-                      <output class="settings-value-tag" id="settings-vector-storage-size">0 Б</output>
-                      <button class="settings-action-btn settings-action-danger" id="settings-vector-clear" type="button" data-confirm-label="Подтвердить очистку">Очистить индексы</button>
-                    </div>
-                  </div>
-                  <div class="settings-vector-list" id="settings-vector-list" hidden></div>
-                  <div class="settings-row">
-                    <div class="settings-row-info">
                       <span class="settings-row-label">Сброс параметров</span>
                     </div>
                     <button class="settings-action-btn settings-action-danger" id="settings-reset" type="button" data-confirm-label="Подтвердить сброс">Сбросить всё</button>
@@ -1567,9 +1518,45 @@
                   </div>
                   <div class="settings-update-details" id="settings-update-details" hidden>
                     <p class="settings-update-notes" id="settings-update-notes"></p>
+                    <div class="settings-update-progress" id="settings-update-progress" hidden>
+                      <span id="settings-update-progress-fill" style="width: 0%"></span>
+                    </div>
                     <div class="settings-update-images" id="settings-update-images" hidden></div>
                     <div class="settings-actions">
                       <button class="settings-action-btn settings-action-primary" id="settings-update-download" type="button" hidden>Скачать обновление</button>
+                    </div>
+                  </div>
+                  <div class="settings-update-prefs">
+                    <div class="settings-row">
+                      <div class="settings-row-info">
+                        <span class="settings-row-label">Канал обновлений</span>
+                      </div>
+                      <div class="settings-channel-seg" role="group" aria-label="Канал обновлений">
+                        <button type="button" id="settings-update-channel-stable" aria-pressed="true">Стабильные</button>
+                        <button type="button" id="settings-update-channel-beta" aria-pressed="false">Бета</button>
+                      </div>
+                    </div>
+                    <div class="settings-row">
+                      <div class="settings-row-info">
+                        <span class="settings-row-label">Скачивать автоматически</span>
+                      </div>
+                      <button class="settings-switch" id="settings-update-auto-download" type="button" role="switch" aria-checked="true" aria-label="Скачивать обновления автоматически"></button>
+                    </div>
+                    <div class="settings-row">
+                      <div class="settings-row-info">
+                        <span class="settings-row-label">Устанавливать при выходе</span>
+                      </div>
+                      <button class="settings-switch" id="settings-update-auto-install" type="button" role="switch" aria-checked="true" aria-label="Устанавливать обновления при выходе"></button>
+                    </div>
+                    <div class="settings-row">
+                      <div class="settings-row-info">
+                        <span class="settings-row-label">Сервисы Zipply</span>
+                        <p class="settings-row-desc" style="display:flex;align-items:center;gap:6px;">
+                          <span class="app-status-dot" id="settings-service-status-dot" data-level="operational" aria-hidden="true"></span>
+                          <span id="settings-service-status-label">Все сервисы работают</span>
+                        </p>
+                      </div>
+                      <button class="settings-action-btn" id="settings-service-status-open" type="button">Подробнее</button>
                     </div>
                   </div>
                 </div>
@@ -1592,5 +1579,6 @@
     <script type="module" src="./src/model-picker.ts"></script>
     <script type="module" src="./src/auth-gate.ts"></script>
     <script type="module" src="./src/update-banner.ts"></script>
+    <script type="module" src="./src/app-status-ui.ts"></script>
   </body>
 </html>

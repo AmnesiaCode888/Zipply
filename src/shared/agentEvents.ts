@@ -12,6 +12,12 @@ export interface AgentUsage {
   totalTokens: number
   /** Prompt tokens served from provider KV/prompt cache when reported. */
   cachedTokens?: number
+  /** Reasoning/thinking tokens reported by provider when available. */
+  reasoningTokens?: number
+  /** Cached prompt ratio (0..1) computed from cachedTokens / promptTokens. */
+  cacheHitRate?: number
+  /** Serialized tool-schema overhead estimate for the active run. */
+  toolSchemaTokens?: number
   /** False when at least one provider response did not report usage. */
   complete?: boolean
   /** True when at least one usage value was estimated from serialized text length. */
@@ -23,6 +29,10 @@ export interface AgentUsage {
 export interface AgentContextStatus {
   estimatedTokens: number
   promptTokens?: number
+  cachedTokens?: number
+  cacheHitRate?: number
+  toolSchemaTokens?: number
+  backgroundCompaction?: 'idle' | 'running' | 'ready'
   limit: number
   compacted: boolean
 }
@@ -82,22 +92,10 @@ export interface PlanStep {
   status: 'pending' | 'in_progress' | 'completed'
 }
 
-export interface CybersecurityModelSuggestion {
-  id: string
-  displayName: string
-}
-
 export type AgentEvent =
   | { type: 'subagent_update'; agent: SubagentSnapshot; requestId?: string }
   | { type: 'uncensored_mode_prompt'; promptId: string; sessionId: string; requestId: string }
   | { type: 'uncensored_mode_enabled'; requestId?: string }
-  | {
-      type: 'cybersecurity_model_required'
-      message: string
-      currentModel?: string
-      suggestedModels: CybersecurityModelSuggestion[]
-      requestId?: string
-    }
   | ({ type: 'context_status'; requestId?: string } & AgentContextStatus)
   | { type: 'tool_baseline'; callId: string; content: string; requestId?: string }
   | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; trustFolder?: string; serverId?: string; toolId?: string; toolName?: string; rememberKey?: string; rememberLabel?: string; requestId?: string }
@@ -109,6 +107,7 @@ export type AgentEvent =
   | { type: 'token'; content: string; roundId?: string; requestId?: string }
   | { type: 'reasoning'; content: string; roundId?: string; requestId?: string }
   | { type: 'round_end'; roundId: string; hasToolCalls: boolean; requestId?: string }
+  | { type: 'round_retry'; roundId: string; attempt: number; maxAttempts: number; delayMs: number; requestId?: string }
   | {
       type: 'tool_start'
       callId: string

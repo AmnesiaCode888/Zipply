@@ -22,6 +22,42 @@ function load(file) {
   return mod.exports
 }
 
+test('AgentRunner reconnects only the interrupted round and discards unconfirmed edits', async t => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-retry-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const frame = (delta, finish_reason) => 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n'
+  const edit = file => ({ tool_calls: [{ index: 0, id: 'tool', function: {
+    name: 'write_file', arguments: JSON.stringify({ path: file, content: 'hello' })
+  } }] })
+  const requests = []
+  const events = []
+  await AgentRunner.run(new ZipplyAgent(), [{ role: 'user', content: 'Создай файл ok.txt' }], {
+    model: 'test', workspacePath: dir, accessMode: 'automatic', retryBaseDelayMs: 0, runLimits: { rounds: 2 },
+    requestTransport: async (_url, init) => {
+      requests.push(JSON.parse(init.body))
+      switch (requests.length) {
+        case 1: return new Response(frame(edit('discarded.txt')))
+        case 2: return new Response(frame(edit('ok.txt'), 'tool_calls'))
+        case 3: return new Response(frame({ content: 'draft' }) + 'data: {"error":{"code":502,"message":"gateway"}}\n\n')
+        default: return new Response(frame({ content: 'Готово!' }, 'stop'))
+      }
+    }
+  }, evt => events.push(evt))
+  assert.equal(requests.length, 4)
+  assert.deepEqual(requests[0], requests[1])
+  assert.deepEqual(requests[2], requests[3])
+  assert.equal(await fs.readFile(path.join(dir, 'ok.txt'), 'utf8'), 'hello')
+  await assert.rejects(fs.access(path.join(dir, 'discarded.txt')), { code: 'ENOENT' })
+  assert.equal(events.filter(e => e.type === 'tool_start').length, 1)
+  assert.deepEqual(events.filter(e => e.type === 'round_retry').map(e => e.attempt), [2, 2])
+  assert.equal(events.at(-1).type, 'done')
+  const history = events.findLast(e => e.type === 'history').messages
+  assert.match(history.at(-1).content, /^Готово!/)
+  assert.doesNotMatch(JSON.stringify(history), /draft|discarded\.txt/)
+})
+
 test('AgentRunner completes edits cleanly without bogus verification loops or answer deletion', async () => {
   const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
   const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
@@ -244,7 +280,7 @@ test('AgentRunner injects a soft reminder after 4 consecutive edits to the same 
   global.fetch = async (_url, init) => {
     const body = JSON.parse(init.body)
     const lastContent = body.messages.map(m => (typeof m.content === 'string' ? m.content : '')).join('\n')
-    if (lastContent.includes('подряд редактируешь один и тот же файл')) {
+    if (lastContent.includes('edited the same target')) {
       sawChurnReminder = true
     }
     round++

@@ -1,4 +1,5 @@
 import type { OpenAiMessage, ResponsesOutputItem } from '../../core/ContextCompactor'
+import { checkProviderError, parseProviderChunk } from './providerError'
 import {
   normalizeUsage,
   type ChatConfig,
@@ -32,6 +33,7 @@ function responsesOutputText(output: readonly ResponsesOutputItem[]): { content:
     } else if (item.type === 'message' && Array.isArray(item.content)) {
       for (const part of item.content) {
         if ((part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string') content.push(part.text)
+        if (part?.type === 'refusal' && typeof part.refusal === 'string') content.push(part.refusal)
       }
     }
   }
@@ -156,10 +158,7 @@ export async function parseResponsesJson(
   onReasoningChunk?: (reasoningChunk: string) => void
 ): Promise<ChatResponse> {
   const json = await response.json()
-  if (json?.status === 'failed' || json?.status === 'cancelled') {
-    const detail = json?.error?.message || json.status
-    throw new Error(`Ошибка провайдера: ${typeof detail === 'string' && detail.trim() ? detail.slice(0, 300) : 'неизвестная ошибка'}`)
-  }
+  checkProviderError(json)
   const toolCalls: ToolCallChunk[] = []
   const responsesOutput = responsesOutputItems(json?.output)
   for (const item of responsesOutput) {
@@ -243,23 +242,14 @@ export async function parseResponsesStream(
 
   const processLine = (trimmed: string): boolean => {
     if (!trimmed) return false
-    if (trimmed === 'data: [DONE]') {
+    if (!trimmed.startsWith('data:')) return false
+    const payload = trimmed.slice(5).trim()
+    if (!payload) return false
+    if (payload === '[DONE]') {
       void reader.cancel().catch(() => {})
       return true
     }
-    if (!trimmed.startsWith('data: ')) return false
-
-    let event: any
-    try {
-      event = JSON.parse(trimmed.slice(6))
-    } catch {
-      return false
-    }
-
-    if (event.error || event.type === 'error' || event.type === 'response.failed') {
-      const detail = event.error?.message || event.response?.error?.message || (typeof event.error === 'string' ? event.error : '')
-      throw new Error(`Ошибка провайдера: ${typeof detail === 'string' && detail.trim() ? detail.slice(0, 300) : 'неизвестная ошибка'}`)
-    }
+    const event = parseProviderChunk(payload)
 
     if (event.type === 'response.reasoning_summary_text.delta' || event.type === 'response.reasoning_text.delta') {
       const delta = typeof event.delta === 'string' ? event.delta : ''
@@ -267,7 +257,7 @@ export async function parseResponsesStream(
         reasoningBuf += delta
         onReasoningChunk?.(delta)
       }
-    } else if (event.type === 'response.output_text.delta') {
+    } else if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
       const delta = typeof event.delta === 'string' ? event.delta : ''
       if (delta) {
         contentBuf += delta
@@ -353,6 +343,9 @@ export async function parseResponsesStream(
         if (processLine(line.trim())) break readStream
       }
     }
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    throw error
   } finally {
     reader.releaseLock()
   }

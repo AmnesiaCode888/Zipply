@@ -38,8 +38,6 @@ interface StoredCustomPresetProfile {
   apiMode: ApiMode
   model: string
   fastModel: string
-  classifierModel: string
-  embeddingModel: string
   apiKey: string
   models: ZipplyCodeModel[]
 }
@@ -48,16 +46,12 @@ interface StoredProviderSettingsV2 {
   authMode: AuthMode
   zipplyModel: string
   zipplyFastModel: string
-  zipplyClassifierModel: string
-  zipplyEmbeddingModel: string
   guestPresetId: ApiPresetId
   guestPresetProfiles: Partial<Record<ApiPresetId, StoredCustomPresetProfile>>
   guestBaseUrl: string
   guestApiMode: ApiMode
   guestModel: string
   guestFastModel: string
-  guestClassifierModel: string
-  guestEmbeddingModel: string
   guestApiKey: string
   guestModels?: ZipplyCodeModel[]
   reasoningByModel: Record<string, string>
@@ -127,8 +121,6 @@ function defaultProfileForPreset(presetId: ApiPresetId): StoredCustomPresetProfi
     apiMode: preset.defaultApiMode,
     model: preset.defaultModels.model,
     fastModel: preset.defaultModels.fastModel,
-    classifierModel: preset.defaultModels.classifierModel,
-    embeddingModel: preset.defaultModels.embeddingModel,
     apiKey: '',
     models: []
   }
@@ -136,20 +128,16 @@ function defaultProfileForPreset(presetId: ApiPresetId): StoredCustomPresetProfi
 
 function normalizeStoredProfile(presetId: ApiPresetId, raw: unknown): StoredCustomPresetProfile {
   const defaults = defaultProfileForPreset(presetId)
-  const preset = getApiPreset(presetId)
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return defaults
   }
   const obj = raw as Record<string, unknown>
   const rawBase = typeof obj.baseUrl === 'string' ? obj.baseUrl.trim().replace(/\/+$/, '') : ''
-  const embeddingRaw = typeof obj.embeddingModel === 'string' ? obj.embeddingModel.trim() : ''
   return {
     baseUrl: presetId === 'custom' ? rawBase : (rawBase || defaults.baseUrl),
     apiMode: normalizeGuestApiMode(obj.apiMode, presetId),
     model: typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : defaults.model,
     fastModel: typeof obj.fastModel === 'string' && obj.fastModel.trim() ? obj.fastModel.trim() : defaults.fastModel,
-    classifierModel: typeof obj.classifierModel === 'string' && obj.classifierModel.trim() ? obj.classifierModel.trim() : defaults.classifierModel,
-    embeddingModel: preset.supportsEmbeddings ? (embeddingRaw || defaults.embeddingModel) : '',
     apiKey: typeof obj.apiKey === 'string' ? obj.apiKey.trim() : '',
     models: Array.isArray(obj.models) ? normalizeCodeModelsResponse({ data: obj.models }) : []
   }
@@ -194,16 +182,12 @@ function defaultState(): StoredProviderSettingsV2 {
     authMode: 'unselected',
     zipplyModel: '',
     zipplyFastModel: '',
-    zipplyClassifierModel: '',
-    zipplyEmbeddingModel: '',
     guestPresetId: 'custom',
     guestPresetProfiles: {},
     guestBaseUrl: '',
     guestApiMode: 'chat_completions',
     guestModel: DEFAULT_GUEST_MODELS.model,
     guestFastModel: DEFAULT_GUEST_MODELS.fastModel,
-    guestClassifierModel: DEFAULT_GUEST_MODELS.classifierModel,
-    guestEmbeddingModel: DEFAULT_GUEST_MODELS.embeddingModel,
     guestApiKey: '',
     reasoningByModel: {},
     voiceModel: DEFAULT_GUEST_MODELS.voiceModel,
@@ -222,9 +206,14 @@ export class ProviderSettings {
     private readonly fetchFn: typeof fetch = fetch
   ) {
     // Ensure upgraded users with legacy openrouter_settings_v1 skip #auth-gate cleanly.
-    const initial = this.load()
-    if (this.auth && this.auth.getState().authMode === 'unselected' && initial.authMode !== 'unselected') {
-      this.auth.setAuthMode?.(initial.authMode)
+    if (this.auth?.getState().authMode === 'unselected') {
+      try {
+        const initial = this.load()
+        if (initial.authMode !== 'unselected') this.auth.setAuthMode?.(initial.authMode)
+      } catch {
+        // A locked keychain must not block opening the window or overwrite stored credentials.
+        console.warn('[ProviderSettings] Не удалось прочитать защищённые настройки при запуске.')
+      }
     }
   }
 
@@ -267,8 +256,6 @@ export class ProviderSettings {
             apiMode: parsed.guestApiMode,
             model: parsed.guestModel,
             fastModel: parsed.guestFastModel,
-            classifierModel: parsed.guestClassifierModel,
-            embeddingModel: parsed.guestEmbeddingModel,
             apiKey: parsed.guestApiKey,
             models: flatModels
           })
@@ -285,12 +272,11 @@ export class ProviderSettings {
           guestApiMode: activeProfile.apiMode,
           guestModel: activeProfile.model,
           guestFastModel: activeProfile.fastModel,
-          guestClassifierModel: activeProfile.classifierModel,
-          guestEmbeddingModel: activeProfile.embeddingModel,
           guestApiKey: activeProfile.apiKey,
           guestModels: activeProfile.models,
           reasoningByModel: parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {},
-          voiceModel: parsed.voiceModel?.trim() || DEFAULT_GUEST_MODELS.voiceModel,
+          voiceModel: typeof parsed.voiceModel === 'string' && parsed.voiceModel.trim()
+            ? parsed.voiceModel.trim() : DEFAULT_GUEST_MODELS.voiceModel,
           fishAudioVoiceId: typeof parsed.fishAudioVoiceId === 'string' ? parsed.fishAudioVoiceId.trim() : '',
           fishAudioEnabled: parsed.fishAudioEnabled !== false
         }
@@ -314,8 +300,6 @@ export class ProviderSettings {
           apiMode: legacy.apiMode,
           model: legacy.model,
           fastModel: legacy.fastModel,
-          classifierModel: legacy.classifierModel,
-          embeddingModel: legacy.embeddingModel,
           apiKey: legacyKey,
           models: []
         })
@@ -328,8 +312,6 @@ export class ProviderSettings {
           guestApiMode: legacyProfile.apiMode,
           guestModel: legacyProfile.model,
           guestFastModel: legacyProfile.fastModel,
-          guestClassifierModel: legacyProfile.classifierModel,
-          guestEmbeddingModel: legacyProfile.embeddingModel,
           guestApiKey: legacyProfile.apiKey,
           guestModels: [],
           voiceModel: typeof legacy.voiceModel === 'string' && legacy.voiceModel.trim() ? legacy.voiceModel.trim() : base.voiceModel,
@@ -351,8 +333,6 @@ export class ProviderSettings {
     chatModel: ZipplyCodeModel | undefined
     model: string
     fastModel: string
-    classifierModel: string
-    embeddingModel: string
     reasoningEffort: string
   } {
     const models = this.auth?.getState().models ?? []
@@ -364,26 +344,6 @@ export class ProviderSettings {
     const fastModel = (saved.zipplyFastModel && chatModels.some(m => m.id === saved.zipplyFastModel && !isModelLocked(m))
       ? saved.zipplyFastModel
       : defaultChat?.id) || DEFAULT_ZIPPLY_MODELS.fastModel
-    const classifierModels = models.filter(m => m.category === 'classifier')
-    const defaultClassifier = pickDefaultCategoryModel(models, 'classifier')
-    const savedClassifier = classifierModels.find(m => m.id === saved.zipplyClassifierModel)
-    const classifierModel = classifierModels.length > 0
-      ? ((savedClassifier && !isModelLocked(savedClassifier)
-          ? savedClassifier.id
-          : defaultClassifier?.id) || DEFAULT_ZIPPLY_MODELS.classifierModel)
-      : (saved.zipplyClassifierModel && !chatModels.some(m => m.id === saved.zipplyClassifierModel)
-          ? saved.zipplyClassifierModel
-          : DEFAULT_ZIPPLY_MODELS.classifierModel)
-    const embeddingModels = models.filter(m => m.category === 'embeddings')
-    const defaultEmbedding = pickDefaultCategoryModel(models, 'embeddings')
-    const savedEmbedding = embeddingModels.find(m => m.id === saved.zipplyEmbeddingModel)
-    const embeddingModel = embeddingModels.length > 0
-      ? ((savedEmbedding && !isModelLocked(savedEmbedding)
-          ? savedEmbedding.id
-          : defaultEmbedding?.id) || DEFAULT_ZIPPLY_MODELS.embeddingModel)
-      : (saved.zipplyEmbeddingModel && !chatModels.some(m => m.id === saved.zipplyEmbeddingModel)
-          ? saved.zipplyEmbeddingModel
-          : DEFAULT_ZIPPLY_MODELS.embeddingModel)
 
     const allowedLevels = chatModel?.reasoning_levels ?? []
     const storedEffort = saved.reasoningByModel[model]
@@ -392,7 +352,7 @@ export class ProviderSettings {
       ? storedEffort
       : fallbackEffort
 
-    return { chatModel, model, fastModel, classifierModel, embeddingModel, reasoningEffort }
+    return { chatModel, model, fastModel, reasoningEffort }
   }
 
   private toPublicPresetProfile(profile: StoredCustomPresetProfile): CustomPresetProfile {
@@ -401,8 +361,6 @@ export class ProviderSettings {
       apiMode: profile.apiMode,
       model: profile.model,
       fastModel: profile.fastModel,
-      classifierModel: profile.classifierModel,
-      embeddingModel: profile.embeddingModel,
       hasKey: Boolean(profile.apiKey),
       models: Array.isArray(profile.models) ? profile.models : []
     }
@@ -422,10 +380,6 @@ export class ProviderSettings {
       apiMode: saved.guestApiMode,
       model: saved.guestModel || presetDefaults.model,
       fastModel: saved.guestFastModel || presetDefaults.fastModel,
-      classifierModel: saved.guestClassifierModel || presetDefaults.classifierModel,
-      embeddingModel: getApiPreset(saved.guestPresetId).supportsEmbeddings
-        ? (saved.guestEmbeddingModel || presetDefaults.embeddingModel)
-        : '',
       hasKey: Boolean(saved.guestApiKey),
       models: Array.isArray(saved.guestModels) ? saved.guestModels : [],
       presetProfiles
@@ -450,8 +404,6 @@ export class ProviderSettings {
         reasoningEffort: resolved.reasoningEffort,
         reasoningByModel: { ...saved.reasoningByModel },
         fastModel: resolved.fastModel,
-        classifierModel: resolved.classifierModel,
-        embeddingModel: resolved.embeddingModel,
         voiceModel: saved.voiceModel,
         hasKey: Boolean(this.auth?.hasTokens()),
         hasTavilyKey: Boolean(tavilyKey),
@@ -476,8 +428,6 @@ export class ProviderSettings {
       reasoningEffort: saved.reasoningByModel[activeGuestModel] || fallbackGuestEffort,
       reasoningByModel: { ...saved.reasoningByModel },
       fastModel: customApi.fastModel,
-      classifierModel: customApi.classifierModel,
-      embeddingModel: customApi.embeddingModel,
       voiceModel: saved.voiceModel,
       hasKey: customApi.hasKey,
       hasTavilyKey: Boolean(tavilyKey),
@@ -547,8 +497,6 @@ export class ProviderSettings {
       }
       const model = raw.model ? normalizeModelId(raw.model, 'основная', false, previous.zipplyModel) : ''
       const fastModel = raw.fastModel ? normalizeModelId(raw.fastModel, 'быстрая', false, previous.zipplyFastModel) : ''
-      const classifierModel = raw.classifierModel ? normalizeModelId(raw.classifierModel, 'классификатор', false, previous.zipplyClassifierModel) : ''
-      const embeddingModel = raw.embeddingModel ? normalizeModelId(raw.embeddingModel, 'векторизация', false, previous.zipplyEmbeddingModel) : ''
       if (model && typeof raw.reasoningEffort === 'string' && raw.reasoningEffort.trim()) {
         nextReasoning[model] = raw.reasoningEffort.trim()
       }
@@ -557,8 +505,6 @@ export class ProviderSettings {
         authMode: 'zipply',
         zipplyModel: model,
         zipplyFastModel: fastModel,
-        zipplyClassifierModel: classifierModel,
-        zipplyEmbeddingModel: embeddingModel,
         reasoningByModel: nextReasoning,
         voiceModel,
         fishAudioVoiceId,
@@ -587,12 +533,6 @@ export class ProviderSettings {
       const guestApiMode = normalizeGuestApiMode(raw.apiMode ?? prevProfile.apiMode, resolvedPresetId)
       const guestModel = normalizeModelId(raw.model, 'основная', true, prevProfile.model || resolvedDef.defaultModels.model)
       const guestFastModel = normalizeModelId(raw.fastModel, 'быстрая', false, prevProfile.fastModel || resolvedDef.defaultModels.fastModel)
-      const guestClassifierModel = normalizeModelId(raw.classifierModel, 'классификатор', false, prevProfile.classifierModel || resolvedDef.defaultModels.classifierModel)
-      const guestEmbeddingModel = resolvedDef.supportsEmbeddings
-        ? normalizeModelId(raw.embeddingModel, 'векторизация', false, prevProfile.embeddingModel || resolvedDef.defaultModels.embeddingModel)
-        : (typeof raw.embeddingModel === 'string' && raw.embeddingModel.trim()
-            ? normalizeModelId(raw.embeddingModel, 'векторизация', false, '')
-            : '')
       if (typeof raw.apiKey !== 'undefined' && typeof raw.apiKey !== 'string') {
         throw new Error('Некорректный API-ключ.')
       }
@@ -612,8 +552,6 @@ export class ProviderSettings {
         apiMode: guestApiMode,
         model: guestModel,
         fastModel: guestFastModel,
-        classifierModel: guestClassifierModel,
-        embeddingModel: guestEmbeddingModel,
         apiKey: guestApiKey,
         models: nextModels
       }
@@ -630,8 +568,6 @@ export class ProviderSettings {
         guestApiMode,
         guestModel,
         guestFastModel,
-        guestClassifierModel,
-        guestEmbeddingModel,
         guestApiKey,
         guestModels: nextModels,
         reasoningByModel: nextReasoning,
@@ -691,8 +627,6 @@ export class ProviderSettings {
         apiKey: '',
         model: resolved.model,
         fastModel: resolved.fastModel,
-        classifierModel: resolved.classifierModel,
-        embeddingModel: resolved.embeddingModel,
         voiceModel: saved.voiceModel,
         baseUrl: ZIPPLY_CODE_BASE_URL,
         apiMode: 'chat_completions',
@@ -721,8 +655,6 @@ export class ProviderSettings {
       apiKey: saved.guestApiKey,
       model: saved.guestModel,
       fastModel: saved.guestFastModel || preset.defaultModels.fastModel,
-      classifierModel: saved.guestClassifierModel || preset.defaultModels.classifierModel,
-      embeddingModel: preset.supportsEmbeddings ? (saved.guestEmbeddingModel || preset.defaultModels.embeddingModel) : '',
       voiceModel: saved.voiceModel,
       baseUrl: saved.guestBaseUrl,
       apiMode: saved.guestApiMode,
@@ -752,7 +684,6 @@ export class ProviderSettings {
       candidatePresetId !== 'custom' && normalizePresetBaseUrl(targetBaseUrl) !== normalizePresetBaseUrl(candidateDef.baseUrl)
         ? matchApiPresetByBaseUrl(targetBaseUrl)
         : candidatePresetId
-    const targetDef = getApiPreset(targetPresetId)
     const prevProfile = previous.guestPresetProfiles[targetPresetId] ?? defaultProfileForPreset(targetPresetId)
 
     const originChanged = hasOriginChanged(prevProfile.baseUrl, targetBaseUrl)
@@ -785,10 +716,6 @@ export class ProviderSettings {
 
     const chatModels = imported.filter(m => m.category === 'chat')
     const defaultChat = pickDefaultCategoryModel(imported, 'chat')
-    const classifierModels = imported.filter(m => m.category === 'classifier')
-    const defaultClassifier = pickDefaultCategoryModel(imported, 'classifier')
-    const embeddingModels = imported.filter(m => m.category === 'embeddings')
-    const defaultEmbedding = pickDefaultCategoryModel(imported, 'embeddings')
 
     const nextGuestModel = chatModels.some(m => m.id === prevProfile.model)
       ? prevProfile.model
@@ -796,26 +723,12 @@ export class ProviderSettings {
     const nextGuestFastModel = chatModels.some(m => m.id === prevProfile.fastModel)
       ? prevProfile.fastModel
       : (defaultChat?.id || nextGuestModel)
-    const nextGuestClassifierModel = classifierModels.length > 0
-      ? (classifierModels.some(m => m.id === prevProfile.classifierModel)
-          ? prevProfile.classifierModel
-          : defaultClassifier!.id)
-      : prevProfile.classifierModel
-    const nextGuestEmbeddingModel = targetDef.supportsEmbeddings
-      ? (embeddingModels.length > 0
-          ? (embeddingModels.some(m => m.id === prevProfile.embeddingModel)
-              ? prevProfile.embeddingModel
-              : defaultEmbedding!.id)
-          : prevProfile.embeddingModel)
-      : ''
 
     const updatedProfile: StoredCustomPresetProfile = {
       baseUrl: targetBaseUrl,
       apiMode: targetApiMode,
       model: nextGuestModel,
       fastModel: nextGuestFastModel,
-      classifierModel: nextGuestClassifierModel,
-      embeddingModel: nextGuestEmbeddingModel,
       apiKey,
       models: imported
     }
@@ -833,8 +746,6 @@ export class ProviderSettings {
       guestApiKey: apiKey,
       guestModel: nextGuestModel,
       guestFastModel: nextGuestFastModel,
-      guestClassifierModel: nextGuestClassifierModel,
-      guestEmbeddingModel: nextGuestEmbeddingModel,
       guestModels: imported
     }
     this.secrets.set(STORAGE_KEY_V2, JSON.stringify(next))

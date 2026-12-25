@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
+const workspace = require('./sandbox-workspace.cjs').createSandboxWorkspace()
 
 function load(file) {
   const r = buildSync({ entryPoints: [file], bundle: true, platform: 'node', format: 'cjs', write: false, packages: 'external' })
@@ -15,12 +16,12 @@ function load(file) {
 test('startCommand returns immediately when command finishes within yieldTimeMs', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const mgr = new TerminalSessionManager({ forceSpawnFallback: true })
-  const owner = { senderId: 1, sessionId: 'chat-1', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'chat-1', workspace }
   try {
     const res = await mgr.startCommand({
       owner,
       command: 'node -e "console.log(\'hello-zipply\')"',
-      cwd: process.cwd(),
+      cwd: workspace,
       yieldTimeMs: 5000
     })
     assert.equal(res.session.status, 'exited')
@@ -34,12 +35,12 @@ test('startCommand returns immediately when command finishes within yieldTimeMs'
 test('startCommand preserves non-zero exit codes', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const mgr = new TerminalSessionManager({ forceSpawnFallback: true })
-  const owner = { senderId: 1, sessionId: 'chat-exit', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'chat-exit', workspace }
   try {
     const res = await mgr.startCommand({
       owner,
       command: 'node -e "console.error(\'boom\'); process.exit(7)"',
-      cwd: process.cwd(),
+      cwd: workspace,
       yieldTimeMs: 5000
     })
     assert.equal(res.session.status, 'exited')
@@ -53,15 +54,15 @@ test('startCommand preserves non-zero exit codes', async () => {
 test('startCommand auto-backgrounds long commands and writeInput can interact & stop them', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const mgr = new TerminalSessionManager({ forceSpawnFallback: true })
-  const owner = { senderId: 1, sessionId: 'chat-2', workspace: process.cwd() }
-  const stranger = { senderId: 1, sessionId: 'chat-other', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'chat-2', workspace }
+  const stranger = { senderId: 1, sessionId: 'chat-other', workspace }
   const events = []
   mgr.on('terminal_event', (_owner, evt) => events.push(evt.type))
   try {
     const started = await mgr.startCommand({
       owner,
       command: 'node -e "console.log(\'ready\'); process.stdin.on(\'data\', d => { console.log(\'GOT:\' + d.toString().trim()); process.exit(0) })"',
-      cwd: process.cwd(),
+      cwd: workspace,
       yieldTimeMs: 800,
       tty: false
     })
@@ -91,7 +92,7 @@ test('sanitizeEnv strips sensitive API keys and tokens', () => {
 test('background tasks are identified at creation or promoted when a command yields', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const manager = new TerminalSessionManager({ forceSpawnFallback: true })
-  const owner = { senderId: 1, sessionId: 'background-test', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'background-test', workspace }
   const options = {
     owner, cwd: owner.workspace, command: 'node -e "setTimeout(() => {}, 1500)"',
     sandbox: { profile: 'unrestricted', network: 'off', writableRoots: [] }
@@ -115,7 +116,7 @@ test('background tasks are identified at creation or promoted when a command yie
 test('the configured shell evaluates commands using its native syntax', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const manager = new TerminalSessionManager({ forceSpawnFallback: true })
-  const owner = { senderId: 1, sessionId: 'shell-test', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'shell-test', workspace }
   const windows = process.platform === 'win32'
   try {
     const result = await manager.startCommand({
@@ -136,7 +137,7 @@ test('the configured shell evaluates commands using its native syntax', async ()
 test('Enter submits input in the interactive pipe fallback', { skip: process.platform !== 'win32' }, async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const manager = new TerminalSessionManager({ forceSpawnFallback: true })
-  const owner = { senderId: 1, sessionId: 'manual-shell', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'manual-shell', workspace }
   try {
     const started = await manager.startInteractiveShell(owner, owner.workspace, 80, 24, 'cmd')
     assert.equal(started.shell, 'Командная строка')
@@ -163,13 +164,13 @@ test('persists AI terminal log across manager restarts', async () => {
   const os = require('node:os')
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const logDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-term-log-'))
-  const owner = { senderId: 1, sessionId: 'chat-persist', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'chat-persist', workspace }
   try {
     const mgr1 = new TerminalSessionManager({ forceSpawnFallback: true, logDir })
     await mgr1.startCommand({
       owner,
       command: 'node -e "console.log(\'persisted-line-1\')"',
-      cwd: process.cwd(),
+      cwd: workspace,
       yieldTimeMs: 5000
     })
     await mgr1.shutdown()

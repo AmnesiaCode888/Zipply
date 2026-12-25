@@ -75,20 +75,20 @@ function validateAnchor(
   if (!parsed) {
     return {
       ok: false,
-      error: `Ошибка: некорректный якорь ${label} '${rawAnchor}'. Ожидается формат 'НОМЕР#ТЕГ' (например, '12#K9').`
+      error: `Error: invalid anchor ${label} '${rawAnchor}'. Expected format 'LINE#TAG' (e.g. '12#K9').`
     }
   }
   if (lines.length === 0) {
     return {
       ok: false,
-      error: `Ошибка: файл пуст (0 строк), якорь ${label} '${parsed.line}#${parsed.tag}' неприменим. Используйте write_file.`
+      error: `Error: file is empty (0 lines), anchor ${label} '${parsed.line}#${parsed.tag}' cannot apply. Use write_file.`
     }
   }
   if (parsed.line > lines.length) {
     const tail = formatLineContext(lines, lines.length)
     return {
       ok: false,
-      error: `Ошибка: якорь ${label} '${parsed.line}#${parsed.tag}' выходит за пределы файла (всего строк: ${lines.length}). Конец файла:\n${tail}`
+      error: `Error: anchor ${label} '${parsed.line}#${parsed.tag}' exceeds file length (${lines.length} lines). Tail:\n${tail}`
     }
   }
   const actualLine = lines[parsed.line - 1]
@@ -96,7 +96,7 @@ function validateAnchor(
   if (actualTag !== parsed.tag) {
     return {
       ok: false,
-      error: `Ошибка: якорь ${label} '${parsed.line}#${parsed.tag}' устарел (ожидался '${parsed.line}#${actualTag}'). Актуальный фрагмент:\n${formatLineContext(lines, parsed.line)}`
+      error: `Error: stale anchor ${label} '${parsed.line}#${parsed.tag}' (expected '${parsed.line}#${actualTag}'). Current context:\n${formatLineContext(lines, parsed.line)}`
     }
   }
   return { ok: true, line: parsed.line }
@@ -120,7 +120,7 @@ export function applyAnchorEdits(
     const edit = edits[i]
     const mode: AnchorEditMode = edit.mode ?? 'replace'
     if (!['replace', 'insert_before', 'insert_after', 'delete'].includes(mode)) {
-      return { ok: false, error: `Ошибка: неподдерживаемый режим правки '${String(edit.mode)}'.` }
+      return { ok: false, error: `Error: unsupported anchor edit mode '${String(edit.mode)}'.` }
     }
 
     const startRes = validateAnchor(lines, edit.start_anchor, 'start_anchor')
@@ -129,18 +129,18 @@ export function applyAnchorEdits(
     let endLine = startRes.line
     if (edit.end_anchor !== undefined && edit.end_anchor.trim() !== '') {
       if (mode === 'insert_before' || mode === 'insert_after') {
-        return { ok: false, error: `Ошибка: end_anchor недопустим для режима '${mode}'.` }
+        return { ok: false, error: `Error: end_anchor is invalid for mode '${mode}'.` }
       }
       const endRes = validateAnchor(lines, edit.end_anchor, 'end_anchor')
       if (!endRes.ok) return endRes
       endLine = endRes.line
       if (endLine < startRes.line) {
-        return { ok: false, error: `Ошибка: end_anchor (${endLine}) меньше start_anchor (${startRes.line}).` }
+        return { ok: false, error: `Error: end_anchor (${endLine}) is less than start_anchor (${startRes.line}).` }
       }
     }
 
     if (mode !== 'delete' && typeof edit.new_content !== 'string') {
-      return { ok: false, error: `Ошибка: для режима '${mode}' требуется строковое поле new_content.` }
+      return { ok: false, error: `Error: mode '${mode}' requires string new_content.` }
     }
 
     const newLines = mode === 'delete' ? [] : normalizeReplacementLines(edit.new_content)

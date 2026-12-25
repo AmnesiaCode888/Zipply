@@ -4,16 +4,12 @@ export const DEFAULT_MODEL_CONTEXT_LENGTH = 500000
 
 export const DEFAULT_ZIPPLY_MODELS = {
   model: 'z-ai-glm-5.3-flash',
-  fastModel: 'z-ai-glm-5.3-flash',
-  classifierModel: 'liquid/d1.3-ultra',
-  embeddingModel: 'mongodb/voyage-code-4'
+  fastModel: 'z-ai-glm-5.3-flash'
 } as const
 
 export const DEFAULT_GUEST_MODELS = {
   model: 'z-ai-glm-5.3-flash',
   fastModel: 'z-ai-glm-5.3-flash',
-  classifierModel: 'typesafe/jev-1.14',
-  embeddingModel: 'text-embedding-3-small',
   voiceModel: 'gigaam-v4'
 } as const
 
@@ -34,17 +30,6 @@ export const GUEST_TEXT_MODEL_PRESETS: readonly string[] = [
   'deepseek-chat'
 ]
 
-export const GUEST_CLASSIFIER_MODEL_PRESETS: readonly string[] = [
-  'typesafe/jev-1.14',
-  'liquid/d1.3-ultra'
-]
-
-export const GUEST_EMBEDDING_MODEL_PRESETS: readonly string[] = [
-  'text-embedding-3-small',
-  'text-embedding-3-large',
-  'mongodb/voyage-code-4'
-]
-
 export const REAL_ZIPPLY_FALLBACK_MODELS: readonly ZipplyCodeModel[] = [
   {
     id: 'glm-5-3-flash-uncensored',
@@ -52,7 +37,6 @@ export const REAL_ZIPPLY_FALLBACK_MODELS: readonly ZipplyCodeModel[] = [
     description: 'Рассуждающая кодирующая модель для агентских и ИБ-задач без фильтр-ограничений',
     category: 'chat',
     context_length: 1048576,
-    is_cybersecurity: true,
     reasoning_levels: ['low', 'high', 'max'],
     default_reasoning_effort: 'high'
   },
@@ -62,7 +46,6 @@ export const REAL_ZIPPLY_FALLBACK_MODELS: readonly ZipplyCodeModel[] = [
     description: 'Мультимодальная MoE-модель без фильтр-ограничений для кода, анализа и ИБ-задач',
     category: 'chat',
     context_length: 1000000,
-    is_cybersecurity: true,
     reasoning_levels: ['off', 'low', 'high', 'max'],
     default_reasoning_effort: 'low'
   },
@@ -72,7 +55,6 @@ export const REAL_ZIPPLY_FALLBACK_MODELS: readonly ZipplyCodeModel[] = [
     description: 'Мультимодальная модель для ИБ-исследований, реверс-инжиниринга и кода без фильтр-ограничений',
     category: 'chat',
     context_length: 1000000,
-    is_cybersecurity: true,
     reasoning_levels: ['off', 'low', 'high', 'max'],
     default_reasoning_effort: 'high'
   },
@@ -213,24 +195,6 @@ export const REAL_ZIPPLY_FALLBACK_MODELS: readonly ZipplyCodeModel[] = [
     category: 'chat',
     context_length: 1048576,
     reasoning_levels: ['off', 'low', 'high', 'max']
-  },
-  {
-    id: 'liquid/d1.3-ultra',
-    display_name: 'LiquidAI: d1.3-ultra',
-    description: 'Омнимодальная модель классификации и автоматических решений',
-    category: 'classifier',
-    context_length: 65536,
-    icon_key: 'liquid',
-    is_default: true
-  },
-  {
-    id: 'mongodb/voyage-code-4',
-    display_name: 'VoyageAI: voyage-code-4',
-    description: 'Специализированная модель эмбеддингов для поиска по коду',
-    category: 'embeddings',
-    context_length: 32000,
-    icon_key: 'voyage',
-    is_default: true
   }
 ]
 
@@ -322,9 +286,6 @@ export const MODEL_CONTEXT_LENGTHS: Record<string, number> = {
   'z-ai-glm-5.3-flash-fast': 1048576,
   'minimax-minimax-m4': 1000000,
   'moonshotai-kimi-k3.1-pro': 1048576,
-  'mongodb/voyage-code-4': 32000,
-  'liquid/d1.3-ultra': 65536,
-  'typesafe/jev-1.14': 65536,
   'gpt-4o': 128000,
   'gpt-4o-mini': 128000,
   'gpt-4-turbo': 128000,

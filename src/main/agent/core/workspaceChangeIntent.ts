@@ -59,7 +59,11 @@ export function requestsNoEdits(text: string): boolean {
  */
 export function requestsWorkspaceChange(text: string): boolean {
   if (!text || requestsNoEdits(text)) return false
-  const request = stripPolitePrefixes(text)
+  // A short inspection preamble can introduce a separate implementation request.
+  const initial = stripPolitePrefixes(text)
+  const request = stripPolitePrefixes(initial.replace(
+    /^(?:(?:чекни|посмотри|изучи|проверь|глянь)\s+(?:проект|код|репозиторий)|(?:check|inspect|look at)\s+(?:the\s+)?(?:project|repo|code))(?:[ \t]*[,;.:\n–—-]\s*|[ \t]+(?=надо\s|нужно\s|и\s|and\s|then\s))(?:(?:и|затем|and|then)\s+)*/i, ''
+  ))
   if (!request) return false
   if (QUESTION_OR_EXPLAIN_START_RE.test(request)) return false
   if (/(?:в|из)\s+(?:(?:мо[её]м|тво[её]м|сво[её]м|прошл\p{L}*|последн\p{L}*|предыдущ\p{L}*|своего|твоего)\s+)*(?:ответ[еа]|сообщени[ия])(?=$|[\s.,!?])|\b(?:your|previous|last)\s+(?:answer|response|reply|message)\b/iu.test(request)) return false

@@ -49,7 +49,8 @@ export async function createChatArchive(sessions: ArchiveSession[]): Promise<Uin
           ? Buffer.from((await readImage(session.folderPath || '', relPath)).split(',')[1], 'base64')
           : (await readUploadedFileBytes(session.folderPath || '', relPath)).bytes
       } catch {
-        continue
+        // The importer requires every attachment referenced by the manifest.
+        throw new Error(`Не удалось добавить вложение в архив: ${relPath}`)
       }
       size += bytes.length
       if (size > MAX_CONTENT || Object.keys(files).length >= MAX_ENTRIES) throw new Error('История слишком велика для экспорта.')

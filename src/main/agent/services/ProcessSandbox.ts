@@ -216,7 +216,7 @@ public static class ZipplySandboxRunner {
   }
 
   public static int Main(string[] args) {
-    if (args.Length < 4) {
+    if (args.Length < 2) {
       Console.Error.WriteLine("ZipplySandboxRunner: invalid arguments");
       return 125;
     }
@@ -440,7 +440,7 @@ export class ProcessSandbox {
     if (this.forceBackendUnavailable) {
       throw new SandboxUnavailableError('Windows sandbox backend disabled in current environment.')
     }
-    const dir = path.join(os.tmpdir(), 'zipply-sandbox')
+    const dir = this.windowsTempDir()
     const exePath = path.join(dir, `zipply-sandbox-${HELPER_HASH}.exe`)
     if (fsSync.existsSync(exePath)) return exePath
 
@@ -482,6 +482,12 @@ export class ProcessSandbox {
     return this.winHelperPromise
   }
 
+  private windowsTempDir(): string {
+    // A shared TEMP can deny a restricted child access to its own scratch files.
+    const local = process.env.LOCALAPPDATA
+    return path.join(local && path.isAbsolute(local) ? path.join(local, 'Temp') : os.tmpdir(), 'zipply-sandbox')
+  }
+
   async prepareSpawn(req: PrepareSpawnRequest): Promise<PreparedSpawn> {
     if (typeof req.args === 'string' && this.platform !== 'win32') {
       throw new Error('Командная строка Windows доступна только в Windows.')
@@ -502,7 +508,9 @@ export class ProcessSandbox {
       throw new SandboxUnavailableError(`OS sandbox backend unavailable for profile '${req.policy.profile}'.`)
     }
 
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-sbx-run-'))
+    const tempRoot = this.platform === 'win32' ? this.windowsTempDir() : os.tmpdir()
+    if (this.platform === 'win32') await fs.mkdir(tempRoot, { recursive: true })
+    const tempDir = await fs.mkdtemp(path.join(tempRoot, 'zipply-sbx-run-'))
 
     if (this.platform === 'win32') {
       let helperExe: string

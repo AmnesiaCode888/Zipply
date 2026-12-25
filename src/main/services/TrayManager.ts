@@ -263,10 +263,15 @@ export class TrayManager {
     }
   ) {}
 
+  public isAvailable(): boolean {
+    return this.tray !== null && !this.tray.isDestroyed()
+  }
+
   public start(): void {
     if (this.options.enabled === false || this.tray) return
     try {
       const baseIcon = this.loadBaseIcon()
+      if (baseIcon.isEmpty()) throw new Error('Не найдена иконка трея.')
       this.tray = new Tray(baseIcon)
       if (process.platform !== 'darwin') {
         this.tray.on('click', () => {
@@ -276,16 +281,28 @@ export class TrayManager {
           this.coordinator.showMainWindow()
         })
       }
-      this.unsubscribe = this.coordinator.subscribe((snapshot) => {
-        this.refresh(snapshot)
-      })
+      this.unsubscribe = this.coordinator.subscribe((snapshot) => this.refresh(snapshot))
+      if (!this.isAvailable()) this.dispose()
     } catch (error) {
+      this.dispose()
       console.warn('[TrayManager] Не удалось создать иконку трея:', error)
     }
   }
 
-  public refresh(snapshot: TrayStateSnapshot = this.coordinator.getSnapshot()): void {
-    if (!this.tray || this.tray.isDestroyed()) return
+  public refresh(snapshot?: TrayStateSnapshot): void {
+    if (!this.tray) return
+    try {
+      if (this.tray.isDestroyed()) throw new Error('Иконка трея недоступна.')
+      this.updateTray(snapshot ?? this.coordinator.getSnapshot())
+    } catch (error) {
+      console.warn('[TrayManager] Не удалось обновить трей:', error)
+      this.dispose()
+      this.coordinator.showMainWindow()
+    }
+  }
+
+  private updateTray(snapshot: TrayStateSnapshot): void {
+    if (!this.tray) return
     const badge = resolveTrayBadgeKind(snapshot)
     if (badge !== this.lastBadge) {
       this.lastBadge = badge
@@ -386,10 +403,16 @@ export class TrayManager {
   public dispose(): void {
     this.unsubscribe?.()
     this.unsubscribe = undefined
-    if (this.tray && !this.tray.isDestroyed()) {
-      this.tray.destroy()
-    }
+    const tray = this.tray
     this.tray = null
+    try {
+      if (tray && !tray.isDestroyed()) tray.destroy()
+    } catch (error) {
+      console.warn('[TrayManager] Не удалось удалить иконку трея:', error)
+    }
     this.iconCache.clear()
+    this.lastBadge = null
+    this.lastTooltip = ''
+    this.lastMenuSignature = ''
   }
 }

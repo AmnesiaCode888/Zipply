@@ -9,12 +9,14 @@ export type SubagentStatus =
   | 'cancelled'
   | 'interrupted'
 
-export type SubagentRole = 'explorer' | 'reviewer'
+export type SubagentRole = 'explorer' | 'reviewer' | 'auditor' | 'worker'
 export type SubagentActivityKind = 'tool' | 'message' | 'result'
 
 export const SUBAGENT_ROLE_LABELS: Record<SubagentRole, string> = {
   explorer: 'Исследователь',
-  reviewer: 'Ревьюер'
+  reviewer: 'Ревьюер',
+  auditor: 'Аудитор',
+  worker: 'Воркер'
 }
 
 export const SUBAGENT_PALETTE_SIZE = 6
@@ -89,7 +91,9 @@ export function normalizeSubagentSnapshot(
   raw: SubagentSnapshot,
   options?: { interrupted?: boolean }
 ): NormalizedSubagentSnapshot {
-  const role: SubagentRole = raw.role === 'reviewer' ? 'reviewer' : 'explorer'
+  const role: SubagentRole = raw.role === 'reviewer' || raw.role === 'auditor' || raw.role === 'worker'
+    ? raw.role
+    : 'explorer'
   const roleLabel = typeof raw.roleLabel === 'string' && raw.roleLabel.trim()
     ? raw.roleLabel.trim()
     : SUBAGENT_ROLE_LABELS[role]

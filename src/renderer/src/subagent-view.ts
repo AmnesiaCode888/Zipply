@@ -32,11 +32,6 @@ const SUBAGENT_TOOL_ICON_MAP: Record<string, string> = {
   list_dir: 'icon-folder',
   find_files: 'icon-search',
   grep_files: 'icon-search',
-  context_search: 'icon-search',
-  project_memory: 'icon-context',
-  expand_chunk: 'icon-document',
-  related_context: 'icon-branch',
-  session_recall: 'icon-context',
   stage_message: 'icon-thinking',
   tool_search: 'icon-search'
 }

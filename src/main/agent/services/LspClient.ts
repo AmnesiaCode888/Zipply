@@ -197,6 +197,11 @@ export function runLspSession(options: RunLspSessionOptions): Promise<LspAnalysi
 
     const cancel = (): void => finish({ error: 'Анализ отменён.' })
     const timer = setTimeout(() => finish({ error: timeoutMessage }), timeoutMs)
+    const onPipeError = (error: Error): void => finish({ error: `Ошибка связи с ${serverLabel}: ${error.message}` })
+    child.stdin?.on('error', onPipeError)
+    child.stdout?.on('error', onPipeError)
+    child.stderr?.on('error', onPipeError)
+    child.on('error', (error) => finish({ error: `Не удалось запустить ${serverLabel}: ${error.message}` }))
     signal?.addEventListener('abort', cancel, { once: true })
     if (signal?.aborted) {
       cancel()
@@ -255,9 +260,14 @@ export function runLspSession(options: RunLspSessionOptions): Promise<LspAnalysi
         }
         buffer = buffer.subarray(end + 4 + length)
 
+        if (!message || typeof message !== 'object' || Array.isArray(message)) {
+          finish({ error: `Некорректный ответ ${serverLabel}.` })
+          return
+        }
         if (message.id !== undefined && message.method) {
           if (message.method === 'workspace/configuration') {
-            send({ jsonrpc: '2.0', id: message.id, result: (message.params?.items || []).map(() => emptyConfigValue) })
+            const items = Array.isArray(message.params?.items) ? message.params.items : []
+            send({ jsonrpc: '2.0', id: message.id, result: items.map(() => emptyConfigValue) })
           } else if (message.method === 'workspace/workspaceFolders') {
             send({
               jsonrpc: '2.0',
@@ -297,8 +307,6 @@ export function runLspSession(options: RunLspSessionOptions): Promise<LspAnalysi
     })
 
     child.stderr?.resume()
-    child.stdin?.on('error', (error) => finish({ error: `Ошибка связи с ${serverLabel}: ${error.message}` }))
-    child.on('error', (error) => finish({ error: `Не удалось запустить ${serverLabel}: ${error.message}` }))
     child.on('exit', (code) => finish({ error: `Сервер ${serverLabel} завершился с кодом ${code}.` }))
 
     if (options.start) {

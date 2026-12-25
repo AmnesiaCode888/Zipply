@@ -38,12 +38,9 @@ export interface ApiPresetDefinition {
   authScheme: PresetAuthScheme | 'dynamic'
   requiresApiKey: boolean
   keyPlaceholder: string
-  supportsEmbeddings: boolean
   defaultModels: {
     model: string
     fastModel: string
-    classifierModel: string
-    embeddingModel: string
   }
   starterModels: readonly ZipplyCodeModel[]
 }
@@ -75,12 +72,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'sk-...',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'gpt-4.1',
-      fastModel: 'gpt-4.1-mini',
-      classifierModel: 'gpt-4.1-nano',
-      embeddingModel: 'text-embedding-3-small'
+      fastModel: 'gpt-4.1-mini'
     },
     starterModels: [
       modelItem('gpt-4.1', 'GPT-4.1', 'chat', 1_000_000, { is_default: true }),
@@ -88,9 +82,7 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
       modelItem('gpt-4.1-nano', 'GPT-4.1 Nano', 'chat', 1_000_000),
       modelItem('gpt-4o', 'GPT-4o', 'chat', 128_000),
       modelItem('o4-mini', 'o4-mini', 'chat', 200_000, { reasoning_levels: ['low', 'medium', 'high'] }),
-      modelItem('o3', 'o3', 'chat', 200_000, { reasoning_levels: ['low', 'medium', 'high'] }),
-      modelItem('text-embedding-3-small', 'text-embedding-3-small', 'embeddings', 8192, { is_default: true }),
-      modelItem('text-embedding-3-large', 'text-embedding-3-large', 'embeddings', 8192)
+      modelItem('o3', 'o3', 'chat', 200_000, { reasoning_levels: ['low', 'medium', 'high'] })
     ]
   },
   {
@@ -103,12 +95,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'anthropic_x_api_key',
     requiresApiKey: true,
     keyPlaceholder: 'sk-ant-...',
-    supportsEmbeddings: false,
     defaultModels: {
       model: 'claude-sonnet-4-5',
-      fastModel: 'claude-haiku-4-5',
-      classifierModel: 'claude-haiku-4-5',
-      embeddingModel: ''
+      fastModel: 'claude-haiku-4-5'
     },
     starterModels: [
       modelItem('claude-sonnet-4-5', 'Claude Sonnet 4.5', 'chat', 200_000, {
@@ -138,12 +127,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'AIza...',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'gemini-2.5-pro',
-      fastModel: 'gemini-2.5-flash',
-      classifierModel: 'gemini-2.5-flash-lite',
-      embeddingModel: 'gemini-embedding-001'
+      fastModel: 'gemini-2.5-flash'
     },
     starterModels: [
       modelItem('gemini-2.5-pro', 'Gemini 2.5 Pro', 'chat', 1_000_000, {
@@ -153,8 +139,7 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
       modelItem('gemini-2.5-flash', 'Gemini 2.5 Flash', 'chat', 1_000_000, {
         reasoning_levels: ['off', 'low', 'medium', 'high']
       }),
-      modelItem('gemini-2.5-flash-lite', 'Gemini 2.5 Flash-Lite', 'chat', 1_000_000),
-      modelItem('gemini-embedding-001', 'gemini-embedding-001', 'embeddings', 2048, { is_default: true })
+      modelItem('gemini-2.5-flash-lite', 'Gemini 2.5 Flash-Lite', 'chat', 1_000_000)
     ]
   },
   {
@@ -167,12 +152,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'sk-or-v1-...',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'anthropic/claude-sonnet-4',
-      fastModel: 'google/gemini-2.5-flash',
-      classifierModel: 'openai/gpt-4.1-nano',
-      embeddingModel: 'openai/text-embedding-3-small'
+      fastModel: 'google/gemini-2.5-flash'
     },
     starterModels: [
       modelItem('anthropic/claude-sonnet-4', 'Claude Sonnet 4', 'chat', 200_000, { is_default: true }),
@@ -180,8 +162,7 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
       modelItem('openai/gpt-4.1-nano', 'GPT-4.1 Nano', 'chat', 1_000_000),
       modelItem('google/gemini-2.5-pro', 'Gemini 2.5 Pro', 'chat', 1_000_000),
       modelItem('google/gemini-2.5-flash', 'Gemini 2.5 Flash', 'chat', 1_000_000),
-      modelItem('deepseek/deepseek-chat', 'DeepSeek Chat', 'chat', 128_000),
-      modelItem('openai/text-embedding-3-small', 'text-embedding-3-small', 'embeddings', 8192, { is_default: true })
+      modelItem('deepseek/deepseek-chat', 'DeepSeek Chat', 'chat', 128_000)
     ]
   },
   {
@@ -194,16 +175,16 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'sk-...',
-    supportsEmbeddings: false,
     defaultModels: {
       model: 'deepseek-chat',
-      fastModel: 'deepseek-chat',
-      classifierModel: 'deepseek-chat',
-      embeddingModel: ''
+      fastModel: 'deepseek-chat'
     },
     starterModels: [
       modelItem('deepseek-chat', 'DeepSeek Chat', 'chat', 128_000, { is_default: true }),
-      modelItem('deepseek-reasoner', 'DeepSeek Reasoner', 'chat', 128_000)
+      modelItem('deepseek-reasoner', 'DeepSeek Reasoner', 'chat', 128_000),
+      modelItem('deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash 1017', 'chat', 1_048_576, {
+        reasoning_levels: ['off', 'low', 'high', 'max']
+      })
     ]
   },
   {
@@ -216,12 +197,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'xai-...',
-    supportsEmbeddings: false,
     defaultModels: {
       model: 'grok-4',
-      fastModel: 'grok-3-mini',
-      classifierModel: 'grok-3-mini',
-      embeddingModel: ''
+      fastModel: 'grok-3-mini'
     },
     starterModels: [
       modelItem('grok-4', 'Grok 4', 'chat', 256_000, { is_default: true }),
@@ -239,12 +217,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'gsk_...',
-    supportsEmbeddings: false,
     defaultModels: {
       model: 'llama-3.3-70b-versatile',
-      fastModel: 'llama-3.1-8b-instant',
-      classifierModel: 'llama-3.1-8b-instant',
-      embeddingModel: ''
+      fastModel: 'llama-3.1-8b-instant'
     },
     starterModels: [
       modelItem('llama-3.3-70b-versatile', 'Llama 3.3 70B Versatile', 'chat', 131_072, { is_default: true }),
@@ -262,19 +237,15 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: '...',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'mistral-large-latest',
-      fastModel: 'mistral-small-latest',
-      classifierModel: 'ministral-8b-latest',
-      embeddingModel: 'mistral-embed'
+      fastModel: 'mistral-small-latest'
     },
     starterModels: [
       modelItem('mistral-large-latest', 'Mistral Large', 'chat', 128_000, { is_default: true }),
       modelItem('codestral-latest', 'Codestral', 'chat', 256_000),
       modelItem('mistral-small-latest', 'Mistral Small', 'chat', 128_000),
-      modelItem('ministral-8b-latest', 'Ministral 8B', 'chat', 128_000),
-      modelItem('mistral-embed', 'mistral-embed', 'embeddings', 8192, { is_default: true })
+      modelItem('ministral-8b-latest', 'Ministral 8B', 'chat', 128_000)
     ]
   },
   {
@@ -287,18 +258,14 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: '...',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'deepseek-ai/DeepSeek-V3',
-      fastModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-      classifierModel: 'Qwen/Qwen2.5-7B-Instruct-Turbo',
-      embeddingModel: 'BAAI/bge-large-en-v1.5'
+      fastModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo'
     },
     starterModels: [
       modelItem('deepseek-ai/DeepSeek-V3', 'DeepSeek V3', 'chat', 128_000, { is_default: true }),
       modelItem('meta-llama/Llama-3.3-70B-Instruct-Turbo', 'Llama 3.3 70B Turbo', 'chat', 131_072),
-      modelItem('Qwen/Qwen2.5-7B-Instruct-Turbo', 'Qwen 2.5 7B Turbo', 'chat', 32_768),
-      modelItem('BAAI/bge-large-en-v1.5', 'BAAI/bge-large-en-v1.5', 'embeddings', 512, { is_default: true })
+      modelItem('Qwen/Qwen2.5-7B-Instruct-Turbo', 'Qwen 2.5 7B Turbo', 'chat', 32_768)
     ]
   },
   {
@@ -311,18 +278,14 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'fw_...',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'accounts/fireworks/models/deepseek-v3p1',
-      fastModel: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
-      classifierModel: 'accounts/fireworks/models/qwen3-8b',
-      embeddingModel: 'nomic-ai/nomic-embed-text-v1.5'
+      fastModel: 'accounts/fireworks/models/llama-v3p3-70b-instruct'
     },
     starterModels: [
       modelItem('accounts/fireworks/models/deepseek-v3p1', 'DeepSeek V3.1', 'chat', 128_000, { is_default: true }),
       modelItem('accounts/fireworks/models/llama-v3p3-70b-instruct', 'Llama 3.3 70B', 'chat', 131_072),
-      modelItem('accounts/fireworks/models/qwen3-8b', 'Qwen 3 8B', 'chat', 32_768),
-      modelItem('nomic-ai/nomic-embed-text-v1.5', 'nomic-embed-text-v1.5', 'embeddings', 8192, { is_default: true })
+      modelItem('accounts/fireworks/models/qwen3-8b', 'Qwen 3 8B', 'chat', 32_768)
     ]
   },
   {
@@ -335,18 +298,14 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: '...',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'deepseek-ai/DeepSeek-V3',
-      fastModel: 'Qwen/Qwen3-32B',
-      classifierModel: 'Qwen/Qwen2.5-7B-Instruct',
-      embeddingModel: 'BAAI/bge-m3'
+      fastModel: 'Qwen/Qwen3-32B'
     },
     starterModels: [
       modelItem('deepseek-ai/DeepSeek-V3', 'DeepSeek V3', 'chat', 128_000, { is_default: true }),
       modelItem('Qwen/Qwen3-32B', 'Qwen 3 32B', 'chat', 32_768),
-      modelItem('Qwen/Qwen2.5-7B-Instruct', 'Qwen 2.5 7B', 'chat', 32_768),
-      modelItem('BAAI/bge-m3', 'BAAI/bge-m3', 'embeddings', 8192, { is_default: true })
+      modelItem('Qwen/Qwen2.5-7B-Instruct', 'Qwen 2.5 7B', 'chat', 32_768)
     ]
   },
   {
@@ -359,12 +318,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'csk-...',
-    supportsEmbeddings: false,
     defaultModels: {
       model: 'qwen-3-32b',
-      fastModel: 'llama3.1-8b',
-      classifierModel: 'llama3.1-8b',
-      embeddingModel: ''
+      fastModel: 'llama3.1-8b'
     },
     starterModels: [
       modelItem('qwen-3-32b', 'Qwen 3 32B', 'chat', 65_536, { is_default: true }),
@@ -382,18 +338,19 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: '...',
-    supportsEmbeddings: true,
     defaultModels: {
-      model: 'glm-4.5',
-      fastModel: 'glm-4.5-air',
-      classifierModel: 'glm-4.5-flash',
-      embeddingModel: 'embedding-3'
+      model: 'glm-5.3-flash',
+      fastModel: 'glm-5.3-flash'
     },
     starterModels: [
-      modelItem('glm-4.5', 'GLM-4.5', 'chat', 128_000, { is_default: true }),
-      modelItem('glm-4.5-air', 'GLM-4.5 Air', 'chat', 128_000),
-      modelItem('glm-4.5-flash', 'GLM-4.5 Flash', 'chat', 128_000),
-      modelItem('embedding-3', 'embedding-3', 'embeddings', 8192, { is_default: true })
+      modelItem('glm-5.3-flash', 'GLM-5.3 Flash', 'chat', 1_048_576, {
+        is_default: true,
+        reasoning_levels: ['off', 'low', 'high', 'max']
+      }),
+      modelItem('glm-5.4', 'GLM-5.4', 'chat', 1_048_576, {
+        reasoning_levels: ['off', 'low', 'high', 'max']
+      }),
+      modelItem('glm-4.5', 'GLM-4.5', 'chat', 128_000)
     ]
   },
   {
@@ -406,16 +363,16 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: true,
     keyPlaceholder: 'sk-...',
-    supportsEmbeddings: false,
     defaultModels: {
-      model: 'kimi-k2-0905-preview',
-      fastModel: 'moonshot-v1-8k',
-      classifierModel: 'moonshot-v1-8k',
-      embeddingModel: ''
+      model: 'kimi-k3.1-pro',
+      fastModel: 'kimi-k2-0905-preview'
     },
     starterModels: [
-      modelItem('kimi-k2-0905-preview', 'Kimi K2', 'chat', 256_000, { is_default: true }),
-      modelItem('moonshot-v1-8k', 'Moonshot v1 8K', 'chat', 8192),
+      modelItem('kimi-k3.1-pro', 'Kimi K3.1 Pro', 'chat', 1_048_576, {
+        is_default: true,
+        reasoning_levels: ['off', 'low', 'high', 'max']
+      }),
+      modelItem('kimi-k2-0905-preview', 'Kimi K2', 'chat', 256_000),
       modelItem('moonshot-v1-32k', 'Moonshot v1 32K', 'chat', 32_768)
     ]
   },
@@ -429,18 +386,14 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'bearer',
     requiresApiKey: false,
     keyPlaceholder: 'Необязательно для Ollama',
-    supportsEmbeddings: true,
     defaultModels: {
       model: 'qwen2.5-coder:14b',
-      fastModel: 'qwen2.5:7b',
-      classifierModel: 'qwen2.5:7b',
-      embeddingModel: 'nomic-embed-text'
+      fastModel: 'qwen2.5:7b'
     },
     starterModels: [
       modelItem('qwen2.5-coder:14b', 'qwen2.5-coder:14b', 'chat', 131_072, { is_default: true }),
       modelItem('qwen2.5:7b', 'qwen2.5:7b', 'chat', 131_072),
-      modelItem('llama3.1:8b', 'llama3.1:8b', 'chat', 131_072),
-      modelItem('nomic-embed-text', 'nomic-embed-text', 'embeddings', 8192, { is_default: true })
+      modelItem('llama3.1:8b', 'llama3.1:8b', 'chat', 131_072)
     ]
   },
   {
@@ -453,12 +406,9 @@ export const API_PRESETS: readonly ApiPresetDefinition[] = [
     authScheme: 'dynamic',
     requiresApiKey: false,
     keyPlaceholder: 'sk-... (необязательно для локального API)',
-    supportsEmbeddings: true,
     defaultModels: {
       model: DEFAULT_GUEST_MODELS.model,
-      fastModel: DEFAULT_GUEST_MODELS.fastModel,
-      classifierModel: DEFAULT_GUEST_MODELS.classifierModel,
-      embeddingModel: DEFAULT_GUEST_MODELS.embeddingModel
+      fastModel: DEFAULT_GUEST_MODELS.fastModel
     },
     starterModels: []
   }

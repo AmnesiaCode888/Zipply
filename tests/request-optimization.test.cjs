@@ -397,3 +397,183 @@ test('AgentRunner detects Russian time-sensitive prompts for runtime Time inject
   assert.match(bodies[0].messages.at(-1).content, /Time: \d{4}-\d{2}-\d{2} \d{2}:\d{2}/)
   assert.doesNotMatch(bodies[1].messages.at(-1).content, /Time:/)
 })
+
+test('normalizeUsage captures DeepSeek prompt_cache_hit_tokens, cache_creation_input_tokens, and reasoning_tokens', () => {
+  const { normalizeUsage } = load('src/main/agent/services/chat/types.ts')
+  const parsed = normalizeUsage({
+    prompt_tokens: 1200,
+    prompt_cache_hit_tokens: 960,
+    cache_creation_input_tokens: 240,
+    completion_tokens: 180,
+    completion_tokens_details: { reasoning_tokens: 110 },
+    total_tokens: 1380
+  })
+  assert.equal(parsed.cachedTokens, 960)
+  assert.equal(parsed.cacheCreationTokens, 240)
+  assert.equal(parsed.reasoningTokens, 110)
+  assert.equal(parsed.complete, true)
+})
+
+test('buildCompletionsBody sends stream_options and provider-appropriate reasoning fields for DeepSeek, Kimi, Z.ai GLM, and local vLLM', () => {
+  const { buildCompletionsBody } = load('src/main/agent/services/chat/completionsProtocol.ts')
+  const msgs = [{ role: 'user', content: 'hi' }]
+
+  const deepseek = buildCompletionsBody({
+    cleanModel: 'deepseek-v4.1-flash-1017',
+    messages: msgs,
+    tools: undefined,
+    config: { reasoningEffort: 'high' },
+    isStreaming: true,
+    isOpenAI: false,
+    isOpenRouter: false,
+    cacheSeed: 's1',
+    baseUrl: 'https://api.deepseek.com/v1'
+  })
+  assert.deepEqual(deepseek.stream_options, { include_usage: true })
+  assert.equal(deepseek.reasoning_effort, 'high')
+
+  const kimi = buildCompletionsBody({
+    cleanModel: 'kimi-k3.1-pro',
+    messages: msgs,
+    tools: undefined,
+    config: { reasoningEffort: 'high' },
+    isStreaming: true,
+    isOpenAI: false,
+    isOpenRouter: false,
+    cacheSeed: 's2',
+    baseUrl: 'https://api.moonshot.ai/v1'
+  })
+  assert.deepEqual(kimi.stream_options, { include_usage: true })
+  assert.equal(kimi.reasoning_effort, 'high')
+
+  const zai = buildCompletionsBody({
+    cleanModel: 'glm-5.3-flash',
+    messages: msgs,
+    tools: undefined,
+    config: { reasoningEffort: 'off' },
+    isStreaming: true,
+    isOpenAI: false,
+    isOpenRouter: false,
+    cacheSeed: 's3',
+    baseUrl: 'https://api.z.ai/api/paas/v4'
+  })
+  assert.deepEqual(zai.stream_options, { include_usage: true })
+  assert.deepEqual(zai.thinking, { type: 'disabled' })
+
+  const localQwen = buildCompletionsBody({
+    cleanModel: 'qwen3-coder',
+    messages: msgs,
+    tools: undefined,
+    config: { reasoningEffort: 'high' },
+    isStreaming: true,
+    isOpenAI: false,
+    isOpenRouter: false,
+    cacheSeed: 's4',
+    baseUrl: 'http://localhost:8000/v1'
+  })
+  assert.deepEqual(localQwen.stream_options, { include_usage: true })
+  assert.deepEqual(localQwen.chat_template_kwargs, { enable_thinking: true })
+})
+
+test('ChatService gracefully strips rejected optional field on HTTP 400 and caches omission for endpoint', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const seenBodies = []
+  const transport = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    seenBodies.push(body)
+    if (body.stream_options) {
+      return new Response(JSON.stringify({ error: { message: 'Unknown parameter: stream_options' } }), { status: 400 })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' }
+    })
+  }
+  const cfg = {
+    baseUrl: 'http://127.0.0.1:19999/v1',
+    model: 'compat-test-model',
+    stream: true,
+    maxAttempts: 1,
+    requestTransport: transport
+  }
+  const r1 = await ChatService.chat(cfg, [{ role: 'user', content: 'hi' }])
+  assert.equal(r1.content, 'ok')
+  assert.equal(seenBodies.length, 2)
+  assert.ok('stream_options' in seenBodies[0])
+  assert.equal('stream_options' in seenBodies[1], false)
+
+  const r2 = await ChatService.chat(cfg, [{ role: 'user', content: 'hi again' }])
+  assert.equal(r2.content, 'ok')
+  assert.equal(seenBodies.length, 3)
+  assert.equal('stream_options' in seenBodies[2], false)
+})
+
+test('ChatService does not blacklist reasoning_effort on invalid value errors and avoids guessing zai for third-party glm routers', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const { buildCompletionsBody } = load('src/main/agent/services/chat/completionsProtocol.ts')
+
+  const seenBodies = []
+  const transport = async (_url, init) => {
+    seenBodies.push(JSON.parse(init.body))
+    return new Response(JSON.stringify({ error: { message: "Invalid value for parameter 'reasoning_effort': must be one of low, high" } }), { status: 400 })
+  }
+  const cfg = {
+    baseUrl: 'http://127.0.0.1:20001/v1',
+    model: 'strict-value-model',
+    reasoningEffort: 'ultra',
+    stream: false,
+    maxAttempts: 1,
+    requestTransport: transport
+  }
+  await assert.rejects(() => ChatService.chat(cfg, [{ role: 'user', content: 'hi' }]))
+  assert.equal(seenBodies.length, 1)
+  assert.equal(seenBodies[0].reasoning_effort, 'ultra')
+
+  // Next call with a valid effort must still send reasoning_effort
+  await assert.rejects(() => ChatService.chat({ ...cfg, reasoningEffort: 'high' }, [{ role: 'user', content: 'hi' }]))
+  assert.equal(seenBodies.length, 2)
+  assert.equal(seenBodies[1].reasoning_effort, 'high')
+
+  // Third-party OpenAI-compatible router serving glm-* should get reasoning_effort, not z.ai thinking object
+  const routerBody = buildCompletionsBody({
+    cleanModel: 'glm-5.3-flash',
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: undefined,
+    config: { reasoningEffort: 'high' },
+    isStreaming: false,
+    isOpenAI: false,
+    isOpenRouter: false,
+    cacheSeed: 's5',
+    baseUrl: 'https://custom-router.example/v1'
+  })
+  assert.equal(routerBody.reasoning_effort, 'high')
+  assert.equal('thinking' in routerBody, false)
+})
+
+test('ContextCompactor ignores precomputedSummary if sliceSignature mismatches or split lands on tool message', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const msgs = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'first user ' + 'x'.repeat(200) },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c1', name: 'read_file', content: 'result '.repeat(50) },
+    { role: 'user', content: 'latest user' }
+  ]
+  let summarizeCalls = 0
+  const out = await ContextCompactor.compactAsync(msgs, {
+    force: true,
+    maxContextTokens: 200,
+    precomputedSummary: {
+      splitIndex: 3, // lands directly on role='tool'
+      summary: 'STALE SUMMARY',
+      sliceSignature: ContextCompactor.computeSliceSignature(msgs.slice(1, 3))
+    },
+    summarize: async () => {
+      summarizeCalls++
+      return 'FRESH SUMMARY'
+    }
+  })
+  assert.equal(summarizeCalls, 1)
+  assert.ok(out.some(m => typeof m.content === 'string' && m.content.includes('FRESH SUMMARY')))
+  assert.ok(!out.some(m => typeof m.content === 'string' && m.content.includes('STALE SUMMARY')))
+})

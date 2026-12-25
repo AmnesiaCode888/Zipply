@@ -148,7 +148,7 @@ test('AgentRunService ignores spoofed renderer userPromptPath and uses UserPromp
   }
 
   try {
-    const service = new AgentRunService(new AgentInteractionBroker(), fakeProvider, undefined, undefined, undefined, undefined, undefined, store)
+    const service = new AgentRunService(new AgentInteractionBroker(), fakeProvider, undefined, undefined, undefined, undefined, store)
     await service.execute(fakeSender, {
       requestId: 'req-1',
       sessionId: 'sess-1',

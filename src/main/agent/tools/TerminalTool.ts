@@ -80,6 +80,7 @@ function resolveTerminalContext(blackboard: Blackboard): {
   requestId?: string
   shellPref?: TerminalShellPreference
   sandbox: SandboxPolicy
+  redactSecrets: boolean
 } {
   const config = blackboard.getArtifact('config') as (ChatConfig & {
     processOwner?: TerminalOwner
@@ -87,6 +88,7 @@ function resolveTerminalContext(blackboard: Blackboard): {
     sandbox?: Partial<SandboxPolicy>
     accessMode?: string
     planMode?: boolean
+    redactTerminalSecrets?: boolean
   }) | undefined
   const workspaceRoot = resolveWorkspacePath(blackboard, '.').absPath
   const owner: TerminalOwner = config?.processOwner ?? {
@@ -107,7 +109,8 @@ function resolveTerminalContext(blackboard: Blackboard): {
     workspaceRoot,
     requestId: config?.requestId,
     shellPref: config?.terminalShell,
-    sandbox
+    sandbox,
+    redactSecrets: config?.redactTerminalSecrets !== false
   }
 }
 
@@ -471,6 +474,7 @@ export class TerminalTool extends ToolBase {
           maxLines: MAX_OUTPUT_LINES,
           maxChars: MAX_OUTPUT_CHARS,
           sandbox: ctx.sandbox,
+          redactSecrets: ctx.redactSecrets,
           abortSignal,
           onSession: s => onProgress?.({ statusText: `Терминал ${s.id.slice(0, 8)} открыт` })
         }))
@@ -517,7 +521,8 @@ export class TerminalTool extends ToolBase {
               yieldTimeMs,
               maxLines: MAX_OUTPUT_LINES,
               maxChars: MAX_OUTPUT_CHARS,
-              reusedSession: true
+              reusedSession: true,
+              redactSecrets: ctx.redactSecrets
             },
             abortSignal
           ))
@@ -538,6 +543,7 @@ export class TerminalTool extends ToolBase {
             maxLines: MAX_OUTPUT_LINES,
             maxChars: MAX_OUTPUT_CHARS,
             sandbox: ctx.sandbox,
+            redactSecrets: ctx.redactSecrets,
             abortSignal,
             onSession: s => onProgress?.({ statusText: s.title })
           })
@@ -556,7 +562,8 @@ export class TerminalTool extends ToolBase {
               yieldTimeMs,
               maxLines: MAX_OUTPUT_LINES,
               maxChars: MAX_OUTPUT_CHARS,
-              reusedSession: true
+              reusedSession: true,
+              redactSecrets: ctx.redactSecrets
             },
             abortSignal
           ))
@@ -574,6 +581,7 @@ export class TerminalTool extends ToolBase {
           maxLines: MAX_OUTPUT_LINES,
           maxChars: MAX_OUTPUT_CHARS,
           sandbox: ctx.sandbox,
+          redactSecrets: ctx.redactSecrets,
           abortSignal,
           onSession: s => onProgress?.({ statusText: s.title })
         }))

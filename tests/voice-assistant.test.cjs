@@ -24,8 +24,7 @@ const baseChatConfig = {
   apiKey: 'test-key',
   baseUrl: 'https://openrouter.ai/api/v1',
   model: 'openai/gpt-4o',
-  fastModel: 'openai/gpt-4o-mini',
-  classifierModel: 'openai/gpt-4o-mini'
+  fastModel: 'openai/gpt-4o-mini'
 }
 
 // ---------------------------------------------------------------------------
@@ -55,7 +54,7 @@ test('VoiceIntentRouter parses JSON with and without code fences and falls back 
   let usedClassifierModel = ''
   const router = new VoiceIntentRouter({
     classifyFn: async (cfg) => {
-      usedClassifierModel = cfg.classifierModel || ''
+      usedClassifierModel = cfg.fastModel || ''
       return {
         content: '```json\n{"route":"os_action","confidence":0.95,"action":{"kind":"open_target","targetKind":"app","query":"telegram"}}\n```',
         reasoningContent: '',
@@ -67,7 +66,7 @@ test('VoiceIntentRouter parses JSON with and without code fences and falls back 
 
   const decision = await router.classify({
     transcript: 'открой телеграм',
-    config: { ...baseChatConfig, classifierModel: '' }
+    config: { ...baseChatConfig }
   })
 
   assert.equal(usedClassifierModel, 'openai/gpt-4o-mini')
@@ -296,6 +295,47 @@ test('voice Q&A starts speaking a completed sentence while the text stream is pa
   assert.deepEqual(chunker.flushCompleteSentence(), [])
   chunker.push('14 и т.д.')
   assert.deepEqual(chunker.flushCompleteSentence(), [])
+})
+
+test('voice retries discard unfinished speech without repeating a sentence already spoken', async () => {
+  const { VoiceAgent } = load('src/main/services/voice/VoiceAgent.ts')
+  const { VoiceQaPipeline } = load('src/main/services/voice/VoiceQaPipeline.ts')
+  for (const agent of [new VoiceAgent(), new VoiceQaPipeline()]) {
+    let calls = 0
+    const sentences = []
+    const params = {
+      mode: 'quick_qa', transcript: 'Привет', abortSignal: new AbortController().signal,
+      onSpeechSentence: sentence => sentences.push(sentence),
+      config: {
+        model: 'test', retryBaseDelayMs: 0,
+        requestTransport: async () => {
+          const first = ++calls === 1
+          const content = first ? 'Здравствуйте! Обрыв' : 'Здравствуйте! Как дела?'
+          return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n' +
+            (first ? '' : 'data: [DONE]\n\n'))
+        }
+      }
+    }
+    const result = await (agent.runTurn ? agent.runTurn(params) : agent.runQa(params))
+    assert.equal(result.text, 'Здравствуйте! Как дела?')
+    assert.deepEqual(sentences, ['Здравствуйте!', 'Как дела?'])
+    assert.equal(calls, 2)
+  }
+})
+
+test('voice never reports a truncated last attempt as a successful answer', async () => {
+  const { VoiceAgent } = load('src/main/services/voice/VoiceAgent.ts')
+  const { VoiceQaPipeline } = load('src/main/services/voice/VoiceQaPipeline.ts')
+  for (const agent of [new VoiceAgent(), new VoiceQaPipeline()]) {
+    const params = {
+      mode: 'quick_qa', transcript: 'Привет', abortSignal: new AbortController().signal,
+      config: {
+        model: 'test', maxAttempts: 1,
+        requestTransport: async () => new Response('data: {"choices":[{"delta":{"content":"Обрыв"}}]}\n\n')
+      }
+    }
+    await assert.rejects(() => agent.runTurn ? agent.runTurn(params) : agent.runQa(params), /оборвался/)
+  }
 })
 
 test('voice Q&A reports an empty model response', async () => {
@@ -668,17 +708,17 @@ test('voice turns use the configured fast model for routing and answering', asyn
   const { VoiceTurnOrchestrator } = load('src/main/services/voice/VoiceTurnOrchestrator.ts')
   const seen = []
   const orchestrator = new VoiceTurnOrchestrator({
-    getChatConfig: () => ({ ...baseChatConfig, model: 'main-model', fastModel: 'zipply-1-lite', classifierModel: 'classifier-model' }),
+    getChatConfig: () => ({ ...baseChatConfig, model: 'main-model', fastModel: 'zipply-1-lite' }),
     directQaOnly: false,
     router: {
       classify: async ({ config }) => {
-        seen.push(['router', config.model, config.fastModel, config.classifierModel])
+        seen.push(['router', config.model, config.fastModel])
         return { route: 'quick_qa', confidence: 1 }
       }
     },
     qaPipeline: {
       runQa: async ({ config }) => {
-        seen.push(['answer', config.model, config.fastModel, config.classifierModel])
+        seen.push(['answer', config.model, config.fastModel])
         return { text: 'Готово.', spokenText: 'Готово.' }
       }
     }
@@ -690,8 +730,8 @@ test('voice turns use the configured fast model for routing and answering', asyn
   })
 
   assert.deepEqual(seen, [
-    ['router', 'zipply-1-lite', 'zipply-1-lite', 'zipply-1-lite'],
-    ['answer', 'zipply-1-lite', 'zipply-1-lite', 'zipply-1-lite']
+    ['router', 'zipply-1-lite', 'zipply-1-lite'],
+    ['answer', 'zipply-1-lite', 'zipply-1-lite']
   ])
 
   const agentSeen = []

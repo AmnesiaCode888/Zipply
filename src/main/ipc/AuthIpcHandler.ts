@@ -28,6 +28,11 @@ export class AuthIpcHandler {
       return this.auth.startSignIn()
     })
 
+    ipcMain.handle('auth:signInDevice', event => {
+      requireMainFrame(event)
+      return this.auth.startDeviceSignIn()
+    })
+
     ipcMain.on('auth:cancelSignIn', event => {
       if (event.senderFrame !== event.sender.mainFrame) return
       this.auth.cancelSignIn()

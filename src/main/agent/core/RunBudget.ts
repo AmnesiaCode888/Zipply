@@ -15,6 +15,7 @@ interface RootBudgetState {
     completionTokens: number
     totalTokens: number
     cachedTokens?: number
+    reasoningTokens?: number
   }
 }
 
@@ -39,6 +40,7 @@ export class RunBudget {
     completionTokens: number
     totalTokens: number
     cachedTokens?: number
+    reasoningTokens?: number
   } = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
 
   constructor(options: {
@@ -134,6 +136,7 @@ export class RunBudget {
     let addCompletion = 0
     let addTotal = 0
     let addCached: number | undefined
+    let addReasoning: number | undefined
     let complete = true
     let estimated = false
     let addBudget = 0
@@ -148,6 +151,7 @@ export class RunBudget {
         addCompletion = usage.completionTokens || 0
         addTotal = usage.totalTokens || addPrompt + addCompletion
         if (typeof usage.cachedTokens === 'number') addCached = usage.cachedTokens
+        if (typeof usage.reasoningTokens === 'number') addReasoning = usage.reasoningTokens
       }
       addBudget = usage?.totalTokens || estimate?.totalTokens || 0
       addEstPrompt = usage?.promptTokens || estimate?.promptTokens || 0
@@ -157,19 +161,23 @@ export class RunBudget {
       addCompletion = usage.completionTokens
       addTotal = usage.totalTokens
       if (typeof usage.cachedTokens === 'number') addCached = usage.cachedTokens
+      if (typeof usage.reasoningTokens === 'number') addReasoning = usage.reasoningTokens
       addBudget = usage.totalTokens
       addEstPrompt = addPrompt
       addEstCompletion = addCompletion
     }
 
     const addToTotals = (
-      target: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number }
+      target: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number; reasoningTokens?: number }
     ): void => {
       target.promptTokens += addPrompt
       target.completionTokens += addCompletion
       target.totalTokens += addTotal
       if (addCached !== undefined || target.cachedTokens !== undefined) {
         target.cachedTokens = (target.cachedTokens || 0) + (addCached || 0)
+      }
+      if (addReasoning !== undefined || target.reasoningTokens !== undefined) {
+        target.reasoningTokens = (target.reasoningTokens || 0) + (addReasoning || 0)
       }
     }
 
@@ -195,12 +203,24 @@ export class RunBudget {
     if (estimated) this.root.treeEstimated = true
   }
 
-  getUsage(): AgentUsage {
+  private formatUsage(
+    source: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number; reasoningTokens?: number },
+    complete: boolean,
+    estimated: boolean
+  ): AgentUsage {
+    const cacheHitRate = source.promptTokens > 0 && typeof source.cachedTokens === 'number'
+      ? Number(Math.min(1, Math.max(0, source.cachedTokens / source.promptTokens)).toFixed(4))
+      : undefined
     return {
-      ...this.ownUsage,
-      complete: this.ownComplete,
-      ...(this.ownEstimated ? { estimated: true, estimateMethod: 'serialized characters ÷ 3.2' } : {})
+      ...source,
+      ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
+      complete,
+      ...(estimated ? { estimated: true, estimateMethod: 'serialized characters ÷ 3.2' } : {})
     }
+  }
+
+  getUsage(): AgentUsage {
+    return this.formatUsage(this.ownUsage, this.ownComplete, this.ownEstimated)
   }
 
   /** Returns exact usage when reported, or falls back to serialized character estimates for UI display. */
@@ -217,11 +237,7 @@ export class RunBudget {
   }
 
   getTreeUsage(): AgentUsage {
-    return {
-      ...this.root.treeUsage,
-      complete: this.root.treeComplete,
-      ...(this.root.treeEstimated ? { estimated: true, estimateMethod: 'serialized characters ÷ 3.2' } : {})
-    }
+    return this.formatUsage(this.root.treeUsage, this.root.treeComplete, this.root.treeEstimated)
   }
 
   tryReserveChild(requestedReserve?: number, childHardLimitTokens?: number): RunBudgetReservation | null {

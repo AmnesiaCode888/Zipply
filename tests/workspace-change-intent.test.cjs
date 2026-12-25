@@ -17,6 +17,8 @@ test('requestsWorkspaceChange detects direct and polite edit requests in EN and 
   const { requestsWorkspaceChange } = load('src/main/agent/core/workspaceChangeIntent.ts')
 
   const positive = [
+    'чекни проект\nнадо добавить фильтр',
+    'Inspect the repo and then fix the build',
     'Fix the login bug in src/auth.ts',
     'Please implement dark mode support',
     'Can you fix the button alignment?',
@@ -41,6 +43,9 @@ test('requestsWorkspaceChange avoids false positives on read-only, review, and m
   const { requestsWorkspaceChange } = load('src/main/agent/core/workspaceChangeIntent.ts')
 
   const negative = [
+    'Чекни проект, надо добавить фильтр, но пока без правок',
+    'Посмотри проект и объясни, как добавить фильтр',
+    'Check the project, do not edit anything',
     'Сделай ревью кода',
     'Проведи аудит кода и напиши замечания',
     'Напиши, как работает функция authorize',

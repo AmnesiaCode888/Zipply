@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import type { UpdateService } from '../services/UpdateService'
+import type { UpdatePreferences } from '../../shared/updates'
 import { requireMainFrame } from './agentIpcTypes'
 
 export class UpdateIpcHandler {
@@ -14,6 +15,19 @@ export class UpdateIpcHandler {
       requireMainFrame(event)
       return this.updateService.checkForUpdates({ manual: true })
     })
+    ipcMain.handle('updates:download', (event) => {
+      requireMainFrame(event)
+      return this.updateService.downloadUpdate()
+    })
+    ipcMain.handle('updates:installAndRestart', (event) => {
+      requireMainFrame(event)
+      return this.updateService.installAndRestart()
+    })
+    ipcMain.handle('updates:setPreferences', (event, raw: unknown) => {
+      requireMainFrame(event)
+      const patch = (raw && typeof raw === 'object' ? raw : {}) as Partial<UpdatePreferences>
+      return this.updateService.setPreferences(patch)
+    })
     ipcMain.handle('updates:openDownload', (event) => {
       requireMainFrame(event)
       return this.updateService.openDownloadPage()
@@ -21,7 +35,7 @@ export class UpdateIpcHandler {
 
     this.updateService.on('state-changed', (state) => {
       for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
           win.webContents.send('updates:stateChanged', state)
         }
       }

@@ -11,6 +11,7 @@ function initUpdateBanner(): void {
   const banner = document.getElementById('update-banner')
   const actionBtn = document.getElementById('update-banner-action') as HTMLButtonElement | null
   const titleEl = document.getElementById('update-banner-title')
+  const subtitleEl = document.getElementById('update-banner-subtitle')
   const dismissBtn = document.getElementById('update-banner-dismiss') as HTMLButtonElement | null
   const dialog = document.getElementById('update-dialog') as HTMLDialogElement | null
   const dialogTitle = document.getElementById('update-dialog-title')
@@ -25,19 +26,29 @@ function initUpdateBanner(): void {
   let activeVersion: string | null = null
   let dismissedVersion: string | null = null
   let hasDetails = false
+  let currentStatus = 'idle'
+  let hasDirectDownload = false
+  let isMandatory = false
 
   const applyState = (state: {
     status: string
     latestVersion?: string | null
     releaseUrl?: string
+    downloadUrl?: string | null
     releaseNotes?: string | null
     releaseImages?: string[]
+    progressPercent?: number | null
+    mandatory?: boolean
   }): void => {
     const version = state.latestVersion?.trim() || null
+    currentStatus = state.status
+    hasDirectDownload = Boolean(state.downloadUrl)
+    isMandatory = state.mandatory === true
+    const visibleStatuses = ['available', 'downloading', 'ready', 'installing']
     const canShow =
-      state.status === 'available' &&
-      isValidHttpsUrl(state.releaseUrl) &&
-      (!version || dismissedVersion !== version)
+      visibleStatuses.includes(state.status) &&
+      (hasDirectDownload || isValidHttpsUrl(state.releaseUrl) || state.status === 'ready') &&
+      (!version || isMandatory || dismissedVersion !== version)
 
     if (!canShow) {
       banner.hidden = true
@@ -46,14 +57,44 @@ function initUpdateBanner(): void {
     }
 
     activeVersion = version
-    titleEl.textContent = version ? `Версия ${version}` : 'Обновление'
+    if (dismissBtn) dismissBtn.hidden = isMandatory
+
+    if (state.status === 'downloading') {
+      const pct = typeof state.progressPercent === 'number' ? `${state.progressPercent}%` : '…'
+      titleEl.textContent = version ? `Загрузка ${version}` : 'Загрузка обновления'
+      if (subtitleEl) subtitleEl.textContent = `Скачивается (${pct})`
+    } else if (state.status === 'ready') {
+      titleEl.textContent = version ? `Готова версия ${version}` : 'Обновление готово'
+      if (subtitleEl) subtitleEl.textContent = 'Нажмите, чтобы установить и перезапустить'
+    } else if (state.status === 'installing') {
+      titleEl.textContent = 'Установка обновления…'
+      if (subtitleEl) subtitleEl.textContent = 'Приложение скоро перезапустится'
+    } else {
+      titleEl.textContent = version ? `Версия ${version}` : 'Обновление'
+      if (subtitleEl) {
+        subtitleEl.textContent = hasDirectDownload
+          ? 'Нажмите, чтобы скачать и обновить'
+          : 'Нажмите, чтобы открыть загрузку'
+      }
+    }
 
     const notes = state.releaseNotes?.trim() || ''
     const validImages = (state.releaseImages ?? []).filter((src) => isValidHttpsUrl(src))
     hasDetails = Boolean(notes || validImages.length > 0)
 
     if (dialogTitle) {
-      dialogTitle.textContent = version ? `Доступна версия ${version}` : 'Доступно обновление'
+      dialogTitle.textContent =
+        state.status === 'ready'
+          ? version ? `Обновление ${version} готово` : 'Обновление готово'
+          : version ? `Доступна версия ${version}` : 'Доступно обновление'
+    }
+    if (dialogInstall) {
+      dialogInstall.textContent =
+        state.status === 'ready'
+          ? 'Установить и перезапустить'
+          : hasDirectDownload
+            ? 'Скачать обновление'
+            : 'Открыть загрузку'
     }
     if (dialogNotes) {
       dialogNotes.textContent = notes
@@ -76,15 +117,33 @@ function initUpdateBanner(): void {
     banner.hidden = false
   }
 
+  const triggerPrimaryAction = (): void => {
+    if (currentStatus === 'ready' && updates.installAndRestart) {
+      void updates.installAndRestart()
+      return
+    }
+    if (currentStatus === 'available' && hasDirectDownload && updates.download) {
+      void updates.download()
+      return
+    }
+    if (currentStatus === 'downloading' || currentStatus === 'installing') return
+    void updates.openDownload?.()
+  }
+
   actionBtn.addEventListener('click', () => {
+    if (currentStatus === 'ready') {
+      triggerPrimaryAction()
+      return
+    }
     if (hasDetails && dialog && typeof dialog.showModal === 'function') {
       dialog.showModal()
       return
     }
-    void updates.openDownload?.()
+    triggerPrimaryAction()
   })
 
   dismissBtn?.addEventListener('click', () => {
+    if (isMandatory) return
     if (activeVersion) dismissedVersion = activeVersion
     banner.hidden = true
   })
@@ -93,7 +152,7 @@ function initUpdateBanner(): void {
   dialogLater?.addEventListener('click', () => dialog?.close())
   dialogInstall?.addEventListener('click', () => {
     dialog?.close()
-    void updates.openDownload?.()
+    triggerPrimaryAction()
   })
   dialog?.addEventListener('click', (event) => {
     if (event.target === dialog) dialog.close()

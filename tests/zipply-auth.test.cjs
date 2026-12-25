@@ -141,7 +141,7 @@ test('ZipplyAuthService performs PKCE S256 loopback login, fetches me/avatar/lim
     assert.equal(signedIn.authMode, 'zipply')
     assert.equal(signedIn.sessionStatus, 'authenticated')
     assert.equal(signedIn.profile.displayName, 'Tester')
-    assert.equal(signedIn.models.length, 3)
+    assert.equal(signedIn.models.length, 1)
 
     const avatar = await service.getAvatar()
     assert.equal(avatar.mimeType, 'image/png')

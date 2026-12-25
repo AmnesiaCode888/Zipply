@@ -24,6 +24,49 @@ const mockCodec = {
   decryptString: (b) => b.toString('utf8')
 }
 
+test('Telegram retries roll back only the interrupted round', async t => {
+  const { TelegramRunBridge } = load('src/main/services/telegram/TelegramRunBridge.ts')
+  let final
+  const bridge = new TelegramRunBridge({
+    client: {
+      sendChatAction: async () => true,
+      sendMessageDraft: async () => true,
+      sendMessage: async () => ({ message_id: 1 })
+    },
+    userId: 1, chatId: 1, requestId: 'retry', sessionId: 's',
+    onFinalized: result => { final = result }
+  })
+  t.after(() => bridge.destroy())
+  for (const event of [
+    { type: 'token', content: 'first ' }, { type: 'round_end', roundId: 'r1', hasToolCalls: true },
+    { type: 'token', content: 'bad' }, { type: 'reasoning', content: 'bad' },
+    { type: 'round_retry', roundId: 'r2', attempt: 2, maxAttempts: 5, delayMs: 0 },
+    { type: 'token', content: 'second' }
+  ]) bridge.send('agent:event', event)
+  await bridge.finalize()
+  assert.equal(final.replyText, 'first second')
+  assert.equal(final.thinkingText, '')
+})
+
+test('Telegram delivery errors still finalize a recovered answer exactly once', async t => {
+  const { TelegramRunBridge } = load('src/main/services/telegram/TelegramRunBridge.ts')
+  const saved = []
+  const bridge = new TelegramRunBridge({
+    client: {
+      sendChatAction: async () => true,
+      sendMessageDraft: async () => true,
+      sendMessage: async () => { throw new Error('offline') }
+    },
+    userId: 1, chatId: 1, requestId: 'offline', sessionId: 's',
+    onFinalized: result => saved.push(result.replyText)
+  })
+  t.after(() => bridge.destroy())
+  bridge.send('agent:event', { type: 'token', content: 'Ответ' })
+  bridge.send('agent:event', { type: 'done' })
+  await bridge.finalize()
+  assert.deepEqual(saved, ['Ответ'])
+})
+
 test('TelegramBotService handles pairing, commands, draft streaming, and approval callbacks', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-tg-svc-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
@@ -83,6 +126,7 @@ test('TelegramBotService handles pairing, commands, draft streaming, and approva
       await new Promise(resolve => setTimeout(resolve, 20))
       sender.send('agent:event', { type: 'token', content: 'Zipply!', requestId: params.requestId })
       sender.send('agent:event', { type: 'done', requestId: params.requestId })
+      await sender.finalize()
     },
     steer: () => false,
     cancel: (senderId, requestId) => {

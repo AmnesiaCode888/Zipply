@@ -292,11 +292,41 @@ test('ContextCompactor ignores stage_message when counting keepRecentTools and t
     summarize: async () => 'summary'
   })
   const byId = new Map(compacted.filter(m => m.role === 'tool').map(m => [m.tool_call_id, m.content]))
-  assert.match(byId.get('t1') || '', /скрыт/i)
+  assert.match(byId.get('t1') || '', /^\[masked tool=read_file /)
   assert.equal(byId.get('t2'), longOutput('keep1'))
   assert.equal(byId.get('t3'), longOutput('keep2'))
   assert.equal(byId.get('t4'), longOutput('keep3'))
   assert.equal(byId.get('t5'), longOutput('keep4'))
+})
+
+test('ToolExecutor.buildToolDefs flattens edit_file for editMode hashline/string and ReadFileTool omits hash tags in string mode', async () => {
+  const { ToolExecutor } = load('src/main/agent/core/ToolExecutor.ts')
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const { ReadFileTool } = load('src/main/agent/tools/ReadFileTool.ts')
+  const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
+
+  const agent = new ZipplyAgent()
+  const hashDefs = ToolExecutor.buildToolDefs(agent, [], false, { editMode: 'hashline' })
+  const hashEdit = hashDefs.find(d => d.function.name === 'edit_file')
+  assert.deepEqual(Object.keys(hashEdit.function.parameters.properties).sort(), ['anchor_edits', 'path'])
+
+  const strDefs = ToolExecutor.buildToolDefs(agent, [], false, { editMode: 'string' })
+  const strEdit = strDefs.find(d => d.function.name === 'edit_file')
+  assert.deepEqual(Object.keys(strEdit.function.parameters.properties).sort(), ['new_string', 'old_string', 'path', 'replace_all'])
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-editmode-'))
+  try {
+    await fs.writeFile(path.join(dir, 'x.ts'), 'const a = 1\nconst b = 2\n')
+    const board = new Blackboard()
+    board.setArtifact('config', { workspacePath: dir, accessMode: 'automatic', editMode: 'string' })
+    board.setArtifact('readFileHashes', new Map(), false)
+    const readTool = new ReadFileTool()
+    const res = await readTool.execute(JSON.stringify({ path: 'x.ts' }), board)
+    assert.match(res.formattedContent, /1\|const a = 1/)
+    assert.doesNotMatch(res.formattedContent, /1#[0-9A-Z]{2}\|/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('File tools provide compact error hints, self-healing fallbacks, and context-lean outputs', async () => {

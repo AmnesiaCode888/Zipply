@@ -43,6 +43,7 @@ function harness(options = {}) {
         return shared.exports
       }
       if (id === 'electron') return { ipcMain, BrowserWindow: { getAllWindows: () => [], fromWebContents: () => null } }
+      if (id === './CybersecurityClassifier') return { classifyCybersecurityRequest: async () => false, isCybersecurityChatModel: () => false }
       if (id === '../agent/index') {
         return {
           runAgent: (...args) => new Promise(resolve => runs.push({ signal: args[4], resolve, config: args[2], emit: args[3] }))

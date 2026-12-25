@@ -228,10 +228,7 @@ export class VoiceFastClassifier {
       throw new Error('Cancelled by user.')
     }
 
-    const model =
-      params.config.classifierModel?.trim() ||
-      params.config.fastModel?.trim() ||
-      params.config.model?.trim()
+    const model = params.config.fastModel?.trim() || params.config.model?.trim()
     if (!model) {
       return heuristicToolkitFallback(transcript, 'no_classifier_model')
     }
@@ -257,7 +254,7 @@ export class VoiceFastClassifier {
 
     try {
       const response = await this.classifyFn(
-        { ...params.config, classifierModel: model },
+        { ...params.config, fastModel: model },
         messages,
         { maxTokens: 256, abortSignal: signal }
       )

@@ -1,13 +1,40 @@
-export type UpdateStatus = 'idle' | 'checking' | 'available' | 'up-to-date' | 'error'
+export type UpdateChannel = 'stable' | 'beta'
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'installing'
+  | 'up-to-date'
+  | 'error'
+
+export interface UpdatePreferences {
+  channel: UpdateChannel
+  autoDownload: boolean
+  autoInstallOnQuit: boolean
+}
 
 export interface UpdateState {
   currentVersion: string
+  channel: UpdateChannel
   status: UpdateStatus
   latestVersion: string | null
   releaseName: string | null
   releaseUrl: string
+  downloadUrl: string | null
+  downloadPath: string | null
+  sha256: string | null
   releaseNotes: string | null
   releaseImages: string[]
+  mandatory: boolean
+  autoInstall: boolean
+  minSupportedVersion: string | null
+  progressPercent: number | null
+  downloadedBytes: number
+  totalBytes: number | null
+  autoDownload: boolean
+  autoInstallOnQuit: boolean
   publishedAt: string | null
   checkedAt: number | null
   error: string | null
@@ -15,42 +42,58 @@ export interface UpdateState {
 
 export const ZIPPLY_DOWNLOAD_URL = 'https://zipply.my'
 export const ZIPPLY_UPDATE_API_URL = 'https://api.zipply.my/api/oauth/apps/zipply-code/update'
+export const ZIPPLY_GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/AmnesiaCode888/Zipply/releases?per_page=10'
 
 interface ParsedSemver {
   major: number
   minor: number
   patch: number
+  revision: number
   prerelease: string[]
 }
 
 function parseSemver(raw: string): ParsedSemver | null {
   const cleaned = raw.trim().replace(/^v/i, '')
-  const match = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(cleaned)
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(cleaned)
   if (!match) return null
   return {
     major: Number(match[1]),
     minor: Number(match[2]),
     patch: Number(match[3] ?? '0'),
-    prerelease: match[4] ? match[4].split('.') : []
+    revision: Number(match[4] ?? '0'),
+    prerelease: match[5] ? match[5].split('.') : []
   }
+}
+
+export function isPrereleaseVersion(raw: string): boolean {
+  const parsed = parseSemver(raw)
+  return Boolean(parsed && parsed.prerelease.length > 0)
 }
 
 export function normalizeVersion(raw: string): string {
   const parsed = parseSemver(raw)
   if (!parsed) return raw.trim().replace(/^v/i, '')
-  const base = `${parsed.major}.${parsed.minor}.${parsed.patch}`
+  const base =
+    parsed.revision > 0
+      ? `${parsed.major}.${parsed.minor}.${parsed.patch}.${parsed.revision}`
+      : `${parsed.major}.${parsed.minor}.${parsed.patch}`
   return parsed.prerelease.length > 0 ? `${base}-${parsed.prerelease.join('.')}` : base
 }
 
 /**
- * Compares two SemVer strings. Returns 1 if a > b, -1 if a < b, 0 if equal.
+ * Compares SemVer (plus optional 4th numeric revision). Returns 1 if a > b, -1 if a < b, 0 if equal.
  */
 export function compareVersions(a: string, b: string): number {
   const pa = parseSemver(a)
   const pb = parseSemver(b)
   if (!pa || !pb) return normalizeVersion(a).localeCompare(normalizeVersion(b))
 
-  for (const [va, vb] of [[pa.major, pb.major], [pa.minor, pb.minor], [pa.patch, pb.patch]]) {
+  for (const [va, vb] of [
+    [pa.major, pb.major],
+    [pa.minor, pb.minor],
+    [pa.patch, pb.patch],
+    [pa.revision, pb.revision]
+  ]) {
     if (va !== vb) return va > vb ? 1 : -1
   }
 
@@ -75,8 +118,13 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-export function isUpdateAvailable(currentVersion: string, latestVersion: string): boolean {
+export function isUpdateAvailable(
+  currentVersion: string,
+  latestVersion: string,
+  channel: UpdateChannel = 'stable'
+): boolean {
   const parsedLatest = parseSemver(latestVersion)
-  if (!parsedLatest || parsedLatest.prerelease.length > 0) return false
+  if (!parsedLatest) return false
+  if (channel !== 'beta' && parsedLatest.prerelease.length > 0) return false
   return compareVersions(latestVersion, currentVersion) > 0
 }

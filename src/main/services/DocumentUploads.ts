@@ -3,7 +3,7 @@ import * as path from 'path'
 import { randomUUID } from 'crypto'
 import * as zlib from 'zlib'
 import { unzipSync } from 'fflate'
-import { formatByteSize } from '../../shared/codeContext'
+import { formatByteSize } from '../../shared/formatBytes'
 import {
   isSafeAttachmentRelativePath,
   isSafeUploadRelativePath,

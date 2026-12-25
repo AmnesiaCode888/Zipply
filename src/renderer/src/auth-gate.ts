@@ -13,6 +13,7 @@ import {
   isElectronAuthAvailable,
   loadAuthState,
   resolveAuthAvatarUrl,
+  startZipplyDeviceSignIn,
   startZipplySignIn,
   subscribeAuthState
 } from './services/authService'
@@ -43,6 +44,9 @@ const guestFormPane = document.getElementById('auth-gate-guest-form') as HTMLFor
 
 const zipplySignInBtn = document.getElementById('auth-gate-zipply') as HTMLButtonElement | null
 const zipplySignInLabelEl = document.getElementById('auth-gate-zipply-label')
+const deviceSignInBtn = document.getElementById('auth-gate-device') as HTMLButtonElement | null
+const deviceCodeEl = document.getElementById('auth-gate-device-code')
+const waitTextEl = document.getElementById('auth-gate-wait-text')
 const openGuestBtn = document.getElementById('auth-gate-guest') as HTMLButtonElement | null
 const cancelAuthBtn = document.getElementById('auth-gate-cancel') as HTMLButtonElement | null
 const authGuestFallbackBtn = document.getElementById('auth-gate-authorizing-guest') as HTMLButtonElement | null
@@ -281,7 +285,7 @@ function applyGateView(state: ZipplyAuthState): void {
     let nextSubtitle = ''
 
     if (isAuthorizing) {
-      nextTitle = 'Подтверди в браузере'
+      nextTitle = state.deviceFlow ? 'Введи код на сайте' : 'Подтверди в браузере'
     } else if (guestFormOpen) {
       nextTitle = 'Своя API'
       nextSubtitle = 'Укажи OpenAI-совместимый Base URL и модель.'
@@ -297,6 +301,18 @@ function applyGateView(state: ZipplyAuthState): void {
     }
     subtitleEl.textContent = nextSubtitle
     subtitleEl.hidden = nextSubtitle.length === 0
+  }
+
+  if (deviceCodeEl) {
+    if (isAuthorizing && state.deviceFlow?.userCode) {
+      deviceCodeEl.textContent = state.deviceFlow.userCode
+      deviceCodeEl.hidden = false
+      if (waitTextEl) waitTextEl.textContent = 'Ожидаем подтверждения на zipply.my…'
+    } else {
+      deviceCodeEl.hidden = true
+      deviceCodeEl.textContent = ''
+      if (waitTextEl) waitTextEl.textContent = 'Открыта ссылка на zipply.my…'
+    }
   }
 
   const nextZipplyLabel = isExpired ? 'Снова через Zipply' : 'Через Zipply'
@@ -390,8 +406,32 @@ function openGuestForm(): void {
   applyGateView(getCachedAuthState())
 }
 
+async function handleStartZipplyDeviceSignIn(): Promise<void> {
+  if (busy) return
+  cancelledByUser = false
+  guestFormOpen = false
+  setErrorMessage(null)
+  setControlsBusy(true)
+  try {
+    const next = await startZipplyDeviceSignIn()
+    applyGateView(next)
+  } catch (err) {
+    if (cancelledByUser && err instanceof Error && err.message === CANCELLED_MESSAGE) {
+      setErrorMessage(null)
+    } else {
+      setErrorMessage(err instanceof Error ? err.message : 'Не удалось выполнить вход по коду.')
+    }
+  } finally {
+    setControlsBusy(false)
+  }
+}
+
 zipplySignInBtn?.addEventListener('click', () => {
   void handleStartZipplySignIn()
+})
+
+deviceSignInBtn?.addEventListener('click', () => {
+  void handleStartZipplyDeviceSignIn()
 })
 
 openGuestBtn?.addEventListener('click', openGuestForm)

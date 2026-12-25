@@ -73,7 +73,7 @@ test('hashline formats tags deterministically and rejects stale or overlapping a
     { start_anchor: '99#AA', mode: 'replace', new_content: 'x' }
   ])
   assert.equal(oobRes.ok, false)
-  assert.match(oobRes.error, /Конец файла:/)
+  assert.match(oobRes.error, /Tail:/)
   assert.match(oobRes.error, /3#/)
 })
 

@@ -13,7 +13,6 @@ import type { AgentHistoryMessage, AgentSteerPayload } from '../../shared/agentE
 import type { AgentContentPart } from '../../shared/attachments'
 import type { NotificationSound } from '../../shared/notificationSounds'
 import type { ScheduledTaskCheck } from '../../shared/scheduledTasks'
-import type { CodeContextService } from '../services/context/CodeContextService'
 import type { UserPromptStore } from '../services/UserPromptStore'
 
 export interface AgentLifecycleObserver extends AgentRunObserver, InteractionObserver {
@@ -33,7 +32,6 @@ export class AgentIpcHandler {
     private readonly journal?: RunJournalStore,
     changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,
-    codeContext?: CodeContextService,
     userPrompt?: UserPromptStore,
     private readonly observer?: AgentLifecycleObserver,
     mcpServices?: McpIntegrationServices
@@ -43,7 +41,7 @@ export class AgentIpcHandler {
     })
     this.runs = new AgentRunService(this.interactions, provider, journal, changes, tasks, (sender, sessionId) => {
       this.playSoundIfBackground(sender, [sessionId], 'reply-ready')
-    }, codeContext, userPrompt, observer, mcpServices)
+    }, userPrompt, observer, mcpServices)
   }
 
   getRunService(): AgentRunService {

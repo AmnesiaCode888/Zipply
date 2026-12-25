@@ -392,3 +392,92 @@ test('stopping one child leaves teammates running, blackboard stays isolated, an
   assert.equal(parentBoard.getHypotheses().length, 1)
   await team.close()
 })
+
+test('auditor gets read-only shell/web, worker gets scoped edits only when parent is writable, and depth-2 recursion is capped', async () => {
+  const { SubagentManager } = load()
+  const { ToolBase } = loadTs('src/main/agent/core/ToolBase.ts')
+  const { Blackboard } = loadTs('src/main/agent/core/Blackboard.ts')
+  const { normalizeSubagentSnapshot } = loadTs('src/shared/subagents.ts')
+
+  class StubTool extends ToolBase {
+    constructor(n, mutates = false, domain = 'read') {
+      super()
+      this._n = n
+      this._m = mutates
+      this._d = domain
+    }
+    get name() { return this._n }
+    get description() { return this._n }
+    getExecutionPolicy() { return { domain: this._d, mutates: this._m, parallelSafe: !this._m, cacheable: false } }
+    async execute() { return { formattedContent: 'ok', success: true } }
+  }
+
+  const parentTools = [
+    new StubTool('read_file', false, 'read'),
+    new StubTool('edit_file', true, 'edit'),
+    new StubTool('terminal', false, 'shell'),
+    new StubTool('web_search', false, 'web')
+  ]
+  const seenToolsByCall = []
+  const transport = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    const names = (body.tools || []).map(t => t.function.name)
+    seenToolsByCall.push(names)
+    return answer({ content: 'done' })
+  }
+
+  const writableBoard = new Blackboard()
+  writableBoard.setArtifact('config', { model: 'test', stream: false, requestTransport: transport, accessMode: 'automatic' }, false)
+  writableBoard.setArtifact('parentAgentTools', parentTools, false)
+
+  const team = new SubagentManager(() => {}, new AbortController().signal)
+  const aud = team.spawn('Audit deps', 'auditor', writableBoard)
+  const wrk = team.spawn('Fix typo', 'worker', writableBoard)
+  await team.wait(undefined, 10000)
+
+  const audTools = seenToolsByCall.find(list => list.includes('web_search'))
+  assert.ok(audTools, 'auditor should receive web_search')
+  assert.ok(audTools.includes('terminal'))
+  assert.ok(!audTools.includes('edit_file'))
+  assert.ok(audTools.includes('manage_agents'))
+
+  const wrkTools = seenToolsByCall.find(list => list.includes('edit_file'))
+  assert.ok(wrkTools, 'worker should receive edit_file when parent is writable')
+  assert.ok(wrkTools.includes('manage_agents'))
+
+  // Parent read-only downgrades worker to read-only (no edit_file)
+  const roSeen = []
+  const roBoard = new Blackboard()
+  roBoard.setArtifact('config', {
+    model: 'test', stream: false, accessMode: 'read-only',
+    requestTransport: async (_u, init) => {
+      roSeen.push((JSON.parse(init.body).tools || []).map(t => t.function.name))
+      return answer({ content: 'ro done' })
+    }
+  }, false)
+  roBoard.setArtifact('parentAgentTools', parentTools, false)
+  team.spawn('Try edit', 'worker', roBoard)
+  await team.wait(undefined, 10000)
+  assert.ok(!roSeen[0].includes('edit_file'))
+
+  // Depth-2 manager only allows explorer/reviewer
+  const d2Team = new SubagentManager(() => {}, new AbortController().signal, { depth: 2 })
+  assert.throws(() => d2Team.spawn('Bad nested worker', 'worker', writableBoard), /read-only/)
+  assert.equal(normalizeSubagentSnapshot({ ...aud }).role, 'auditor')
+  assert.equal(normalizeSubagentSnapshot({ ...wrk }).role, 'worker')
+
+  await d2Team.close()
+  await team.close()
+})
+
+test('SubagentManager enforces shared MAX_AGENTS cap across nested teams', async () => {
+  const { SubagentManager } = load()
+  const sharedTreeState = { spawned: 23, maxTotal: 24 }
+  const root = new SubagentManager(() => {}, new AbortController().signal, { treeState: sharedTreeState })
+  const child = new SubagentManager(() => {}, new AbortController().signal, { depth: 2, treeState: sharedTreeState })
+  const input = board(async () => answer({ content: 'ok' }))
+  root.spawn('Allowed 24th agent', 'explorer', input)
+  assert.throws(() => child.spawn('Exceeds tree cap', 'explorer', input), /лимит сабагентов/)
+  await child.close()
+  await root.close()
+})

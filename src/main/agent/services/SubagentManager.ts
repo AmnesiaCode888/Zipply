@@ -19,6 +19,7 @@ import type { ChatConfig } from './chat/types'
 
 const DEFAULT_MAX_ACTIVE = 3
 const MAX_AGENTS = 24
+const MAX_SUBAGENT_DEPTH = 2
 const MAX_MESSAGES = 100
 const MAX_QUEUE_PER_AGENT = 12
 const MAX_PAIR_EXCHANGES = 12
@@ -29,16 +30,42 @@ const SAFE_TOOLS = new Set([
   'list_dir',
   'find_files',
   'grep_files',
-  'context_search',
+  'code_intel',
+  'workspace_diff'
+])
+const AUDITOR_TOOLS = new Set([
+  ...SAFE_TOOLS,
+  'terminal',
+  'web_search',
+  'web_fetch'
+])
+const WORKER_TOOLS = new Set([
+  'read_file',
+  'edit_file',
+  'write_file',
+  'list_dir',
+  'find_files',
+  'grep_files',
   'code_intel',
   'workspace_diff',
-  'project_memory'
+  'terminal',
+  'verify'
 ])
+
+const VALID_ROLES = new Set<SubagentRole>(['explorer', 'reviewer', 'auditor', 'worker'])
+
+function roleAllowedTools(role: SubagentRole, parentReadOnly: boolean): Set<string> {
+  if (role === 'auditor') return AUDITOR_TOOLS
+  if (role === 'worker' && !parentReadOnly) return WORKER_TOOLS
+  return SAFE_TOOLS
+}
 
 export interface SubagentManagerOptions {
   rootRunId?: string
   parentId?: string
+  depth?: number
   maxActive?: number
+  treeState?: { spawned: number; maxTotal: number }
   onSnapshotsChange?: (snapshots: SubagentSnapshot[]) => void
 }
 
@@ -101,6 +128,12 @@ function rolePromptInstructions(role: SubagentRole): string {
   if (role === 'reviewer') {
     return 'Role: Zipply Code Reviewer (read-only). Audit logic, architecture, edge cases, access checks, and risks from source files. List inspected files and verification limits; report key findings via team_message.'
   }
+  if (role === 'auditor') {
+    return 'Role: Zipply Auditor (read-only shell + web). Inspect source, run non-mutating diagnostic commands, check references, cite exact paths/evidence/exit codes, and share findings via team_message.'
+  }
+  if (role === 'worker') {
+    return 'Role: Zipply Worker. Implement only the assigned scoped changes using edit_file/write_file, verify with the narrowest relevant check, report touched files and check status via team_message.'
+  }
   return 'Role: Zipply Researcher (read-only). Inspect code, dependencies, and project facts; cite exact file paths, symbols, and verified observations. Share key findings or queries via team_message.'
 }
 
@@ -115,7 +148,9 @@ export class SubagentManager extends EventEmitter {
   private readonly waitingOn = new Map<string, Set<string>>()
   private readonly rootRunId: string
   private readonly parentId: string
+  private readonly currentDepth: number
   private readonly maxActive: number
+  private readonly treeState: { spawned: number; maxTotal: number }
   private readonly onSnapshotsChange?: (snapshots: SubagentSnapshot[]) => void
   private closed = false
   private messageCount = 0
@@ -129,7 +164,9 @@ export class SubagentManager extends EventEmitter {
     super()
     this.rootRunId = options?.rootRunId || randomUUID()
     this.parentId = options?.parentId || 'parent'
+    this.currentDepth = typeof options?.depth === 'number' && options.depth >= 1 ? Math.floor(options.depth) : 1
     this.maxActive = typeof options?.maxActive === 'number' && options.maxActive >= 1 ? Math.floor(options.maxActive) : DEFAULT_MAX_ACTIVE
+    this.treeState = options?.treeState ?? { spawned: 0, maxTotal: MAX_AGENTS }
     this.onSnapshotsChange = options?.onSnapshotsChange
     signal.addEventListener('abort', this.onAbort, { once: true })
     if (signal.aborted) this.closed = true
@@ -216,7 +253,15 @@ export class SubagentManager extends EventEmitter {
 
   spawn(task: string, role: SubagentRole, board: Blackboard, options?: SubagentSpawnOptions): SubagentSnapshot {
     if (this.closed) throw new Error('Запуск команды уже завершён.')
-    if (this.records.size >= MAX_AGENTS) throw new Error('Достигнут лимит сабагентов для этого запуска.')
+    if (this.records.size >= MAX_AGENTS || this.treeState.spawned >= this.treeState.maxTotal) {
+      throw new Error('Достигнут лимит сабагентов для этого запуска.')
+    }
+    if (this.currentDepth > MAX_SUBAGENT_DEPTH) {
+      throw new Error(`Достигнута максимальная глубина вложенности сабагентов (${MAX_SUBAGENT_DEPTH}).`)
+    }
+    if (this.currentDepth >= 2 && (role === 'auditor' || role === 'worker')) {
+      throw new Error('Вложенные сабагенты глубины 2 могут использовать только read-only роли explorer или reviewer.')
+    }
     const config = board.getArtifact<ChatConfig>('config') || {}
     const tools = board.getArtifact<ToolBase[]>('parentAgentTools') || []
     const budget = board.getArtifact<RunBudget>('runBudget')
@@ -241,7 +286,7 @@ export class SubagentManager extends EventEmitter {
         id,
         parentId: this.parentId,
         rootRunId: this.rootRunId,
-        depth: 1,
+        depth: this.currentDepth,
         role,
         roleLabel,
         name: cleanName,
@@ -262,6 +307,7 @@ export class SubagentManager extends EventEmitter {
       startedAt: now
     }
     this.records.set(id, record)
+    this.treeState.spawned++
     this.publish(record)
     if (shouldQueue) {
       record.pendingStart = { config, tools, budget, tokenLimit }
@@ -302,10 +348,23 @@ export class SubagentManager extends EventEmitter {
     const role = record.snapshot.role
     const constraints = record.snapshot.constraints
     const team = this
+    const parentReadOnly = parentConfig.accessMode === 'read-only' || parentConfig.planMode === true
+    const effectiveReadOnly = role === 'worker' ? parentReadOnly : true
+    const allowNestedSpawn = this.currentDepth < MAX_SUBAGENT_DEPTH && (role === 'auditor' || role === 'worker')
+    const nestedTeam = allowNestedSpawn
+      ? new SubagentManager(this.emitUpdate, record.controller.signal, {
+          rootRunId: this.rootRunId,
+          parentId: record.snapshot.id,
+          depth: this.currentDepth + 1,
+          maxActive: Math.min(2, this.maxActive),
+          treeState: this.treeState,
+          onSnapshotsChange: this.onSnapshotsChange
+        })
+      : undefined
     class ChildAgent extends AgentBase {
       get id(): string { return `subagent_${role}` }
       get name(): string { return record.snapshot.name }
-      get isReadOnly(): boolean { return true }
+      get isReadOnly(): boolean { return effectiveReadOnly }
       getRoleInstructions() {
         return {
           role,
@@ -316,9 +375,10 @@ export class SubagentManager extends EventEmitter {
       getSystemPrompt(context: AgentContext): string { return SystemPromptPipeline.compile(this.id, context).systemPromptPrefix }
     }
     const child = new ChildAgent()
-    for (const tool of parentTools) if (SAFE_TOOLS.has(tool.name)) child.addTool(tool)
+    const allowedSet = roleAllowedTools(role, parentReadOnly)
+    for (const tool of parentTools) if (allowedSet.has(tool.name)) child.addTool(tool)
     child.addTool(new TeamMessageTool(team, record.snapshot.id))
-    child.addTool(new TeamControlTool(team, true))
+    child.addTool(new TeamControlTool(nestedTeam ?? team, !nestedTeam, Boolean(nestedTeam)))
     child.addTool(new TeamWaitTool(team, record.snapshot.id))
     const parentBoard = new Blackboard()
     if (reservation) parentBoard.setArtifact('runBudget', reservation.budget, false)
@@ -331,16 +391,20 @@ export class SubagentManager extends EventEmitter {
     record.startedAt = startedAt
     const config: ChatConfig = {
       ...parentConfig,
-      accessMode: 'read-only', planMode: false, sandbox: undefined,
+      accessMode: effectiveReadOnly ? 'read-only' : (parentConfig.accessMode || 'confirm'),
+      planMode: false,
+      sandbox: role === 'auditor'
+        ? { profile: 'read-only', network: parentConfig.sandbox?.network ?? 'off', writableRoots: [] }
+        : effectiveReadOnly ? undefined : parentConfig.sandbox,
       taskState: {
         goal: record.snapshot.task,
-        constraints: ['Только чтение', ...(constraints || [])],
+        constraints: [...(effectiveReadOnly ? ['Read-only'] : ['Scoped edits only']), ...(constraints || [])],
         acceptanceCriteria: [],
         confirmedFacts: [],
         nextStep: ''
       },
-      askUser: undefined, confirmAction: undefined, consumeSteers: undefined,
-      consumeAgentMessages: () => this.consumeChildMessages(record),
+      askUser: undefined, confirmAction: effectiveReadOnly ? undefined : parentConfig.confirmAction, consumeSteers: undefined,
+      consumeAgentMessages: () => [...this.consumeChildMessages(record), ...(nestedTeam ? nestedTeam.consumeParentMessages() : [])],
       beforeTeamFinal: undefined,
       onFinalizing: finalizing => { record.finalizing = finalizing },
       onRunCheckpoint: undefined, onMutationStart: undefined, onMutationResult: undefined,
@@ -389,6 +453,7 @@ export class SubagentManager extends EventEmitter {
       } catch (err) {
         error = err instanceof Error ? err.message : String(err)
       } finally {
+        await nestedTeam?.close()
         record.finalizing = false
         this.waitingOn.delete(record.snapshot.id)
         reservation?.release()
@@ -755,12 +820,17 @@ export class TeamWaitTool extends ToolBase {
 }
 
 export class TeamControlTool extends ToolBase {
-  constructor(private readonly manager: SubagentManager, private readonly child = false) { super() }
+  constructor(
+    private readonly manager: SubagentManager,
+    private readonly child = false,
+    private readonly nestedOnlyReadOnly = false
+  ) { super() }
   get name(): string { return this.child ? 'team_list' : 'manage_agents' }
   get description(): string {
-    return this.child
-      ? 'List teammates, IDs, and statuses.'
-      : 'Manage read-only subagents (skip for 1-2 reads). Subagents lack parent history: include exact paths, goal, output format in task/context. Actions: spawn(task,role), list, wait(agent_id?, timeout_ms<=30000), send(agent_id|agent_ids,message), followup(agent_id,task), stop(agent_id).'
+    if (this.child) return 'List teammates, IDs, and statuses.'
+    return this.nestedOnlyReadOnly
+      ? 'Spawn read-only helper subagents (explorer/reviewer, depth 2). Actions: spawn(task,role), list, wait, send, followup, stop.'
+      : 'Manage subagents (skip for 1-2 reads). Roles: explorer/reviewer (read-only), auditor (read-only shell+web), worker (scoped edits+verify). Actions: spawn, list, wait, send, followup, stop.'
   }
   get parameters(): Record<string, ToolParameterDef> {
     return this.child
@@ -768,7 +838,7 @@ export class TeamControlTool extends ToolBase {
       : {
           action: { type: 'string', enum: ['spawn', 'list', 'wait', 'send', 'followup', 'stop'], required: true },
           task: { type: 'string', description: 'For spawn/followup.' },
-          role: { type: 'string', enum: ['explorer', 'reviewer'] },
+          role: { type: 'string', enum: this.nestedOnlyReadOnly ? ['explorer', 'reviewer'] : ['explorer', 'reviewer', 'auditor', 'worker'] },
           name: { type: 'string' },
           constraints: { type: 'array', items: { type: 'string' } },
           context: { type: 'string', description: 'Parent context (spawn).' },
@@ -788,11 +858,12 @@ export class TeamControlTool extends ToolBase {
       const id = typeof a.agent_id === 'string' && a.agent_id.trim() ? a.agent_id.trim() : undefined
       const task = typeof a.task === 'string' ? a.task.trim() : ''
       if (action === 'spawn') {
-        if (!task || task.length > MAX_MESSAGE_LENGTH || (a.role !== undefined && a.role !== 'explorer' && a.role !== 'reviewer')) {
-          throw new Error(`Укажите задачу до ${MAX_MESSAGE_LENGTH} символов и роль explorer или reviewer.`)
+        const requestedRole = a.role === undefined ? 'explorer' : String(a.role)
+        if (!task || task.length > MAX_MESSAGE_LENGTH || !VALID_ROLES.has(requestedRole as SubagentRole)) {
+          throw new Error(`Укажите задачу до ${MAX_MESSAGE_LENGTH} символов и роль explorer, reviewer, auditor или worker.`)
         }
         const constraints = Array.isArray(a.constraints) ? a.constraints.map(item => String(item).trim()).filter(Boolean) : undefined
-        value = this.manager.spawn(task, a.role === 'reviewer' ? 'reviewer' : 'explorer', board, {
+        value = this.manager.spawn(task, requestedRole as SubagentRole, board, {
           name: typeof a.name === 'string' ? a.name : undefined,
           constraints,
           context: typeof a.context === 'string' ? a.context : undefined,

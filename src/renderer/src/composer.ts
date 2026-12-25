@@ -22,13 +22,7 @@ import { initSttOnboarding } from './voice/stt-onboarding'
 import { initChatStatusPill } from './chatStatusPill'
 import { initMessageActions } from './message-actions'
 import { createProjectsController } from './projects'
-import {
-  formatVectorStatusSummary,
-  getWorkspaceVectorStatus,
-  initCodeContextStore,
-  subscribeCodeContextStatus
-} from './services/codeContextStore'
-import { getActiveWorkspaceContext, requestOpenWorkspaceSmartSearch, setActiveWorkspaceContext } from './services/workspaceContext'
+import { setActiveWorkspaceContext } from './services/workspaceContext'
 import { getChatLiveStatus, subscribeChatStatus } from './services/chatStatusStore'
 import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AccessMode } from './services/settingsService'
 import { rollText } from './text-reel'
@@ -55,15 +49,6 @@ const contextWrap = form?.querySelector<HTMLElement>('#composer-context-wrap')
 const contextTrigger = form?.querySelector<HTMLButtonElement>('#composer-context-trigger')
 const contextDetails = form?.querySelector<HTMLElement>('#composer-context-details')
 const contextWindowEl = form?.querySelector<HTMLElement>('#composer-context-window')
-const contextIndexRow = form?.querySelector<HTMLElement>('#composer-context-index-row')
-const contextIndexEl = form?.querySelector<HTMLElement>('#composer-context-index')
-const contextSavingsRow = form?.querySelector<HTMLElement>('#composer-context-savings-row')
-const contextSavingsEl = form?.querySelector<HTMLElement>('#composer-context-savings')
-const contextCompressionRow = form?.querySelector<HTMLElement>('#composer-context-compression-row')
-const contextCompressionGroup = form?.querySelector<HTMLElement>('#composer-context-compression')
-const contextActionsRow = form?.querySelector<HTMLElement>('#composer-context-actions')
-const contextSmartSearchBtn = form?.querySelector<HTMLButtonElement>('#composer-context-smart-search')
-const contextReindexBtn = form?.querySelector<HTMLButtonElement>('#composer-context-reindex')
 const accessWrap = form?.querySelector<HTMLElement>('#composer-access-wrap')
 const accessTrigger = form?.querySelector<HTMLButtonElement>('#composer-access-trigger')
 const accessLabel = form?.querySelector<HTMLElement>('#composer-access-label')
@@ -233,66 +218,6 @@ if (form && input && tray && send && field && header && feed && list) {
     if (contextWindowEl) contextWindowEl.textContent = counts
   }
 
-  const syncCompressionButtons = (level: string): void => {
-    if (!contextCompressionGroup) return
-    for (const btn of contextCompressionGroup.querySelectorAll<HTMLButtonElement>('[data-level]')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.level === level))
-    }
-  }
-
-  const refreshContextIndexCard = async (): Promise<void> => {
-    const api = window.api?.codeContext
-    const ctx = getActiveWorkspaceContext()
-    if (!api || !ctx.folderPath) {
-      if (contextIndexRow) contextIndexRow.hidden = true
-      if (contextSavingsRow) contextSavingsRow.hidden = true
-      if (contextCompressionRow) contextCompressionRow.hidden = true
-      if (contextActionsRow) contextActionsRow.hidden = true
-      return
-    }
-    try {
-      const cachedStatus = getWorkspaceVectorStatus(ctx.folderPath)
-      const [fetchedStatus, savings] = await Promise.all([
-        cachedStatus ? Promise.resolve(cachedStatus) : api.getStatus(ctx.folderPath),
-        api.getSavings ? api.getSavings(ctx.folderPath, ctx.sessionId || 'default') : Promise.resolve({ totalCalls: 0, savedTokens: 0, savingsPercent: 0, baselineTokens: 0, returnedTokens: 0 })
-      ])
-      const idxStatus = getWorkspaceVectorStatus(ctx.folderPath) ?? fetchedStatus
-      if (getActiveWorkspaceContext().folderPath !== ctx.folderPath) return
-      if (contextIndexRow && contextIndexEl) {
-        const summary = idxStatus.vectorState === 'vectorizing'
-          ? formatVectorStatusSummary(idxStatus)
-          : idxStatus.state === 'ready'
-            ? (idxStatus.fileCount > 0 ? `Готов · ${idxStatus.fileCount} файлов` : 'Готов')
-            : idxStatus.state === 'indexing'
-              ? 'Обновляется…'
-              : idxStatus.state === 'error'
-                ? 'Ошибка'
-                : 'Не проиндексирован'
-        contextIndexEl.textContent = summary
-        contextIndexRow.hidden = false
-      }
-      if (contextSavingsRow && contextSavingsEl) {
-        if (savings.totalCalls > 0) {
-          contextSavingsEl.textContent = `−${contextTokens.format(savings.savedTokens)} tok (${savings.savingsPercent}%)`
-          contextSavingsRow.hidden = false
-        } else {
-          contextSavingsRow.hidden = true
-        }
-      }
-      if (contextCompressionRow) {
-        syncCompressionButtons(idxStatus.compression)
-        contextCompressionRow.hidden = false
-      }
-      if (contextActionsRow) contextActionsRow.hidden = false
-      if (contextReindexBtn) contextReindexBtn.disabled = idxStatus.state === 'indexing'
-    } catch {
-      if (contextIndexRow) contextIndexRow.hidden = true
-      if (contextSavingsRow) contextSavingsRow.hidden = true
-      if (contextCompressionRow) contextCompressionRow.hidden = true
-      if (contextActionsRow) contextActionsRow.hidden = true
-    }
-  }
-
   let closeContextDetails: () => void = () => {}
   let closeAccessMenu: () => void = () => {}
 
@@ -305,7 +230,6 @@ if (form && input && tray && send && field && header && feed && list) {
       contextDetails.inert = !shown
       if (shown) {
         closeAccessMenu()
-        void refreshContextIndexCard()
       } else {
         pinned = false
       }
@@ -338,38 +262,6 @@ if (form && input && tray && send && field && header && feed && list) {
       event.preventDefault()
       event.stopPropagation()
     }, { capture: true })
-
-    contextCompressionGroup?.addEventListener('click', async event => {
-      const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-level]')
-      const level = btn?.dataset.level as 'off' | 'lite' | 'standard' | 'max' | undefined
-      if (!level || !window.api?.codeContext) return
-      syncCompressionButtons(level)
-      await window.api.codeContext.updateSettings({ compression: level })
-    })
-
-    contextSmartSearchBtn?.addEventListener('click', () => {
-      showContextDetails(false)
-      requestOpenWorkspaceSmartSearch()
-    })
-
-    contextReindexBtn?.addEventListener('click', async () => {
-      const folder = getActiveWorkspaceContext().folderPath
-      if (!folder || !window.api?.codeContext) return
-      contextReindexBtn.disabled = true
-      if (contextIndexEl) contextIndexEl.textContent = 'индексация…'
-      try {
-        await window.api.codeContext.reindex(folder, true)
-      } finally {
-        await refreshContextIndexCard()
-      }
-    })
-
-    subscribeCodeContextStatus(status => {
-      const folder = getActiveWorkspaceContext().folderPath
-      if (contextTrigger.ariaExpanded === 'true' && folder && (!status || status.workspacePath.toLowerCase() === folder.toLowerCase())) {
-        void refreshContextIndexCard()
-      }
-    })
   }
 
   if (accessWrap && accessTrigger && accessMenu) {
@@ -880,7 +772,6 @@ if (form && input && tray && send && field && header && feed && list) {
     agent.onScheduledTasksChanged(requestScheduledTasks)
     requestScheduledTasks()
   }
-  initCodeContextStore()
   syncActiveWorkspace()
   initChatStatusPill()
   syncContext()

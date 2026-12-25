@@ -57,6 +57,7 @@ interface SessionEntry {
   sandboxProfile?: SandboxProfile
   sandboxNetwork?: SandboxNetworkPolicy
   sandboxRootsKey?: string
+  redactSecrets?: boolean
   title: string
   command: string
   cwd: string
@@ -105,6 +106,7 @@ export interface StartCommandOptions {
   maxChars?: number
   dependencyPaths?: string[]
   sandbox?: SandboxPolicy
+  redactSecrets?: boolean
   abortSignal?: AbortSignal
   onSession?: (session: TerminalSessionSummary) => void
   onOutput?: (delta: string) => void
@@ -478,8 +480,8 @@ export class TerminalSessionManager extends EventEmitter {
     if (!rawChunk) return
     const filtered = this.filterSentinelChunk(entry, rawChunk)
     if (!filtered) return
-    // Scrub tokens/passwords at ingestion so secrets never hit rawBuffer, disk logs, or IPC history.
-    const chunk = redactTerminalSecrets(filtered)
+    // Scrub tokens/passwords at ingestion so secrets never hit rawBuffer, disk logs, or IPC history unless explicitly disabled.
+    const chunk = entry.redactSecrets === false ? filtered : redactTerminalSecrets(filtered)
     entry.rawBuffer += chunk
     if (entry.rawBuffer.length > MAX_RAW_BUFFER) {
       const drop = entry.rawBuffer.length - MAX_RAW_BUFFER
@@ -590,9 +592,16 @@ export class TerminalSessionManager extends EventEmitter {
     entry.child = child
     entry.tty = false
 
+    // The shell can close its pipes between the writable check and a write (EPIPE).
+    const onPipeError = (error: Error): void => {
+      if (!entry.endedAt && !entry.stopping) this.appendRaw(entry, `\r\nОшибка связи с терминалом: ${error.message}\r\n`)
+    }
+    child.stdin?.on('error', onPipeError)
+
     const wireStream = (stream: NodeJS.ReadableStream | null): void => {
       if (!stream) return
       const decoder = new StringDecoder('utf8')
+      stream.on('error', onPipeError)
       stream.on('data', (buf: Buffer) => this.appendRaw(entry, decoder.write(buf)))
       stream.on('end', () => {
         const rest = decoder.end()
@@ -675,6 +684,7 @@ export class TerminalSessionManager extends EventEmitter {
       sandboxProfile: sandboxPolicy.profile,
       sandboxNetwork: sandboxPolicy.network,
       sandboxRootsKey: sandboxRootsKey(sandboxPolicy.writableRoots),
+      redactSecrets: options.redactSecrets !== false,
       title: options.title?.trim().replace(/\s+/g, ' ').slice(0, 72) || summarizeCommandTitle(options.command, name),
       command: options.command,
       cwd: options.cwd,
@@ -706,7 +716,7 @@ export class TerminalSessionManager extends EventEmitter {
     this.spawnBackend(entry, prepared.command, prepared.windowsCommandLine ?? prepared.args, prepared.env, cols, rows, effectivePty)
 
     const onDataForward = (chunk: string): void => {
-      options.onOutput?.(normalizeTerminalText(chunk))
+      options.onOutput?.(normalizeTerminalText(chunk, { redactSecrets: entry.redactSecrets }))
     }
     if (options.onOutput) entry.events.on('data', onDataForward)
 
@@ -790,6 +800,7 @@ export class TerminalSessionManager extends EventEmitter {
     maxChars?: number
     dependencyPaths?: string[]
     sandbox?: SandboxPolicy
+    redactSecrets?: boolean
     abortSignal?: AbortSignal
     onSession?: (session: TerminalSessionSummary) => void
   }): Promise<CommandStepResult> {
@@ -835,6 +846,7 @@ export class TerminalSessionManager extends EventEmitter {
       sandboxProfile: sandboxPolicy.profile,
       sandboxNetwork: sandboxPolicy.network,
       sandboxRootsKey: sandboxRootsKey(sandboxPolicy.writableRoots),
+      redactSecrets: options.redactSecrets !== false,
       title: options.title?.trim().replace(/\s+/g, ' ').slice(0, 72) || name,
       command: options.initialCommand || name,
       cwd: options.cwd,
@@ -961,6 +973,7 @@ export class TerminalSessionManager extends EventEmitter {
       maxLines?: number
       maxChars?: number
       reusedSession?: boolean
+      redactSecrets?: boolean
     },
     abortSignal?: AbortSignal
   ): Promise<CommandStepResult> {
@@ -978,6 +991,9 @@ export class TerminalSessionManager extends EventEmitter {
       throw new Error('Операция отменена пользователем.')
     }
 
+    if (options?.redactSecrets !== undefined) {
+      entry.redactSecrets = options.redactSecrets !== false
+    }
     const yieldTimeMs = Math.max(0, Math.min(30000, options?.yieldTimeMs ?? 5000))
     const kind = entry.shellKind ?? resolveTerminalShell('auto').kind
     const token = randomUUID().slice(0, 6)
@@ -1182,7 +1198,7 @@ export class TerminalSessionManager extends EventEmitter {
     entry.llmCursor = entry.rawOffset + entry.rawBuffer.length
 
     if (typeof tailLines === 'number' && tailLines > 0) {
-      const normalized = normalizeTerminalText(entry.rawBuffer)
+      const normalized = normalizeTerminalText(entry.rawBuffer, { redactSecrets: entry.redactSecrets })
       const lines = normalized.split('\n')
       rawSlice = lines.slice(-tailLines).join('\n')
     }
@@ -1199,7 +1215,8 @@ export class TerminalSessionManager extends EventEmitter {
       sessionId: entry.id,
       maxLines: effectiveMaxLines,
       maxChars: effectiveMaxChars,
-      isError: isError ?? (entry.exitCode !== null && entry.exitCode !== 0)
+      isError: isError ?? (entry.exitCode !== null && entry.exitCode !== 0),
+      redactSecrets: entry.redactSecrets
     })
     return {
       session,

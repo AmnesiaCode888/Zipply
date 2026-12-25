@@ -60,7 +60,13 @@ export class ProcessManager {
       }
     }
     const append = (text: string): void => { entry.output += text; if (entry.output.length > MAX_OUTPUT) { const drop = entry.output.length - MAX_OUTPUT; entry.output = entry.output.slice(drop); entry.offset += drop }; entry.events.emit('change') }
-    for (const stream of [child.stdout, child.stderr]) if (stream) { const decoder = new StringDecoder('utf8'); stream.on('data', (chunk: Buffer) => append(decoder.write(chunk))); stream.on('end', () => { const rest = decoder.end(); if (rest) append(rest) }) }
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream) continue
+      const decoder = new StringDecoder('utf8')
+      stream.on('data', (chunk: Buffer) => append(decoder.write(chunk)))
+      stream.on('error', error => append(`Ошибка чтения вывода: ${error.message}`))
+      stream.on('end', () => { const rest = decoder.end(); if (rest) append(rest) })
+    }
     child.on('error', (error) => { runCleanup(); append(`Ошибка запуска: ${error.message}`); entry.status = 'failed'; entry.endedAt = Date.now(); entry.events.emit('change') })
     child.on('exit', (code, signal) => { entry.exitSeen = true; if (entry.stopping && entry.status !== 'failed') entry.status = 'stopped'; entry.exitCode = code; entry.signal = signal; entry.events.emit('change') })
     child.on('close', (code, signal) => { runCleanup(); if (entry.status !== 'failed') entry.status = entry.stopping ? 'stopped' : 'exited'; entry.exitCode = code; entry.signal = signal; entry.endedAt = Date.now(); entry.events.emit('change'); this.prune() })
@@ -115,7 +121,11 @@ export class ProcessManager {
   async stopSenderRequest(senderId: number, requestId: string): Promise<void> { await Promise.allSettled([...this.entries.values()].filter(e => e.owner.senderId === senderId && e.requestId === requestId && !e.endedAt).map(e => this.stop(e.owner, e.id))) }
   async stopSession(senderId: number, sessionId: string): Promise<void> { await Promise.allSettled([...this.entries.values()].filter(e => e.owner.senderId === senderId && e.owner.sessionId === sessionId && !e.endedAt).map(e => this.stop(e.owner, e.id))) }
   async stopSender(senderId: number): Promise<void> { await Promise.allSettled([...this.entries.values()].filter(e => e.owner.senderId === senderId && !e.endedAt).map(e => this.stop(e.owner, e.id))) }
-  async shutdown(): Promise<void> { await Promise.allSettled([...this.entries.values()].filter(e => !e.endedAt).map(e => this.stop(e.owner, e.id))) }
+  async shutdown(): Promise<void> {
+    const entries = [...this.entries.values()]
+    await Promise.allSettled(entries.filter(e => !e.endedAt).map(e => this.stop(e.owner, e.id)))
+    await Promise.allSettled(entries.map(e => e.cleanupPromise))
+  }
 }
 
 export const processManager = new ProcessManager()

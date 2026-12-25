@@ -34,6 +34,26 @@ function load(file, mocks = {}) {
   return mod.exports
 }
 
+test('startup tolerates unreadable settings and secrets without overwriting them', () => {
+  const { TrayCoordinator } = load('src/main/services/TrayCoordinator.ts')
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
+  let writes = 0
+  const broken = { get: () => { throw new Error('locked') }, set: () => { writes++ } }
+  const tray = new TrayCoordinator({ storage: broken })
+  assert.equal(tray.shouldHideOnClose(), true)
+  tray.dispose()
+  const auth = new ZipplyAuthService({
+    userDataDir: os.tmpdir(), secrets: broken,
+    storage: { get: () => ({ exists: true, value: 'null' }), set: broken.set }
+  })
+  const provider = new ProviderSettings(broken, auth)
+  assert.equal(auth.getState().authMode, 'unselected')
+  assert.throws(() => provider.save({ authMode: 'guest' }), /locked/)
+  assert.equal(writes, 0)
+  auth.dispose()
+})
+
 test('DocumentUploads.saveDocument rejects executable and non-document extensions', async () => {
   const { saveDocument } = load('src/main/services/DocumentUploads.ts')
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-savedoc-'))
@@ -150,40 +170,6 @@ test('ProviderSettings handles corrupt stored JSON, validates keys before mutati
   assert.equal(syncedMode, 'guest', 'importGuestModels should notify auth.setAuthMode("guest")')
 })
 
-test('WorkspaceContextDb.flush preserves dirty state when write fails so a subsequent flush retries', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-ctxdb-'))
-  try {
-    let failOnce = true
-    const fsPromisesMock = {
-      ...fs,
-      writeFile: async (...args) => {
-        if (failOnce) {
-          failOnce = false
-          throw new Error('ENOSPC: simulated disk error')
-        }
-        return fs.writeFile(...args)
-      }
-    }
-    const { WorkspaceContextDb } = load('src/main/services/context/WorkspaceContextDb.ts', {
-      'fs/promises': fsPromisesMock
-    })
-    const db = new WorkspaceContextDb(path.join(dir, 'context.db'))
-    await db.open()
-    db.upsertFileAndChunks(
-      { path: 'a.ts', sha256: 'hash1', mtimeMs: 1, sizeBytes: 10, language: 'typescript', indexedAt: 1 },
-      []
-    )
-    await db.flush()
-    // Second flush should still see dirty === true and write the DB file cleanly now
-    await db.flush()
-    const stat = await fs.stat(db.dbFilePath)
-    assert.ok(stat.size > 0, 'DB file should exist after retry flush')
-    await db.close()
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true })
-  }
-})
-
 test('DocumentUploads concurrent PDF extraction restores original console.log and console.warn', async () => {
   const origLog = console.log
   const origWarn = console.warn
@@ -242,11 +228,28 @@ test('ZipplyAuthService loopback server handles malformed /callback URL without 
   }
 })
 
-test('LocalSttService.dispose kills active downloadModel child process', async () => {
+test('malformed LSP packets and disconnected pipes fail just the analysis', async () => {
+  const { runLspSession } = load('src/main/agent/services/LspClient.ts')
+  const { PassThrough } = require('node:stream')
+  for (const kind of ['packet', 'pipe']) {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      exitCode: null, signalCode: null, kill: () => false
+    })
+    const session = runLspSession({ child, serverLabel: 'LSP', timeoutMs: 1000, initializeParams: {} })
+    if (kind === 'pipe') child.stdout.emit('error', new Error('EPIPE'))
+    else child.stdout.write('Content-Length: 4\r\n\r\nnull')
+    assert.match((await session).error, kind === 'pipe' ? /EPIPE/ : /Некорректный ответ/)
+  }
+})
+
+test('LocalSttService defers Python probing, cancels pending startup and kills active downloads on dispose', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-stt-dl-'))
   const scriptPath = path.join(dir, 'fake-stt.py')
   await fs.writeFile(scriptPath, 'print("ok")')
   let killed = false
+  let probes = 0
+  let spawns = 0
   const fakeChild = new EventEmitter()
   fakeChild.stderr = new EventEmitter()
   fakeChild.stdout = new EventEmitter()
@@ -257,19 +260,39 @@ test('LocalSttService.dispose kills active downloadModel child process', async (
   }
   const { LocalSttService } = load('src/main/services/LocalSttService.ts', {
     'node:child_process': {
-      spawn: () => fakeChild
+      spawnSync: () => { probes++; return { status: 0 } },
+      spawn: () => { spawns++; return fakeChild }
     }
   })
-  const stt = new LocalSttService({
+  const idle = new LocalSttService({ userDataDir: dir, scriptPath })
+  assert.equal(probes, 0)
+  idle.dispose()
+  const options = {
     userDataDir: dir,
     modelsDir: path.join(dir, 'stt-models'),
     pythonPath: 'python',
     scriptPath
-  })
+  }
+  const pending = new LocalSttService(options)
+  const download = pending.downloadModel('faster-whisper-large-v3-turbo')
+  const daemon = pending.ensureRunning()
+  pending.dispose()
+  await Promise.all([assert.rejects(download, /остановлен/), assert.rejects(daemon, /остановлен/)])
+  assert.equal(spawns, 0)
+  const stt = new LocalSttService(options)
   const dlPromise = stt.downloadModel('faster-whisper-large-v3-turbo').catch(() => {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(spawns, 1)
   stt.dispose()
   await dlPromise
   assert.equal(killed, true, 'dispose() must kill active downloadModel child process')
+  const voice = new LocalSttService(options)
+  const ready = voice.ensureRunning()
+  await new Promise(resolve => setImmediate(resolve))
+  fakeChild.stdout.emit('data', Buffer.from('READY po'))
+  fakeChild.stdout.emit('data', Buffer.from('rt=9001 device=cpu model=test\n'))
+  assert.equal((await ready).port, 9001)
+  voice.dispose()
   await fs.rm(dir, { recursive: true, force: true })
 })
 

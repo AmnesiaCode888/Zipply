@@ -111,6 +111,13 @@ export async function startZipplySignIn(): Promise<ZipplyAuthState> {
   return publishState(await window.api!.auth!.signIn())
 }
 
+export async function startZipplyDeviceSignIn(): Promise<ZipplyAuthState> {
+  if (!isElectronAuthAvailable() || !window.api?.auth?.signInDevice) {
+    return publishState({ ...DEFAULT_BROWSER_STATE })
+  }
+  return publishState(await window.api.auth.signInDevice())
+}
+
 export function cancelZipplySignIn(): void {
   if (!isElectronAuthAvailable()) return
   window.api!.auth!.cancelSignIn()

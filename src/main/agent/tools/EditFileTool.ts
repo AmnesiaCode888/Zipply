@@ -53,6 +53,30 @@ export class EditFileTool extends ToolBase {
     return 'After read_file use one of old_string+new_string, edits[], anchor_edits[]. Strip LINE#HASH| from text.'
   }
 
+  getDefinitionForMode(mode: 'hybrid' | 'hashline' | 'string'): { description: string; parameters: Record<string, ToolParameterDef> } {
+    if (mode === 'hashline') {
+      return {
+        description: 'After read_file edit using anchor_edits[] with LINE#TAG anchors. Omit LINE#TAG| from new_string.',
+        parameters: {
+          path: this.parameters.path,
+          anchor_edits: this.parameters.anchor_edits
+        }
+      }
+    }
+    if (mode === 'string') {
+      return {
+        description: 'After read_file replace exact old_string with new_string.',
+        parameters: {
+          path: this.parameters.path,
+          old_string: this.parameters.old_string,
+          new_string: this.parameters.new_string,
+          replace_all: this.parameters.replace_all
+        }
+      }
+    }
+    return { description: this.description, parameters: this.parameters }
+  }
+
   get parameters(): Record<string, ToolParameterDef> {
     return {
       path: {

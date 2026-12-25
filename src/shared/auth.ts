@@ -2,7 +2,7 @@ import { formatModelDisplayName } from './models'
 
 export type AuthMode = 'unselected' | 'zipply' | 'guest'
 export type ZipplySessionStatus = 'signed_out' | 'authorizing' | 'authenticated' | 'expired'
-export type ZipplyModelCategory = 'chat' | 'classifier' | 'embeddings'
+export type ZipplyModelCategory = 'chat'
 
 export const ZIPPLY_OAUTH_API_BASE_URL = 'https://api.zipply.my'
 export const ZIPPLY_OAUTH_AUTHORIZE_UI_URL = 'https://web.zipply.my/oauth/authorize'
@@ -17,7 +17,6 @@ export interface ZipplyCodeModel {
   description?: string | null
   category: ZipplyModelCategory
   context_length: number
-  is_cybersecurity?: boolean
   icon_key?: string | null
   icon_url?: string | null
   is_default?: boolean
@@ -48,9 +47,28 @@ export interface UsageWindowSnapshot {
   remainingApprox: number | null
 }
 
+export interface SubscriptionWindowSnapshot {
+  window: string
+  status: string
+  remainingPercent: number | null
+  usedPercent: number | null
+  resetsAt: string | null
+}
+
+export interface ZipplySubscriptionSnapshot {
+  planId: string | null
+  planName: string | null
+  expiresAt: string | null
+  isBudgetPlan: boolean
+  windows: SubscriptionWindowSnapshot[]
+}
+
 export interface ZipplyLimitsSnapshot {
   fiveHours: UsageWindowSnapshot
   week: UsageWindowSnapshot
+  cycle?: UsageWindowSnapshot | null
+  subscription?: ZipplySubscriptionSnapshot | null
+  wallet?: { available: number; reserved: number } | null
   activePlanId: string | null
   activeExpiresAt: string | null
   averageCostPerRequest: number | null
@@ -81,6 +99,12 @@ export interface ZipplyAvatarPayload {
   mimeType: string
 }
 
+export interface ZipplyDeviceFlowState {
+  userCode: string
+  verificationUri: string
+  expiresAt: number
+}
+
 export interface ZipplyAuthState {
   authMode: AuthMode
   sessionStatus: ZipplySessionStatus
@@ -91,6 +115,7 @@ export interface ZipplyAuthState {
   models: ZipplyCodeModel[]
   modelsFetchedAt: number | null
   lastError: string | null
+  deviceFlow?: ZipplyDeviceFlowState | null
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -154,11 +179,53 @@ export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot 
   const dto = asRecord(raw)
   if (!dto) return null
   const active = asRecord(dto.active)
+  const subRaw = asRecord(dto.subscription)
+  const walletRaw = asRecord(dto.wallet)
+  const rawSubWindows = Array.isArray(subRaw?.windows) ? subRaw.windows : []
+  const subscription: ZipplySubscriptionSnapshot | null = subRaw
+    ? {
+        planId: asNonEmptyString(subRaw.planId),
+        planName: asNonEmptyString(subRaw.planName),
+        expiresAt: asNonEmptyString(subRaw.expiresAt),
+        isBudgetPlan: subRaw.isBudgetPlan === true,
+        windows: rawSubWindows
+          .map((item): SubscriptionWindowSnapshot | null => {
+            const w = asRecord(item)
+            const windowName = asNonEmptyString(w?.window)
+            if (!windowName) return null
+            const rem = typeof w?.remainingPercent === 'number' && Number.isFinite(w.remainingPercent)
+              ? w.remainingPercent
+              : null
+            const used = typeof w?.usedPercent === 'number' && Number.isFinite(w.usedPercent)
+              ? w.usedPercent
+              : rem !== null
+                ? Math.max(0, Math.min(100, 100 - rem))
+                : null
+            return {
+              window: windowName,
+              status: asNonEmptyString(w?.status) || 'active',
+              remainingPercent: rem,
+              usedPercent: used,
+              resetsAt: asNonEmptyString(w?.resetsAt)
+            }
+          })
+          .filter((item): item is SubscriptionWindowSnapshot => item !== null)
+      }
+    : null
+  const wallet = walletRaw
+    ? {
+        available: asFiniteNumber(walletRaw.available, 0),
+        reserved: asFiniteNumber(walletRaw.reserved, 0)
+      }
+    : null
   return {
     fiveHours: mapWindowSnapshot(dto.fiveHours),
     week: mapWindowSnapshot(dto.week),
-    activePlanId: asNonEmptyString(active?.planId),
-    activeExpiresAt: asNonEmptyString(active?.expiresAt ?? active?.expiresAtUtc),
+    ...(dto.cycle ? { cycle: mapWindowSnapshot(dto.cycle) } : {}),
+    ...(subscription ? { subscription } : {}),
+    ...(wallet ? { wallet } : {}),
+    activePlanId: asNonEmptyString(active?.planId) || subscription?.planId || null,
+    activeExpiresAt: asNonEmptyString(active?.expiresAt ?? active?.expiresAtUtc) || subscription?.expiresAt || null,
     averageCostPerRequest: typeof dto.averageCostPerRequest === 'number' && Number.isFinite(dto.averageCostPerRequest)
       ? dto.averageCostPerRequest
       : null,
@@ -166,10 +233,7 @@ export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot 
   }
 }
 
-function normalizeModelCategory(raw: unknown): ZipplyModelCategory {
-  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
-  if (clean === 'classifier' || clean === 'classifiers' || clean === 'decisions') return 'classifier'
-  if (clean === 'embeddings' || clean === 'embedding') return 'embeddings'
+function normalizeModelCategory(_raw: unknown): ZipplyModelCategory {
   return 'chat'
 }
 
@@ -221,13 +285,22 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
     const requiredPlanName = asNonEmptyString(rec?.required_plan_name)
     const lockReason = asNonEmptyString(rec?.lock_reason)
 
+    const rawCategory = typeof rec?.category === 'string' ? rec.category.trim().toLowerCase() : ''
+    if (
+      rawCategory === 'classifier' ||
+      rawCategory === 'classifiers' ||
+      rawCategory === 'decisions' ||
+      rawCategory === 'embeddings' ||
+      rawCategory === 'embedding'
+    ) {
+      continue
+    }
     models.push({
       id,
       display_name: formatModelDisplayName(id, asNonEmptyString(rec?.display_name)),
       description: asNonEmptyString(rec?.description),
       category: normalizeModelCategory(rec?.category),
       context_length: contextLen,
-      is_cybersecurity: rec?.is_cybersecurity === true || rec?.is_cybersecurity === 'true',
       icon_key: asNonEmptyString(rec?.icon_key),
       icon_url: asNonEmptyString(rec?.icon_url),
       is_default: rec?.is_default === true,

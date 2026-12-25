@@ -8,10 +8,6 @@ export interface RouterModelRoles {
   model: string
   /** Дешёвая / быстрая текстовая модель (в т.ч. для автоназваний, компакции и голоса). */
   fastModel: string
-  /** Модель классификатора. */
-  classifierModel: string
-  /** Модель векторизации (embeddings). */
-  embeddingModel: string
   /** Локальная модель распознавания речи (Whisper / GigaAM / Parakeet). */
   voiceModel: string
 }
@@ -21,8 +17,6 @@ export interface CustomPresetProfile {
   apiMode: ApiMode
   model: string
   fastModel: string
-  classifierModel: string
-  embeddingModel: string
   hasKey: boolean
   models: ZipplyCodeModel[]
 }
@@ -56,8 +50,6 @@ export interface ProviderSettingsInput {
   model: string
   reasoningEffort?: string
   fastModel?: string
-  classifierModel?: string
-  embeddingModel?: string
   voiceModel?: string
   apiKey?: string
   tavilyApiKey?: string

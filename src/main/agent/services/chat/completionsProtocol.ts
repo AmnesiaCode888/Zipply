@@ -1,5 +1,6 @@
 import type { OpenAiMessage } from '../../core/ContextCompactor'
 import { applyAnthropicCacheControl } from './messageSanitizer'
+import { checkProviderError, parseProviderChunk } from './providerError'
 import {
   normalizeUsage,
   type ChatConfig,
@@ -19,10 +20,26 @@ export interface CompletionsBodyOptions {
   isOpenAI: boolean
   isOpenRouter: boolean
   cacheSeed: string
+  baseUrl?: string
+  omitOptionalFields?: ReadonlySet<string>
+}
+
+function resolveReasoningAdapter(options: CompletionsBodyOptions): 'openai' | 'openrouter' | 'deepseek' | 'zai' | 'vllm' | 'none' {
+  const { config, isOpenAI, isOpenRouter, cleanModel, baseUrl } = options
+  if (config.reasoningAdapter) return config.reasoningAdapter
+  if (isOpenRouter) return 'openrouter'
+  if (isOpenAI || config.authMode === 'zipply') return 'openai'
+  const url = (baseUrl || config.baseUrl || '').toLowerCase()
+  const model = cleanModel.toLowerCase()
+  if (url.includes('api.z.ai') || url.includes('bigmodel.cn')) return 'zai'
+  if (url.includes('api.deepseek.com') || /deepseek/.test(model)) return 'deepseek'
+  if (url.includes('api.moonshot.') || /kimi/.test(model)) return 'openai'
+  if (/(?:qwen|minimax)/i.test(model) && /(?:localhost|127\.0\.0\.1|:\d{4,5}\/)/.test(url)) return 'vllm'
+  return 'openai'
 }
 
 export function buildCompletionsBody(options: CompletionsBodyOptions): Record<string, unknown> {
-  const { cleanModel, messages, tools, config, isStreaming, isOpenAI, isOpenRouter, cacheSeed } = options
+  const { cleanModel, messages, tools, config, isStreaming, isOpenAI, isOpenRouter, cacheSeed, omitOptionalFields } = options
   const supportsPromptCacheKey = isOpenAI || (!isOpenRouter && /^(?:(?:openai[-/])?(?:gpt-|o[134])|codex)/i.test(cleanModel))
   const supportsExplicitCacheControl = (isOpenRouter || config.authMode === 'zipply')
     && /^(?:anthropic[-/]|claude[-/]|google\/gemini|gemini-)/i.test(cleanModel)
@@ -36,13 +53,13 @@ export function buildCompletionsBody(options: CompletionsBodyOptions): Record<st
     stream: isStreaming
   }
 
-  if (isStreaming && (isOpenAI || isOpenRouter || config.authMode === 'zipply')) {
+  if (isStreaming && !config.disableStreamUsage && !omitOptionalFields?.has('stream_options')) {
     body.stream_options = { include_usage: true }
   }
   if (isOpenRouter && typeof config.sessionId === 'string' && config.sessionId.trim()) {
     body.session_id = config.sessionId.trim()
   }
-  if (supportsPromptCacheKey || config.promptCacheKey) {
+  if ((supportsPromptCacheKey || config.promptCacheKey) && !omitOptionalFields?.has('prompt_cache_key')) {
     body.prompt_cache_key = cacheSeed
   }
   if (typeof config.temperature === 'number') {
@@ -56,11 +73,20 @@ export function buildCompletionsBody(options: CompletionsBodyOptions): Record<st
     body.tool_choice = 'auto'
   }
   if (config.reasoningEffort && config.reasoningEffort !== 'default') {
-    if (isOpenRouter) {
-      body.reasoning = config.reasoningEffort === 'none' || config.reasoningEffort === 'off'
-        ? { enabled: false }
-        : { effort: config.reasoningEffort }
-    } else if (isOpenAI || config.authMode === 'zipply') {
+    const effort = config.reasoningEffort.trim().toLowerCase()
+    const disabled = effort === 'none' || effort === 'off'
+    const adapter = resolveReasoningAdapter(options)
+    if (adapter === 'openrouter' && !omitOptionalFields?.has('reasoning')) {
+      body.reasoning = disabled ? { enabled: false } : { effort: config.reasoningEffort }
+    } else if (adapter === 'zai' && !omitOptionalFields?.has('thinking')) {
+      body.thinking = { type: disabled ? 'disabled' : 'enabled' }
+    } else if (adapter === 'vllm' && !omitOptionalFields?.has('chat_template_kwargs')) {
+      body.chat_template_kwargs = { enable_thinking: !disabled }
+    } else if (adapter === 'deepseek') {
+      if (!omitOptionalFields?.has('reasoning_effort')) {
+        body.reasoning_effort = config.reasoningEffort
+      }
+    } else if (adapter === 'openai' && !omitOptionalFields?.has('reasoning_effort')) {
       body.reasoning_effort = config.reasoningEffort
     }
   }
@@ -77,9 +103,10 @@ export async function parseCompletionsResponse(
 ): Promise<ChatResponse> {
   if (!isStreaming) {
     const json = await response.json()
+    checkProviderError(json)
     const choice = json?.choices?.[0]
     const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined
-    const rawContent = choice?.message?.content
+    const rawContent = choice?.message?.content ?? choice?.message?.refusal
     let content = typeof rawContent === 'string'
       ? rawContent
       : Array.isArray(rawContent)
@@ -166,26 +193,17 @@ export async function parseCompletionsStream(
 
   const processLine = (trimmed: string): boolean => {
     if (!trimmed) return false
-    if (trimmed === 'data: [DONE]') {
+    if (!trimmed.startsWith('data:')) return false
+    const payload = trimmed.slice(5).trim()
+    if (!payload) return false
+    if (payload === '[DONE]') {
       seenDone = true
       // The provider has completed the response; do not wait for the
       // underlying connection to close or treat a later reset as failure.
       void reader.cancel().catch(() => {})
       return true
     }
-    if (!trimmed.startsWith('data: ')) return false
-
-    let chunk: any
-    try {
-      chunk = JSON.parse(trimmed.slice(6))
-    } catch {
-      return false
-    }
-
-    if (chunk.error) {
-      const detail = typeof chunk.error === 'string' ? chunk.error : chunk.error.message
-      throw new Error(`Ошибка провайдера: ${typeof detail === 'string' && detail.trim() ? detail.slice(0, 300) : 'неизвестная ошибка'}`)
-    }
+    const chunk = parseProviderChunk(payload)
 
     if (chunk.usage) {
       usage = normalizeUsage(chunk.usage)
@@ -209,8 +227,8 @@ export async function parseCompletionsStream(
     }
 
     // Content chunks (also parsing inline <think>...</think> tags if emitted)
-    if (delta.content) {
-      pendingThink += delta.content
+    if (delta.content || delta.refusal) {
+      pendingThink += delta.content || delta.refusal
       while (pendingThink) {
         const tag = inThinkTag ? '</think>' : '<think>'
         const tagIndex = pendingThink.indexOf(tag)
@@ -315,6 +333,9 @@ export async function parseCompletionsStream(
         if (processLine(line.trim())) break readStream
       }
     }
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    throw error
   } finally {
     emitThinkText(pendingThink)
     reader.releaseLock()

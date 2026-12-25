@@ -2,7 +2,7 @@
 
 declare const __APP_VERSION__: string | undefined
 
-import { app, BrowserWindow, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import iconAsset from '../../resources/icon.png?asset'
@@ -33,8 +33,12 @@ import { ProviderSettings } from './services/ProviderSettings'
 import { isApiPresetId } from '../shared/apiPresets'
 import { ZipplyAuthService } from './services/ZipplyAuthService'
 import { AuthIpcHandler } from './ipc/AuthIpcHandler'
+import { TelemetryService } from './services/TelemetryService'
+import { TelemetryIpcHandler } from './ipc/TelemetryIpcHandler'
 import { isMainFrame, requireMainFrame } from './ipc/agentIpcTypes'
 import { UpdateService } from './services/UpdateService'
+import { AppStatusService } from './services/AppStatusService'
+import { AppStatusIpcHandler } from './ipc/AppStatusIpcHandler'
 import { SecretStore } from './services/SecretStore'
 import { processManager } from './agent/services/ProcessManager'
 import { terminalSessionManager } from './agent/services/TerminalSessionManager'
@@ -47,8 +51,6 @@ import { SessionStore } from './services/SessionStore'
 import { ScheduledTaskStore } from './services/ScheduledTaskStore'
 import { WorkspaceChangesService } from './services/changes/WorkspaceChangesService'
 import { registerRendererSecretIpc } from './ipc/RendererSecretIpc'
-import { CodeContextService } from './services/context/CodeContextService'
-import { CodeContextIpcHandler } from './ipc/CodeContextIpcHandler'
 import { UserPromptStore } from './services/UserPromptStore'
 import { UserPromptIpcHandler } from './ipc/UserPromptIpcHandler'
 import { McpConfigStore } from './services/mcp/McpConfigStore'
@@ -113,10 +115,14 @@ app.on('open-url', (event, url) => {
 
 app.whenReady().then(async () => {
   if (!process.env.ZIPPLY_E2E_ROOT && typeof app.setAsDefaultProtocolClient === 'function') {
-    if (process.defaultApp && process.argv.length >= 2) {
-      app.setAsDefaultProtocolClient('zipplycode', process.execPath, [path.resolve(process.argv[1])])
-    } else {
-      app.setAsDefaultProtocolClient('zipplycode')
+    try {
+      if (process.defaultApp && process.argv.length >= 2) {
+        app.setAsDefaultProtocolClient('zipplycode', process.execPath, [path.resolve(process.argv[1])])
+      } else {
+        app.setAsDefaultProtocolClient('zipplycode')
+      }
+    } catch (error) {
+      console.warn('Не удалось зарегистрировать ссылки zipplycode', error)
     }
   }
   await migrateLegacyLinuxFolders()
@@ -177,10 +183,18 @@ app.whenReady().then(async () => {
   })
 
   windowIpcHandler.register(scale => windowManager.setInterfaceScale(scale))
+  const appVersion =
+    app.isPackaged
+      ? app.getVersion()
+      : (typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : app.getVersion())
+  let activeTelemetry: TelemetryService | undefined
   const authService = new ZipplyAuthService({
     userDataDir: app.getPath('userData'),
     secrets,
     storage,
+    appVersion,
+    onAuthRefreshFailure: () => activeTelemetry?.recordAuthRefreshFailure(),
+    onHttpOutcome: (status, latencyMs) => activeTelemetry?.recordHttpOutcome(status, latencyMs),
     openExternal: safeOpenExternal,
     focusWindow: () => {
       windowManager.showMainWindow()
@@ -230,14 +244,48 @@ app.whenReady().then(async () => {
       isApiPresetId(payload.presetId) ? payload.presetId : undefined
     )
   })
-  const appVersion =
-    app.isPackaged
-      ? app.getVersion()
-      : (typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : app.getVersion())
   const updateService = new UpdateService({
     currentVersion: appVersion,
     isPackaged: app.isPackaged,
-    openExternal: safeOpenExternal
+    storage,
+    userDataDir: app.getPath('userData'),
+    openExternal: safeOpenExternal,
+    openPath: (target) => shell.openPath(target),
+    showItemInFolder: (target) => shell.showItemInFolder(target),
+    onQuitForInstall: () => {
+      windowManager.markQuitting(true)
+      app.quit()
+    }
+  })
+  const appStatusService = new AppStatusService({
+    currentVersion: appVersion,
+    getChannel: () => updateService.getChannel()
+  })
+  new AppStatusIpcHandler(appStatusService).register()
+  appStatusService.start()
+  const telemetryService = new TelemetryService({
+    appVersion,
+    isPackaged: app.isPackaged,
+    storage,
+    authService,
+    userDataDir: app.getPath('userData'),
+    getUpdateStatus: () => updateService.getState().status,
+    getLocale: () => app.getLocale?.() ?? null,
+    onFatalCrash: () => {
+      app.exit(1)
+    }
+  })
+  activeTelemetry = telemetryService
+  new TelemetryIpcHandler(telemetryService).register()
+  telemetryService.installGlobalErrorHooks()
+  telemetryService.start()
+  app.on('render-process-gone', (_event, _wc, details) => {
+    void telemetryService.reportError(
+      'auto_crash',
+      'critical',
+      new Error(`Renderer process gone: ${details.reason} (exit ${details.exitCode})`),
+      'Renderer process crashed'
+    )
   })
   new UpdateIpcHandler(updateService).register()
   new DebugIpcHandler().register()
@@ -251,13 +299,6 @@ app.whenReady().then(async () => {
     const contents = windowManager.getMainWindow()?.webContents
     if (contents && !contents.isDestroyed()) contents.send('agent:scheduledTasksChanged')
   })
-  const codeContext = new CodeContextService({
-    userDataDir: app.getPath('userData'),
-    storage,
-    getChatConfig: () => provider.getChatConfig()
-  })
-  const codeContextIpc = new CodeContextIpcHandler(codeContext, () => windowManager.getMainWindow()?.webContents)
-  codeContextIpc.register()
   const userPromptStore = new UserPromptStore(app.getPath('userData'), storage, (state) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -346,8 +387,8 @@ app.whenReady().then(async () => {
   activeTrayManager = trayManager
 
   windowManager.setLifecycleHooks({
-    shouldHideOnClose: () => trayEnabled && trayCoordinator.shouldHideOnClose(),
-    shouldHideOnMinimize: () => trayEnabled && trayCoordinator.shouldHideOnMinimize(),
+    shouldHideOnClose: () => trayManager.isAvailable() && trayCoordinator.shouldHideOnClose(),
+    shouldHideOnMinimize: () => trayManager.isAvailable() && trayCoordinator.shouldHideOnMinimize(),
     onHiddenToTray: () => {
       trayCoordinator.handleHiddenToTray()
       trayManager.refresh()
@@ -375,7 +416,6 @@ app.whenReady().then(async () => {
     runJournal,
     workspaceChanges,
     scheduledTasks,
-    codeContext,
     userPromptStore,
     {
       onRunStarted: (params) => trayCoordinator.onAgentRunStarted(params),
@@ -480,7 +520,9 @@ app.whenReady().then(async () => {
       isTrustedPermissionTarget(webContents, requestingUrl, isMain)
     )
   })
-  const mainWindow = windowManager.createMainWindow({ startHidden: startHiddenInTray })
+  const mainWindow = windowManager.createMainWindow({ startHidden: startHiddenInTray && trayManager.isAvailable() })
+  const senderId = mainWindow.webContents.id
+  mainWindow.webContents.on('render-process-gone', () => agentIpcHandler.getRunService().cancelSender(senderId))
   mainWindow.on('show', () => trayManager.refresh())
   mainWindow.on('hide', () => trayManager.refresh())
   void authService.syncInBackground().catch(() => {})
@@ -505,8 +547,11 @@ app.whenReady().then(async () => {
 
   shutdownServices = async () => {
     authService.dispose()
+    appStatusService.dispose()
+    updateService.installOnQuitIfReady()
     updateService.dispose()
     localStt.dispose()
+    telemetryService.dispose()
     voiceOverlay.dispose()
     trayManager.dispose()
     trayCoordinator.dispose()
@@ -514,9 +559,8 @@ app.whenReady().then(async () => {
     powerMonitor.removeListener('resume', onSystemResume)
     workspaceIpcHandler.closeAllWatchers()
     workspaceChanges.closeAllWatchers()
-    codeContextIpc.dispose()
     telegramIpc.dispose()
-    await Promise.allSettled([telegramBot.stop(), mcpRuntime.disposeAll(), codeContext.dispose(), sessions.flush()])
+    await Promise.allSettled([telegramBot.stop(), mcpRuntime.disposeAll(), sessions.flush()])
   }
 
   app.on('activate', () => {
@@ -527,12 +571,13 @@ app.whenReady().then(async () => {
       windowManager.createMainWindow()
     }
   })
+}).catch(error => {
+  console.error('[Zipply] Ошибка запуска', error)
+  dialog.showErrorBox('Не удалось запустить Zipply', error instanceof Error ? error.message : String(error))
+  app.quit()
 })
 
 app.on('window-all-closed', () => {
-  if (trayEnabled && !windowManager.isQuitting() && activeTrayCoordinator?.shouldHideOnClose()) {
-    return
-  }
   if (process.platform !== 'darwin') {
     app.quit()
   }

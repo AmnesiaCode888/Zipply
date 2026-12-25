@@ -5,16 +5,18 @@ const Module = require('node:module')
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const os = require('node:os')
+const workspace = require('./sandbox-workspace.cjs').createSandboxWorkspace()
+
 function load(file) { const r = buildSync({ entryPoints: [file], bundle: true, platform: 'node', format: 'cjs', write: false, packages: 'external' }); const m = new Module(path.resolve(file), module); m.filename = path.resolve(file); m.paths = module.paths; m._compile(r.outputFiles[0].text, m.filename); return m.exports }
 
 test('long running process can be polled across requests and stopped only by its owner', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
   const manager = new ProcessManager()
-  const owner = { senderId: 1, sessionId: 'chat-a', workspace: process.cwd() }
+  const owner = { senderId: 1, sessionId: 'chat-a', workspace }
   const stranger = { ...owner, sessionId: 'chat-b' }
   try {
     const command = `node -e "console.log('ready');setInterval(()=>{},1000)"`
-    const started = await manager.start(owner, 'request-a', command, process.cwd())
+    const started = await manager.start(owner, 'request-a', command, workspace)
     assert.ok(started.id)
     await assert.rejects(manager.poll(stranger, started.id, 0, 0), /не найден/i)
     const polled = await manager.poll(owner, started.id, 0, 5000)
@@ -27,11 +29,11 @@ test('long running process can be polled across requests and stopped only by its
 
 test('request cancellation stops only processes started during that request', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
-  const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
+  const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   const command = `node -e "setInterval(()=>{},1000)"`
   try {
-    const old = await manager.start(owner, 'old', command, process.cwd())
-    const current = await manager.start(owner, 'new', command, process.cwd())
+    const old = await manager.start(owner, 'old', command, workspace)
+    const current = await manager.start(owner, 'new', command, workspace)
     await manager.stopRequest(owner, 'new')
     assert.equal((await manager.poll(owner, current.id, 0, 0)).status, 'stopped')
     assert.equal((await manager.poll(owner, old.id, 0, 0)).status, 'running')
@@ -40,9 +42,9 @@ test('request cancellation stops only processes started during that request', as
 
 test('concurrent stop calls share the same termination', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
-  const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
+  const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
-    const entry = await manager.start(owner, 'req', 'node -e "setInterval(()=>{},1000)"', process.cwd())
+    const entry = await manager.start(owner, 'req', 'node -e "setInterval(()=>{},1000)"', workspace)
     const results = await Promise.allSettled([manager.stop(owner, entry.id), manager.stop(owner, entry.id)])
     assert.deepEqual(results.map(r => r.status), ['fulfilled', 'fulfilled'])
   } finally { await manager.shutdown() }
@@ -50,10 +52,10 @@ test('concurrent stop calls share the same termination', async () => {
 
 test('poll paginates large output without advancing past unread characters', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
-  const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
+  const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   const expected = 'x'.repeat(50000) + '\n' + 'line\n'.repeat(400)
   try {
-    const started = await manager.start(owner, 'req', 'node -e "process.stdout.write(\'x\'.repeat(50000)+\'\\n\'+\'line\\n\'.repeat(400))"', process.cwd())
+    const started = await manager.start(owner, 'req', 'node -e "process.stdout.write(\'x\'.repeat(50000)+\'\\n\'+\'line\\n\'.repeat(400))"', workspace)
     let cursor = 0, output = ''
     for (let i = 0; i < 50; i++) {
       const part = await manager.poll(owner, started.id, cursor, 1000)
@@ -66,21 +68,21 @@ test('poll paginates large output without advancing past unread characters', asy
 })
 
 test('UTF-8 characters split between stream chunks are reconstructed', async () => {
-  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
+  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-process-')); const script = path.join(dir, 'unicode.js')
   try {
     await fs.writeFile(script, "const b=Buffer.from('Привет');process.stdout.write(b.subarray(0,1));setTimeout(()=>process.stdout.write(b.subarray(1)),100)")
-    const started = await manager.start(owner, 'req', `node "${script}"`, process.cwd()); let cursor = 0, output = ''
+    const started = await manager.start(owner, 'req', `node "${script}"`, workspace); let cursor = 0, output = ''
     for (let i = 0; i < 20; i++) { const p = await manager.poll(owner, started.id, cursor, 1000); output += p.output; cursor = p.cursor; if (p.status === 'exited' && !p.output) break }
     assert.equal(output, 'Привет')
   } finally { await manager.shutdown(); await fs.rm(dir, { recursive: true, force: true }) }
 })
 
 test('retained completed processes have a fixed upper bound', async () => {
-  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
+  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
     for (let i = 0; i < 25; i++) {
-      const started = await manager.start(owner, String(i), 'node -e "process.stdout.write(\'ok\')"', process.cwd())
+      const started = await manager.start(owner, String(i), 'node -e "process.stdout.write(\'ok\')"', workspace)
       let cursor = 0
       for (;;) { const p = await manager.poll(owner, started.id, cursor, 1000); cursor = p.cursor; if (p.status === 'exited') break }
     }
@@ -89,18 +91,18 @@ test('retained completed processes have a fixed upper bound', async () => {
 })
 
 test('a failing process reports its nonzero exit code', async () => {
-  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
+  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
-    const started = await manager.start(owner, 'req', 'node -e "process.exit(7)"', process.cwd()); let cursor = 0, final
+    const started = await manager.start(owner, 'req', 'node -e "process.exit(7)"', workspace); let cursor = 0, final
     for (;;) { final = await manager.poll(owner, started.id, cursor, 1000); cursor = final.cursor; if (final.status === 'exited' || final.status === 'failed') break }
     assert.equal(final.exitCode, 7)
   } finally { await manager.shutdown() }
 })
 
 test('stopping a shell also terminates its running child', async () => {
-  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
+  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
-    const started = await manager.start(owner, 'req', 'node -e "console.log(process.pid);setInterval(()=>{},1000)"', process.cwd())
+    const started = await manager.start(owner, 'req', 'node -e "console.log(process.pid);setInterval(()=>{},1000)"', workspace)
     let cursor = 0, output = ''
     for (let i = 0; i < 10 && !/\d+/.test(output); i++) { const p = await manager.poll(owner, started.id, cursor, 2000); output += p.output; cursor = p.cursor }
     const pid = Number(output.match(/\d+/)?.[0]); assert.ok(pid > 0, output)
@@ -115,8 +117,8 @@ test('process is not reported as exited until its output streams close', async (
   const original = cp.spawn; let child
   cp.spawn = () => { child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.pid = 12345; queueMicrotask(() => child.emit('spawn')); return child }
   try {
-    const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace: process.cwd() }
-    const started = await manager.start(owner, 'req', 'mock', process.cwd())
+    const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
+    const started = await manager.start(owner, 'req', 'mock', workspace)
     child.emit('exit', 0, null)
     assert.equal((await manager.poll(owner, started.id, 0, 0)).status, 'running')
     child.stdout.write('late output'); child.stdout.end(); child.stderr.end(); child.emit('close', 0, null)

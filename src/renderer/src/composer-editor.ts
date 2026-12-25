@@ -3,7 +3,7 @@ import {
   type ChatAttachment,
   type UserMessageSegment
 } from '../../shared/attachments'
-import { formatByteSize } from '../../shared/codeContext'
+import { formatByteSize } from '../../shared/formatBytes'
 import {
   applyVoiceSegmentInsertion,
   buildContextualModelParts,

@@ -138,7 +138,7 @@ export class VoiceContextClassifier {
       options.classifyFn ??
       (async (config, messages, model, abortSignal) => {
         const response = await ChatService.classify(
-          { ...config, classifierModel: model ?? config.classifierModel },
+          { ...config, fastModel: model ?? config.fastModel },
           messages,
           { maxTokens: 160, abortSignal }
         )
@@ -158,10 +158,7 @@ export class VoiceContextClassifier {
       return deterministic
     }
 
-    const model =
-      config.classifierModel?.trim() ||
-      config.fastModel?.trim() ||
-      config.model?.trim()
+    const model = config.fastModel?.trim() || config.model?.trim()
     if (!model) {
       return deterministic
     }
@@ -185,7 +182,7 @@ export class VoiceContextClassifier {
     const signal = abortSignal ? AbortSignal.any([abortSignal, timeoutSignal]) : timeoutSignal
 
     try {
-      const raw = await this.classifyFn({ ...config, classifierModel: model }, messages, model, signal)
+      const raw = await this.classifyFn({ ...config, fastModel: model }, messages, model, signal)
       const parsed = JSON.parse(stripJsonFences(raw)) as Partial<VoiceContextGateResult>
       const confidence =
         typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)

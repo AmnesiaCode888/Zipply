@@ -126,6 +126,7 @@ if (workspace && trigger) {
     if (routerSaveButton) {
       routerSaveButton.hidden = panelId !== 'providers'
     }
+    if (panelId === 'data') systemData.refreshStorageSize()
     if (content) content.scrollTop = 0
   }
 
@@ -136,6 +137,9 @@ if (workspace && trigger) {
     emptyState: searchEmpty,
     heading,
     onSearchLabel: label => {
+      if (!workspace.dataset.searching) {
+        systemData.refreshStorageSize()
+      }
       workspace.dataset.searching = 'true'
       setTopbarLabel(label)
     },
@@ -165,8 +169,7 @@ if (workspace && trigger) {
       agentTerminal.sync()
       systemData.refreshStorageSize()
       void systemData.refreshDebugStatus()
-    },
-    onCodeContextCleared: () => agentTerminal.syncCodeContext()
+    }
   })
 
   const agentTerminal = mountAgentTerminalSection({
@@ -177,7 +180,7 @@ if (workspace && trigger) {
     },
     showStatus,
     onStorageChanged: () => {
-      if (isOpen()) systemData.refreshStorageSize()
+      if (isOpen() && activePanel === 'data') systemData.refreshStorageSize()
     }
   })
 
@@ -185,9 +188,8 @@ if (workspace && trigger) {
     root: workspace,
     isOpen,
     showStatus,
-    onStorageChanged: () => systemData.refreshStorageSize(),
-    onCodeContextChanged: () => {
-      void agentTerminal.syncCodeContext()
+    onStorageChanged: () => {
+      if (isOpen() && activePanel === 'data') systemData.refreshStorageSize()
     }
   })
 
@@ -196,7 +198,7 @@ if (workspace && trigger) {
     showStatus,
     onModeChanged: () => {
       void providersModels.refresh()
-      systemData.refreshStorageSize()
+      if (isOpen() && activePanel === 'data') systemData.refreshStorageSize()
     }
   })
 
@@ -228,9 +230,7 @@ if (workspace && trigger) {
     appSettings = loadSettings()
     syncGeneralControls()
     agentTerminal.sync()
-    systemData.refreshStorageSize()
     void systemData.refreshDebugStatus()
-    void agentTerminal.syncCodeContext()
     void providersModels.refresh()
     void accountSection.refresh()
     showStatus('')
@@ -244,7 +244,6 @@ if (workspace && trigger) {
     if (isOpen()) {
       search.clear()
       selectTab(pendingPanel)
-      systemData.refreshStorageSize()
       return
     }
     window.dispatchEvent(new CustomEvent('zipply:set-section', { detail: { section: 'settings' } }))
@@ -342,9 +341,7 @@ if (workspace && trigger) {
 
   syncGeneralControls()
   agentTerminal.sync()
-  systemData.refreshStorageSize()
   void systemData.refreshDebugStatus()
-  void agentTerminal.syncCodeContext()
   void telegramSection.refresh()
 }
 

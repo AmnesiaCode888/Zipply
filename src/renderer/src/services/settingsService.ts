@@ -1,6 +1,6 @@
 import { appStorage } from './appStorage'
 import { isValidChatSessions } from '../../../shared/chatValidation'
-import { formatByteSize } from '../../../shared/codeContext'
+import { formatByteSize } from '../../../shared/formatBytes'
 import {
   DEFAULT_TRAY_SETTINGS,
   normalizeTraySettings,
@@ -309,8 +309,6 @@ function defaultRouterStatus(): ProviderStatus {
     reasoningEffort: 'medium',
     reasoningByModel: {},
     fastModel: DEFAULT_GUEST_MODELS.fastModel,
-    classifierModel: DEFAULT_GUEST_MODELS.classifierModel,
-    embeddingModel: DEFAULT_GUEST_MODELS.embeddingModel,
     voiceModel: DEFAULT_GUEST_MODELS.voiceModel,
     hasKey: false,
     hasTavilyKey: false,
@@ -323,8 +321,6 @@ function defaultRouterStatus(): ProviderStatus {
       apiMode: 'chat_completions',
       model: DEFAULT_GUEST_MODELS.model,
       fastModel: DEFAULT_GUEST_MODELS.fastModel,
-      classifierModel: DEFAULT_GUEST_MODELS.classifierModel,
-      embeddingModel: DEFAULT_GUEST_MODELS.embeddingModel,
       hasKey: false,
       models: [],
       presetProfiles: {}
@@ -388,10 +384,6 @@ export function loadLocalRouterStatus(): ProviderStatus {
         : {}
     const apiMode = normalizeApiMode(parsed.apiMode, presetId)
     const fastModel = normalizeModelField(parsed.fastModel, preset.defaultModels.fastModel)
-    const classifierModel = normalizeModelField(parsed.classifierModel, preset.defaultModels.classifierModel)
-    const embeddingModel = preset.supportsEmbeddings
-      ? normalizeModelField(parsed.embeddingModel, preset.defaultModels.embeddingModel)
-      : (typeof parsed.embeddingModel === 'string' ? parsed.embeddingModel.trim() : '')
     const hasKey = hasStoredSecret || Boolean(parsed.hasKey)
     if (!presetProfiles[presetId] && (baseUrl || hasKey)) {
       presetProfiles[presetId] = {
@@ -399,8 +391,6 @@ export function loadLocalRouterStatus(): ProviderStatus {
         apiMode,
         model,
         fastModel,
-        classifierModel,
-        embeddingModel,
         hasKey,
         models: []
       }
@@ -414,8 +404,6 @@ export function loadLocalRouterStatus(): ProviderStatus {
       reasoningEffort: reasoningByModel[model] || parsed.reasoningEffort || 'medium',
       reasoningByModel,
       fastModel,
-      classifierModel,
-      embeddingModel,
       voiceModel: normalizeModelField(parsed.voiceModel, defaults.voiceModel),
       hasKey,
       hasTavilyKey: hasTavily || Boolean(parsed.hasTavilyKey),
@@ -428,8 +416,6 @@ export function loadLocalRouterStatus(): ProviderStatus {
         apiMode,
         model,
         fastModel,
-        classifierModel,
-        embeddingModel,
         hasKey,
         models: [],
         presetProfiles
@@ -477,14 +463,10 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
   const apiMode = normalizeApiMode(input.apiMode ?? prevProfile?.apiMode, presetId)
   const model = normalizeModelField(input.model, '')
   const fastModel = normalizeModelField(input.fastModel, prevProfile?.fastModel || preset.defaultModels.fastModel)
-  const classifierModel = normalizeModelField(input.classifierModel, prevProfile?.classifierModel || preset.defaultModels.classifierModel)
-  const embeddingModel = preset.supportsEmbeddings
-    ? normalizeModelField(input.embeddingModel, prevProfile?.embeddingModel || preset.defaultModels.embeddingModel)
-    : (typeof input.embeddingModel === 'string' ? input.embeddingModel.trim() : '')
   const voiceModel = normalizeModelField(input.voiceModel, prevLocal.voiceModel)
 
   if (!model) throw new Error('Укажите ID основной текстовой модели.')
-  for (const id of [model, fastModel, classifierModel, ...(embeddingModel ? [embeddingModel] : []), voiceModel]) {
+  for (const id of [model, fastModel, voiceModel]) {
     if (!/^[!-~]{1,256}$/.test(id)) {
       throw new Error(`Некорректный ID модели: ${id}`)
     }
@@ -515,8 +497,6 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
       apiMode,
       model,
       fastModel,
-      classifierModel,
-      embeddingModel,
       hasKey,
       models: prevProfile?.models ?? []
     }
@@ -531,8 +511,6 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
     reasoningEffort: nextEffort,
     reasoningByModel,
     fastModel,
-    classifierModel,
-    embeddingModel,
     voiceModel,
     hasKey,
     hasTavilyKey: Boolean(trimmedTavily || appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`)),
@@ -545,8 +523,6 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
       apiMode,
       model,
       fastModel,
-      classifierModel,
-      embeddingModel,
       hasKey,
       models: prevProfile?.models ?? [],
       presetProfiles: nextProfiles

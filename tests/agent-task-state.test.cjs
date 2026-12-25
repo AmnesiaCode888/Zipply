@@ -226,6 +226,102 @@ test('AgentRunner initializes an explicit state from the latest user turn withou
   assert.doesNotMatch(system, /<agent_task_state_json>/)
 })
 
+test('ContextCompactor preserves metadata when masking and raises softMaskThreshold for large windows', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  assert.equal(ContextCompactor.resolveSoftMaskThreshold(128_000, 100_000), 80_000)
+  assert.equal(ContextCompactor.resolveSoftMaskThreshold(1_000_000, 800_000), 520_000)
+
+  const masked = ContextCompactor.formatMaskedToolResult({
+    role: 'tool',
+    name: 'read_file',
+    content: 'Файл: src/main/app.ts\n1#AA|line1\n2#BB|line2\n' + 'x'.repeat(500)
+  })
+  assert.match(masked, /^\[masked tool=read_file /)
+  assert.match(masked, /path="src\/main\/app\.ts"/)
+  assert.match(masked, /lines=1-2/)
+
+  const termMasked = ContextCompactor.formatMaskedToolResult({
+    role: 'tool',
+    name: 'terminal',
+    content: 'output...\n[Полный лог сохранён: C:/tmp/cmd-1.log — можно читать]\n[tool_result {"exitCode":2}]'
+  })
+  assert.match(termMasked, /exit=2/)
+  assert.match(termMasked, /logPath="C:\/tmp\/cmd-1\.log"/)
+
+  const delta = ContextCompactor.computeTaskStateDelta(
+    { goal: 'Fix bug', constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: 'Read' },
+    { goal: 'Fix bug', constraints: [], acceptanceCriteria: [], confirmedFacts: ['Found root cause'], nextStep: 'Patch' }
+  )
+  assert.match(delta, /^<state_delta>/)
+  assert.match(delta, /Found root cause/)
+  assert.doesNotMatch(delta, /"goal"/)
+})
+
+test('ExplorationProgress.project preserves prefix cache by default', () => {
+  const { ExplorationProgress } = load('src/main/agent/core/ExplorationProgress.ts')
+  const ep = new ExplorationProgress()
+  const dup = 'x'.repeat(200)
+  const msgs = [
+    { role: 'tool', name: 'read_file', content: dup },
+    { role: 'tool', name: 'read_file', content: dup }
+  ]
+  for (let i = 0; i < 6; i++) ep.observe([{ name: 'read_file', result: dup }])
+  const kept = ep.project(msgs)
+  assert.equal(kept[0].content, dup)
+  const stripped = ep.project(msgs, { preservePrefixCache: false })
+  assert.match(stripped[0].content, /Duplicate result omitted/)
+})
+
+test('AgentRunner retries once on fallbackModel when primary hits content_filter', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const originalFetch = global.fetch
+  const models = []
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    models.push(body.model)
+    if (models.length === 1) {
+      return Response.json({ choices: [{ message: { content: '' }, finish_reason: 'content_filter' }] })
+    }
+    return Response.json({ choices: [{ message: { content: 'Handled by fallback.' }, finish_reason: 'stop' }] })
+  }
+  const events = []
+  try {
+    await AgentRunner.run(
+      { id: 'zipply', getTools: () => [], getHandler: () => undefined },
+      [{ role: 'user', content: 'Analyze fixture' }],
+      { model: 'primary-model', fallbackModel: 'deepseek-v4-1-flash-1017-uncensored', stream: false },
+      evt => events.push(evt)
+    )
+  } finally {
+    global.fetch = originalFetch
+  }
+  assert.deepEqual(models, ['primary-model', 'deepseek-v4-1-flash-1017-uncensored'])
+  assert.ok(events.some(e => e.type === 'token' && e.content.includes('Handled by fallback.')))
+  assert.ok(events.some(e => e.type === 'assistant_commentary' && e.content.includes('deepseek-v4-1-flash-1017-uncensored')))
+})
+
+test('ContextCompactor swaps precomputed background summary without re-calling summarize and preserves >=15K tail', async () => {
+  const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'old question '.repeat(1200) },
+    { role: 'assistant', content: 'old answer '.repeat(1200) },
+    { role: 'user', content: 'recent question '.repeat(2000) },
+    { role: 'assistant', content: 'recent answer '.repeat(2000) }
+  ]
+  const split = ContextCompactor.computeRecentTailSplit(messages, 15_000)
+  assert.ok(split > 1 && split < messages.length, `Expected split in (1, ${messages.length}), got ${split}`)
+  let summarizeCalls = 0
+  const compacted = await ContextCompactor.compactAsync(messages, {
+    contextLength: 6_000,
+    maxTokens: 512,
+    precomputedSummary: { splitIndex: split, summary: 'Precomputed background summary.' },
+    summarize: async () => { summarizeCalls++; return 'should not run' }
+  })
+  assert.equal(summarizeCalls, 0)
+  assert.match(JSON.stringify(compacted), /Precomputed background summary\./)
+})
+
 test('updating one acceptance criterion increments only that criterion revision and keeps unchanged criteria verified', async () => {
   const { Blackboard } = load('src/main/agent/core/Blackboard.ts')
   const { VerificationTracker } = load('src/main/agent/core/VerificationEvidence.ts')

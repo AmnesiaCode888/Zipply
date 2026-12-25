@@ -1,7 +1,7 @@
 import type { OpenAiMessage } from '../../agent/core/ContextCompactor'
 import { ChatService, type ChatConfig } from '../../agent/services/ChatService'
 import type { VoiceHistoryTurn } from '../../../shared/voiceAssistant'
-import { normalizeForSpeech, SentenceChunker } from './VoiceTextNormalizer'
+import { createVoiceOutput, normalizeForSpeech, SentenceChunker } from './VoiceTextNormalizer'
 
 export const VOICE_AGENT_SYSTEM_PROMPT = `Ты — голосовой ассистент Zipply в образе ДЖАРВИСА: умный, собранный, доброжелательный и естественный в речи. Можешь обращаться на «вы» или «сэр» — легко и без театральности, без сарказма и пассивной агрессии.
 
@@ -79,14 +79,15 @@ export class VoiceAgent {
     let bufferedPrefix = ''
     let ignoreGateResolved = false
     let ignored = false
-    const chunker = new SentenceChunker({ fastFirstClause: true })
+    const output = createVoiceOutput(params)
+    let chunker = new SentenceChunker({ fastFirstClause: true })
 
     const emitVisible = (text: string): void => {
       if (!text || params.abortSignal?.aborted || ignored) return
-      params.onToken?.(text)
+      output.token(text)
       if (params.onSpeechSentence) {
         for (const sentence of chunker.push(text)) {
-          params.onSpeechSentence(sentence)
+          output.speak(sentence)
         }
       }
     }
@@ -97,6 +98,7 @@ export class VoiceAgent {
           ...params.config,
           ...(modelOverride ? { model: modelOverride } : {}),
           stream: true,
+          requireVisibleOutput: true,
           reasoningEffort
         },
         messages,
@@ -126,7 +128,13 @@ export class VoiceAgent {
         },
         undefined,
         undefined,
-        params.abortSignal
+        params.abortSignal,
+        () => {
+          raw = bufferedPrefix = ''
+          ignoreGateResolved = ignored = false
+          chunker = new SentenceChunker({ fastFirstClause: true })
+          output.retry()
+        }
       )
 
     let response
@@ -155,6 +163,8 @@ export class VoiceAgent {
       }
     }
 
+    if (response.status === 'truncated_stream') throw new Error('Поток ответа модели оборвался до завершения.')
+
     if (!ignoreGateResolved && bufferedPrefix) {
       ignoreGateResolved = true
       if (/^\s*\[IGNORE\]/i.test(bufferedPrefix)) {
@@ -170,12 +180,7 @@ export class VoiceAgent {
       if (/^\s*\[IGNORE\]/i.test(raw)) {
         ignored = true
       } else {
-        params.onToken?.(raw)
-        if (params.onSpeechSentence) {
-          for (const sentence of chunker.push(raw)) {
-            params.onSpeechSentence(sentence)
-          }
-        }
+        emitVisible(raw)
       }
     }
 
@@ -185,7 +190,7 @@ export class VoiceAgent {
 
     if (params.onSpeechSentence) {
       for (const tail of chunker.flush()) {
-        params.onSpeechSentence(tail)
+        output.speak(tail)
       }
     }
 

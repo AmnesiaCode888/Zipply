@@ -132,8 +132,6 @@ test('ProviderSettings resolves zipply models from /api/code/models cache and pr
   assert.equal(initialZipply.authMode, 'zipply')
   assert.equal(initialZipply.baseUrl, 'https://api.zipply.my/api/code')
   assert.equal(initialZipply.model, 'glm-5-3-flash-uncensored')
-  assert.equal(initialZipply.classifierModel, 'liquid/d1.3-ultra')
-  assert.equal(initialZipply.embeddingModel, 'mongodb/voyage-code-4')
   assert.equal(initialZipply.contextLength, 65536)
   assert.equal(initialZipply.reasoningEffort, 'low')
 
@@ -171,37 +169,7 @@ test('ProviderSettings resolves zipply models from /api/code/models cache and pr
   assert.equal(backToZipply.customApi?.apiMode, 'responses')
 })
 
-test('ProviderSettings never falls back classifierModel to a chat/fast model when classifier catalog is empty', () => {
-  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
-  const values = new Map()
-  const store = new ProviderSettings(
-    { get: k => values.get(k) || '', set: (k, v) => values.set(k, v) },
-    {
-      hasTokens: () => true,
-      createAuthorizedFetch: () => fetch,
-      getState: () => ({
-        authMode: 'zipply',
-        sessionStatus: 'authenticated',
-        models: [
-          {
-            id: 'glm-5-3-flash-uncensored',
-            display_name: 'Zipply Lite',
-            category: 'chat',
-            context_length: 65536,
-            is_default: true
-          }
-        ]
-      })
-    }
-  )
-
-  const status = store.getStatus()
-  assert.equal(status.fastModel, 'glm-5-3-flash-uncensored')
-  assert.equal(status.classifierModel, 'liquid/d1.3-ultra')
-  assert.notEqual(status.classifierModel, status.fastModel)
-})
-
-test('ProviderSettings imports models from guest OpenAI-compatible /models endpoint with cybersec and categories', async () => {
+test('ProviderSettings imports only chat models from guest OpenAI-compatible /models endpoint', async () => {
   const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
   const values = new Map()
   const authCalls = []
@@ -251,13 +219,10 @@ test('ProviderSettings imports models from guest OpenAI-compatible /models endpo
   const imported = await store.importGuestModels()
   assert.equal(authCalls[0].url, 'https://router.zipply.my/v1/models')
   assert.equal(authCalls[0].auth, 'Bearer sk-guest-test')
-  assert.equal(imported.models?.length, 3)
+  assert.equal(imported.models?.length, 1)
   assert.equal(imported.model, 'glm-5-3-flash-uncensored')
-  assert.equal(imported.classifierModel, 'liquid/d1.3-ultra')
-  assert.equal(imported.embeddingModel, 'mongodb/voyage-code-4')
-  const cyber = imported.models?.find(m => m.id === 'glm-5-3-flash-uncensored')
-  assert.equal(cyber?.is_cybersecurity, true)
-  assert.deepEqual(cyber?.reasoning_levels, ['low', 'high', 'max'])
+  const mainModel = imported.models?.find(m => m.id === 'glm-5-3-flash-uncensored')
+  assert.deepEqual(mainModel?.reasoning_levels, ['low', 'high', 'max'])
   const chatCfg = store.getChatConfig()
   assert.equal(chatCfg.contextLength, 1048576)
   assert.equal(chatCfg.reasoningEffort, 'high')
@@ -351,7 +316,6 @@ test('ProviderSettings isolates keys, apiMode, and models across presets and sup
   assert.equal(antStatus.presetId, 'anthropic')
   assert.equal(antStatus.baseUrl, 'https://api.anthropic.com/v1')
   assert.equal(antStatus.apiMode, 'anthropic_messages')
-  assert.equal(antStatus.embeddingModel, '')
   assert.equal(antStatus.hasKey, true)
   assert.equal(antStatus.customApi?.presetProfiles?.openrouter?.hasKey, true)
   assert.equal(antStatus.customApi?.presetProfiles?.openrouter?.model, 'anthropic/claude-sonnet-4')

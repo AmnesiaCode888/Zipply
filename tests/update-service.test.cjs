@@ -73,7 +73,7 @@ test('UpdateService checks Zipply OAuth update API, preserves releaseNotes & dow
   })
 
   const upToDate = await service.checkForUpdates({ manual: true })
-  assert.match(seenUrls[0], /^https:\/\/api\.zipply\.my\/api\/oauth\/apps\/zipply-code\/update\?currentVersion=0\.1\.0&platform=win32$/)
+  assert.match(seenUrls[0], /^https:\/\/api\.zipply\.my\/api\/oauth\/apps\/zipply-code\/update\?currentVersion=0\.1\.0&platform=win32&arch=[^&]+&channel=stable$/)
   assert.equal(upToDate.status, 'up-to-date')
   assert.equal(upToDate.releaseNotes, null)
   assert.deepEqual(upToDate.releaseImages, [])

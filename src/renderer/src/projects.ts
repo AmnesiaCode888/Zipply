@@ -3,7 +3,6 @@ import type { DemoChatSession } from './chat-sessions'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { animateListReorder } from './list-reorder'
 import { appStorage } from './services/appStorage'
-import { activateWorkspaceVectorization } from './services/codeContextStore'
 
 const PROJECTS_KEY = 'zipply_projects_v1'
 
@@ -335,7 +334,6 @@ export function createProjectsController() {
       if (projectChat) bridge?.selectChat(projectChat)
       else bridge?.createChatInFolder(existing.folderPath)
       render()
-      void activateWorkspaceVectorization(existing.folderPath)
       return
     }
 
@@ -351,7 +349,6 @@ export function createProjectsController() {
     bridge?.createChatInFolder(project.folderPath)
     bridge?.renderList()
     render()
-    void activateWorkspaceVectorization(project.folderPath)
   }
 
   const addProjectByPath = (rawPath: string): void => {

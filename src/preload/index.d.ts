@@ -6,7 +6,9 @@ import type { ApiPresetId } from '../shared/apiPresets'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
 import type { AuthMode, ZipplyAuthState, ZipplyAvatarPayload } from '../shared/auth'
 import type { UserPromptState } from '../shared/userPrompt'
-import type { UpdateState } from '../shared/updates'
+import type { UpdatePreferences, UpdateState } from '../shared/updates'
+import type { AppStatusSnapshot } from '../shared/appStatus'
+import type { BugReportInput, TelemetryStatus } from '../shared/telemetry'
 import type {
   DetectedShellInfo,
   TerminalEvent,
@@ -27,15 +29,6 @@ import type {
   VoiceTranscribeResult,
   WakeWordDetectionEvent
 } from '../shared/wakeWord'
-import type {
-  CodeContextClearResult,
-  CodeContextIndexStatus,
-  CodeContextMemorySnapshot,
-  CodeContextSearchResponse,
-  CodeContextSettings,
-  CodeContextStorageStats,
-  TokenSavingsSummary
-} from '../shared/codeContext'
 import type {
   VoiceContextGateRequest,
   VoiceContextGateResult,
@@ -65,6 +58,7 @@ export interface WindowApi {
     getState: () => Promise<ZipplyAuthState>
     getAvatar: () => Promise<ZipplyAvatarPayload | null>
     signIn: () => Promise<ZipplyAuthState>
+    signInDevice?: () => Promise<ZipplyAuthState>
     cancelSignIn: () => void
     signOut: () => Promise<ZipplyAuthState>
     refreshProfileAndLimits: () => Promise<ZipplyAuthState>
@@ -89,8 +83,21 @@ export interface WindowApi {
   updates?: {
     getState: () => Promise<UpdateState>
     check: () => Promise<UpdateState>
+    download?: () => Promise<UpdateState>
+    installAndRestart?: () => Promise<{ ok: boolean; error?: string }>
+    setPreferences?: (patch: Partial<UpdatePreferences>) => Promise<UpdateState>
     openDownload: () => Promise<void>
     onStateChanged: (callback: (state: UpdateState) => void) => () => void
+  }
+  status?: {
+    getState: () => Promise<AppStatusSnapshot>
+    refresh: () => Promise<AppStatusSnapshot>
+    onStateChanged: (callback: (state: AppStatusSnapshot) => void) => () => void
+  }
+  telemetry?: {
+    getStatus: () => Promise<TelemetryStatus>
+    setEnabled: (enabled: boolean) => Promise<TelemetryStatus>
+    sendBugReport: (input: BugReportInput) => Promise<{ ok: boolean; error?: string }>
   }
   debug?: {
     getStatus: () => Promise<{
@@ -326,22 +333,6 @@ export interface WindowApi {
     onSpeakerDownloadProgress?: (callback: (progress: SpeakerModelDownloadProgress) => void) => () => void
     readSpeakerModelBytes?: () => Promise<Uint8Array | null>
     checkContextGate?: (payload: VoiceContextGateRequest) => Promise<VoiceContextGateResult>
-  }
-  codeContext?: {
-    getStatus: (workspacePath: string) => Promise<CodeContextIndexStatus>
-    activateWorkspace?: (workspacePath: string) => Promise<CodeContextIndexStatus>
-    getStorageStats?: () => Promise<CodeContextStorageStats>
-    reindex: (workspacePath: string, force?: boolean) => Promise<CodeContextIndexStatus>
-    getSavings: (workspacePath: string, sessionId?: string) => Promise<TokenSavingsSummary>
-    getSettings: () => Promise<CodeContextSettings>
-    updateSettings: (patch: Partial<CodeContextSettings>) => Promise<CodeContextSettings>
-    clearCache: (workspacePath?: string, dbFileName?: string) => Promise<CodeContextClearResult>
-    search: (workspacePath: string, query: string, options?: { limit?: number; includeGraph?: boolean }) => Promise<CodeContextSearchResponse>
-    expandChunk: (workspacePath: string, chunkId: string) => Promise<string>
-    getMemory: (workspacePath: string, query?: string) => Promise<CodeContextMemorySnapshot>
-    recordDecision: (workspacePath: string, title: string, rationale: string, tags?: string[]) => Promise<unknown>
-    deleteMemoryItem: (workspacePath: string, kind: 'decision' | 'code_area', id: string) => Promise<boolean>
-    onStatusChanged: (callback: (status: CodeContextIndexStatus) => void) => () => void
   }
   tray?: {
     getSettings: () => Promise<TrayBehaviorSettings>

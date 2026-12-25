@@ -48,3 +48,18 @@ test('RunBudget enforces child hard cap even when parent has no total limit and 
   assert.equal(usage.complete, false)
   assert.equal(parent.getTreeUsage().estimated, true)
 })
+
+test('RunBudget aggregates reasoningTokens and computes cacheHitRate across parent and children', () => {
+  const { RunBudget } = loadBudget()
+  const parent = new RunBudget({ maxTokens: 50_000 })
+  parent.recordUsage({ promptTokens: 1000, cachedTokens: 750, completionTokens: 200, reasoningTokens: 80, totalTokens: 1200, complete: true })
+  const child = parent.tryReserveChild(10_000, 10_000)
+  child.budget.recordUsage({ promptTokens: 1000, cachedTokens: 250, completionTokens: 100, reasoningTokens: 40, totalTokens: 1100, complete: true })
+  child.release()
+
+  const tree = parent.getTreeUsage()
+  assert.equal(tree.cachedTokens, 1000)
+  assert.equal(tree.reasoningTokens, 120)
+  assert.equal(tree.cacheHitRate, 0.5)
+  assert.equal(child.budget.getUsage().cacheHitRate, 0.25)
+})

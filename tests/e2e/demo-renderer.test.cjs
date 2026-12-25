@@ -1474,7 +1474,7 @@ rendererTest('live chat renders stage_message start -> rewrite with hidden empty
   await page.waitForFunction(() => window.__steerCalls.length === 1)
   assert.equal(await page.evaluate(() => window.__steerCalls[0].text), 'Уточнение по порту')
 
-  // Complete second stage and stream final answer tokens
+  // A new activity after the steer must not be folded into the earlier card.
   await page.evaluate(requestId => {
     window.__emitAgentEvent({
       type: 'stage_rewrite',
@@ -1483,6 +1483,9 @@ rendererTest('live chat renders stage_message start -> rewrite with hidden empty
       roundId: 'r3',
       requestId
     })
+    window.__emitAgentEvent({ type: 'steer_applied', content: 'Уточнение по порту', requestId })
+    window.__emitAgentEvent({ type: 'tool_start', callId: 'post-steer', toolName: 'read_file', args: { path: 'port.ts' }, roundId: 'r4', requestId })
+    window.__emitAgentEvent({ type: 'tool_result', callId: 'post-steer', result: 'ok', requestId })
     window.__emitAgentEvent({ type: 'token', content: 'Всё настроено ', roundId: 'r3', requestId })
     window.__emitAgentEvent({ type: 'token', content: 'корректно.', roundId: 'r3', requestId })
     window.__emitAgentEvent({
@@ -1497,6 +1500,11 @@ rendererTest('live chat renders stage_message start -> rewrite with hidden empty
 
   await page.waitForFunction(() => document.querySelector('.composer-input')?.getAttribute('placeholder') === 'Напишите сообщение')
   assert.equal(await stages.nth(1).locator('.activity-card').getAttribute('data-state'), 'done')
+  assert.equal(await stages.count(), 3)
+  assert.equal(await stages.last().evaluate(stage => {
+    const user = [...document.querySelectorAll('.chat-message-user')].at(-1)
+    return Boolean(user.compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING)
+  }), true)
   assert.equal(await page.locator('.chat-reply-copy').textContent(), 'Всё настроено корректно.')
   assert.equal(await page.locator('.chat-reply .chat-message-assistant').getAttribute('aria-busy'), null)
 
@@ -3605,6 +3613,39 @@ async function setupPersistentAgent(page) {
 
   await page.goto(rendererUrl)
 }
+
+rendererTest('automatic stages stay on their side of a user correction after reload', async page => {
+  page.setDefaultTimeout(3500)
+  await setupPersistentAgent(page)
+  await sendMessage(page, 'Проверь проект')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const emit = events => page.evaluate(events => {
+    for (const event of events) window.__emitAgentEvent({ ...event, requestId: window.__chatCalls[0].requestId })
+  }, events)
+  const tool = id => [
+    { type: 'tool_start', callId: id, toolName: 'read_file', displayLabel: 'Читаю', displayTarget: id, roundId: id },
+    { type: 'tool_result', callId: id, result: 'ok' }
+  ]
+  await emit(tool('before.ts'))
+  await sendMessage(page, 'Начинай правки')
+  await emit([
+    { type: 'steer_applied', content: 'Начинай правки' },
+    ...tool('after.ts'),
+    { type: 'token', content: 'Проверка завершена', roundId: 'final' },
+    { type: 'round_end', roundId: 'final', hasToolCalls: false },
+    { type: 'done' }
+  ])
+  const order = () => page.locator('.chat-message-user, .activity-stage').evaluateAll(nodes =>
+    nodes.map(el => el.classList.contains('activity-stage') ? el.querySelector('.activity-action')?.dataset.toolTarget : el.textContent.trim()))
+  const expected = ['Проверь проект', 'before.ts', 'Начинай правки', 'after.ts']
+  assert.deepEqual(await order(), expected)
+  await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('after.ts'))
+  await page.reload()
+  await page.locator('#sidebar-workspace').click()
+  await page.locator('.sidebar-chat-button').first().click()
+  await page.locator('.activity-stage').nth(1).waitFor()
+  assert.deepEqual(await order(), expected)
+})
 
 rendererTest('plan mode applies once, replaces steps, and persists the plan and verification links', async page => {
   await setupPersistentAgent(page)

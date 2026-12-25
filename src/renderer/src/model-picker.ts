@@ -156,10 +156,9 @@ if (
     return resolved === 'zipply' ? 'other' : resolved
   }
 
-  const renderActiveCyberBadge = (meta: ZipplyCodeModel | undefined, domCyber = false): void => {
-    const isCyber = Boolean(meta?.is_cybersecurity || domCyber)
+  const renderActiveCyberBadge = (_meta: ZipplyCodeModel | undefined, _domCyber = false): void => {
     if (activeCyberBadge) {
-      activeCyberBadge.hidden = !isCyber
+      activeCyberBadge.hidden = true
     }
     select.removeAttribute('title')
   }
@@ -217,11 +216,10 @@ if (
     }
   })
 
-  const showHoverCard = (anchorEl: HTMLElement, modelId: string, fallbackName: string, domCyber = false): void => {
+  const showHoverCard = (anchorEl: HTMLElement, modelId: string, fallbackName: string, _domCyber = false): void => {
     if (!hoverCard || !hoverTitle || !hoverCyber || !hoverMeta || !hoverDesc) return
     const meta = findModelMeta(modelId)
     const displayName = formatModelDisplayName(modelId, meta?.display_name || fallbackName) || modelId
-    const isCyber = Boolean(meta?.is_cybersecurity || domCyber)
     const isLocked = isModelLocked(meta)
 
     const wasOpen = hoverCard.matches(':popover-open')
@@ -236,17 +234,14 @@ if (
 
     delete hoverTitle.dataset.reelValue
     rollText(hoverTitle, displayName, '')
-    hoverCyber.hidden = !isCyber
-    if (isCyber) hoverCard.dataset.cybersecurity = 'true'
-    else delete hoverCard.dataset.cybersecurity
+    hoverCyber.hidden = true
+    delete hoverCard.dataset.cybersecurity
     if (isLocked) hoverCard.dataset.locked = 'true'
     else delete hoverCard.dataset.locked
 
     const metaParts: string[] = []
     const ctxText = formatModelContextCompact(getModelContextLength(modelId, meta?.context_length))
     if (ctxText) metaParts.push(ctxText)
-    if (meta?.category === 'classifier') metaParts.push('Classifier')
-    else if (meta?.category === 'embeddings') metaParts.push('Embeddings')
     if (meta?.is_default) metaParts.push('По умолчанию')
 
     const levels = Array.isArray(meta?.reasoning_levels)
@@ -480,7 +475,6 @@ if (
         btn.dataset.modelId = m.id
         btn.dataset.displayName = displayName
         btn.dataset.modelBrand = itemBrand
-        if (m.is_cybersecurity) btn.dataset.cybersecurity = 'true'
         if (locked) {
           btn.dataset.locked = 'true'
           btn.setAttribute('aria-disabled', 'true')
@@ -510,13 +504,6 @@ if (
         textSpan.textContent = displayName
         labelSpan.appendChild(textSpan)
         btn.appendChild(labelSpan)
-
-        if (m.is_cybersecurity) {
-          const badge = document.createElement('span')
-          badge.className = 'model-cyber-badge'
-          badge.textContent = 'Cybersec'
-          btn.appendChild(badge)
-        }
 
         group.appendChild(btn)
       }
@@ -617,7 +604,7 @@ if (
       selectedModelId,
       selectedModelName,
       toCatalogBrand(selectedModelId, matched?.icon_key),
-      Boolean(matched?.is_cybersecurity)
+      false
     )
 
     renderElectronCatalog()

@@ -22,6 +22,7 @@ import {
 } from '../../shared/auth'
 import type { AppStorage } from './AppStorage'
 import type { SecretStore } from './SecretStore'
+import { buildZipplyClientHeaders } from '../../shared/telemetry'
 
 const OAUTH_TOKENS_SECRET_KEY = 'zipply_oauth_tokens_v1'
 const AUTH_CACHE_STORAGE_KEY = 'zipply_oauth_cache_v1'
@@ -81,6 +82,9 @@ export interface ZipplyAuthServiceDeps {
   fetchFn?: typeof fetch
   apiBaseUrl?: string
   authorizeUiUrl?: string
+  appVersion?: string
+  onAuthRefreshFailure?: () => void
+  onHttpOutcome?: (status: number, latencyMs: number) => void
 }
 
 function escapeHtml(text: string): string {
@@ -131,6 +135,7 @@ export class ZipplyAuthService extends EventEmitter {
   private readonly avatarMetaPath: string
   private discoveryCache: DiscoveryMetadata | null = null
   private pendingFlow: PendingAuthFlow | null = null
+  private pendingDeviceAbort: AbortController | null = null
   private refreshPromise: Promise<string> | null = null
   private modelsRefreshPromise: Promise<ZipplyAuthState> | null = null
   private cachedState: ZipplyAuthState
@@ -224,6 +229,17 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   public cancelSignIn(): void {
+    if (this.pendingDeviceAbort) {
+      const controller = this.pendingDeviceAbort
+      this.pendingDeviceAbort = null
+      controller.abort()
+      if (this.cachedState.sessionStatus === 'authorizing' || this.cachedState.deviceFlow) {
+        this.updateState({
+          sessionStatus: this.hasTokens() ? 'authenticated' : 'signed_out',
+          deviceFlow: null
+        })
+      }
+    }
     if (!this.pendingFlow) return
     const flow = this.pendingFlow
     this.pendingFlow = null
@@ -232,8 +248,140 @@ export class ZipplyAuthService extends EventEmitter {
     flow.reject(new Error('Авторизация отменена.'))
     if (this.cachedState.sessionStatus === 'authorizing') {
       this.updateState({
-        sessionStatus: this.hasTokens() ? 'authenticated' : 'signed_out'
+        sessionStatus: this.hasTokens() ? 'authenticated' : 'signed_out',
+        deviceFlow: null
       })
+    }
+  }
+
+  public async startDeviceSignIn(): Promise<ZipplyAuthState> {
+    this.cancelSignIn()
+    const controller = new AbortController()
+    this.pendingDeviceAbort = controller
+    const initRes = await this.fetchFn(`${this.apiBaseUrl}/api/oauth/device/code`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildZipplyClientHeaders(this.deps.appVersion ?? '0.0.0')
+      },
+      body: JSON.stringify({
+        client_id: ZIPPLY_OAUTH_CLIENT_ID,
+        scope: ZIPPLY_OAUTH_SCOPES
+      }),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
+    })
+    if (!initRes.ok) {
+      this.pendingDeviceAbort = null
+      throw new Error(`Не удалось запросить код входа (HTTP ${initRes.status}).`)
+    }
+    const initData = (await initRes.json()) as {
+      device_code?: string
+      user_code?: string
+      verification_uri?: string
+      verification_uri_complete?: string
+      expires_in?: number
+      interval?: number
+    }
+    if (!initData.device_code || !initData.user_code) {
+      this.pendingDeviceAbort = null
+      throw new Error('Сервер не вернул код подтверждения.')
+    }
+    const expiresInMs = Math.max(60, Number(initData.expires_in) || 600) * 1000
+    const expiresAt = Date.now() + expiresInMs
+    let pollIntervalMs = Math.max(2, Number(initData.interval) || 3) * 1000
+    const verificationUri = initData.verification_uri_complete || initData.verification_uri || `${this.authorizeUiUrl.replace(/\/oauth\/authorize$/, '')}/#device`
+
+    this.updateState({
+      sessionStatus: 'authorizing',
+      lastError: null,
+      deviceFlow: {
+        userCode: initData.user_code,
+        verificationUri,
+        expiresAt
+      }
+    })
+    void this.deps.openExternal(verificationUri).catch(() => {})
+
+    try {
+      while (Date.now() < expiresAt) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, pollIntervalMs)
+          const onAbort = () => {
+            clearTimeout(timer)
+            reject(new Error('Авторизация отменена.'))
+          }
+          if (controller.signal.aborted) {
+            clearTimeout(timer)
+            reject(new Error('Авторизация отменена.'))
+            return
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+        })
+
+        const tokenRes = await this.fetchFn(`${this.apiBaseUrl}/api/oauth/device/token`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildZipplyClientHeaders(this.deps.appVersion ?? '0.0.0')
+          },
+          body: JSON.stringify({
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+            device_code: initData.device_code,
+            client_id: ZIPPLY_OAUTH_CLIENT_ID
+          }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
+        })
+        const tokenBody = (await tokenRes.json().catch(() => ({}))) as {
+          access_token?: string
+          refresh_token?: string
+          expires_in?: number
+          scope?: string
+          error?: string
+        }
+        if (tokenRes.ok && tokenBody.access_token && tokenBody.refresh_token) {
+          this.pendingDeviceAbort = null
+          this.writeTokens({
+            accessToken: tokenBody.access_token,
+            refreshToken: tokenBody.refresh_token,
+            expiresAt: Date.now() + Math.max(60, Number(tokenBody.expires_in) || 3600) * 1000,
+            scope: tokenBody.scope || ZIPPLY_OAUTH_SCOPES
+          })
+          this.updateState({
+            authMode: 'zipply',
+            sessionStatus: 'authenticated',
+            models: [],
+            modelsFetchedAt: null,
+            lastError: null,
+            deviceFlow: null
+          })
+          await this.syncInBackground()
+          return this.getState()
+        }
+        if (tokenBody.error === 'authorization_pending') continue
+        if (tokenBody.error === 'slow_down') {
+          pollIntervalMs += 2000
+          continue
+        }
+        if (tokenBody.error === 'access_denied') {
+          throw new Error('Вход по коду отклонён в браузере.')
+        }
+        if (tokenBody.error === 'expired_token') {
+          throw new Error('Срок действия кода истёк. Попробуйте снова.')
+        }
+        throw new Error(`Ошибка входа по коду (${tokenBody.error || tokenRes.status}).`)
+      }
+      throw new Error('Срок действия кода истёк. Попробуйте снова.')
+    } catch (error) {
+      if (this.pendingDeviceAbort === controller) this.pendingDeviceAbort = null
+      const msg = controller.signal.aborted
+        ? 'Авторизация отменена.'
+        : (error instanceof Error ? error.message : 'Не удалось выполнить вход по коду.')
+      this.updateState({
+        sessionStatus: this.hasTokens() ? 'authenticated' : 'signed_out',
+        lastError: msg,
+        deviceFlow: null
+      })
+      throw new Error(msg)
     }
   }
 
@@ -386,11 +534,15 @@ export class ZipplyAuthService extends EventEmitter {
       })
       const response = await this.fetchFn(discovery.token_endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          ...buildZipplyClientHeaders(this.deps.appVersion ?? '0.0.0')
+        },
         body: body.toString(),
         signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
       })
       if (response.status === 400 || response.status === 401) {
+        this.deps.onAuthRefreshFailure?.()
         this.handleExpiredTokens()
         throw new ZipplyAuthExpiredError()
       }
@@ -449,17 +601,24 @@ export class ZipplyAuthService extends EventEmitter {
         for (let hop = 0; hop <= 3; hop++) {
           const headers = new Headers(init?.headers)
           headers.set('Authorization', `Bearer ${token}`)
+          if (this.deps.appVersion) {
+            for (const [k, v] of Object.entries(buildZipplyClientHeaders(this.deps.appVersion))) {
+              if (!headers.has(k)) headers.set(k, v)
+            }
+          }
           if (!headers.has('Accept-Encoding')) {
             headers.set('Accept-Encoding', 'gzip, br')
           }
           const reqInput = typeof input === 'string' || input instanceof URL || hop > 0
             ? currentUrl.toString()
             : input.clone()
+          const startedAt = Date.now()
           const res = await this.fetchFn(reqInput, {
             ...init,
             redirect: 'manual',
             headers
           })
+          this.deps.onHttpOutcome?.(res.status, Date.now() - startedAt)
           if (!manualRedirect && res.status >= 300 && res.status < 400) {
             const location = res.headers.get('location')
             if (!location) return res
@@ -751,7 +910,10 @@ export class ZipplyAuthService extends EventEmitter {
     })
     const res = await this.fetchFn(tokenEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        ...buildZipplyClientHeaders(this.deps.appVersion ?? '0.0.0')
+      },
       body: body.toString(),
       signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
     })
@@ -779,7 +941,7 @@ export class ZipplyAuthService extends EventEmitter {
     await this.fetchFn(revocationEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, client_id: ZIPPLY_OAUTH_CLIENT_ID }),
       signal: AbortSignal.timeout(4000)
     })
   }
@@ -821,7 +983,8 @@ export class ZipplyAuthService extends EventEmitter {
     try {
       const res = this.deps.storage.get(AUTH_CACHE_STORAGE_KEY)
       if (!res.exists || !res.value) return {}
-      return JSON.parse(res.value) as AuthCachePayload
+      const cache = JSON.parse(res.value)
+      return cache && typeof cache === 'object' && !Array.isArray(cache) ? cache : {}
     } catch {
       return {}
     }

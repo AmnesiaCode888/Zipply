@@ -39,7 +39,6 @@ test('API_PRESETS exposes 15 unique providers/routers plus custom without OpenCo
   assert.equal(anthropic.baseUrl, 'https://api.anthropic.com/v1')
   assert.equal(anthropic.defaultApiMode, 'anthropic_messages')
   assert.deepEqual(anthropic.supportedApiModes, ['anthropic_messages'])
-  assert.equal(anthropic.supportsEmbeddings, false)
   assert.equal(resolvePresetAuthScheme('anthropic', 'anthropic_messages'), 'anthropic_x_api_key')
   assert.equal(resolvePresetAuthScheme('custom', 'anthropic_messages'), 'anthropic_x_api_key')
   assert.equal(resolvePresetAuthScheme('openrouter', 'chat_completions'), 'bearer')

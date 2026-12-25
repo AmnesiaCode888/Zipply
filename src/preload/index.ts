@@ -7,7 +7,9 @@ import type { ApiPresetId } from '../shared/apiPresets'
 import type { ProviderSettingsInput, ProviderStatus } from '../shared/provider'
 import type { ZipplyAuthState, ZipplyAvatarPayload } from '../shared/auth'
 import type { UserPromptState } from '../shared/userPrompt'
-import type { UpdateState } from '../shared/updates'
+import type { UpdatePreferences, UpdateState } from '../shared/updates'
+import type { AppStatusSnapshot } from '../shared/appStatus'
+import type { BugReportInput, TelemetryStatus } from '../shared/telemetry'
 import type {
   DetectedShellInfo,
   TerminalEvent,
@@ -50,15 +52,6 @@ import {
   type VoiceTranscribeResult,
   type WakeWordDetectionEvent
 } from '../shared/wakeWord'
-import type {
-  CodeContextClearResult,
-  CodeContextIndexStatus,
-  CodeContextMemorySnapshot,
-  CodeContextSearchResponse,
-  CodeContextSettings,
-  CodeContextStorageStats,
-  TokenSavingsSummary
-} from '../shared/codeContext'
 import {
   VOICE_CONTEXT_GATE_CHANNEL,
   VOICE_OVERLAY_STATE_CHANNEL,
@@ -104,6 +97,7 @@ const api = {
     getState: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:getState'),
     getAvatar: (): Promise<ZipplyAvatarPayload | null> => ipcRenderer.invoke('auth:getAvatar'),
     signIn: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:signIn'),
+    signInDevice: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:signInDevice'),
     cancelSignIn: (): void => ipcRenderer.send('auth:cancelSignIn'),
     signOut: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:signOut'),
     refreshProfileAndLimits: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:refreshProfileAndLimits'),
@@ -139,11 +133,23 @@ const api = {
   updates: {
     getState: (): Promise<UpdateState> => ipcRenderer.invoke('updates:getState'),
     check: (): Promise<UpdateState> => ipcRenderer.invoke('updates:check'),
+    download: (): Promise<UpdateState> => ipcRenderer.invoke('updates:download'),
+    installAndRestart: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('updates:installAndRestart'),
+    setPreferences: (patch: Partial<UpdatePreferences>): Promise<UpdateState> => ipcRenderer.invoke('updates:setPreferences', patch),
     openDownload: (): Promise<void> => ipcRenderer.invoke('updates:openDownload'),
     onStateChanged: (callback: (state: UpdateState) => void): (() => void) => {
       const listener = (_: unknown, state: UpdateState) => callback(state)
       ipcRenderer.on('updates:stateChanged', listener)
       return () => ipcRenderer.removeListener('updates:stateChanged', listener)
+    }
+  },
+  status: {
+    getState: (): Promise<AppStatusSnapshot> => ipcRenderer.invoke('status:getState'),
+    refresh: (): Promise<AppStatusSnapshot> => ipcRenderer.invoke('status:refresh'),
+    onStateChanged: (callback: (state: AppStatusSnapshot) => void): (() => void) => {
+      const listener = (_: unknown, state: AppStatusSnapshot) => callback(state)
+      ipcRenderer.on('status:stateChanged', listener)
+      return () => ipcRenderer.removeListener('status:stateChanged', listener)
     }
   },
   debug: {
@@ -451,39 +457,6 @@ const api = {
     checkContextGate: (payload: VoiceContextGateRequest): Promise<VoiceContextGateResult> =>
       ipcRenderer.invoke(VOICE_CONTEXT_GATE_CHANNEL, payload)
   },
-  codeContext: {
-    getStatus: (workspacePath: string): Promise<CodeContextIndexStatus> =>
-      ipcRenderer.invoke('codeContext:getStatus', workspacePath),
-    activateWorkspace: (workspacePath: string): Promise<CodeContextIndexStatus> =>
-      ipcRenderer.invoke('codeContext:activateWorkspace', workspacePath),
-    getStorageStats: (): Promise<CodeContextStorageStats> =>
-      ipcRenderer.invoke('codeContext:getStorageStats'),
-    reindex: (workspacePath: string, force?: boolean): Promise<CodeContextIndexStatus> =>
-      ipcRenderer.invoke('codeContext:reindex', workspacePath, force),
-    getSavings: (workspacePath: string, sessionId?: string): Promise<TokenSavingsSummary> =>
-      ipcRenderer.invoke('codeContext:getSavings', workspacePath, sessionId),
-    getSettings: (): Promise<CodeContextSettings> =>
-      ipcRenderer.invoke('codeContext:getSettings'),
-    updateSettings: (patch: Partial<CodeContextSettings>): Promise<CodeContextSettings> =>
-      ipcRenderer.invoke('codeContext:updateSettings', patch),
-    clearCache: (workspacePath?: string, dbFileName?: string): Promise<CodeContextClearResult> =>
-      ipcRenderer.invoke('codeContext:clearCache', workspacePath, dbFileName),
-    search: (workspacePath: string, query: string, options?: { limit?: number; includeGraph?: boolean }): Promise<CodeContextSearchResponse> =>
-      ipcRenderer.invoke('codeContext:search', workspacePath, query, options),
-    expandChunk: (workspacePath: string, chunkId: string): Promise<string> =>
-      ipcRenderer.invoke('codeContext:expandChunk', workspacePath, chunkId),
-    getMemory: (workspacePath: string, query?: string): Promise<CodeContextMemorySnapshot> =>
-      ipcRenderer.invoke('codeContext:getMemory', workspacePath, query),
-    recordDecision: (workspacePath: string, title: string, rationale: string, tags?: string[]) =>
-      ipcRenderer.invoke('codeContext:recordDecision', workspacePath, title, rationale, tags),
-    deleteMemoryItem: (workspacePath: string, kind: 'decision' | 'code_area', id: string): Promise<boolean> =>
-      ipcRenderer.invoke('codeContext:deleteMemoryItem', workspacePath, kind, id),
-    onStatusChanged: (callback: (status: CodeContextIndexStatus) => void): (() => void) => {
-      const listener = (_: unknown, payload: CodeContextIndexStatus) => callback(payload)
-      ipcRenderer.on('codeContext:statusChanged', listener)
-      return () => ipcRenderer.removeListener('codeContext:statusChanged', listener)
-    }
-  },
   tray: {
     getSettings: (): Promise<TrayBehaviorSettings> => ipcRenderer.invoke(TRAY_GET_SETTINGS_CHANNEL),
     syncSettings: (settings: TrayBehaviorSettings): void => ipcRenderer.send(TRAY_SETTINGS_SYNC_CHANNEL, settings),
@@ -539,6 +512,13 @@ const api = {
       ipcRenderer.on(TELEGRAM_CHANNELS.stateChanged, listener)
       return () => ipcRenderer.removeListener(TELEGRAM_CHANNELS.stateChanged, listener)
     }
+  },
+  telemetry: {
+    getStatus: (): Promise<TelemetryStatus> => ipcRenderer.invoke('telemetry:getStatus'),
+    setEnabled: (enabled: boolean): Promise<TelemetryStatus> =>
+      ipcRenderer.invoke('telemetry:setEnabled', { enabled }),
+    sendBugReport: (input: BugReportInput): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('telemetry:sendBugReport', input)
   }
 }
 

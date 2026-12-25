@@ -11,7 +11,7 @@ import {
   finishLiveFileStream,
   upsertLiveFileStream
 } from './services/liveFileStreams'
-import { addTrustedFolder, loadSettings, saveActiveModel, toChatConfig } from './services/settingsService'
+import { addTrustedFolder, loadSettings, toChatConfig } from './services/settingsService'
 import { normalizeToWorkspaceRelative } from './services/workspaceContext'
 import { createSubagentView } from './subagent-view'
 import {
@@ -21,7 +21,6 @@ import {
   createApprovalCard,
   createAssistantAttachmentsReply,
   createAssistantMessageReply,
-  createCybersecuritySwitchCard,
   createPendingPlaceholder,
   createQuestionCard,
   createReplyStream,
@@ -100,12 +99,6 @@ const TOOL_ICON_MAP: Record<string, string> = {
   update_plan: 'icon-plan',
   verify: 'icon-terminal',
   load_skill: 'icon-plugins',
-  context_search: 'icon-search',
-  project_memory: 'icon-context',
-  expand_chunk: 'icon-document',
-  related_context: 'icon-branch',
-  record_memory: 'icon-edit',
-  session_recall: 'icon-context',
   tool_search: 'icon-search'
 }
 
@@ -160,12 +153,6 @@ function streamingToolLabel(toolName: string): string {
     case 'web_search': return 'Ищу в сети'
     case 'web_fetch': return 'Читаю страницу'
     case 'ask_user': return 'Уточняю'
-    case 'context_search': return 'Ищу по контексту'
-    case 'project_memory': return 'Память проекта'
-    case 'expand_chunk': return 'Раскрываю фрагмент'
-    case 'related_context': return 'Смотрю связи'
-    case 'record_memory': return 'Сохраняю в память'
-    case 'session_recall': return 'Читаю память'
     case 'tool_search': return 'Ищу инструменты MCP'
     default: return toolName || 'Подготовка'
   }
@@ -189,12 +176,6 @@ const TOOL_STATUS: ReadonlyMap<string, string> = new Map([
   ['verify', 'Проверяет результат…'],
   ['load_skill', 'Читает навык…'],
   ['ask_user', 'Уточняет…'],
-  ['context_search', 'Ищет по контексту…'],
-  ['project_memory', 'Обращается к памяти проекта…'],
-  ['expand_chunk', 'Раскрывает фрагмент…'],
-  ['related_context', 'Изучает зависимости…'],
-  ['record_memory', 'Сохраняет в память…'],
-  ['session_recall', 'Читает память проекта…'],
   ['tool_search', 'Ищет инструменты MCP…']
 ])
 
@@ -265,6 +246,8 @@ export function startLiveTurn({
   const pendingCommentary = new Map<string, string[]>()
   const commentaryFoldedRounds = new Set<string>()
   let pendingReplyAttachments: ChatAttachment[] = []
+  let streamedAttachments: ChatAttachment[] = []
+  let previewStage: StageRecord | undefined
   let lastStageId: string | undefined
   let phaseStartedAt = performance.now()
   let progressClock: { at: number; elapsed: number } | undefined
@@ -402,6 +385,16 @@ export function startLiveTurn({
     }
   }
 
+  // Completed rows keep their own stage reference for late tool results.
+  const endActivityGroup = (): void => {
+    closeWorkingStages()
+    // Explicit stages may still receive attachments addressed by ID.
+    stages.delete('__fallback__')
+    lastStageId = undefined
+    pendingCommentary.clear()
+    previewStage = undefined
+  }
+
   const commitCommentaryStream = (roundKey: string): void => {
     const entry = commentaryStreams.get(roundKey)
     if (!entry) return
@@ -439,16 +432,26 @@ export function startLiveTurn({
     }
   }
 
-  const clearInterruptedStreamingTools = (): void => {
+  const clearInterruptedStreamingTools = (discard = false): void => {
     for (const [callId, info] of streamingTools) {
       const tracked = toolRows.get(callId)
       tracked?.row.setStreaming(false)
       tracked?.row.setProgressBadge(undefined)
+      if (discard && tracked) {
+        tracked.stage.view.removeAction(tracked.row)
+        toolRows.delete(callId)
+      }
       if (info.targetPath && (info.toolName === 'write_file' || info.toolName === 'edit_file') && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(info.targetPath)) {
         finishLiveFileStream(workspacePath, info.targetPath, 'error')
       }
     }
     streamingTools.clear()
+    if (discard && previewStage && stages.get('__fallback__') === previewStage) {
+      previewStage.view.entry?.remove()
+      stages.delete('__fallback__')
+      lastStageId = [...stages.keys()].at(-1)
+    }
+    previewStage = undefined
   }
 
   const resolveWorkingStageRecord = (includeFallback = true): StageRecord | undefined => {
@@ -649,7 +652,7 @@ export function startLiveTurn({
         break
       }
       case 'stage_rewrite': {
-        lastStageId = event.stageId
+        if (event.state === 'working') lastStageId = event.stageId
         enqueueStageRewrite(event.stageId, event.message, event.state)
         if (event.attachments?.length) {
           stages.get(event.stageId)?.view.addAttachments(event.attachments, workspacePath)
@@ -663,6 +666,7 @@ export function startLiveTurn({
         const cleanText = typeof event.message === 'string' ? event.message.trim() : ''
         const msgAttachments = event.attachments?.length ? event.attachments : undefined
         if (!cleanText && !msgAttachments) break
+        endActivityGroup()
         createAssistantMessageReply(turn, {
           text: cleanText || undefined,
           attachments: msgAttachments,
@@ -688,8 +692,7 @@ export function startLiveTurn({
         const toolName = event.toolName || streamingTools.get(event.callId)?.toolName || ''
         if (!toolName || toolName === 'stage_message' || runningTools.has(event.callId)) break
         if (!hasActiveTools()) resetStageWorkingStatus()
-        const roundKey = event.roundId || '__default__'
-        foldRoundStream(roundKey)
+        // Keep the draft reversible until round_end confirms the tool calls.
 
         const prevStream = streamingTools.get(event.callId)
         const targetPath = event.targetPath ?? prevStream?.targetPath
@@ -716,6 +719,7 @@ export function startLiveTurn({
           record = { view, queue: Promise.resolve(), state: 'working' }
           view.stageItem.dataset.autoStage = 'true'
           stages.set('__fallback__', record)
+          previewStage = record
           lastStageId = '__fallback__'
         }
 
@@ -958,6 +962,8 @@ export function startLiveTurn({
         break
       }
       case 'steer_applied': {
+        finishStreams(new Date())
+        endActivityGroup()
         resolvePendingApprovals('cancelled')
         clearInterruptedStreamingTools()
         resetStageWorkingStatus()
@@ -993,12 +999,12 @@ export function startLiveTurn({
         }
         let stream = streams.get(roundKey)
         if (!stream) {
-          const attachments = pendingReplyAttachments.length ? pendingReplyAttachments.splice(0) : undefined
+          streamedAttachments = pendingReplyAttachments.splice(0)
           stream = createReplyStream(
             turn,
             event.content,
             pending,
-            attachments ? { attachments, folderPath: workspacePath } : undefined
+            streamedAttachments.length ? { attachments: streamedAttachments, folderPath: workspacePath } : undefined
           )
           pending = undefined
           streams.set(roundKey, stream)
@@ -1011,7 +1017,23 @@ export function startLiveTurn({
         }
         break
       }
+      case 'round_retry': {
+        streams.get(event.roundId)?.discard()
+        streams.delete(event.roundId)
+        commentaryStreams.get(event.roundId)?.stream.discard()
+        commentaryStreams.delete(event.roundId)
+        pendingReplyAttachments.unshift(...streamedAttachments)
+        streamedAttachments = []
+        clearInterruptedStreamingTools(true)
+        if (!pending && !resolveWorkingStageRecord()) pending = createPendingPlaceholder(turn)
+        resetStageWorkingStatus()
+        livePhaseHint = `Переподключение к ИИ… ${event.attempt}/${event.maxAttempts}`
+        syncHeaderStatus()
+        break
+      }
       case 'round_end': {
+        previewStage = undefined
+        streamedAttachments = []
         const roundKey = event.roundId || '__default__'
         if (event.hasToolCalls) {
           foldRoundStream(roundKey)
@@ -1034,19 +1056,6 @@ export function startLiveTurn({
       case 'reminder_schedule': {
         if (event.runAt === undefined) reminders.delete(event.taskId)
         else reminders.set(event.taskId, event.runAt)
-        break
-      }
-      case 'cybersecurity_model_required': {
-        const card = createCybersecuritySwitchCard({
-          message: event.message,
-          currentModel: event.currentModel,
-          suggestedModels: event.suggestedModels,
-          onSelectModel: async (modelId) => {
-            await saveActiveModel(modelId)
-          }
-        })
-        const stamp = createTime()
-        consumePendingInto(card, stamp, card)
         break
       }
       case 'error': {

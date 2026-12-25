@@ -21,6 +21,7 @@ import {
 import { MAX_IMAGE_BYTES as MAX_UPLOAD_IMAGE_BYTES } from '../../services/ImageUploads'
 import { isBinaryFile, sha256Buffer } from '../../services/pathUtils'
 import { formatHashlinedLines } from './fs/hashline'
+import type { ReadRange } from '../core/ExplorationProgress'
 import {
   detectLineEndingAndBom,
   extractIpynbText,
@@ -124,7 +125,7 @@ export class ReadFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Read path or paths[] with LINE#HASH|. Images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP.'
+    return 'Read path or paths[] with LINE#HASH|. Use a focused range around a match. Continue only if relevant. Images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -257,6 +258,7 @@ export class ReadFileTool extends ToolBase {
       }
       const perFileLimit = Math.min(limit, 90)
       const sections: string[] = []
+      const ranges: ReadRange[] = []
       const images: string[] = []
       let usedChars = 0
       let hadError = false
@@ -272,6 +274,8 @@ export class ReadFileTool extends ToolBase {
         const chunk = res.formattedContent.length > remaining
           ? `${res.formattedContent.slice(0, Math.max(200, remaining - 40))}\n… [файл усечён в пакете]`
           : res.formattedContent
+        const range = (res.data as { range?: ReadRange } | undefined)?.range
+        if (range && chunk === res.formattedContent) ranges.push(range)
         sections.push(chunk)
         usedChars += chunk.length + 12
       }
@@ -280,7 +284,7 @@ export class ReadFileTool extends ToolBase {
         ...(hadError && sections.length === cleanPaths.length && sections.every(s => s.startsWith('Ошибка')) ? { error: true } : { success: true }),
         noTruncate: true,
         ...(images.length ? { images } : {}),
-        data: { toolIcon: 'document', batch: true, count: cleanPaths.length }
+        data: { toolIcon: 'document', batch: true, count: cleanPaths.length, ranges }
       }
     }
 
@@ -493,24 +497,28 @@ export class ReadFileTool extends ToolBase {
       }
     }
 
+    const editConfig = blackboard.getArtifact('config') as { editMode?: 'hybrid' | 'hashline' | 'string' } | undefined
+    const useHashlines = editConfig?.editMode !== 'string'
     if (range) {
       const line = lines[offset - 1]
       const start = range.column - 1
       if (start >= line.length && start > 0) {
-        return { error: true, formattedContent: 'Выход за границу строки. Длина строки: ' + line.length }
+        return { error: true, formattedContent: 'Column out of bounds. Line length: ' + line.length }
       }
       const end = Math.min(line.length, start + range.length)
-      const [fragment] = formatHashlinedLines([line], offset, text => text.slice(start, end))
+      const fragment = useHashlines
+        ? formatHashlinedLines([line], offset, text => text.slice(start, end))[0]
+        : `${offset}|${line.slice(start, end)}`
       const next = end < line.length ? end + 1 : undefined
-      const hint = next ? '\n[Продолжение: offset=' + offset + ', column=' + next + ']' : ''
+      const hint = next ? '\n[Continue: offset=' + offset + ', column=' + next + ']' : ''
       return {
         success: true, noTruncate: true,
-        formattedContent: `Фрагмент ${target.displayPath}, строка ${offset}, столбцы ${range.column}–${end} из ${line.length}. Якорь относится ко всей строке.\n${fragment}${hint}`,
+        formattedContent: `Fragment ${target.displayPath}, line ${offset}, cols ${range.column}-${end} of ${line.length}${useHashlines ? ' (anchor covers full line)' : ''}.\n${fragment}${hint}`,
         data: { toolIcon: 'document', filePath: target.displayPath, startLine: offset, endLine: offset,
           ...(next ? { nextColumn: next } : {}) }
       }
     }
-    const page = paginateLines(lines, offset, limit, true)
+    const page = paginateLines(lines, offset, limit, useHashlines)
     const metaTags = [
       `строки ${offset}–${page.endLine} из ${lines.length}`,
       ...(decoded.eol === '\r\n' ? ['CRLF'] : []),
@@ -523,7 +531,7 @@ export class ReadFileTool extends ToolBase {
       ? '\n\n[Похоже на минифицированный/длиннострочный файл; используйте grep_files для точного поиска.]'
       : ''
     const footer = page.nextOffset
-      ? `\n\n[Показана часть файла. Следующая страница: offset=${page.nextOffset}]`
+      ? `\n\n[Показана часть файла. Если нужны следующие строки: offset=${page.nextOffset}]`
       : ''
 
     return {
@@ -536,6 +544,7 @@ export class ReadFileTool extends ToolBase {
         totalLines: lines.length,
         startLine: offset,
         endLine: page.endLine,
+        range: { path: target.displayPath, version: sha, start: offset, end: page.endLine } satisfies ReadRange,
         ...(page.nextOffset ? { nextOffset: page.nextOffset } : {})
       }
     }

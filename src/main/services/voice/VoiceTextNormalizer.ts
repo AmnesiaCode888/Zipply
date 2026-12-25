@@ -153,9 +153,44 @@ function isProtectedDot(buffer: string, dotIndex: number, allowEnd = false): boo
   return false
 }
 
-/**
- * Stateful streaming chunker that emits natural speakable sentences/clauses for low-latency TTS.
- */
+// A retry can split identical text at different token boundaries. Captions are
+// replaced by the final event, but audio already spoken cannot be taken back.
+export function createVoiceOutput(callbacks: {
+  onToken?: (text: string) => void
+  onSpeechSentence?: (sentence: string) => void
+}) {
+  let visible = ''
+  let offset = 0
+  const spoken: string[] = []
+  let sentenceIndex = 0
+  return {
+    retry() {
+      offset = 0
+      sentenceIndex = 0
+    },
+    token(text: string) {
+      if (offset < 0) return
+      const overlap = Math.min(text.length, visible.length - offset)
+      if (visible.slice(offset, offset + overlap) !== text.slice(0, overlap)) {
+        offset = -1
+        return
+      }
+      offset += text.length
+      const suffix = text.slice(overlap)
+      visible += suffix
+      if (suffix) callbacks.onToken?.(suffix)
+    },
+    speak(sentence: string) {
+      if (spoken[sentenceIndex] !== sentence) {
+        spoken.splice(sentenceIndex, spoken.length, sentence)
+        callbacks.onSpeechSentence?.(sentence)
+      }
+      sentenceIndex++
+    }
+  }
+}
+
+/** Emits speakable sentences and clauses for low-latency TTS. */
 export class SentenceChunker {
   private buffer = ''
   private emittedCount = 0

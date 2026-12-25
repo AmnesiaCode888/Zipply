@@ -16,23 +16,33 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   apiKey?: string
   model?: string
   fastModel?: string
-  classifierModel?: string
-  embeddingModel?: string
   voiceModel?: string
   uncensoredMode?: boolean
-  classifyUncensoredMode?: boolean
   /** User-authored text before attachment metadata is added to history. */
   latestUserText?: string
-  promptUncensoredMode?: () => Promise<boolean>
   askUser?: (request: QuestionRequest) => Promise<QuestionAnswer>
   temperature?: number
   maxTokens?: number
   contextLength?: number
   stream?: boolean
   reasoningEffort?: string
+  /** Optional model-specific reasoning payload override for OpenAI-compatible endpoints. */
+  reasoningAdapter?: 'openai' | 'openrouter' | 'deepseek' | 'zai' | 'vllm' | 'none'
+  /** Skip stream_options.include_usage when an endpoint rejects it. */
+  disableStreamUsage?: boolean
+  /** Optional fallback model used once per round on content_filter. */
+  fallbackModel?: string
+  /** Toggle automatic secret redaction in terminal tool output (default true). */
+  redactTerminalSecrets?: boolean
+  /** File editing mode: hybrid (default), pure hashline anchors, or string replace only. */
+  editMode?: 'hybrid' | 'hashline' | 'string'
+  /** Enable sandboxed batch script tool (code_exec). */
+  enableCodeMode?: boolean
   requestTransport?: typeof fetch
   maxAttempts?: number
   retryBaseDelayMs?: number
+  /** A user-facing turn needs text or a tool call even if reasoning was received. */
+  requireVisibleOutput?: boolean
   tavilyKey?: string
   systemPrompt?: string
   userPromptPath?: string
@@ -55,7 +65,6 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   runLimits?: { rounds?: number; tokens?: number; timeMs?: number }
   apiMode?: ApiMode
   promptCacheKey?: string
-  codeContextSummary?: string
   mcpServersSummary?: string
   onModelError?: () => void
   [key: string]: unknown
@@ -73,6 +82,8 @@ export interface ChatResponseUsage {
   completionTokens: number
   totalTokens: number
   cachedTokens?: number
+  cacheCreationTokens?: number
+  reasoningTokens?: number
   complete?: boolean
 }
 
@@ -119,14 +130,26 @@ export function normalizeUsage(usage: any): ChatResponseUsage | undefined {
     ? usage.prompt_tokens_details.cached_tokens
     : isCount(usage.input_tokens_details?.cached_tokens)
       ? usage.input_tokens_details.cached_tokens
-      : isCount(usage.cache_read_input_tokens)
-        ? usage.cache_read_input_tokens
-        : undefined
+      : isCount(usage.prompt_cache_hit_tokens)
+        ? usage.prompt_cache_hit_tokens
+        : isCount(usage.cache_read_input_tokens)
+          ? usage.cache_read_input_tokens
+          : undefined
+  const cacheCreationTokens = isCount(usage.cache_creation_input_tokens)
+    ? usage.cache_creation_input_tokens
+    : undefined
+  const reasoningTokens = isCount(usage.completion_tokens_details?.reasoning_tokens)
+    ? usage.completion_tokens_details.reasoning_tokens
+    : isCount(usage.output_tokens_details?.reasoning_tokens)
+      ? usage.output_tokens_details.reasoning_tokens
+      : undefined
   return {
     promptTokens,
     completionTokens,
     totalTokens,
     ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     complete: hasPrompt && hasCompletion && isCount(usage.total_tokens)
   }
 }

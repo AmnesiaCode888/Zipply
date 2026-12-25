@@ -1,12 +1,11 @@
 import type {
   AgentApprovalKind,
-  CybersecurityModelSuggestion,
   QuestionAnswer,
   QuestionItem,
   QuestionRequest
 } from '../../shared/agentEvents'
 import { isSafeAttachmentRelativePath, isSafeUploadRelativePath, type AttachmentKind, type ChatAttachment, type UserMessageSegment } from '../../shared/attachments'
-import { formatByteSize } from '../../shared/codeContext'
+import { formatByteSize } from '../../shared/formatBytes'
 import { createActivityCounter } from './activity-counter'
 import { createActivityMessage } from './activity-message'
 import { renderAppleEmojiFragment } from './apple-emoji'
@@ -1605,99 +1604,6 @@ export function createApprovalCard(
   card.append(header, body, actions)
 
   return { element: card, resolve }
-}
-
-export function createCybersecuritySwitchCard(options: {
-  message: string
-  currentModel?: string
-  suggestedModels: readonly CybersecurityModelSuggestion[]
-  onSelectModel: (modelId: string) => Promise<void> | void
-}): HTMLElement {
-  const card = document.createElement('div')
-  card.className = 'approval-card cybersec-switch-card'
-  card.dataset.status = 'pending'
-
-  const header = document.createElement('div')
-  header.className = 'approval-card-header'
-
-  const icon = document.createElement('span')
-  icon.className = 'ui-icon pack-icon icon-lock approval-card-icon'
-  icon.ariaHidden = 'true'
-
-  const title = document.createElement('span')
-  title.className = 'approval-card-title'
-  title.textContent = 'Требуется модель Cybersec'
-
-  const statusBadge = document.createElement('span')
-  statusBadge.className = 'approval-card-status'
-  statusBadge.textContent = 'Ограничено'
-
-  header.append(icon, title, statusBadge)
-
-  const body = document.createElement('div')
-  body.className = 'approval-card-body'
-
-  const messageEl = document.createElement('div')
-  messageEl.className = 'approval-card-command'
-  messageEl.textContent = options.message
-  body.append(messageEl)
-
-  const hintEl = document.createElement('div')
-  hintEl.className = 'cybersec-switch-hint'
-  hintEl.textContent = options.suggestedModels.length > 0
-    ? 'Выберите одну из моделей Cybersec ниже или переключите модель в панели справа от поля ввода:'
-    : 'Откройте выбор модели справа под полем ввода и переключитесь на модель с меткой Cybersec.'
-  body.append(hintEl)
-
-  if (options.suggestedModels.length > 0) {
-    const choices = document.createElement('div')
-    choices.className = 'cybersec-model-choices'
-    const buttons: HTMLButtonElement[] = []
-
-    for (const model of options.suggestedModels) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'cybersec-model-btn'
-      btn.dataset.modelId = model.id
-      btn.setAttribute('aria-pressed', 'false')
-
-      const label = document.createElement('span')
-      label.className = 'cybersec-model-btn-label'
-      label.textContent = model.displayName
-
-      const badge = document.createElement('span')
-      badge.className = 'model-cyber-badge'
-      badge.textContent = 'Cybersec'
-
-      btn.append(label, badge)
-      btn.addEventListener('click', () => {
-        if (btn.disabled) return
-        void (async () => {
-          for (const b of buttons) b.disabled = true
-          try {
-            await options.onSelectModel(model.id)
-            for (const b of buttons) {
-              b.setAttribute('aria-pressed', b === btn ? 'true' : 'false')
-              b.disabled = false
-            }
-            card.dataset.status = 'approved'
-            statusBadge.textContent = 'Переключено'
-            hintEl.textContent = `Активна модель ${model.displayName}. Отправьте запрос повторно.`
-          } catch {
-            for (const b of buttons) b.disabled = false
-            statusBadge.textContent = 'Ошибка'
-          }
-        })()
-      })
-      buttons.push(btn)
-      choices.append(btn)
-    }
-
-    body.append(choices)
-  }
-
-  card.append(header, body)
-  return card
 }
 
 export function createQuestionCard(

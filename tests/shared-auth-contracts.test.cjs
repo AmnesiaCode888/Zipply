@@ -77,6 +77,28 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
   assert.equal(limits.activePlanId, 'pro')
   assert.equal(limits.requiresTelegramLink, false)
 
+  const budgetLimits = mapUsageLimitsDtoToSnapshot({
+    fiveHours: { spent: 0, reserved: 0, limit: 0, resetsAt: null, remainingApprox: null },
+    week: { spent: 20, reserved: 0, limit: 100, resetsAt: '2026-12-13T00:00:00Z', remainingApprox: 80 },
+    cycle: { spent: 10, reserved: 0, limit: 100, resetsAt: '2026-12-20T00:00:00Z', remainingApprox: 90 },
+    subscription: {
+      planId: 'plus-14',
+      planName: 'Plus 14d',
+      expiresAt: '2026-12-20T00:00:00Z',
+      isBudgetPlan: true,
+      windows: [
+        { window: 'cycle', status: 'active', remainingPercent: 90, usedPercent: 10, resetsAt: '2026-12-20T00:00:00Z' },
+        { window: 'week', status: 'active', remainingPercent: 80, usedPercent: 20, resetsAt: '2026-12-13T00:00:00Z' }
+      ]
+    },
+    wallet: { available: 3.5, reserved: 0 },
+    requiresTelegramLink: false
+  })
+  assert.equal(budgetLimits.subscription?.isBudgetPlan, true)
+  assert.equal(budgetLimits.subscription?.planName, 'Plus 14d')
+  assert.equal(budgetLimits.subscription?.windows[1].remainingPercent, 80)
+  assert.equal(budgetLimits.wallet?.available, 3.5)
+
   const models = normalizeCodeModelsResponse({
     object: 'list',
     data: [
@@ -109,12 +131,11 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
       }
     ]
   })
-  assert.equal(models.length, 3)
+  assert.equal(models.length, 1)
   assert.equal(models[0].display_name, 'Zipply Lite')
   assert.equal(models[0].is_default, true)
   assert.deepEqual(models[0].reasoning_levels, ['off', 'low', 'high'])
-  assert.equal(models[1].category, 'classifier')
-  assert.equal(models[2].category, 'embeddings')
+  assert.equal(models[0].category, 'chat')
 
   const importedFromRouter = normalizeCodeModelsResponse({
     object: 'list',
@@ -124,7 +145,6 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
         display_name: 'DeepSeek: DeepSeek V4.1 Flash 1017 Uncensored',
         description: 'Abliterated cybersecurity model',
         category: 'chat',
-        is_cybersecurity: true,
         context_length: 128000,
         reasoning_efforts: ['off', 'low', 'high', 'max'],
         default_reasoning_effort: 'low'
@@ -134,7 +154,6 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
   assert.equal(importedFromRouter.length, 1)
   assert.equal(importedFromRouter[0].display_name, 'DeepSeek V4.1 Flash 1017 Uncensored')
   assert.equal(importedFromRouter[0].context_length, 128000)
-  assert.equal(importedFromRouter[0].is_cybersecurity, true)
   assert.deepEqual(importedFromRouter[0].reasoning_levels, ['off', 'low', 'high', 'max'])
   assert.equal(importedFromRouter[0].description, 'Abliterated cybersecurity model')
 
@@ -191,7 +210,6 @@ test('model brand resolution, local-only STT protocol, and Zipply update endpoin
     getModelContextLength,
     MODEL_CONTEXT_LENGTHS,
     DEFAULT_GUEST_MODELS,
-    GUEST_CLASSIFIER_MODEL_PRESETS,
     DEFAULT_ZIPPLY_MODELS,
     REAL_ZIPPLY_FALLBACK_MODELS
   } = load('src/shared/models.ts')
@@ -216,11 +234,8 @@ test('model brand resolution, local-only STT protocol, and Zipply update endpoin
   assert.equal(DEFAULT_GUEST_MODELS.voiceModel, 'gigaam-v4')
   assert.equal(DEFAULT_GUEST_MODELS.model, 'z-ai-glm-5.3-flash')
   assert.equal(DEFAULT_GUEST_MODELS.fastModel, 'z-ai-glm-5.3-flash')
-  assert.equal(DEFAULT_GUEST_MODELS.classifierModel, 'typesafe/jev-1.14')
   assert.equal(DEFAULT_ZIPPLY_MODELS.model, 'z-ai-glm-5.3-flash')
   assert.equal(DEFAULT_ZIPPLY_MODELS.fastModel, 'z-ai-glm-5.3-flash')
-  assert.equal(DEFAULT_ZIPPLY_MODELS.classifierModel, 'liquid/d1.3-ultra')
-  assert.deepEqual(GUEST_CLASSIFIER_MODEL_PRESETS, ['typesafe/jev-1.14', 'liquid/d1.3-ultra'])
   assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'z-ai-glm-5.3-flash' && m.is_default === true))
   assert.equal(formatReasoningLabel('xhigh'), 'XHigh')
   assert.equal(formatModelContextCompact(1048576), '1M ctx')
@@ -232,8 +247,8 @@ test('model brand resolution, local-only STT protocol, and Zipply update endpoin
   assert.equal(getModelContextLength('deepseek-deepseek-v4.2-preview', 0), 1000000)
   assert.equal(MODEL_CONTEXT_LENGTHS['zipply-pro'], undefined)
   assert.equal(MODEL_CONTEXT_LENGTHS['zipply-lite'], undefined)
-  assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'glm-5-3-flash-uncensored' && m.is_cybersecurity === true))
-  assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'liquid/d1.3-ultra' && m.category === 'classifier'))
+  assert.ok(REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.id === 'glm-5-3-flash-uncensored'))
+  assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.category !== 'chat'))
   assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => /^zipply-/.test(m.id)))
   assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => /^zipply-1-|^hy-4$/.test(m.id)))
   assert.equal(ZIPPLY_UPDATE_API_URL, 'https://api.zipply.my/api/oauth/apps/zipply-code/update')

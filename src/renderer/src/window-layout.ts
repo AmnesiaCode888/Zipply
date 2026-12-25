@@ -1,6 +1,6 @@
 import { bindResizablePanel } from './panel-resize'
 import { bindSectionSwitcher, type PanelHandle } from './section-switcher'
-import { subscribeOpenWorkspaceFile, subscribeOpenWorkspaceSmartSearch, subscribeOpenWorkspaceTerminal } from './services/workspaceContext'
+import { subscribeOpenWorkspaceFile, subscribeOpenWorkspaceTerminal } from './services/workspaceContext'
 import { bindWorkspaceTabs } from './workspace-tabs'
 
 const mobileLayoutQuery = window.matchMedia('(max-width: 629px)')
@@ -183,10 +183,6 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
   subscribeOpenWorkspaceTerminal(() => {
     workspacePanel.setOpen(true)
     tabs.openTerminalTab()
-  })
-  subscribeOpenWorkspaceSmartSearch(() => {
-    workspacePanel.setOpen(true)
-    tabs.openFilesTab()
   })
   if (workspacePanel.isOpen()) tabs.ensureDefaultTab()
 }

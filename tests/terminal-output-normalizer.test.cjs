@@ -37,3 +37,17 @@ test('formatForLlm preserves head+tail and spills full log to disk when oversize
     await fs.rm(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('normalizeTerminalText and formatForLlm allow disabling secret redaction explicitly', async () => {
+  const { normalizeTerminalText, formatForLlm } = load('src/main/agent/services/TerminalOutputNormalizer.ts')
+  const raw = 'TOKEN=supersecretvalue123\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig'
+  const redacted = normalizeTerminalText(raw)
+  assert.match(redacted, /TOKEN=\[REDACTED\]/)
+  assert.match(redacted, /Authorization: Bearer \[REDACTED\]/)
+
+  const unredacted = normalizeTerminalText(raw, { redactSecrets: false })
+  assert.equal(unredacted, raw)
+
+  const formatted = await formatForLlm(raw, { redactSecrets: false })
+  assert.equal(formatted.text, raw)
+})

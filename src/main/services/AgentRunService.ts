@@ -15,19 +15,12 @@ import type { JournalReconciliation, RunJournalRecord, RunJournalStore } from '.
 import type { WorkspaceChangesService } from './changes/WorkspaceChangesService'
 import type { AgentEventSink, AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
 import type { ScheduledTaskStore } from './ScheduledTaskStore'
-import { SubagentManager, TeamControlTool, TeamMessageTool } from '../agent/services/SubagentManager'
+import { SubagentManager, TeamControlTool } from '../agent/services/SubagentManager'
 import type { ToolBase } from '../agent/core/ToolBase'
-import type { CodeContextService } from './context/CodeContextService'
 import type { UserPromptStore } from './UserPromptStore'
 import type { McpConfigStore } from './mcp/McpConfigStore'
 import type { McpRuntimeService } from './mcp/McpRuntimeService'
 import type { McpTrustStore } from './mcp/McpTrustStore'
-import {
-  classifyCybersecurityRequest,
-  CYBERSECURITY_MODEL_REQUIRED_MESSAGE,
-  isCybersecurityChatModel,
-  listAvailableCybersecurityModels
-} from './CybersecurityClassifier'
 
 export interface McpIntegrationServices {
   store: McpConfigStore
@@ -55,7 +48,6 @@ export class AgentRunService {
     private readonly changes?: WorkspaceChangesService,
     private readonly tasks?: ScheduledTaskStore,
     private readonly onReplyCompleted?: (sender: AgentEventSink, sessionId?: string) => void,
-    private readonly codeContext?: CodeContextService,
     private readonly userPrompt?: UserPromptStore,
     private readonly observer?: AgentRunObserver,
     private readonly mcpServices?: McpIntegrationServices
@@ -118,10 +110,12 @@ export class AgentRunService {
       apiMode: _ignoredApiMode,
       model: _ignoredModel,
       fastModel: _ignoredFastModel,
-      classifierModel: _ignoredClassifierModel,
-      embeddingModel: _ignoredEmbeddingModel,
       voiceModel: _ignoredVoiceModel,
+      fallbackModel: _ignoredFallbackModel,
       reasoningEffort: _ignoredReasoningEffort,
+      reasoningAdapter: _ignoredReasoningAdapter,
+      disableStreamUsage: _ignoredDisableStreamUsage,
+      redactTerminalSecrets: _ignoredRedactTerminalSecrets,
       requestTransport: _ignoredTransport,
       tavilyKey: _ignoredTavilyKey,
       mcpServersSummary: _ignoredMcpServersSummary,
@@ -272,34 +266,14 @@ export class AgentRunService {
     this.teams.set(requestKey, team)
 
     try {
-      if (!scheduled && !resume && providerConfig?.authMode === 'zipply') {
-        const latestUser = (history || []).findLast(message => message?.role === 'user')
-        const latestUserText = this.extractUserText(latestUser).trim()
-        const zipplyCatalog = this.provider?.getStatus?.().models ?? []
-        if (latestUserText && !isCybersecurityChatModel(providerConfig.model, zipplyCatalog)) {
-          const isCybersec = await classifyCybersecurityRequest(latestUserText, providerConfig, {
-            abortSignal: controller.signal
-          })
-          if (controller.signal.aborted || !isCurrent()) {
-            return
-          }
-          if (isCybersec) {
-            send({
-              type: 'cybersecurity_model_required',
-              message: CYBERSECURITY_MODEL_REQUIRED_MESSAGE,
-              currentModel: providerConfig.model,
-              suggestedModels: listAvailableCybersecurityModels(zipplyCatalog)
-            })
-            send({ type: 'done' })
-            return
-          }
-        }
-      }
-
-      const tools: ToolBase[] = [new TeamControlTool(team), new TeamMessageTool(team)]
+      const tools: ToolBase[] = [new TeamControlTool(team)]
       if (this.changes && sessionId) {
         const { WorkspaceDiffTool } = await import('../agent/tools/WorkspaceDiffTool')
         tools.push(new WorkspaceDiffTool(this.changes, sessionId, workspacePath))
+      }
+      if (runSettings.enableCodeMode === true) {
+        const { CodeModeTool } = await import('../agent/tools/CodeModeTool')
+        tools.push(new CodeModeTool())
       }
       let mcpServersSummary: string | undefined
       if (this.mcpServices) {
@@ -318,28 +292,6 @@ export class AgentRunService {
             })
           )
         }
-      }
-      let codeContextSummary: string | undefined
-      if (this.codeContext?.getSettings().enabled) {
-        void this.codeContext.ensureIndexed(workspacePath).catch(() => {})
-        try {
-          const status = await this.codeContext.getStatus(workspacePath)
-          if (status.state === 'indexing') {
-            codeContextSummary = `indexing (${status.fileCount} files)`
-          }
-        } catch {}
-        const [
-          { ContextSearchTool },
-          { ProjectMemoryTool }
-        ] = await Promise.all([
-          import('../agent/tools/context/ContextSearchTool'),
-          import('../agent/tools/context/SessionMemoryTools')
-        ])
-        const sid = sessionId || 'default'
-        tools.push(
-          new ContextSearchTool(this.codeContext, workspacePath, sid),
-          new ProjectMemoryTool(this.codeContext, workspacePath, sid)
-        )
       }
       if (this.tasks && sessionId && !scheduled) {
         const { ScheduleTaskTool } = await import('../agent/tools/ScheduleTaskTool')
@@ -373,7 +325,6 @@ export class AgentRunService {
           : undefined,
         resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
         workspacePath,
-        codeContextSummary,
         ...(mcpServersSummary ? { mcpServersSummary } : {}),
         consumeAgentMessages: () => team.consumeParentMessages(),
         beforeTeamFinal: async () => {
@@ -412,7 +363,6 @@ export class AgentRunService {
               await journal.recordToolResult(sessionId, result, runId, checkpoint)
               if (!result.notStarted && (!result.error || result.interrupted)) {
                 this.changes?.notifyChanged(workspacePath)
-                this.codeContext?.notifyChanged(workspacePath)
               }
             }
           : undefined,
@@ -508,16 +458,6 @@ export class AgentRunService {
       if (replyCompleted && !hadError && !controller.signal.aborted && !sender.isDestroyed()) {
         this.onReplyCompleted?.(sender, sessionId)
       }
-      if (this.codeContext?.getSettings().enabled && sessionId && lastSummary) {
-        const turns = (history ?? []).filter(message => message?.role === 'user' && !message.name)
-        const goal = this.extractUserText(turns.at(-1)).trim().slice(0, 180)
-        const outcome = finalStatus === 'completed' && finalReply || lastSummary.message?.trim().slice(0, 480) || finalStatus
-        const checks = lastSummary.checks.slice(-3).map(c =>
-          (c.stale ? 'устарела' : c.passed ? 'успех' : 'ошибка') + ' — ' + (c.command || c.toolName).slice(0, 75))
-        const summaryText = [goal, outcome, lastSummary.verificationStatus, ...checks].filter(Boolean).join('\n')
-        void this.codeContext.recordSessionEvent(workspacePath, sessionId, turns.length || 1, summaryText,
-          lastSummary.filesTouched ?? []).catch(() => {})
-      }
       this.tasks?.refresh()
     }
   }
@@ -553,6 +493,13 @@ export class AgentRunService {
     controller.abort()
     void processManager.stopSenderRequest(senderId, requestId)
     void terminalSessionManager.stopRequest(senderId, requestId)
+  }
+
+  cancelSender(senderId: number): void {
+    const prefix = `${senderId}:`
+    for (const key of this.activeControllers.keys()) {
+      if (key.startsWith(prefix)) this.cancel(senderId, key.slice(prefix.length))
+    }
   }
 
   cancelSubagent(senderId: number, requestId: string, agentId: string): void {

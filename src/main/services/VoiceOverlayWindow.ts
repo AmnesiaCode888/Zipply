@@ -785,7 +785,11 @@ export class VoiceOverlayWindow {
       }
     })
     const html = OVERLAY_HTML.replace('__INTER_FONT_FACES__', buildInterFontFaceCss())
-    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(error => {
+      if (win.isDestroyed()) return
+      console.warn('Не удалось загрузить голосовое окно.', error)
+      win.destroy()
+    })
     this.overlayWindow = win
     return win
   }

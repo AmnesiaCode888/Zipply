@@ -196,6 +196,39 @@ test('TrayCoordinator tracks agent runs, approvals, questions, notifications, an
   coord.dispose()
 })
 
+test('tray failures keep the main window reachable and release the subscription', () => {
+  let canCreate = false
+  let shown = 0
+  let subscribed = false
+  let destroyed = false
+  const icon = { isEmpty: () => false, resize: () => icon, setTemplateImage() {} }
+  const { TrayManager } = load('src/main/services/TrayManager.ts', { electron: {
+    nativeImage: { createFromPath: () => icon },
+    Tray: class {
+      constructor() { if (!canCreate) throw new Error('Tray unavailable') }
+      on() {}
+      isDestroyed() { return destroyed }
+      destroy() { destroyed = true }
+    }
+  } })
+  const manager = new TrayManager({
+    subscribe() { subscribed = true; return () => { subscribed = false } },
+    getSnapshot() { throw new Error('Tray snapshot unavailable') },
+    showMainWindow() { shown++ }
+  }, { iconPath: __filename, isWindowVisible: () => false, isPackaged: false })
+  manager.start()
+  assert.equal(manager.isAvailable(), false)
+  assert.equal(subscribed, false)
+  canCreate = true
+  manager.start()
+  assert.equal(manager.isAvailable(), true)
+  manager.refresh()
+  assert.equal(manager.isAvailable(), false)
+  assert.equal(shown, 1)
+  assert.equal(subscribed, false)
+  assert.equal(destroyed, true)
+})
+
 test('TrayManager menu, tooltip, badge priority, and VoiceOverlayWindow non-voice exposure work cleanly', () => {
   const electronStub = {
     Menu: { buildFromTemplate: (t) => t },

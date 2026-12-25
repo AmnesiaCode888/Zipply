@@ -8,6 +8,13 @@ import { buildResponsesBody, parseResponsesJson, parseResponsesStream } from './
 import { buildCompletionsBody, parseCompletionsResponse } from './chat/completionsProtocol'
 import { buildAnthropicBody, parseAnthropicJson, parseAnthropicStream } from './chat/anthropicProtocol'
 import {
+  buildZipplyCacheEnvelope,
+  buildZipplySessionKey,
+  invalidateZipplySessionCache,
+  recordZipplyCacheResponse,
+  replaceInlineImagesWithCacheRefs
+} from './chat/zipplyContextCache'
+import {
   usesAnthropicApi,
   usesResponsesApi,
   type ChatConfig,
@@ -28,12 +35,28 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.2'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.3-beta.1'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
 const UNARY_REQUEST_TIMEOUT_MS = 120_000
-const EMBED_REQUEST_TIMEOUT_MS = 60_000
+const OPTIONAL_COMPLETION_FIELDS = ['stream_options', 'reasoning_effort', 'reasoning', 'thinking', 'chat_template_kwargs', 'prompt_cache_key'] as const
+const unsupportedFieldsByEndpoint = new Map<string, Set<string>>()
+
+function detectRejectedOptionalField(body: Record<string, unknown>, errorText: string): string | null {
+  const isValueOnlyError = /\b(?:invalid|unsupported|bad|unexpected)\s+(?:value|enum|option|type)\b|\bmust be\b|\bone of\b/i.test(errorText)
+  if (isValueOnlyError) return null
+  for (const field of OPTIONAL_COMPLETION_FIELDS) {
+    if (!(field in body)) continue
+    const explicitPrefix = new RegExp(`(?:unknown|unsupported|unrecognized|unexpected|disallowed|extra|forbidden|invalid)\\s+(?:parameter|field|property|argument|keyword|key)[^.\\n]{0,40}\\b${field}\\b`, 'i')
+    const explicitSuffix = new RegExp(`\\b${field}\\b[^.\\n]{0,40}(?:is not supported|not supported|unsupported|unknown|unrecognized|not allowed|not permitted|unexpected|does not exist|cannot be used|is not a valid parameter)`, 'i')
+    const extraInputs = new RegExp(`extra inputs are not permitted[^.\\n]{0,60}\\b${field}\\b`, 'i')
+    if (explicitPrefix.test(errorText) || explicitSuffix.test(errorText) || extraInputs.test(errorText)) {
+      return field
+    }
+  }
+  return null
+}
 
 function combineAbortSignals(abortSignal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; cleanup: () => void } {
   const timeoutController = new AbortController()
@@ -69,6 +92,13 @@ function combineAbortSignals(abortSignal: AbortSignal | undefined, timeoutMs: nu
 interface ApiHttpError extends Error {
   status?: number
   retryAfterMs?: number
+  permanent?: boolean
+}
+
+export interface ChatRetry {
+  attempt: number
+  maxAttempts: number
+  delayMs: number
 }
 
 function parseRetryAfterMs(response: Response): number | undefined {
@@ -92,12 +122,16 @@ function createHttpApiError(response: Response, bodyText: string, prefix = 'API 
   return err
 }
 
-function isNonTransientApiError(error: Error): boolean {
+function isNonTransientApiError(error: ApiHttpError): boolean {
+  if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
+  if (error.status !== undefined && error.status >= 400 && error.status < 500) {
+    return ![408, 409, 425, 429, 499].includes(error.status)
+  }
   if (error instanceof TypeError && /Invalid URL/i.test(error.message)) return true
   if (error.message.startsWith('Некорректный URL')) return true
   if (error.message.startsWith('Не удалось открыть прикреплённ')) return true
   if (error.message.startsWith('Размер запроса')) return true
-  if (/^(?:API error HTTP|Embeddings API error HTTP) (?:400|401|402|403|404|413|422):/.test(error.message)) return true
+  if (/^API error HTTP (?:400|401|402|403|404|413|422):/.test(error.message)) return true
   if (/(context.{0,30}(length|window|limit|exceed|large)|too many tokens|maximum context)/i.test(error.message)) return true
   return false
 }
@@ -140,12 +174,12 @@ async function sleepWithAbort(delayMs: number, abortSignal?: AbortSignal): Promi
 }
 
 async function retryWithBackoff<T>(
-  fn: () => Promise<T>,
+  fn: (lastAttempt: boolean) => Promise<T>,
   options: {
     maxAttempts?: number
     baseDelayMs?: number
     abortSignal?: AbortSignal
-    shouldAbortRetry?: (error: Error) => boolean
+    onRetry?: (retry: ChatRetry) => void
     label: string
   }
 ): Promise<T> {
@@ -161,14 +195,16 @@ async function retryWithBackoff<T>(
     if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
 
     try {
-      return await fn()
+      const result = await fn(attempt === maxAttempts)
+      if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
+      return result
     } catch (err: unknown) {
       const error = (err instanceof Error ? err : new Error(String(err))) as ApiHttpError
       if (options.abortSignal?.aborted || error.message === 'Cancelled by user.') {
         throw new Error('Cancelled by user.')
       }
       lastError = error
-      if (options.shouldAbortRetry?.(error) || isNonTransientApiError(error)) {
+      if (isNonTransientApiError(error)) {
         throw error
       }
       console.warn(`[ChatService] ${options.label} attempt ${attempt}/${maxAttempts} failed:`, error.message)
@@ -182,7 +218,9 @@ async function retryWithBackoff<T>(
             ? Math.min(12_000, baseDelayMs * 2 ** (attempt - 1)) + Math.random() * 400
             : Math.min(8_000, Math.round(baseDelayMs * 0.7) * attempt) + Math.random() * 300
         }
-        await sleepWithAbort(delayMs, options.abortSignal)
+        const retry = { attempt: attempt + 1, maxAttempts, delayMs: Math.round(delayMs) }
+        options.onRetry?.(retry)
+        await sleepWithAbort(retry.delayMs, options.abortSignal)
       }
     }
   }
@@ -201,25 +239,30 @@ export class ChatService {
     onContentChunk?: (chunk: string) => void,
     onReasoningChunk?: (reasoningChunk: string) => void,
     onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    onRetry?: (retry: ChatRetry) => void
   ): Promise<ChatResponse> {
-    let emitted = false
-
     return retryWithBackoff(
-      () => this._sendRequest(
-        config,
-        messages,
-        tools,
-        (chunk) => { emitted = true; onContentChunk?.(chunk) },
-        (chunk) => { emitted = true; onReasoningChunk?.(chunk) },
-        (id, name, delta, full) => { emitted = true; onToolCallChunk?.(id, name, delta, full) },
-        abortSignal
-      ),
+      async lastAttempt => {
+        const result = await this._sendRequest(
+          config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal
+        )
+        // Only a missing terminal marker is a transport failure. Keep the final
+        // partial result for history, but never execute its tool calls.
+        if (result.status === 'truncated_stream' && !lastAttempt) {
+          throw new Error('Поток ответа модели оборвался до завершения.')
+        }
+        if (result.status === 'completed' && !result.content.trim() && !result.toolCalls.length &&
+            (config.requireVisibleOutput || !result.reasoningContent?.trim())) {
+          throw new Error('Провайдер вернул пустой ответ.')
+        }
+        return result
+      },
       {
         maxAttempts: config.maxAttempts,
         baseDelayMs: config.retryBaseDelayMs,
         abortSignal,
-        shouldAbortRetry: () => emitted,
+        onRetry,
         label: 'Chat'
       }
     )
@@ -230,9 +273,9 @@ export class ChatService {
     messages: OpenAiMessage[],
     options: { maxTokens?: number; abortSignal?: AbortSignal } = {}
   ): Promise<ChatResponse> {
-    const model = config.classifierModel?.trim()
+    const model = config.fastModel?.trim() || config.model?.trim()
     if (!model) {
-      throw new Error('Настройте модель-классификатор в разделе «Модель и API».')
+      throw new Error('Настройте модель в разделе «Модель и API».')
     }
 
     const requestedMaxTokens = options.maxTokens
@@ -251,61 +294,6 @@ export class ChatService {
     )
   }
 
-  /**
-   * Generate embedding vectors using the configured embeddingModel via OpenAI-compatible /embeddings.
-   */
-  static async embed(
-    config: ChatConfig,
-    input: string | string[],
-    abortSignal?: AbortSignal
-  ): Promise<number[][]> {
-    const model = config.embeddingModel?.trim()
-    if (!model) {
-      throw new Error('Укажите модель векторизации в настройках роутера.')
-    }
-    const defaultBaseUrl = config.authMode === 'zipply' ? ZIPPLY_CODE_API_BASE_URL : 'https://openrouter.ai/api/v1'
-    const baseUrl = (config.baseUrl || defaultBaseUrl).replace(/\/+$/, '')
-    const url = baseUrl.endsWith('/embeddings') ? baseUrl : `${baseUrl}/embeddings`
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Accept-Encoding': 'gzip, br',
-      'HTTP-Referer': 'https://zipply.my',
-      'X-Title': 'Zipply',
-      'User-Agent': `Zipply/${APP_VERSION} (https://zipply.my)`
-    }
-    if (config.apiKey && config.apiKey.trim()) {
-      headers['Authorization'] = `Bearer ${config.apiKey.trim()}`
-    }
-    return retryWithBackoff(
-      async () => {
-        const { signal, cleanup } = combineAbortSignals(abortSignal, EMBED_REQUEST_TIMEOUT_MS)
-        try {
-          const response = await (config.requestTransport ?? fetch)(url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ model: model.replace(/^models\//, '').trim(), input }),
-            signal
-          })
-          if (!response.ok) {
-            const text = await response.text()
-            throw createHttpApiError(response, text, 'Embeddings API error HTTP')
-          }
-          const data = await response.json() as { data?: Array<{ embedding?: number[] }> }
-          if (!Array.isArray(data?.data)) throw new Error('Некорректный ответ сервиса векторизации.')
-          return data.data.map(item => Array.isArray(item?.embedding) ? item.embedding : [])
-        } finally {
-          cleanup()
-        }
-      },
-      {
-        maxAttempts: config.maxAttempts,
-        baseDelayMs: config.retryBaseDelayMs,
-        abortSignal,
-        label: 'Embeddings'
-      }
-    )
-  }
-
   static sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig): OpenAiMessage[] {
     return sanitizeChatMessages(messages, config)
   }
@@ -317,7 +305,8 @@ export class ChatService {
     onContentChunk?: (chunk: string) => void,
     onReasoningChunk?: (reasoningChunk: string) => void,
     onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    forceFullCache = false
   ): Promise<ChatResponse> {
     const defaultBaseUrl = config.authMode === 'zipply' ? ZIPPLY_CODE_API_BASE_URL : 'https://openrouter.ai/api/v1'
     const baseUrl = (config.baseUrl || defaultBaseUrl).replace(/\/+$/, '')
@@ -334,32 +323,11 @@ export class ChatService {
     const isOpenAI = hostname === 'api.openai.com'
     const isOpenRouter = hostname === 'openrouter.ai'
 
-    const sanitizedMessages = await resolveMessageAttachments(messages, config)
+    let sanitizedMessages = await resolveMessageAttachments(messages, config)
     const cleanModel = (config.model || 'deepseek/deepseek-chat').replace(/^models\//, '').trim()
     const cacheSeed = config.promptCacheKey
       || createHash('sha256').update(`${cleanModel}:${(config.workspacePath || '').trim()}:${typeof config.sessionId === 'string' ? config.sessionId : ''}`).digest('hex').slice(0, 32)
-
-    const body = useAnthropicApi
-      ? buildAnthropicBody(cleanModel, sanitizedMessages, tools, config, isStreaming)
-      : useResponsesApi
-        ? buildResponsesBody(cleanModel, sanitizedMessages, tools, config, isStreaming, cacheSeed)
-        : buildCompletionsBody({
-            cleanModel,
-            messages: sanitizedMessages,
-            tools,
-            config,
-            isStreaming,
-            isOpenAI,
-            isOpenRouter,
-            cacheSeed
-          })
-
-    const payloadJson = JSON.stringify(body)
-    const payloadBytes = Buffer.byteLength(payloadJson, 'utf8')
-    if (payloadBytes > MAX_REQUEST_PAYLOAD_BYTES) {
-      const sizeMb = (payloadBytes / (1024 * 1024)).toFixed(1)
-      throw new Error(`Размер запроса (${sizeMb} МБ) превышает допустимый лимит (28 МБ). Уменьшите размер или количество вложений.`)
-    }
+    const sessionId = typeof config.sessionId === 'string' && config.sessionId.trim() ? config.sessionId.trim() : undefined
 
     const headers: Record<string, string> = useAnthropicApi
       ? {
@@ -384,24 +352,79 @@ export class ChatService {
       }
     }
 
-    const sessionId = typeof config.sessionId === 'string' ? config.sessionId : undefined
-    debugLogger.log('llm', 'request', {
-      url,
-      useResponsesApi,
-      useAnthropicApi,
-      model: cleanModel,
-      authMode: config.authMode,
-      isStreaming,
-      messageCount: sanitizedMessages.length,
-      payloadBytes,
-      toolCount: tools?.length ?? 0,
-      reasoningEffort: config.reasoningEffort
-    }, { sessionId, level: 'debug' })
-
+    const transport = config.requestTransport ?? fetch
+    const useZipplyCache = config.authMode === 'zipply' && !useAnthropicApi && !useResponsesApi && Boolean(sessionId)
     const timeoutMs = isStreaming ? STREAM_REQUEST_TIMEOUT_MS : UNARY_REQUEST_TIMEOUT_MS
     const { signal, cleanup } = combineAbortSignals(abortSignal, timeoutMs)
+
     try {
-      const response = await (config.requestTransport ?? fetch)(url, {
+      let cacheEnv: ReturnType<typeof buildZipplyCacheEnvelope> | null = null
+      let cacheSessionKey = ''
+      if (useZipplyCache && sessionId) {
+        sanitizedMessages = await replaceInlineImagesWithCacheRefs(
+          sanitizedMessages,
+          baseUrl,
+          transport,
+          headers,
+          signal
+        )
+        cacheSessionKey = buildZipplySessionKey(baseUrl, sessionId, cleanModel)
+        cacheEnv = buildZipplyCacheEnvelope({
+          sessionKey: cacheSessionKey,
+          sessionId,
+          messages: sanitizedMessages,
+          tools,
+          forceFull: forceFullCache
+        })
+      }
+
+      const endpointKey = `${baseUrl}::${cleanModel}::${config.authMode || 'api'}`
+      const omittedFields = !useAnthropicApi && !useResponsesApi
+        ? unsupportedFieldsByEndpoint.get(endpointKey)
+        : undefined
+      const wireBody = useAnthropicApi
+        ? buildAnthropicBody(cleanModel, sanitizedMessages, tools, config, isStreaming)
+        : useResponsesApi
+          ? buildResponsesBody(cleanModel, sanitizedMessages, tools, config, isStreaming, cacheSeed)
+          : buildCompletionsBody({
+              cleanModel,
+              messages: cacheEnv ? cacheEnv.messages : sanitizedMessages,
+              tools: cacheEnv && !cacheEnv.includeTools ? undefined : tools,
+              config,
+              isStreaming,
+              isOpenAI,
+              isOpenRouter,
+              cacheSeed,
+              baseUrl,
+              omitOptionalFields: omittedFields
+            })
+
+      const body = cacheEnv
+        ? { ...wireBody, zipply_cache: cacheEnv.zipply_cache }
+        : wireBody
+
+      const payloadJson = JSON.stringify(body)
+      const payloadBytes = Buffer.byteLength(payloadJson, 'utf8')
+      if (payloadBytes > MAX_REQUEST_PAYLOAD_BYTES) {
+        const sizeMb = (payloadBytes / (1024 * 1024)).toFixed(1)
+        throw new Error(`Размер запроса (${sizeMb} МБ) превышает допустимый лимит (28 МБ). Уменьшите размер или количество вложений.`)
+      }
+
+      debugLogger.log('llm', 'request', {
+        url,
+        useResponsesApi,
+        useAnthropicApi,
+        model: cleanModel,
+        authMode: config.authMode,
+        isStreaming,
+        messageCount: sanitizedMessages.length,
+        cacheMode: cacheEnv?.mode,
+        payloadBytes,
+        toolCount: tools?.length ?? 0,
+        reasoningEffort: config.reasoningEffort
+      }, { sessionId, level: 'debug' })
+
+      const response = await transport(url, {
         method: 'POST',
         headers,
         body: payloadJson,
@@ -410,6 +433,37 @@ export class ChatService {
 
       if (!response.ok) {
         const text = await response.text()
+        if (response.status === 409 && cacheEnv && cacheEnv.mode === 'delta' && /cache_miss/i.test(text)) {
+          invalidateZipplySessionCache(cacheSessionKey)
+          return await this._sendRequest(
+            config,
+            messages,
+            tools,
+            onContentChunk,
+            onReasoningChunk,
+            onToolCallChunk,
+            abortSignal,
+            true
+          )
+        }
+        if ((response.status === 400 || response.status === 422) && !useAnthropicApi && !useResponsesApi) {
+          const rejectedField = detectRejectedOptionalField(wireBody, text)
+          if (rejectedField && !omittedFields?.has(rejectedField)) {
+            const nextOmitted = new Set(omittedFields)
+            nextOmitted.add(rejectedField)
+            unsupportedFieldsByEndpoint.set(endpointKey, nextOmitted)
+            return await this._sendRequest(
+              config,
+              messages,
+              tools,
+              onContentChunk,
+              onReasoningChunk,
+              onToolCallChunk,
+              abortSignal,
+              forceFullCache
+            )
+          }
+        }
         if ((response.status === 400 || response.status === 403 || response.status === 404 || response.status === 422) &&
             /model/i.test(text)) {
           config.onModelError?.()
@@ -423,17 +477,29 @@ export class ChatService {
         throw createHttpApiError(response, text, 'API error HTTP')
       }
 
+      if (cacheEnv && sessionId) {
+        recordZipplyCacheResponse(
+          cacheSessionKey,
+          sessionId,
+          response.headers,
+          cacheEnv.nextLocalPrefixHash,
+          cacheEnv.nextToolsHash
+        )
+      }
+
+      // Some routers return a regular JSON response (including errors) for stream:true.
+      const readStream = isStreaming && !response.headers?.get('content-type')?.toLowerCase().includes('application/json')
       const result = useAnthropicApi
-        ? (isStreaming
+        ? (readStream
             ? await parseAnthropicStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
             : parseAnthropicJson(await response.json(), onContentChunk, onReasoningChunk))
         : useResponsesApi
-          ? (isStreaming
+          ? (readStream
               ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
               : await parseResponsesJson(response, onContentChunk, onReasoningChunk))
           : await parseCompletionsResponse(
               response,
-              isStreaming,
+              readStream,
               onContentChunk,
               onReasoningChunk,
               onToolCallChunk

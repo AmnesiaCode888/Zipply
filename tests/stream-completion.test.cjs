@@ -154,7 +154,7 @@ test('Chat Completions SSE without DONE or terminal finish_reason is marked trun
     'data: {"choices":[{"delta":{"content":"Part ","tool_calls":[{"index":0,"id":"c1","function":{"name":"list_dir","arguments":""}}]}}]}\n\n'
   )
   try {
-    const response = await ChatService.chat({ model: 'test' }, [{ role: 'user', content: 'list' }], undefined, () => {})
+    const response = await ChatService.chat({ model: 'test', retryBaseDelayMs: 0 }, [{ role: 'user', content: 'list' }], undefined, () => {})
     assert.equal(response.status, 'truncated_stream')
     assert.equal(response.content, 'Part ')
   } finally { global.fetch = original }
@@ -195,7 +195,7 @@ test('Responses API stream handles response.incomplete and truncated EOF without
     'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_2","type":"function_call","call_id":"call_2","name":"list_dir","arguments":""}}\n\n'
   )
   try {
-    const res = await ChatService.chat({ model: 'gpt-5', apiMode: 'responses', stream: true }, [{ role: 'user', content: 'hi' }])
+    const res = await ChatService.chat({ model: 'gpt-5', apiMode: 'responses', stream: true, retryBaseDelayMs: 0 }, [{ role: 'user', content: 'hi' }])
     assert.equal(res.status, 'truncated_stream')
   } finally { global.fetch = original }
 })

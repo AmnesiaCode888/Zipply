@@ -26,7 +26,7 @@ export function stripAnsi(text: string): string {
  * - Converts CRLF to LF
  * - Resolves bare CR (\r) progress-bar overwrites by keeping the final segment per line
  */
-export function normalizeTerminalText(raw: string): string {
+export function normalizeTerminalText(raw: string, options?: { redactSecrets?: boolean }): string {
   if (!raw) return ''
   const clean = stripAnsi(raw).replace(/\r\n/g, '\n')
   const collapsed = clean
@@ -40,7 +40,7 @@ export function normalizeTerminalText(raw: string): string {
       return ''
     })
     .join('\n')
-  return redactTerminalSecrets(collapsed)
+  return options?.redactSecrets === false ? collapsed : redactTerminalSecrets(collapsed)
 }
 
 export interface FormatForLlmOptions {
@@ -49,6 +49,7 @@ export interface FormatForLlmOptions {
   spillDir?: string
   sessionId?: string
   isError?: boolean
+  redactSecrets?: boolean
 }
 
 export async function formatForLlm(
@@ -57,7 +58,7 @@ export async function formatForLlm(
 ): Promise<{ text: string; truncated: boolean; logPath?: string }> {
   const maxLines = options.maxLines ?? 220
   const maxChars = options.maxChars ?? 16000
-  const normalized = normalizeTerminalText(raw)
+  const normalized = normalizeTerminalText(raw, { redactSecrets: options.redactSecrets })
   const lines = normalized.split('\n')
 
   if (lines.length <= maxLines && normalized.length <= maxChars) {

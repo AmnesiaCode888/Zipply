@@ -14,8 +14,6 @@ import {
 import {
   DEFAULT_GUEST_MODELS,
   DEFAULT_ZIPPLY_MODELS,
-  GUEST_CLASSIFIER_MODEL_PRESETS,
-  GUEST_EMBEDDING_MODEL_PRESETS,
   GUEST_TEXT_MODEL_PRESETS,
   REAL_ZIPPLY_FALLBACK_MODELS,
   formatModelContextCompact,
@@ -30,7 +28,6 @@ import {
   startZipplySignIn,
   subscribeAuthState
 } from '../../services/authService'
-import { activateWorkspaceVectorization } from '../../services/codeContextStore'
 import {
   importRouterModels,
   loadRouterStatus,
@@ -38,7 +35,6 @@ import {
   saveRouterSettings,
   saveVoiceModel
 } from '../../services/settingsService'
-import { getActiveWorkspaceContext } from '../../services/workspaceContext'
 import { mountLocalSttPicker } from '../../voice/local-stt-picker'
 import {
   bindCustomSelect,
@@ -56,7 +52,6 @@ export interface ProvidersModelsContext {
   isOpen: () => boolean
   showStatus: (message: string, state?: SettingsStatusState) => void
   onStorageChanged: () => void
-  onCodeContextChanged: () => void
 }
 
 export interface ProvidersModelsHandle {
@@ -75,8 +70,6 @@ interface PresetDraftState {
   apiKey: string
   model: string
   fastModel: string
-  classifierModel: string
-  embeddingModel: string
 }
 
 function uniqueSelectOptions(items: readonly SelectOptionItem[]): SelectOptionItem[] {
@@ -98,20 +91,18 @@ function toSelectOption(model: ZipplyCodeModel): SelectOptionItem {
   const parts: string[] = []
   if (lockMsg) parts.push(lockMsg)
   if (displayName !== model.id) parts.push(model.id)
-  if (model.is_cybersecurity) parts.push('Cybersecurity')
   if (ctx) parts.push(ctx)
   if (model.description) parts.push(model.description)
   return {
     value: model.id,
-    label: model.category === 'chat' ? displayName : model.id,
+    label: displayName,
     ...(isModelLocked(model) ? { disabled: true } : {}),
-    ...(model.is_cybersecurity ? { badge: 'Cybersec' } : {}),
     ...(parts.length > 0 ? { title: parts.join(' · ') } : {})
   }
 }
 
 export function mountProvidersModelsSection(ctx: ProvidersModelsContext): ProvidersModelsHandle {
-  const { root, isOpen, showStatus, onStorageChanged, onCodeContextChanged } = ctx
+  const { root, isOpen, showStatus, onStorageChanged } = ctx
 
   const authModeGroup = root.querySelector<HTMLElement>('[data-setting="authMode"]')
   const zipplyModeBtn = root.querySelector<HTMLButtonElement>('#settings-provider-mode-zipply')
@@ -135,13 +126,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
 
   const modelsResetButton = root.querySelector<HTMLButtonElement>('#settings-models-reset')
   const mainModelMeta = root.querySelector<HTMLElement>('#settings-model-main-meta')
-  const classifierModelMeta = root.querySelector<HTMLElement>('#settings-model-classifier-meta')
-  const embeddingModelMeta = root.querySelector<HTMLElement>('#settings-model-embedding-meta')
-  const embeddingSelectEl = root.querySelector<HTMLElement>('#settings-model-embedding-select')
-  const embeddingTrigger = embeddingSelectEl?.querySelector<HTMLButtonElement>('.zipply-select-trigger') ?? null
-  const embeddingValueEl = embeddingSelectEl?.querySelector<HTMLElement>('.zipply-select-value') ?? null
-  const embeddingCustomWrap = root.querySelector<HTMLElement>('#settings-model-embedding-custom-wrap')
-  const embeddingNoteEl = root.querySelector<HTMLElement>('#settings-model-embedding-note')
   const localSttContainer = root.querySelector<HTMLElement>('#settings-local-stt-picker')
 
   const routerSaveButton = root.querySelector<HTMLButtonElement>('#settings-router-save')
@@ -239,7 +223,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   const renderModelMeta = (el: HTMLElement | null, modelId: string): void => {
     if (!el) return
     const meta = findModelMetadata(modelId)
-    if (!meta || (!meta.is_cybersecurity && !meta.description && !meta.context_length && meta.category !== 'chat')) {
+    if (!meta || (!meta.description && !meta.context_length)) {
       el.hidden = true
       el.replaceChildren()
       return
@@ -249,32 +233,12 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     const tags = document.createElement('div')
     tags.className = 'settings-model-meta-tags'
 
-    if (meta.is_cybersecurity) {
-      const cyber = document.createElement('span')
-      cyber.className = 'settings-cyber-badge'
-      cyber.title = 'Модель для задач кибербезопасности'
-      cyber.textContent = 'Cybersecurity'
-      tags.appendChild(cyber)
-    }
-
     const ctx = formatModelContextCompact(getModelContextLength(meta.id, meta.context_length))
     if (ctx) {
       const ctxEl = document.createElement('span')
       ctxEl.className = 'settings-ctx-badge'
       ctxEl.textContent = ctx
       tags.appendChild(ctxEl)
-    }
-
-    if (meta.category === 'classifier') {
-      const catEl = document.createElement('span')
-      catEl.className = 'settings-ctx-badge'
-      catEl.textContent = 'Classifier'
-      tags.appendChild(catEl)
-    } else if (meta.category === 'embeddings') {
-      const catEl = document.createElement('span')
-      catEl.className = 'settings-ctx-badge'
-      catEl.textContent = 'Embeddings'
-      tags.appendChild(catEl)
     }
 
     const lockMsg = formatModelLockMessage(meta)
@@ -299,8 +263,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
 
   const mainField = createRoleField('#settings-model-main-select', '#settings-model-main-custom-wrap', '#settings-model-main-custom', mainModelMeta)
   const fastField = createRoleField('#settings-model-fast-select', '#settings-model-fast-custom-wrap', '#settings-model-fast-custom', null)
-  const classifierField = createRoleField('#settings-model-classifier-select', '#settings-model-classifier-custom-wrap', '#settings-model-classifier-custom', classifierModelMeta)
-  const embeddingField = createRoleField('#settings-model-embedding-select', '#settings-model-embedding-custom-wrap', '#settings-model-embedding-custom', embeddingModelMeta)
 
   const updateKeyBadge = (el: HTMLElement | null, hasKey: boolean): void => {
     if (!el) return
@@ -322,8 +284,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
         apiMode: provider.apiMode,
         model: provider.model,
         fastModel: provider.fastModel,
-        classifierModel: provider.classifierModel,
-        embeddingModel: provider.embeddingModel,
         hasKey: provider.hasKey,
         models: Array.isArray(provider.models) ? provider.models : [],
         presetProfiles: provider.customApi?.presetProfiles
@@ -335,8 +295,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       apiMode: 'chat_completions' as ApiMode,
       model: DEFAULT_GUEST_MODELS.model,
       fastModel: DEFAULT_GUEST_MODELS.fastModel,
-      classifierModel: DEFAULT_GUEST_MODELS.classifierModel,
-      embeddingModel: DEFAULT_GUEST_MODELS.embeddingModel,
       hasKey: false,
       models: [] as ZipplyCodeModel[],
       presetProfiles: {}
@@ -357,8 +315,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
         apiMode: custom.apiMode,
         model: custom.model,
         fastModel: custom.fastModel,
-        classifierModel: custom.classifierModel,
-        embeddingModel: custom.embeddingModel,
         hasKey: custom.hasKey,
         models: custom.models
       }
@@ -378,80 +334,24 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     selectSegment(apiModeGroup, activeApiMode)
   }
 
-  const syncEmbeddingSupport = (preset: ApiPresetDefinition, selectedEmbedding: string, modelPool: readonly ZipplyCodeModel[], hasImportedCatalog: boolean): void => {
-    if (!preset.supportsEmbeddings) {
-      if (embeddingTrigger) embeddingTrigger.disabled = true
-      if (embeddingCustomWrap) embeddingCustomWrap.hidden = true
-      if (embeddingValueEl) embeddingValueEl.textContent = 'Не поддерживается'
-      if (embeddingModelMeta) {
-        embeddingModelMeta.hidden = true
-        embeddingModelMeta.replaceChildren()
-      }
-      if (embeddingNoteEl) {
-        embeddingNoteEl.hidden = false
-        embeddingNoteEl.textContent = `${preset.label} не поддерживает API эмбеддингов — поиск по коду работает в текстовом режиме.`
-      }
-      return
-    }
-
-    if (embeddingTrigger) embeddingTrigger.disabled = false
-    if (embeddingNoteEl) {
-      embeddingNoteEl.hidden = true
-      embeddingNoteEl.textContent = ''
-    }
-
-    if (modelPool.length > 0) {
-      const explicitEmbeddings = modelPool.filter(m => m.category === 'embeddings').map(toSelectOption)
-      const embeddingOpts = uniqueSelectOptions(
-        explicitEmbeddings.length > 0
-          ? explicitEmbeddings
-          : (hasImportedCatalog
-              ? [
-                  ...(preset.id === 'custom' ? toKnownOpts(GUEST_EMBEDDING_MODEL_PRESETS) : []),
-                  ...modelPool.map(toSelectOption)
-                ]
-              : modelPool.map(toSelectOption))
-      )
-      embeddingField.setOptions(embeddingOpts, selectedEmbedding || preset.defaultModels.embeddingModel, true)
-    } else {
-      embeddingField.setOptions(toKnownOpts(GUEST_EMBEDDING_MODEL_PRESETS), selectedEmbedding || preset.defaultModels.embeddingModel, true)
-    }
-  }
-
   const populateCustomModelSelects = (
     preset: ApiPresetDefinition,
     importedModels: readonly ZipplyCodeModel[],
-    roles: { model: string; fastModel: string; classifierModel: string; embeddingModel: string }
+    roles: { model: string; fastModel: string }
   ): void => {
     const hasImported = importedModels.length > 0
     const sourceModels = hasImported ? importedModels : preset.starterModels
     activeCatalog = sourceModels
 
     if (sourceModels.length > 0) {
-      const chatModels = sourceModels.filter(m => m.category === 'chat')
-      const chatOpts = uniqueSelectOptions(
-        (chatModels.length > 0 ? chatModels : sourceModels).map(toSelectOption)
-      )
-
-      const explicitClassifiers = sourceModels.filter(m => m.category === 'classifier').map(toSelectOption)
-      const classifierFallback = preset.id === 'custom'
-        ? [...toKnownOpts(GUEST_CLASSIFIER_MODEL_PRESETS), ...sourceModels.map(toSelectOption)]
-        : chatOpts
-      const classifierOpts = uniqueSelectOptions(
-        explicitClassifiers.length > 0 ? explicitClassifiers : classifierFallback
-      )
-
+      const chatOpts = uniqueSelectOptions(sourceModels.map(toSelectOption))
       mainField.setOptions(chatOpts, roles.model || preset.defaultModels.model, true)
       fastField.setOptions(chatOpts, roles.fastModel || preset.defaultModels.fastModel, true)
-      classifierField.setOptions(classifierOpts, roles.classifierModel || preset.defaultModels.classifierModel, true)
-      syncEmbeddingSupport(preset, roles.embeddingModel, sourceModels, hasImported)
       return
     }
 
     mainField.setOptions(toKnownOpts(GUEST_TEXT_MODEL_PRESETS), roles.model || preset.defaultModels.model, true)
     fastField.setOptions(toKnownOpts(GUEST_TEXT_MODEL_PRESETS), roles.fastModel || preset.defaultModels.fastModel, true)
-    classifierField.setOptions(toKnownOpts(GUEST_CLASSIFIER_MODEL_PRESETS), roles.classifierModel || preset.defaultModels.classifierModel, true)
-    syncEmbeddingSupport(preset, roles.embeddingModel, [], false)
   }
 
   const buildPresetOptions = (provider: ProviderStatus): SelectOptionItem[] => {
@@ -471,15 +371,12 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
 
   const saveCurrentPresetDraft = (): void => {
     if (draftMode !== 'guest') return
-    const preset = getApiPreset(activePresetId)
     draftByPreset.set(activePresetId, {
       baseUrl: baseUrlInput?.value.trim() ?? '',
       apiMode: activeApiMode,
       apiKey: apiKeyInput?.value ?? '',
       model: mainField.getValue(),
-      fastModel: fastField.getValue(),
-      classifierModel: classifierField.getValue(),
-      embeddingModel: preset.supportsEmbeddings ? embeddingField.getValue() : ''
+      fastModel: fastField.getValue()
     })
   }
 
@@ -496,10 +393,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     const nextApiMode = draft?.apiMode ?? savedProfile?.apiMode ?? preset.defaultApiMode
     const nextModel = draft?.model || savedProfile?.model || preset.defaultModels.model
     const nextFast = draft?.fastModel || savedProfile?.fastModel || preset.defaultModels.fastModel
-    const nextClassifier = draft?.classifierModel || savedProfile?.classifierModel || preset.defaultModels.classifierModel
-    const nextEmbedding = preset.supportsEmbeddings
-      ? (draft?.embeddingModel || savedProfile?.embeddingModel || preset.defaultModels.embeddingModel)
-      : ''
 
     if (baseUrlInput) baseUrlInput.value = nextBaseUrl
     if (apiKeyInput) {
@@ -510,9 +403,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     syncApiModeSegments(preset, nextApiMode)
     populateCustomModelSelects(preset, savedProfile?.models ?? [], {
       model: nextModel,
-      fastModel: nextFast,
-      classifierModel: nextClassifier,
-      embeddingModel: nextEmbedding
+      fastModel: nextFast
     })
     presetSelectHandle?.setOptions(buildPresetOptions(provider), presetId)
   }
@@ -543,12 +434,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       if (latestProviderStatus) {
         const savedProfile = getSavedPresetProfile(latestProviderStatus, matched)
         updateKeyBadge(keyBadge, Boolean(savedProfile?.hasKey))
-        syncEmbeddingSupport(
-          preset,
-          preset.supportsEmbeddings ? (embeddingField.getValue() || savedProfile?.embeddingModel || preset.defaultModels.embeddingModel) : '',
-          savedProfile?.models?.length ? savedProfile.models : preset.starterModels,
-          Boolean(savedProfile?.models?.length)
-        )
       }
     }
   })
@@ -628,45 +513,22 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     if (modelsResetButton) modelsResetButton.hidden = !isZipply || !isZipplyAuthed
 
     if (isZipply) {
-      if (embeddingTrigger) embeddingTrigger.disabled = false
-      if (embeddingNoteEl) {
-        embeddingNoteEl.hidden = true
-        embeddingNoteEl.textContent = ''
-      }
       const authModels = authState.models
       const sourceModels = authModels.length > 0 ? authModels : REAL_ZIPPLY_FALLBACK_MODELS
       activeCatalog = sourceModels
 
-      const chats = sourceModels.filter(m => m.category === 'chat').map(toSelectOption)
+      const chats = sourceModels.map(toSelectOption)
       const chatOpts = uniqueSelectOptions(
         chats.length > 0
           ? chats
           : [{ value: DEFAULT_ZIPPLY_MODELS.model, label: formatModelDisplayName(DEFAULT_ZIPPLY_MODELS.model) }]
       )
 
-      const classifiers = sourceModels.filter(m => m.category === 'classifier').map(toSelectOption)
-      const classifierOpts = uniqueSelectOptions(
-        classifiers.length > 0
-          ? classifiers
-          : [{ value: DEFAULT_ZIPPLY_MODELS.classifierModel, label: DEFAULT_ZIPPLY_MODELS.classifierModel }]
-      )
-
-      const embeddings = sourceModels.filter(m => m.category === 'embeddings').map(toSelectOption)
-      const embeddingOpts = uniqueSelectOptions(
-        embeddings.length > 0
-          ? embeddings
-          : [{ value: DEFAULT_ZIPPLY_MODELS.embeddingModel, label: DEFAULT_ZIPPLY_MODELS.embeddingModel }]
-      )
-
       const targetMain = provider.authMode === 'zipply' ? (provider.model || DEFAULT_ZIPPLY_MODELS.model) : DEFAULT_ZIPPLY_MODELS.model
       const targetFast = provider.authMode === 'zipply' ? (provider.fastModel || DEFAULT_ZIPPLY_MODELS.fastModel) : DEFAULT_ZIPPLY_MODELS.fastModel
-      const targetClassifier = provider.authMode === 'zipply' ? (provider.classifierModel || DEFAULT_ZIPPLY_MODELS.classifierModel) : DEFAULT_ZIPPLY_MODELS.classifierModel
-      const targetEmbedding = provider.authMode === 'zipply' ? (provider.embeddingModel || DEFAULT_ZIPPLY_MODELS.embeddingModel) : DEFAULT_ZIPPLY_MODELS.embeddingModel
 
       mainField.setOptions(chatOpts, targetMain, false)
       fastField.setOptions(chatOpts, targetFast, false)
-      classifierField.setOptions(classifierOpts, targetClassifier, false)
-      embeddingField.setOptions(embeddingOpts, targetEmbedding, false)
       return
     }
 
@@ -794,8 +656,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
         authMode: 'zipply',
         model: '',
         fastModel: '',
-        classifierModel: '',
-        embeddingModel: '',
         voiceModel: activeVoiceModel
       })
       syncRouterForm(saved, 'zipply')
@@ -823,8 +683,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
               authMode: 'zipply',
               model: mainField.getValue(),
               fastModel: fastField.getValue(),
-              classifierModel: classifierField.getValue(),
-              embeddingModel: embeddingField.getValue(),
               voiceModel: activeVoiceModel
             }
           : {
@@ -836,10 +694,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
               tavilyApiKey: tavilyKeyInput?.value ?? '',
               model: mainField.getValue(),
               fastModel: fastField.getValue() || preset.defaultModels.fastModel,
-              classifierModel: classifierField.getValue() || preset.defaultModels.classifierModel,
-              embeddingModel: preset.supportsEmbeddings
-                ? (embeddingField.getValue() || preset.defaultModels.embeddingModel)
-                : '',
               voiceModel: activeVoiceModel
             }
       )
@@ -847,10 +701,6 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       manualDraftOverride = false
       syncRouterForm(saved, isZipply ? 'zipply' : 'guest')
       onStorageChanged()
-      const activeCtx = getActiveWorkspaceContext()
-      if (activeCtx.folderPath && activeCtx.isProject !== false) {
-        void activateWorkspaceVectorization(activeCtx.folderPath).then(() => onCodeContextChanged())
-      }
       showStatus('Подключения и модели сохранены', 'success')
     } catch (error) {
       showStatus(error instanceof Error ? error.message : 'Не удалось сохранить настройки подключений', 'error')

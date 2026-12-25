@@ -111,25 +111,86 @@ test('ChatService.chat exhausts 5 attempts on persistent 502 HTML without leakin
   assert.equal(attempts, 5)
 })
 
-test('ChatService.embed retries transient 502 errors', async () => {
+test('a provider error in successful JSON or SSE is never accepted as a completed turn', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const upstream = { error: { code: 503, message: 'Upstream overloaded' } }
+  const broken = [
+    () => Response.json(upstream),
+    () => new Response('data:{"choices":[{"delta":{"reasoning":"wait"}}]}\n\ndata:{"choices":[{"finish_reason":"error"}]}\n\ndata: [DONE]\n\n'),
+    () => new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: invalid\n\ndata: [DONE]\n\n'),
+    () => new Response('data: [DONE]\n\n')
+  ]
+  const retries = []
+  let draft = ''
+  let attempts = 0
+  const result = await ChatService.chat({
+    model: 'test', retryBaseDelayMs: 0,
+    requestTransport: async () => broken[attempts++]?.() ?? Response.json({ choices: [{ message: { content: 'ok' } }] })
+  }, [], undefined, chunk => { draft += chunk }, chunk => { draft += chunk }, undefined, undefined,
+  ({ attempt }) => { retries.push(attempt); draft = '' })
+  assert.equal(result.content, 'ok')
+  assert.equal(draft, 'ok')
+  assert.deepEqual(retries, [2, 3, 4, 5])
+  let calls = 0
+  await assert.rejects(ChatService.chat({
+    model: 'test', stream: false, retryBaseDelayMs: 0,
+    requestTransport: async () => {
+      calls++
+      return Response.json({ error: { code: 401, message: 'invalid credentials' } })
+    }
+  }, []), /invalid credentials/)
+  assert.equal(calls, 1)
+})
+
+test('user-facing turns recover from upstream disconnects and reasoning-only output', async () => {
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   let attempts = 0
+  const result = await ChatService.chat({
+    model: 'test', retryBaseDelayMs: 0, requireVisibleOutput: true,
+    requestTransport: async () => {
+      if (++attempts === 1) return new Response('upstream disconnected', { status: 499 })
+      if (attempts === 2) return new Response('data: {"choices":[{"delta":{"reasoning":"wait"},"finish_reason":"stop"}]}\n\n')
+      return Response.json({ choices: [{ message: { content: 'ok' } }] })
+    }
+  }, [])
+  assert.equal(result.content, 'ok')
+  assert.equal(attempts, 3)
+})
 
-  const vectors = await ChatService.embed(
-    {
-      embeddingModel: 'text-embedding-3-small',
-      retryBaseDelayMs: 0,
+test('Responses and Anthropic retry interrupted streams, including embedded errors after a delta', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  for (const [apiMode, delta, error, done] of [
+    ['responses', text => ({ type: 'response.output_text.delta', delta: text }),
+      { type: 'response.failed', response: { error: { message: 'upstream failed' } } }, { type: 'response.completed' }],
+    ['anthropic_messages', text => ({ type: 'content_block_start', index: 0, content_block: { type: 'text', text } }),
+      { type: 'error', error: { type: 'overloaded_error', message: 'overloaded' } }, { type: 'message_stop' }]
+  ]) {
+    let attempts = 0
+    const result = await ChatService.chat({
+      model: 'test', apiMode, retryBaseDelayMs: 0,
       requestTransport: async () => {
         attempts++
-        if (attempts < 3) {
-          return new Response(CLOUDFLARE_502_HTML, { status: 502 })
-        }
-        return Response.json({ data: [{ embedding: [0.1, 0.2, 0.3] }] })
+        const events = attempts === 1 ? [delta('a')] : attempts === 2 ? [delta('b'), error] : [delta('ok'), done]
+        return new Response(events.map(item => 'data:' + JSON.stringify(item) + '\n\n').join(''))
       }
-    },
-    'test input'
-  )
+    }, [])
+    assert.equal(result.content, 'ok')
+    assert.equal(attempts, 3)
+  }
+})
 
-  assert.equal(attempts, 3)
-  assert.deepEqual(vectors, [[0.1, 0.2, 0.3]])
+test('cancellation interrupts router backoff without another request', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const controller = new AbortController()
+  let calls = 0
+  await assert.rejects(ChatService.chat({
+    model: 'test', requestTransport: async () => {
+      calls++
+      return new Response('overloaded', { status: 429, headers: { 'Retry-After': '10' } })
+    }
+  }, [], undefined, undefined, undefined, undefined, controller.signal, retry => {
+    assert.ok(retry.delayMs >= 10000)
+    setImmediate(() => controller.abort())
+  }), /Cancelled by user/)
+  assert.equal(calls, 1)
 })

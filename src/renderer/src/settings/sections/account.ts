@@ -1,4 +1,10 @@
-import type { UsageHistory, UsageHistoryDay, UsageWindowSnapshot, ZipplyAuthState } from '../../../../shared/auth'
+import type {
+  SubscriptionWindowSnapshot,
+  UsageHistory,
+  UsageHistoryDay,
+  UsageWindowSnapshot,
+  ZipplyAuthState
+} from '../../../../shared/auth'
 import {
   enterGuestMode,
   isElectronAuthAvailable,
@@ -33,6 +39,38 @@ function formatResetAt(iso: string | null): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return '—'
   return new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' }).format(date)
+}
+
+function renderSubscriptionWindow(
+  label: string,
+  win: SubscriptionWindowSnapshot | undefined,
+  textEl: HTMLElement | null,
+  fillEl: HTMLElement | null,
+  resetEl: HTMLElement | null
+): void {
+  if (!win || win.remainingPercent === null) {
+    if (textEl) textEl.textContent = `${label} · ${win?.status === 'unlimited' ? 'без лимита' : 'нет данных'}`
+    if (fillEl) {
+      fillEl.style.width = '0%'
+      fillEl.removeAttribute('data-tone')
+    }
+    if (resetEl) resetEl.textContent = win?.resetsAt ? `Сброс ${formatResetAt(win.resetsAt)}` : ''
+    return
+  }
+  const remaining = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
+  const used = Math.max(0, Math.min(100, Math.round(win.usedPercent ?? 100 - remaining)))
+  if (textEl) {
+    textEl.textContent = `${label} · осталось ${remaining}% (исп. ${used}%)`
+  }
+  if (fillEl) {
+    fillEl.style.width = `${used}%`
+    if (used >= 95) fillEl.dataset.tone = 'danger'
+    else if (used >= 80) fillEl.dataset.tone = 'warn'
+    else fillEl.removeAttribute('data-tone')
+  }
+  if (resetEl) {
+    resetEl.textContent = win.resetsAt ? `Сброс ${formatResetAt(win.resetsAt)}` : ''
+  }
 }
 
 function renderUsageWindow(
@@ -349,14 +387,28 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }
 
     if (isZipply) {
-      renderUsageWindow('Окно 5 часов', state.limits?.fiveHours, fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl)
-      renderUsageWindow('Неделя', state.limits?.week, weekTextEl, weekFillEl, weekResetEl)
+      const sub = state.limits?.subscription
+      if (sub?.isBudgetPlan) {
+        const weekSub = sub.windows.find(w => w.window === 'week')
+        const cycleSub = sub.windows.find(w => w.window === 'cycle')
+        renderSubscriptionWindow('7 дней', weekSub, fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl)
+        renderSubscriptionWindow('14 дней', cycleSub, weekTextEl, weekFillEl, weekResetEl)
+      } else {
+        renderUsageWindow('Окно 5 часов', state.limits?.fiveHours, fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl)
+        renderUsageWindow('Неделя', state.limits?.week, weekTextEl, weekFillEl, weekResetEl)
+      }
       if (planEl) {
-        if (state.limits?.activePlanId) {
-          const exp = state.limits.activeExpiresAt ? ` (до ${formatResetAt(state.limits.activeExpiresAt)})` : ''
-          planEl.textContent = `Тариф: ${state.limits.activePlanId}${exp}`
+        const walletAvail = state.limits?.wallet?.available ?? 0
+        const walletSuffix = walletAvail > 0 ? ` · Кошелёк $${walletAvail.toFixed(2)}` : ''
+        if (sub?.planName || state.limits?.activePlanId) {
+          const name = sub?.planName || state.limits?.activePlanId
+          const expRaw = sub?.expiresAt || state.limits?.activeExpiresAt
+          const exp = expRaw ? ` (до ${formatResetAt(expRaw)})` : ''
+          planEl.textContent = `Тариф: ${name}${exp}${walletSuffix}`
         } else {
-          planEl.textContent = state.limits ? 'Бесплатный или стандартный лимит Zipply' : 'Лимиты не загружены'
+          planEl.textContent = state.limits
+            ? `Оплата по кошельку${walletSuffix}`
+            : 'Лимиты не загружены'
         }
       }
     }

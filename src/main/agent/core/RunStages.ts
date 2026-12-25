@@ -9,6 +9,11 @@ export class RunStages {
 
   constructor(private readonly runId: string, private readonly emit: (event: AgentEvent) => void) {}
 
+  endTurn(): void {
+    this.close()
+    this.lastId = undefined
+  }
+
   get activeId(): string | undefined {
     return this.currentId
   }
