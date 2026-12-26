@@ -61,7 +61,7 @@ export class FindFilesTool extends ToolBase {
       domain: 'read',
       mutates: false,
       parallelSafe: true,
-      cacheable: true
+      cacheable: false
     }
   }
 

@@ -1,0 +1,83 @@
+import type { ZipplyAuthState } from '../../shared/auth'
+import { refreshProfileAndLimits } from './services/authService'
+import { bindTopUp } from './services/topUp'
+import { formatWallet, usageLabels } from './services/usage'
+
+const trigger = document.querySelector<HTMLButtonElement>('#sidebar-usage')!
+const card = document.getElementById('usage-card')!
+const title = document.getElementById('usage-title')!
+const rows = document.getElementById('usage-rows')!
+const error = document.getElementById('usage-error')!
+const topUp = document.querySelector<HTMLButtonElement>('#usage-topup')!
+const ring = trigger.querySelector('circle:last-of-type')!
+
+function showError(message: string): void {
+  error.textContent = message
+  error.hidden = false
+}
+
+bindTopUp(topUp, showError)
+document.getElementById('usage-settings')!.addEventListener('click', () => {
+  card.hidePopover()
+  window.dispatchEvent(new CustomEvent('zipply:open-settings', { detail: { panel: 'account' } }))
+})
+
+let refreshing = false
+card.addEventListener('toggle', async () => {
+  if (!card.matches(':popover-open') || refreshing) return
+  refreshing = true
+  error.hidden = true
+  try {
+    await refreshProfileAndLimits()
+  } catch {
+    showError('Не удалось обновить данные')
+  } finally {
+    refreshing = false
+  }
+})
+
+function addRow(label: string, value: string, percent?: number): void {
+  const row = document.createElement('div')
+  const amount = document.createElement('strong')
+  amount.textContent = value
+  row.append(label, amount)
+  if (percent !== undefined) {
+    const bar = document.createElement('progress')
+    bar.max = 100
+    bar.value = percent
+    bar.setAttribute('aria-hidden', 'true')
+    row.append(bar)
+  }
+  rows.append(row)
+}
+
+export function syncSidebarUsage(state: ZipplyAuthState): void {
+  trigger.hidden = state.authMode !== 'zipply' || state.sessionStatus !== 'authenticated'
+  rows.replaceChildren()
+  if (trigger.hidden) {
+    card.hidePopover()
+    return
+  }
+
+  const limits = state.limits
+  const sub = limits?.subscription
+  const plan = sub?.planName || limits?.activePlanId || sub?.planId
+  title.textContent = plan ? 'Тариф · ' + plan : sub ? 'Подписка Zipply' : 'Кошелёк Zipply'
+  let lowest = 100
+  for (const win of sub?.windows ?? []) {
+    const label = Object.hasOwn(usageLabels, win.window) ? usageLabels[win.window] : win.window
+    if (win.status === 'unlimited') addRow(label, 'Без лимита')
+    else if (win.remainingPercent == null) addRow(label, 'Нет данных')
+    else {
+      const remaining = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
+      lowest = Math.min(lowest, remaining)
+      addRow(label, 'Осталось ' + remaining + '%', remaining)
+    }
+  }
+  ring.setAttribute('stroke-dasharray', lowest + ' 100')
+  if ((sub || plan) && !rows.childElementCount) addRow('Лимиты', 'Нет данных')
+  if (limits?.wallet || (!sub && !plan)) {
+    addRow('Баланс', formatWallet(limits?.wallet) || (limits ? 'Недоступен' : 'Нет данных'))
+  }
+  topUp.hidden = Boolean(sub || plan || !limits?.wallet)
+}

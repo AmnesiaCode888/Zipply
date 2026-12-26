@@ -87,3 +87,58 @@ test('a real socket reset after text and a tool preview retries without duplicat
   assert.deepEqual(requests[0], requests[1])
   assert.doesNotMatch(await page.locator('body').innerText(), /Прерванный черновик|discarded\.txt/)
 })
+
+for (const interruption of ['failed request', 'manual stop']) {
+test('Continue uses the saved journal after 27 completed actions and a ' + interruption, { timeout: 40000 }, async t => {
+  const calls = []
+  const interrupted = Promise.withResolvers()
+  const server = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    if (!body.stream) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ choices: [{ message: { content: 'Test' } }] }))
+    }
+    calls.push(body.messages)
+    if (calls.length === 4) {
+      interrupted.resolve()
+      if (interruption === 'manual stop') return
+      res.writeHead(400, { 'Content-Type':'application/json' })
+      return res.end(JSON.stringify({ error: { message:'Interrupted test request' } }))
+    }
+    const offset = (calls.length - 1) * 9
+    const delta = calls.length <= 3 ? {
+      tool_calls: Array.from({length:9}, (_, index) => ({
+        index, id:'step_' + (index + offset), type:'function',
+        function: { name:'find_files', arguments: JSON.stringify({ pattern:'step-' + (index + offset) + '.txt' }) }
+      }))
+    } : {content:'Продолжение завершено.'}
+    res.writeHead(200, { 'Content-Type':'text/event-stream' })
+    res.end('data: ' + JSON.stringify({choices:[{delta,finish_reason:delta.tool_calls?'tool_calls':'stop'}]}) + '\n\ndata: [DONE]\n\n')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { page } = await openProfile(t)
+  page.setDefaultTimeout(7500)
+  await page.locator('#auth-gate-guest').click()
+  await page.locator('#auth-guest-base-url').fill('http://127.0.0.1:' + server.address().port + '/v1')
+  await page.locator('#auth-guest-api-key').fill('local-test')
+  await page.locator('#auth-guest-model').fill('test-model')
+  await page.locator('#auth-guest-submit').click()
+  await page.locator('.composer-input').fill('Проверь наличие файлов')
+  await page.locator('.composer-input').press('Enter')
+  if (interruption === 'manual stop') {
+    await interrupted.promise
+    await page.locator('.composer-send[data-stop="true"]').click()
+  }
+  await page.locator('.chat-restart-row button').click()
+  await page.getByText('Продолжение завершено.', {exact:true}).waitFor()
+  assert.equal(calls.length, 5)
+  const ids = messages => messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)
+  assert.equal(new Set(ids(calls[3])).size, 27)
+  assert.deepEqual(ids(calls[4]), ids(calls[3]))
+  assert.ok(calls[4].some(m => /Продолжи прерванный запуск|Возобновление прерванного запуска/.test(m.content)))
+  assert.equal(await page.locator('.chat-message-user').count(),1)
+})
+}

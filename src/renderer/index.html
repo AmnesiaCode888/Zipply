@@ -232,6 +232,20 @@
             <img src="./src/assets/default-avatar.svg" width="40" height="40" alt="" draggable="false" />
             <span class="sidebar-profile-name">Гость</span>
           </button>
+          <button id="sidebar-usage" type="button" popovertarget="usage-card" aria-label="Лимиты и баланс" title="Лимиты и баланс" hidden>
+            <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+              <circle cx="13" cy="13" r="11" stroke="currentColor" stroke-width="2" opacity=".22"/>
+              <circle cx="13" cy="13" r="11" stroke="currentColor" stroke-width="2" pathLength="100" transform="rotate(-90 13 13)"/>
+              <path d="M14.8 5.8 7.7 14h4.4l-.9 6.2 7.1-8.3h-4.4z" fill="currentColor"/>
+            </svg>
+          </button>
+          <section id="usage-card" popover aria-labelledby="usage-title">
+            <div id="usage-title"></div>
+            <div id="usage-rows" aria-live="polite"></div>
+            <p id="usage-error" role="status" hidden></p>
+            <button type="button" id="usage-topup">Пополнить баланс</button>
+            <button type="button" id="usage-settings">Управлять использованием</button>
+          </section>
         </div>
         <div
           class="panel-resizer sidebar-resizer"

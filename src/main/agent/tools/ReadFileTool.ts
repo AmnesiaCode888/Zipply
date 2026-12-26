@@ -263,24 +263,32 @@ export class ReadFileTool extends ToolBase {
       const imagePaths: string[] = []
       let usedChars = 0
       let hadError = false
+      const readVersions: NonNullable<ToolResult['readVersions']> = []
       for (const p of cleanPaths) {
-        const res = await this.readSingleFile(p, offset, perFileLimit, blackboard)
+        const remaining = MAX_PAGE_CHARS - usedChars
+        if (sections.length > 0 && remaining < 300) {
+          sections.push(`[Пропущено '${p}' из-за лимита размера; вызовите read_file отдельно]`)
+          hadError = true
+          continue
+        }
+        const res = await this.readSingleFile(p, offset, perFileLimit, blackboard, undefined, false)
         if (res.images?.length) {
           images.push(...res.images)
           const data = res.data as { filePath?: string }
           if (data.filePath) imagePaths.push(data.filePath)
         }
         if (res.error) hadError = true
-        const remaining = MAX_PAGE_CHARS - usedChars
-        if (sections.length > 0 && remaining < 300) {
-          sections.push(`[Пропущено '${p}' из-за лимита размера; вызовите read_file отдельно]`)
-          continue
-        }
         const chunk = res.formattedContent.length > remaining
           ? `${res.formattedContent.slice(0, Math.max(200, remaining - 40))}\n… [файл усечён в пакете]`
           : res.formattedContent
         const range = (res.data as { range?: ReadRange } | undefined)?.range
         if (range && chunk === res.formattedContent) ranges.push(range)
+        if (!res.error && chunk === res.formattedContent && res.readVersions) {
+          for (const version of res.readVersions) {
+            await markFileRead(blackboard, version.path, version.sha256)
+            readVersions.push(version)
+          }
+        } else if (chunk !== res.formattedContent) hadError = true
         sections.push(chunk)
         usedChars += chunk.length + 12
       }
@@ -288,6 +296,7 @@ export class ReadFileTool extends ToolBase {
         formattedContent: sections.join('\n\n---\n\n'),
         ...(hadError && sections.length === cleanPaths.length && sections.every(s => s.startsWith('Ошибка')) ? { error: true } : { success: true }),
         noTruncate: true,
+        ...(!hadError && readVersions.length === cleanPaths.length ? { readVersions } : {}),
         ...(images.length ? { images } : {}),
         data: { toolIcon: 'document', batch: true, count: cleanPaths.length, ranges, ...(imagePaths.length ? { imagePaths } : {}) }
       }
@@ -299,7 +308,7 @@ export class ReadFileTool extends ToolBase {
   }
 
   private async readSingleFile(rawPath: string, offset: number, limit: number, blackboard: Blackboard,
-    range?: { column: number; length: number }): Promise<ToolResult> {
+    range?: { column: number; length: number }, record = true): Promise<ToolResult> {
 
     const target = await resolveAndInspectPath(blackboard, rawPath)
     let stat
@@ -482,10 +491,12 @@ export class ReadFileTool extends ToolBase {
     }
 
     const sha = sha256Buffer(bytes)
-    await markFileRead(blackboard, target.actualPath, sha)
+    const readVersions = [{ path: target.actualPath, sha256: sha, size: bytes.length }]
 
     if (decoded.text === '') {
+      if (record) await markFileRead(blackboard, target.actualPath, sha)
       return {
+        readVersions,
         formattedContent: `Файл: ${target.displayPath} (пустой, 0 строк)`,
         success: true,
         noTruncate: true,
@@ -510,6 +521,7 @@ export class ReadFileTool extends ToolBase {
       if (start >= line.length && start > 0) {
         return { error: true, formattedContent: 'Column out of bounds. Line length: ' + line.length }
       }
+      if (record) await markFileRead(blackboard, target.actualPath, sha)
       const end = Math.min(line.length, start + range.length)
       const fragment = useHashlines
         ? formatHashlinedLines([line], offset, text => text.slice(start, end))[0]
@@ -517,12 +529,14 @@ export class ReadFileTool extends ToolBase {
       const next = end < line.length ? end + 1 : undefined
       const hint = next ? '\n[Continue: offset=' + offset + ', column=' + next + ']' : ''
       return {
-        success: true, noTruncate: true,
+        success: true, noTruncate: true, readVersions,
         formattedContent: `Fragment ${target.displayPath}, line ${offset}, cols ${range.column}-${end} of ${line.length}${useHashlines ? ' (anchor covers full line)' : ''}.\n${fragment}${hint}`,
         data: { toolIcon: 'document', filePath: target.displayPath, startLine: offset, endLine: offset,
+          range: { path: target.displayPath, version: sha, start: offset, end: offset } satisfies ReadRange,
           ...(next ? { nextColumn: next } : {}) }
       }
     }
+    if (record) await markFileRead(blackboard, target.actualPath, sha)
     const page = paginateLines(lines, offset, limit, useHashlines)
     const metaTags = [
       `строки ${offset}–${page.endLine} из ${lines.length}`,
@@ -540,6 +554,7 @@ export class ReadFileTool extends ToolBase {
       : ''
 
     return {
+      readVersions,
       formattedContent: `${headerWithHint}\n${page.rendered.join('\n')}${minifiedHint}${footer}`,
       success: true,
       noTruncate: true,

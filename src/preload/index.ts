@@ -204,8 +204,8 @@ const api = {
         text: typeof payload === 'string' ? payload : payload.text
       }),
     cancelSubagent: (requestId: string, agentId: string): void => ipcRenderer.send('agent:cancelSubagent', { requestId, agentId }),
-    resume: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[]): void =>
-      ipcRenderer.send('agent:resume', { sessionId, settings, requestId, agentId, fallbackHistory }),
+    resume: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[], expectedRunId?: string): void =>
+      ipcRenderer.send('agent:resume', { sessionId, settings, requestId, agentId, fallbackHistory, expectedRunId }),
     getJournal: (sessionId: string): Promise<any> =>
       ipcRenderer.invoke('agent:getJournal', { sessionId }),
     discardSession: (sessionId: string): void => ipcRenderer.send('agent:discardSession', { sessionId }),
@@ -402,9 +402,10 @@ const api = {
     restoreCheckpoint: (
       sessionId: string,
       folderPath: string,
-      checkpointId: string
+      checkpointId: string,
+      token: string
     ): Promise<WorkspaceChangesResult<CheckpointRestoreResult>> =>
-      ipcRenderer.invoke('changes:restoreCheckpoint', { sessionId, folderPath, checkpointId }),
+      ipcRenderer.invoke('changes:restoreCheckpoint', { sessionId, folderPath, checkpointId, token }),
     watch: (folderPath: string): void => ipcRenderer.send('changes:watch', { folderPath }),
     unwatch: (folderPath: string): void => ipcRenderer.send('changes:unwatch', { folderPath }),
     onUpdated: (callback: (payload: { folderPath: string }) => void): (() => void) => {

@@ -1,5 +1,5 @@
 declare const __APP_VERSION__: string | undefined
-const clientVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.2.5'
+const clientVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.2.6'
 
 import type { McpLastTestSummary, McpToolSummary } from '../../../shared/mcp'
 import type { McpServerResolvedConfig } from './McpConfigStore'

@@ -35,7 +35,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.5'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -384,9 +384,11 @@ export class ChatService {
           baseUrl,
           transport,
           headers,
-          signal
+          signal,
+          undefined,
+          config.cacheAccount
         )
-        cacheSessionKey = buildZipplySessionKey(baseUrl, sessionId, cleanModel)
+        cacheSessionKey = JSON.stringify([config.cacheAccount, buildZipplySessionKey(baseUrl, sessionId, cleanModel)])
         cacheEnv = buildZipplyCacheEnvelope({
           sessionKey: cacheSessionKey,
           sessionId,

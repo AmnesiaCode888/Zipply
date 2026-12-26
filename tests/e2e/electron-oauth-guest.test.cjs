@@ -9,7 +9,8 @@ const { _electron: electron } = require('playwright-core')
 function launchElectron(profile) {
   return electron.launch({
     executablePath: require('electron'),
-    args: [path.resolve(__dirname, '../..'), `--user-data-dir=${profile}`],
+    // Keep rapid maximize/restore independent of the Windows GPU compositor in E2E.
+    args: [...(process.platform === 'win32' ? ['--disable-gpu'] : []), path.resolve(__dirname, '../..'), `--user-data-dir=${profile}`],
     env: { ...process.env, ZIPPLY_E2E_ROOT: profile, XDG_DATA_HOME: profile }
   })
 }
@@ -205,19 +206,14 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await page.locator('#settings-provider-mode-custom').getAttribute('aria-checked'), 'true')
     assert.equal(await page.locator('#settings-router-base-url').inputValue(), mock.baseUrl)
     assert.equal(await page.locator('#settings-model-main-select').getAttribute('data-value'), 'custom-e2e-model')
-    assert.equal(await page.locator('#settings-model-classifier-select').getAttribute('data-value'), 'typesafe/jev-1.14')
-    await page.locator('#settings-model-classifier-select .zipply-select-trigger').click()
-    const classifierPresets = await page.locator('#settings-model-classifier-select [role="option"]').allTextContents()
-    assert.deepEqual(classifierPresets, ['typesafe/jev-1.14', 'liquid/d1.3-ultra', 'Указать ID вручную…'])
-    await page.locator('#settings-model-classifier-select .zipply-select-trigger').click()
+    assert.equal(await page.locator('#settings-model-classifier-select').count(), 0)
+    assert.equal(await page.locator('#settings-model-embedding-select').count(), 0)
 
-    // Import real models from Guest /v1/models endpoint and verify Cybersec info + imported classifier
+    // Import models from Guest /v1/models endpoint and verify the selected model and Cybersec info
     await page.locator('#settings-guest-import-models').click()
     await page.waitForFunction(() => document.querySelector('#settings-model-main-select')?.getAttribute('data-value') === 'glm-5-3-flash-uncensored')
-    assert.equal(await page.locator('#settings-model-classifier-select').getAttribute('data-value'), 'liquid/d1.3-ultra')
-    assert.equal(await page.locator('#settings-model-embedding-select').getAttribute('data-value'), 'mongodb/voyage-code-4')
     assert.equal(await page.locator('#settings-model-main-meta').isVisible(), true)
-    assert.match(await page.locator('#settings-model-main-meta').textContent(), /Cybersecurity/)
+    assert.match(await page.locator('#settings-model-main-meta').textContent(), /1M ctx/)
     assert.match(await page.locator('#settings-model-main-meta').textContent(), /Abliterated cybersecurity coding model/)
 
     // Switch preset to Anthropic and back to Custom URL without losing custom URL or imported models
@@ -226,7 +222,6 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     await page.locator('#settings-router-preset-select [role="option"][data-value="anthropic"]').click()
     assert.equal(await page.locator('#settings-router-base-url').inputValue(), 'https://api.anthropic.com/v1')
     assert.equal(await page.locator('[data-setting="apiMode"] [data-value="anthropic_messages"]').getAttribute('aria-checked'), 'true')
-    assert.equal(await page.locator('#settings-model-embedding-note').isVisible(), true)
     await page.locator('#settings-router-preset-trigger').click()
     await page.locator('#settings-router-preset-select [role="option"][data-value="custom"]').click()
     assert.equal(await page.locator('#settings-router-base-url').inputValue(), mock.baseUrl)
@@ -263,10 +258,10 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     await page.locator('#model-picker').waitFor({ state: 'visible' })
     const pickerBox = await page.locator('#model-picker').boundingBox()
     assert.ok(pickerBox && Math.round(pickerBox.width) === 260, `expected 260px picker width, got ${pickerBox?.width}`)
-    assert.equal(await page.locator('#model-active-cyber').isVisible(), true)
+    assert.equal(await page.locator('#model-active-cyber').isVisible(), false)
     await page.locator('.model-picker-select').hover()
     await page.locator('#model-hover-card').waitFor({ state: 'visible' })
-    assert.equal(await page.locator('#model-hover-cyber').isVisible(), true)
+    assert.equal(await page.locator('#model-hover-cyber').isVisible(), false)
     assert.match(await page.locator('#model-hover-card').textContent(), /1M ctx/)
     assert.match(await page.locator('#model-hover-card').textContent(), /Abliterated cybersecurity coding model/)
     assert.equal(await page.locator('#model-active-info').count(), 0)
@@ -285,18 +280,10 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await longCyberBtn.getAttribute('data-overflow'), 'true')
     const btnBox = await longCyberBtn.boundingBox()
     assert.ok(btnBox && pickerBox && btnBox.x + btnBox.width <= pickerBox.x + pickerBox.width + 1, 'button overflows 260px picker')
-    assert.equal(await longCyberBtn.locator('.model-cyber-badge').isVisible(), true)
-    const badgeStyle = await longCyberBtn.locator('.model-cyber-badge').evaluate(el => ({
-      color: getComputedStyle(el).color,
-      borderWidth: getComputedStyle(el).borderTopWidth,
-      beforeContent: getComputedStyle(el, '::before').content
-    }))
-    assert.equal(badgeStyle.color, 'rgb(74, 222, 128)')
-    assert.equal(badgeStyle.borderWidth, '0px')
-    assert.equal(badgeStyle.beforeContent, 'none')
+    assert.equal(await longCyberBtn.locator('.model-cyber-badge').count(), 0)
     const hoverBoxShadow = await page.locator('#model-hover-card').evaluate(el => getComputedStyle(el).boxShadow)
     assert.ok(!/inset/.test(hoverBoxShadow), `hover card must have no inset border, got ${hoverBoxShadow}`)
-    assert.equal(await page.locator('#model-hover-cyber').isVisible(), true)
+    assert.equal(await page.locator('#model-hover-cyber').isVisible(), false)
     assert.match(await page.locator('#model-hover-card').textContent(), /Long name uncensored cybersecurity MoE model/)
 
     const haikuBtn = page.locator('.model-options button[value="anthropic-claude-haiku-5.5"]')

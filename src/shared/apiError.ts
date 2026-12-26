@@ -91,6 +91,21 @@ export function extractApiErrorMessage(status: number, rawBody: string): string 
 export function formatHttpApiError(status: number, rawBody: string, prefix = 'API error HTTP'): string {
   const message = extractApiErrorMessage(status, rawBody)
   if (status === 429 && prefix === 'API error HTTP') {
+    try {
+      const error = JSON.parse(rawBody)?.error
+      const labels: Record<string, string> = {
+        key_tpm: 'Достигнут минутный лимит токенов ключа.',
+        plan_tpm: 'Достигнут минутный лимит токенов подписки.',
+        key_rpm: 'Достигнут минутный лимит запросов ключа.',
+        plan_rpm: 'Достигнут минутный лимит запросов подписки.',
+        key_parallel: 'Уже выполняется максимум запросов для этого ключа. Дождитесь завершения одного из них.',
+        plan_parallel: 'Уже выполняется максимум запросов для этой подписки. Дождитесь завершения одного из них.'
+      }
+      if (typeof error?.reason === 'string' && Object.hasOwn(labels, error.reason)) {
+        const seconds = error.retryAfter
+        return labels[error.reason] + (Number.isSafeInteger(seconds) && seconds > 0 ? ' Повторите через ' + seconds + ' с.' : '')
+      }
+    } catch { /* Non-JSON response */ }
     const jsonMessage = extractJsonErrorMessage(rawBody)
     if (jsonMessage && !isHtmlPayload(jsonMessage)) return jsonMessage.replace(/\s+/g, ' ').slice(0, 300)
     return 'Лимит запросов исчерпан (HTTP 429).'

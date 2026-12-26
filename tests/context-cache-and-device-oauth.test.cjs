@@ -22,6 +22,33 @@ function load(file) {
   return mod.exports
 }
 
+test('media references isolate accounts and hosts and share uploads across live consumers', async () => {
+  const { replaceInlineImagesWithCacheRefs: convert } = load('src/main/agent/services/chat/zipplyContextCache.ts')
+  const state = { sessions: new Map(), mediaBySha: new Map([['old', { expiresAt: 0, ref: 'expired' }]]) }
+  const part = { type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'a'.repeat(8192) } }
+  let count = 0
+  const upload = async (_, { signal }) => {
+    const ref = 'zipply-cache:' + ++count
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(!signal.aborted)
+    return Response.json({ ref })
+  }
+  const get = async (account, host, signal) => {
+    const result = await convert([{ role: 'user', content: [part, part] }], host, upload, {}, signal, state, account)
+    return result[0].content.map(p => p.image_url.url)
+  }
+  const controller = new AbortController()
+  const first = get('a', 'one', controller.signal)
+  const second = get('a', 'one')
+  controller.abort()
+  assert.equal((await first)[0], part.image_url.url)
+  assert.deepEqual(await second, ['zipply-cache:1', 'zipply-cache:1'])
+  assert.equal((await get('a', 'one'))[0], 'zipply-cache:1')
+  assert.equal((await get('a', 'two'))[0], 'zipply-cache:2')
+  assert.equal((await get('b', 'two'))[0], 'zipply-cache:3')
+  assert.equal(state.mediaBySha.has('old'), false)
+})
+
 test('zipplyContextCache sends full once, switches to delta omitting tools, and recovers on 409 cache_miss', async () => {
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   const { clearZipplyContextCache } = load('src/main/agent/services/chat/zipplyContextCache.ts')

@@ -201,6 +201,12 @@ function createAuthGateDom(t) {
   card.append(title, subtitle, error, stage)
   gate.append(card)
   body.append(gate)
+  // The auth gate also syncs the account usage popover on guest transitions.
+  const usageCard = el('div', 'usage-card')
+  usageCard.hidePopover = () => { usageCard.hidden = true }
+  usageCard.append(el('div', 'usage-title'), el('div', 'usage-rows'), el('div', 'usage-error'),
+    el('button', 'usage-topup'), el('button', 'usage-settings'))
+  body.append(el('button', 'sidebar-usage'), usageCard)
 
   const winEmitter = new EventEmitter()
   const storage = new Map()

@@ -1,6 +1,7 @@
 import * as Diff from 'diff'
 import { createHash } from 'crypto'
 import * as fs from 'fs/promises'
+import { createReadStream } from 'fs'
 import * as path from 'path'
 import { promisify } from 'util'
 import * as zlib from 'zlib'
@@ -51,6 +52,7 @@ interface TurnCheckpoint {
   createdAt: number
   folderPath: string
   truncated: boolean
+  completeScanVersion?: 1
   files: Record<string, CheckpointFileEntry>
 }
 
@@ -211,7 +213,8 @@ export class SessionBaselineDriver {
   private async loadBlob(sessionId: string, hash: string): Promise<Buffer | null> {
     try {
       const gz = await fs.readFile(this.blobPath(sessionId, hash))
-      return await gunzipAsync(gz)
+      const raw = await gunzipAsync(gz)
+      return sha256(raw) === hash ? raw : null
     } catch {
       return null
     }
@@ -229,7 +232,7 @@ export class SessionBaselineDriver {
     try {
       root = await fs.realpath(folderPath)
     } catch {
-      return { files, truncated, hiddenNoiseCount }
+      return { files, truncated: true, hiddenNoiseCount }
     }
 
     const walk = async (dir: string, relDir: string, rules: Array<{ base: string; matcher: Ignore }>): Promise<void> => {
@@ -238,13 +241,14 @@ export class SessionBaselineDriver {
         const gitignore = await fs.readFile(path.join(dir, '.gitignore'), 'utf8')
         rules = [...rules, { base: dir, matcher: ignore().add(gitignore) }]
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') { truncated = true; return }
       }
 
       let entries
       try {
         entries = await fs.readdir(dir, { withFileTypes: true })
       } catch {
+        truncated = true
         return
       }
       entries.sort((a, b) => a.name.localeCompare(b.name))
@@ -392,7 +396,7 @@ export class SessionBaselineDriver {
           }
           await this.writeManifest(sessionId, manifest)
         } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
           manifest.entries[relPath] = {
             state: 'absent',
             source,
@@ -431,7 +435,7 @@ export class SessionBaselineDriver {
             }
             await this.writeCheckpoints(sessionId, store)
           } catch (err) {
-            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
             checkpoint.files[relPath] = { state: 'absent' }
             await this.writeCheckpoints(sessionId, store)
           }
@@ -794,42 +798,30 @@ export class SessionBaselineDriver {
     await this.enqueue(sessionId, async () => {
       const store = await this.readCheckpoints(sessionId, folderPath)
       const manifest = await this.readManifest(sessionId, folderPath)
-      const prevCheckpoint = store.checkpoints[store.checkpoints.length - 1]
       const { files, truncated } = await this.walkWorkspaceFiles(folderPath, MAX_SCAN_FILES)
       const snapshotFiles: Record<string, CheckpointFileEntry> = {}
       let budgetExceeded = truncated
       let totalBlobBytes = manifest.totalBlobBytes
+      // The session baseline and the checkpoint share content-addressed blobs.
+      const accounted = new Set(Object.values(manifest.entries).map(entry => entry.blobHash).filter(Boolean))
 
       for (const file of files) {
         try {
           const stat = await fs.stat(file.absPath)
-          if (!stat.isFile()) continue
-          const prevEntry = prevCheckpoint?.files[file.relPath] ?? manifest.entries[file.relPath]
-          if (
-            prevEntry &&
-            prevEntry.state === 'existing' &&
-            prevEntry.blobHash &&
-            prevEntry.size === stat.size &&
-            prevEntry.mtimeMs === stat.mtimeMs
-          ) {
-            snapshotFiles[file.relPath] = {
-              state: 'existing',
-              blobHash: prevEntry.blobHash,
-              isBinary: prevEntry.isBinary,
-              size: stat.size,
-              mtimeMs: stat.mtimeMs,
-              mode: stat.mode
-            }
-            continue
-          }
-          if (stat.size > MAX_SCAN_FILE_BYTES || totalBlobBytes >= MAX_BLOB_CACHE_BYTES) {
+          if (!stat.isFile()) { budgetExceeded = true; continue }
+          if (stat.size > MAX_SCAN_FILE_BYTES) {
             budgetExceeded = true
             continue
           }
           const buf = await fs.readFile(file.absPath)
+          if (totalBlobBytes >= MAX_BLOB_CACHE_BYTES && !accounted.has(sha256(buf))) {
+            budgetExceeded = true
+            continue
+          }
           const binary = isBinaryBuffer(buf)
           const { hash, storedBytes } = await this.storeBlob(sessionId, undefined, buf)
-          totalBlobBytes += storedBytes
+          if (!accounted.has(hash)) totalBlobBytes += storedBytes
+          accounted.add(hash)
           snapshotFiles[file.relPath] = {
             state: 'existing',
             blobHash: hash,
@@ -839,7 +831,7 @@ export class SessionBaselineDriver {
             mode: stat.mode
           }
         } catch {
-          // skip unreadable files
+          budgetExceeded = true
         }
       }
 
@@ -848,6 +840,7 @@ export class SessionBaselineDriver {
         createdAt: Date.now(),
         folderPath: path.resolve(folderPath),
         truncated: budgetExceeded,
+        completeScanVersion: 1,
         files: snapshotFiles
       }
       const existingIndex = store.checkpoints.findIndex(c => c.id === checkpointId)
@@ -867,7 +860,8 @@ export class SessionBaselineDriver {
     folderPath: string,
     checkpoint: TurnCheckpoint
   ): Promise<CheckpointChangedFile[]> {
-    const { files: currentFiles } = await this.walkWorkspaceFiles(folderPath, MAX_SCAN_FILES)
+    const { files: currentFiles, truncated: currentTruncated } = await this.walkWorkspaceFiles(folderPath, MAX_SCAN_FILES)
+    if (currentTruncated) throw new Error('Не удалось полностью проверить рабочую папку. Повторите попытку.')
     const currentMap = new Map<string, string>()
     for (const file of currentFiles) {
       currentMap.set(file.relPath, file.absPath)
@@ -884,7 +878,8 @@ export class SessionBaselineDriver {
             const candidate = await resolveInsideRoot(folderPath, relPath)
             const st = await fs.stat(candidate)
             exists = st.isFile()
-          } catch {
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
             exists = false
           }
         }
@@ -901,10 +896,9 @@ export class SessionBaselineDriver {
           changedFiles.push({ path: relPath, action: 'recreate' })
           continue
         }
-        if (st.size === entry.size && st.mtimeMs === entry.mtimeMs) {
-          continue
-        }
-        if (entry.blobHash) {
+        if (!entry.blobHash) {
+          changedFiles.push({ path: relPath, action: 'restore' })
+        } else {
           if (st.size > MAX_PRE_EDIT_BYTES) {
             changedFiles.push({ path: relPath, action: 'restore' })
             continue
@@ -917,11 +911,11 @@ export class SessionBaselineDriver {
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
           changedFiles.push({ path: relPath, action: 'recreate' })
-        }
+        } else { throw err }
       }
     }
 
-    if (!checkpoint.truncated) {
+    if (!checkpoint.truncated && checkpoint.completeScanVersion === 1) {
       for (const relPath of currentMap.keys()) {
         if (checkpoint.files[relPath] || isNoiseRelativePath(relPath)) continue
         changedFiles.push({ path: relPath, action: 'delete' })
@@ -930,6 +924,39 @@ export class SessionBaselineDriver {
 
     changedFiles.sort((a, b) => a.path.localeCompare(b.path))
     return changedFiles
+  }
+
+  private async checkpointVersion(folderPath: string, item: CheckpointChangedFile): Promise<string> {
+    const parts = item.path.split('/')
+    let candidate = folderPath
+    for (const part of parts) {
+      candidate = path.join(candidate, part)
+      try {
+        if ((await fs.lstat(candidate)).isSymbolicLink()) throw new Error(`Символическая ссылка: ${item.path}`)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') break
+        throw error
+      }
+    }
+    const abs = await resolveInsideRoot(folderPath, item.path)
+    try {
+      const stat = await fs.lstat(abs)
+      if (!stat.isFile()) throw new Error(`Путь не является файлом: ${item.path}`)
+      const hash = createHash('sha256')
+      for await (const chunk of createReadStream(abs)) hash.update(chunk as Buffer)
+      return hash.digest('hex')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'
+      throw error
+    }
+  }
+
+  private async checkpointToken(folderPath: string, checkpoint: TurnCheckpoint, files: CheckpointChangedFile[], fileVersions?: string[]): Promise<string> {
+    const versions: Array<CheckpointChangedFile & { version: string }> = []
+    for (const [index, item] of files.entries()) {
+      versions.push({ ...item, version: fileVersions ? fileVersions[index] : await this.checkpointVersion(folderPath, item) })
+    }
+    return sha256(Buffer.from(JSON.stringify({ checkpoint, versions })))
   }
 
   async previewCheckpoint(
@@ -950,7 +977,8 @@ export class SessionBaselineDriver {
       return {
         available: true,
         changedFiles,
-        ...(checkpoint.truncated ? { truncated: true } : {})
+        token: await this.checkpointToken(folderPath, checkpoint, changedFiles),
+        ...(checkpoint.truncated || checkpoint.completeScanVersion !== 1 ? { truncated: true } : {})
       }
     })
   }
@@ -959,7 +987,8 @@ export class SessionBaselineDriver {
     sessionId: string,
     folderPath: string,
     checkpointId: string,
-    trashOrRemove: TrashOrRemoveFn
+    trashOrRemove: TrashOrRemoveFn,
+    token: string
   ): Promise<CheckpointRestoreResult> {
     return this.enqueue(sessionId, async () => {
       const store = await this.readCheckpoints(sessionId, folderPath)
@@ -969,36 +998,46 @@ export class SessionBaselineDriver {
       }
       const checkpoint = store.checkpoints[cpIndex]
       const changedFiles = await this.computeCheckpointDiff(folderPath, checkpoint)
+      const versions: string[] = []
+      for (const item of changedFiles) versions.push(await this.checkpointVersion(folderPath, item))
+      if (!token || token !== await this.checkpointToken(folderPath, checkpoint, changedFiles, versions)) {
+        throw new Error('Файлы изменились после предпросмотра. Обновите список и подтвердите откат снова.')
+      }
       let restored = 0
       let deleted = 0
       let recreated = 0
       const skipped: string[] = []
 
-      for (const item of changedFiles) {
-        const abs = await resolveInsideRoot(folderPath, item.path)
-        if (item.action === 'delete') {
-          await trashOrRemove(abs)
-          deleted++
-          continue
-        }
-        const entry = checkpoint.files[item.path]
-        if (!entry?.blobHash) {
-          skipped.push(item.path)
-          continue
-        }
-        const oldBuf = await this.loadBlob(sessionId, entry.blobHash)
-        if (!oldBuf) {
-          skipped.push(item.path)
-          continue
-        }
-        await fs.mkdir(path.dirname(abs), { recursive: true })
-        await writeFileAtomic(abs, oldBuf, entry.mode)
-        if (item.action === 'recreate') recreated++
-        else restored++
+      for (const [index, item] of changedFiles.entries()) {
+        try {
+          if (await this.checkpointVersion(folderPath, item) !== versions[index]) { skipped.push(item.path); continue }
+          const abs = await resolveInsideRoot(folderPath, item.path)
+          if (item.action === 'delete') {
+            await trashOrRemove(abs)
+            deleted++
+            continue
+          }
+          const entry = checkpoint.files[item.path]
+          if (!entry?.blobHash) {
+            skipped.push(item.path)
+            continue
+          }
+          const oldBuf = await this.loadBlob(sessionId, entry.blobHash)
+          if (!oldBuf || sha256(oldBuf) !== entry.blobHash) {
+            skipped.push(item.path)
+            continue
+          }
+          await fs.mkdir(path.dirname(abs), { recursive: true })
+          await writeFileAtomic(abs, oldBuf, entry.mode)
+          if (item.action === 'recreate') recreated++
+          else restored++
+        } catch { skipped.push(item.path) }
       }
 
-      store.checkpoints = store.checkpoints.slice(0, cpIndex)
-      await this.writeCheckpoints(sessionId, store)
+      if (!skipped.length && !checkpoint.truncated && checkpoint.completeScanVersion === 1) {
+        store.checkpoints = store.checkpoints.slice(0, cpIndex)
+        await this.writeCheckpoints(sessionId, store)
+      }
 
       return {
         restored,

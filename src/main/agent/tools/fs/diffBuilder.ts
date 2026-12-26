@@ -31,10 +31,24 @@ export function buildFileDiff(
   before: string,
   after: string,
   contextLines = 3
-): { unifiedDiff: string; summary: DiffUiPayload } {
+): { unifiedDiff: string; summary: DiffUiPayload } | undefined {
+  // Tokenizing a huge input is outside jsdiff's timeout.
+  if (before.length + after.length > 2_000_000) return undefined
+  try {
+    return calculateDiff(displayPath, before, after, contextLines)
+  } catch {
+    // Producing a preview is optional. The edit may already be on disk.
+    return undefined
+  }
+}
+
+function calculateDiff(displayPath: string, before: string, after: string, contextLines: number) {
   const beforeLf = normalizeLf(before)
   const afterLf = normalizeLf(after)
-  const patch = structuredPatch(displayPath, displayPath, beforeLf, afterLf, '', '', { context: contextLines })
+  const patch = structuredPatch(displayPath, displayPath, beforeLf, afterLf, '', '', {
+    context: contextLines, timeout: 35, maxEditLength: 1500
+  })
+  if (!patch) return undefined
 
   let additions = 0
   let deletions = 0

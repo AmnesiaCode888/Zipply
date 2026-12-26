@@ -285,6 +285,7 @@ if (workspace && trigger) {
 
   window.addEventListener('keydown', event => {
     if (!isOpen() || event.key !== 'Escape' || event.defaultPrevented) return
+    if (document.querySelector('#usage-card:popover-open')) return
     if (search.isActive()) {
       event.preventDefault()
       search.clear()

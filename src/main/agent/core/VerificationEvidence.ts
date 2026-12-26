@@ -7,6 +7,12 @@ import { walkProject } from '../../services/pathUtils'
 export const MISSING_FILE_HASH = '__MISSING__'
 export const UNAVAILABLE_WORKSPACE_SNAPSHOT = 'ws:unavailable'
 const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+const MAX_SNAPSHOT_FILES = 5000
+
+type SnapshotFailure = 'file_limit' | 'byte_limit' | 'cancelled' | 'read_error'
+const unavailable = (reason: SnapshotFailure): string => `${UNAVAILABLE_WORKSPACE_SNAPSHOT}:${reason}`
+export const isUnavailableWorkspaceSnapshot = (hash: string): boolean => hash === UNAVAILABLE_WORKSPACE_SNAPSHOT || hash.startsWith(`${UNAVAILABLE_WORKSPACE_SNAPSHOT}:`)
+
 
 export interface CriterionRecord {
   id: string
@@ -54,36 +60,56 @@ export async function computeFileSnapshotHash(absPath: string): Promise<string> 
 
 export async function computeWorkspaceSnapshotHash(
   workspaceRoot: string,
-  trackedPaths: readonly string[] = []
+  trackedPaths: readonly string[] = [],
+  signal?: AbortSignal
 ): Promise<string> {
   try {
+    if (signal?.aborted) return unavailable('cancelled')
     const files = new Map<string, string>()
-    const walked = await walkProject(workspaceRoot, workspaceRoot, undefined, undefined, async (absolute, relative) => {
+    const walked = await walkProject(workspaceRoot, workspaceRoot, undefined, signal, async (absolute, relative) => {
       files.set(relative, absolute)
       return false
     })
-    if (walked.truncated) return UNAVAILABLE_WORKSPACE_SNAPSHOT
+    if (walked.cancelled || signal?.aborted) return unavailable('cancelled')
+    if (walked.truncated) return unavailable('file_limit')
     for (const target of trackedPaths) {
       const absolute = path.resolve(workspaceRoot, target)
       files.set(path.relative(workspaceRoot, absolute).replace(/\\/g, '/'), absolute)
     }
-    const hash = createHash('sha256')
-    let bytes = 0
+    if (files.size > MAX_SNAPSHOT_FILES) return unavailable('file_limit')
     const targets = [...files].sort(([left], [right]) => left.localeCompare(right))
+    // Check the entire budget before reading any file contents.
+    let estimated = 0
     for (let index = 0; index < targets.length; index += 16) {
-      const batch = targets.slice(index, index + 16)
-      const sizes = await Promise.all(batch.map(([, absolute]) => fs.stat(absolute).then(stat => stat.size).catch(error => {
+      if (signal?.aborted) return unavailable('cancelled')
+      const sizes = await Promise.all(targets.slice(index, index + 16).map(([, absolute]) => fs.stat(absolute).then(stat => stat.size).catch(error => {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0
         throw error
       })))
-      bytes += sizes.reduce((total, size) => total + size, 0)
-      if (bytes > MAX_SNAPSHOT_BYTES) return UNAVAILABLE_WORKSPACE_SNAPSHOT
-      const hashes = await Promise.all(batch.map(([, absolute]) => computeFileSnapshotHash(absolute)))
-      batch.forEach(([relative], offset) => hash.update(JSON.stringify([relative, hashes[offset]])))
+      estimated += sizes.reduce((total, size) => total + size, 0)
+      if (estimated > MAX_SNAPSHOT_BYTES) return unavailable('byte_limit')
+    }
+    const hash = createHash('sha256')
+    let actualBytes = 0
+    for (let index = 0; index < targets.length; index += 16) {
+      if (signal?.aborted) return unavailable('cancelled')
+      const batch = targets.slice(index, index + 16)
+      const contents = await Promise.all(batch.map(async ([, absolute]) => {
+        try {
+          const bytes = await fs.readFile(absolute, { signal })
+          return { size: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { size: 0, hash: MISSING_FILE_HASH }
+          throw error
+        }
+      }))
+      actualBytes += contents.reduce((total, item) => total + item.size, 0)
+      if (actualBytes > MAX_SNAPSHOT_BYTES) return unavailable('byte_limit')
+      batch.forEach(([relative], offset) => hash.update(JSON.stringify([relative, contents[offset].hash])))
     }
     return `ws:${hash.digest('hex')}`
   } catch {
-    return UNAVAILABLE_WORKSPACE_SNAPSHOT
+    return unavailable(signal?.aborted ? 'cancelled' : 'read_error')
   }
 }
 
@@ -241,8 +267,8 @@ export class VerificationTracker {
     this.attempts.push({
       ...input,
       ...(matched ? { criterionRevision: input.criterionRevision ?? matched.revision } : {}),
-      stale: input.scopeHash === UNAVAILABLE_WORKSPACE_SNAPSHOT,
-      ...(input.scopeHash === UNAVAILABLE_WORKSPACE_SNAPSHOT ? { staleReason: 'workspace_snapshot_unavailable' } : {}),
+      stale: isUnavailableWorkspaceSnapshot(input.scopeHash),
+      ...(isUnavailableWorkspaceSnapshot(input.scopeHash) ? { staleReason: input.scopeHash === UNAVAILABLE_WORKSPACE_SNAPSHOT ? 'workspace_snapshot_unavailable' : `workspace_snapshot_${input.scopeHash.slice(UNAVAILABLE_WORKSPACE_SNAPSHOT.length + 1)}` } : {}),
       createdAt: Date.now()
     })
   }
@@ -272,7 +298,7 @@ export class VerificationTracker {
     }
   }
 
-  async recheckLiveFiles(): Promise<void> {
+  async recheckLiveFiles(signal?: AbortSignal): Promise<void> {
     const checkedScopes = new Map<string, Promise<string>>()
     for (const attempt of this.attempts) {
       if (attempt.stale || (!attempt.targetPath && !attempt.workspaceScope)) continue
@@ -292,14 +318,16 @@ export class VerificationTracker {
           const key = JSON.stringify([root, paths])
           let snapshot = checkedScopes.get(key)
           if (!snapshot) {
-            snapshot = computeWorkspaceSnapshotHash(root, paths)
+            snapshot = computeWorkspaceSnapshotHash(root, paths, signal)
             checkedScopes.set(key, snapshot)
           }
           liveHash = await snapshot
         }
         if (liveHash !== attempt.scopeHash) {
           attempt.stale = true
-          attempt.staleReason = attempt.targetPath ? 'file_changed_after_verify' : 'workspace_changed_after_verify'
+          attempt.staleReason = isUnavailableWorkspaceSnapshot(liveHash)
+            ? `workspace_snapshot_${liveHash.slice(UNAVAILABLE_WORKSPACE_SNAPSHOT.length + 1) || 'unavailable'}`
+            : attempt.targetPath ? 'file_changed_after_verify' : 'workspace_changed_after_verify'
         }
       } catch {
         attempt.stale = true
@@ -334,7 +362,7 @@ export class VerificationTracker {
     const seen = new Set<string>()
     for (let i = this.attempts.length - 1; i >= 0; i--) {
       const attempt = this.attempts[i]
-      if (attempt.stale || !attempt.command || !attempt.workspaceScope || !isVerificationCommand(attempt.command)) continue
+      if ((attempt.stale && !attempt.staleReason?.startsWith('workspace_snapshot_')) || !attempt.command || !attempt.workspaceScope || !isVerificationCommand(attempt.command)) continue
       const cwd = normalizePathKey(attempt.commandCwd || attempt.workspaceScope.root)
       const key = cwd + '\0' + attempt.command.trim()
       if (seen.has(key)) continue

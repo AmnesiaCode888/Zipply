@@ -246,3 +246,12 @@ test('minute limit waits for the full window and can be stopped', async () => {
   }), /Cancelled by user/)
   assert.equal(calls, 1)
 })
+
+test('Desktop distinguishes subscription and key limits and shows the supplied reset time', () => {
+  const { formatHttpApiError, formatDisplayErrorMessage } = load('src/shared/apiError.ts')
+  for (const [reason, label] of [['key_tpm', 'токенов ключа'], ['plan_tpm', 'токенов подписки'], ['key_rpm','запросов ключа']]) {
+    const message = formatDisplayErrorMessage(formatHttpApiError(429, JSON.stringify({error:{reason, retryAfter: 17}})))
+    assert.ok(message.includes(label),message)
+    assert.match(message, /17 с/)
+  }
+})

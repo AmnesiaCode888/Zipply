@@ -56,6 +56,7 @@ export interface ChatTurnHandle {
 export interface LiveTurnOptions {
   planMode?: boolean
   retryTurn?: HTMLElement
+  resumeRunId?: string
   onRestart?: (start: () => ChatTurnHandle) => void
   list: Element
   text?: string
@@ -191,6 +192,7 @@ export function startLiveTurn({
   planMode,
   onRestart,
   retryTurn,
+  resumeRunId,
   list,
   text,
   attachments,
@@ -271,7 +273,8 @@ export function startLiveTurn({
   let settled = false
   let started = false
   const queuedSteers: AgentSteerPayload[] = []
-  const restartHistory = [...baseHistory]
+  let restartHistory = [...baseHistory]
+  let hasProgress = false
   let pending: PendingPlaceholderController | undefined = createPendingPlaceholder(turn)
   let unsubscribe = (): void => {}
   let resolveFinished = (): void => {}
@@ -542,14 +545,40 @@ export function startLiveTurn({
     if (stopped) row.append('Остановлено')
     const button = document.createElement('button')
     button.type = 'button'
-    button.textContent = stopped ? 'Запустить заново' : 'Повторить запрос'
-    button.title = 'Повторить задачу с учётом уточнений. Уже внесённые изменения сохранятся.'
-    button.addEventListener('click', () => {
+    button.textContent = stopped || hasProgress ? 'Продолжить' : 'Повторить запрос'
+    button.title = 'Продолжить с последнего сохранённого шага с учётом уточнений.'
+    button.addEventListener('click', async () => {
       if (!row.isConnected || turn.nextElementSibling) return
+      let savedRunId: string | undefined
+      if (started && agent.getJournal && agent.resume) {
+        button.disabled = true
+        try {
+          let record = await agent.getJournal(sessionId)
+          // A local Stop settles the UI before the main process finishes its journal.
+          for (let i = 0; record?.active && i < 20 && row.isConnected; i++) {
+            button.textContent = 'Завершается…'
+            await new Promise(resolve => window.setTimeout(resolve, 150))
+            record = await agent.getJournal(sessionId)
+          }
+          if (record?.active) {
+            button.textContent = 'Продолжить'
+            button.disabled = false
+            return
+          }
+          if (record?.requestId === requestId && record.canResume) savedRunId = record.runId
+        } catch {
+          button.textContent = 'Повторить проверку журнала'
+          button.disabled = false
+          return
+        }
+        button.disabled = false
+        if (!row.isConnected || turn.nextElementSibling) return
+      }
       onRestart(() => {
         row.remove()
         return startLiveTurn({
           list: turn.parentElement!, retryTurn: turn, sessionId, history: restartHistory,
+          resumeRunId: savedRunId,
           workspacePath, prepareWorkspace: workspacePath ? undefined : prepareWorkspace,
           planMode, onHistory, onContext, onSubagentChange, onRestart
         })
@@ -650,9 +679,19 @@ export function startLiveTurn({
         const fallback = stages.get('__fallback__')
         let fallbackChecks = 0
         for (const result of event.summary.checks) {
-          if (!result.sourceCallId || result.toolName !== 'verify') continue
-          const label = result.stale ? 'Проверка устарела' : result.passed ? 'Проверка пройдена' : 'Ошибка: проверка не прошла'
-          updateCheck(result.sourceCallId, label, !result.stale && !result.passed)
+          if (!result.sourceCallId || (result.toolName !== 'verify' && result.toolName !== 'terminal')) continue
+          const reasons: Record<string, string> = {
+            workspace_snapshot_file_limit: 'превышен лимит файлов',
+            workspace_snapshot_byte_limit: 'превышен лимит объёма',
+            workspace_snapshot_cancelled: 'снимок отменён',
+            workspace_snapshot_read_error: 'ошибка чтения снимка',
+            workspace_snapshot_unavailable: 'снимок недоступен'
+          }
+          const reason = result.staleReason && reasons[result.staleReason]
+          const label = reason
+            ? `${result.passed ? 'Команда прошла' : 'Команда завершилась с ошибкой'}; состояние проекта не подтверждено: ${reason}`
+            : result.stale ? 'Проверка устарела' : result.passed ? 'Проверка пройдена' : 'Ошибка: проверка не прошла'
+          updateCheck(result.sourceCallId, label, !result.passed)
           if (!result.stale && toolRows.get(result.sourceCallId)?.stage === fallback) fallbackChecks++
         }
         // Keep individual attempts in the history. The runner resolves retries by command and cwd.
@@ -1130,7 +1169,9 @@ export function startLiveTurn({
         break
       }
       case 'history': {
-        onHistory?.(resolveHistorySnapshots([...baseHistory, ...event.messages]))
+        restartHistory = resolveHistorySnapshots([...baseHistory, ...event.messages])
+        hasProgress = true
+        onHistory?.([...restartHistory])
         break
       }
       case 'reminder_schedule': {
@@ -1171,7 +1212,8 @@ export function startLiveTurn({
       ...(workspacePath ? { workspacePath } : {})
     }
     started = true
-    agent.chat(baseHistory, chatConfig, requestId, 'zipply', sessionId, scheduledTaskId)
+    if (resumeRunId && agent.resume) agent.resume(sessionId, chatConfig, requestId, 'zipply', undefined, resumeRunId)
+    else agent.chat(baseHistory, chatConfig, requestId, 'zipply', sessionId, scheduledTaskId)
     for (const steer of queuedSteers.splice(0)) {
       if (!settled) agent.steer?.(requestId, sessionId, steer)
     }

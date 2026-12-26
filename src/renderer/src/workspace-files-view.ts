@@ -1213,7 +1213,9 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   const openRequest = (req: WorkspaceOpenFileRequest): void => {
     if (req.externalToken) return openFile(req)
     const relative = normalizeToWorkspaceRelative(req.filePath, workspace.folderPath)
-    const external = !looksLikeUserPromptFilePath(relative) && splitAbsoluteFile(relative)
+    // A tool link from chat history must not silently replace the active workspace.
+    const external = req.attachment &&
+      !looksLikeUserPromptFilePath(relative) && splitAbsoluteFile(relative)
     if (external) {
       if (context.folderPath !== external.folderPath) setFolder({ ...workspace, folderPath: external.folderPath })
       openFile({ ...req, filePath: external.filePath })

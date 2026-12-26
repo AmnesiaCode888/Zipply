@@ -1,4 +1,7 @@
+import { withFileMutationLock } from '../core/fileMutationLock'
 import * as fs from 'fs/promises'
+import { constants as fsConstants } from 'fs'
+import { randomUUID } from 'crypto'
 import * as path from 'path'
 import type { Blackboard } from '../core/Blackboard'
 import {
@@ -86,7 +89,15 @@ export class MoveFileTool extends ToolBase {
     return null
   }
 
-  async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
+  async execute(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    const args = parseToolArgs(argumentsJson)
+    if (!args || this.validate(argumentsJson)) return this.executeLocked(argumentsJson, blackboard, abortSignal)
+    const targets = [args.source, args.destination].filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    return withFileMutationLock(blackboard, targets, () => this.executeLocked(argumentsJson, blackboard, abortSignal))
+  }
+
+  private async executeLocked(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    abortSignal?.throwIfAborted()
     const valErr = this.validate(argumentsJson)
     const args = parseToolArgs(argumentsJson)
     if (!args || valErr) {
@@ -166,6 +177,9 @@ export class MoveFileTool extends ToolBase {
       }
     }
 
+    const destinationError = await assertFileNotStale(blackboard, dst.actualPath, dst.displayPath)
+    if (destinationError) return { formattedContent: destinationError, error: true }
+
     try {
       await fs.mkdir(path.dirname(dst.actualPath), { recursive: true })
     } catch (err) {
@@ -175,12 +189,31 @@ export class MoveFileTool extends ToolBase {
       }
     }
 
+    if (srcStat.isFile()) {
+      const sourceError = await assertFileNotStale(blackboard, src.actualPath, src.displayPath)
+      if (sourceError) return { formattedContent: sourceError, error: true }
+    }
+    const latestDestinationError = await assertFileNotStale(blackboard, dst.actualPath, dst.displayPath)
+    if (latestDestinationError) return { formattedContent: latestDestinationError, error: true }
     try {
+      abortSignal?.throwIfAborted()
       await fs.rename(src.actualPath, dst.actualPath)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EXDEV' && srcStat.isFile()) {
-        await fs.copyFile(src.actualPath, dst.actualPath)
-        await fs.unlink(src.actualPath)
+        const temporary = path.join(path.dirname(dst.actualPath), `.zipply-move-${randomUUID()}.tmp`)
+        try {
+          await fs.copyFile(src.actualPath, temporary, fsConstants.COPYFILE_EXCL)
+          const sourceError = await assertFileNotStale(blackboard, src.actualPath, src.displayPath)
+          const destinationError = await assertFileNotStale(blackboard, dst.actualPath, dst.displayPath)
+          if (sourceError || destinationError) return { formattedContent: sourceError || destinationError!, error: true }
+          abortSignal?.throwIfAborted()
+          await fs.rename(temporary, dst.actualPath)
+          await fs.unlink(src.actualPath)
+        } catch (copyErr) {
+          return { formattedContent: `Ошибка переноса '${src.displayPath}' → '${dst.displayPath}': ${copyErr instanceof Error ? copyErr.message : String(copyErr)}`, error: true }
+        } finally {
+          await fs.unlink(temporary).catch(() => {})
+        }
       } else {
         return {
           formattedContent: `Ошибка переноса '${src.displayPath}' → '${dst.displayPath}': ${err instanceof Error ? err.message : String(err)}`,
@@ -196,10 +229,9 @@ export class MoveFileTool extends ToolBase {
         return process.platform === 'win32' ? r.toLowerCase() : r
       }
       const prevHash = readHashes.get(key(src.actualPath))
-      if (prevHash) {
-        readHashes.delete(key(src.actualPath))
-        readHashes.set(key(dst.actualPath), prevHash)
-      }
+      readHashes.delete(key(src.actualPath))
+      readHashes.delete(key(dst.actualPath))
+      if (prevHash) readHashes.set(key(dst.actualPath), prevHash)
     }
 
     return {

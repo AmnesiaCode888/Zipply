@@ -151,6 +151,9 @@ export class AgentIpcHandler {
       if (typeof sessionId === 'string' && sessionId && this.runs.hasActiveRun(sessionId)) {
         return resumeError('Запуск этого чата ещё выполняется.')
       }
+      if (rawPayload.expectedRunId !== undefined && rawPayload.expectedRunId !== record?.runId) {
+        return resumeError('Журнал запуска изменился. Проверьте последнее сообщение чата.')
+      }
       if (!journal?.isResumable(record)) {
         if (Array.isArray(fallbackHistory) && fallbackHistory.length) {
           await this.runs.execute(event.sender, {

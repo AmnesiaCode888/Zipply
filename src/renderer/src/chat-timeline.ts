@@ -281,11 +281,11 @@ function openUserAttachmentFile(
   const readPreview = typeof window !== 'undefined' ? window.api?.workspace?.readPreview : undefined
   if (mode === 'workspace') {
     if (readPreview && folderPath) {
-      requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name })
+      requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name, attachment: true })
       return
     }
     if (!isSafeUploadRelativePath(att.path) && !/^demo:\/\//i.test(att.path)) {
-      requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name })
+      requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name, attachment: true })
       return
     }
     const localUrl = previewUrls?.get(att.path)
@@ -327,7 +327,7 @@ function openUserAttachmentFile(
     return
   }
   if (!isSafeUploadRelativePath(att.path)) {
-    requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name })
+    requestOpenWorkspaceFile({ filePath: att.path, displayName: att.name, attachment: true })
   }
 }
 
@@ -1181,7 +1181,10 @@ function createActionFileButton(displayText: string, filePath: string, iconClass
   button.className = 'activity-action-target activity-action-file-link'
   button.title = `Открыть ${filePath} во вкладке «Файлы»`
   button.addEventListener('click', () => {
-    requestOpenWorkspaceFile(filePath)
+    // Only paths already presented in this tool's image gallery are attachments.
+    const gallery = button.closest<HTMLElement>('.activity-action')?.dataset.imagePaths
+    const images: unknown = gallery ? JSON.parse(gallery) : []
+    requestOpenWorkspaceFile({ filePath, attachment: Array.isArray(images) && images.includes(filePath) })
   })
   const fileBadge = createFileBadgeNode(filePath, iconClass)
   if (fileBadge) button.append(fileBadge)

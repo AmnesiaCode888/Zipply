@@ -114,6 +114,7 @@ export class AgentRunService {
       fastModel: _ignoredFastModel,
       voiceModel: _ignoredVoiceModel,
       fallbackModel: _ignoredFallbackModel,
+      cacheAccount: _ignoredCacheAccount,
       reasoningEffort: _ignoredReasoningEffort,
       reasoningAdapter: _ignoredReasoningAdapter,
       disableStreamUsage: _ignoredDisableStreamUsage,
@@ -195,12 +196,7 @@ export class AgentRunService {
 
     try { fs.mkdirSync(workspacePath, { recursive: true }) } catch {}
     const journal = typeof sessionId === 'string' && sessionId ? this.journal : undefined
-    if (typeof sessionId === 'string' && sessionId && this.changes) {
-      void this.changes.ensureSessionBaseline(sessionId, workspacePath).catch(() => {})
-      if (!resume) {
-        await this.changes.createCheckpoint(sessionId, workspacePath, requestId).catch(() => {})
-      }
-    }
+    const checkpointId = resume?.record.checkpointId || resume?.record.requestId || requestId
     let lastSummary: AgentRunSummary | undefined
     let finalReply = ''
     let hadError = false
@@ -220,6 +216,16 @@ export class AgentRunService {
       } catch {}
     }
 
+    let warnedAboutBackup = false
+    const warnBackup = (): void => {
+      if (warnedAboutBackup) return
+      warnedAboutBackup = true
+      send({ type: 'assistant_commentary', content: 'Не удалось сохранить часть исходных файлов. Откат может быть неполным.' })
+    }
+    if (sessionId && this.changes) {
+      void this.changes.ensureSessionBaseline(sessionId, workspacePath).catch(warnBackup)
+      if (!resume) await this.changes.createCheckpoint(sessionId, workspacePath, checkpointId).catch(warnBackup)
+    }
     const interactionCtx = {
       sender,
       requestId,
@@ -391,7 +397,7 @@ export class AgentRunService {
         onBeforeMutate: typeof sessionId === 'string' && sessionId && this.changes
           ? async (targets: string[]) => {
               for (const absTarget of targets) {
-                await this.changes!.capturePreEdit(sessionId, workspacePath, absTarget, 'agent', requestId)
+                await this.changes!.capturePreEdit(sessionId, workspacePath, absTarget, 'agent', checkpointId).catch(warnBackup)
               }
             }
           : undefined,
@@ -461,7 +467,9 @@ export class AgentRunService {
               ? 'error'
               : 'completed'
       if (journal && sessionId) {
-        await journal.finishRun(sessionId, finalStatus, lastSummary, undefined, runId).catch(() => {})
+        await journal.finishRun(sessionId, finalStatus, lastSummary, undefined, runId).catch(() => {
+          send({ type: 'assistant_commentary', content: 'Не удалось сохранить итог запуска. При возобновлении проверьте состояние файлов.' })
+        })
       }
       sender.removeListener('destroyed', onSenderDestroyed)
       try {

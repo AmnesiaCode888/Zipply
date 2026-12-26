@@ -297,6 +297,44 @@ test('exchange limits block runaway peer chatter and followup unwraps context sn
   await team.close()
 })
 
+test('worker edits preserve original checkpoint, including files outside the initial size budget', async t => {
+  const fs = require('node:fs/promises')
+  const os = require('node:os')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'worker-revert-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const dir = path.join(root, 'work')
+  await fs.mkdir(dir)
+  const target = path.join(dir,'large.txt')
+  const original = 'x'.repeat(600 * 1024)
+  await fs.writeFile(target, original)
+  const { WorkspaceChangesService } = loadTs('src/main/services/changes/WorkspaceChangesService.ts')
+  const { ZipplyAgent } = loadTs('src/main/agent/agents/ZipplyAgent.ts')
+  const changes = new WorkspaceChangesService(path.join(root,'data'), async () => assert.fail('unexpected removal'))
+  const args = ['session', dir, 'turn']
+  await changes.createCheckpoint(...args)
+  let step = 0
+  const transport = async () => {
+    const name = ['read_file','write_file'][step++]
+    if (!name) return answer({ content:'Done.' })
+    const params = name === 'read_file' ? {path:'large.txt', limit:1} : {path:'large.txt',content:'updated'}
+    return answer({ content:null, tool_calls:[{id:'call'+step,type:'function',function:{name,arguments:JSON.stringify(params)}}] })
+  }
+  const config = { ...board(transport).getArtifact('config'), workspacePath:dir,
+    onBeforeMutate: async paths => {
+      for (const file of paths) await changes.capturePreEdit('session',dir,file,'agent','turn')
+    } }
+  const tools = new ZipplyAgent().getTools()
+  const team = new (load().SubagentManager)(()=>{},new AbortController().signal)
+  t.after(() => team.close())
+  const child = team.spawn('Update large.txt','worker',{getArtifact:key=>({config,parentAgentTools:tools})[key]})
+  const [result] = await team.wait(child.id,10000)
+  assert.equal(result.status, 'completed')
+  assert.equal(await fs.readFile(target,'utf8'),'updated')
+  const preview = await changes.previewCheckpoint(...args)
+  await changes.restoreCheckpoint(...args,preview.token)
+  assert.equal(await fs.readFile(target,'utf8'),original)
+})
+
 test('RunJournal records subagent team outcomes and includes completed child results during reconciliation', async () => {
   const fs = require('node:fs/promises')
   const os = require('node:os')
@@ -327,6 +365,9 @@ test('RunJournal records subagent team outcomes and includes completed child res
     assert.match(recon.reconciliationNote, /Найдены 2 точки входа/)
     assert.match(recon.reconciliationNote, /Ревью/)
     assert.match(recon.reconciliationNote, /прерван/i)
+    const resumed = await store.startRun({ ...loaded, runId:'run-2', requestId:'req-2', resumeRunId:loaded.runId })
+    const again = await store.startRun({ ...resumed, runId:'run-3', requestId:'req-3', resumeRunId:resumed.runId })
+    assert.equal(again.checkpointId,'req-1')
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

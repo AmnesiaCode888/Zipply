@@ -643,6 +643,7 @@ export class ProviderSettings {
         reasoningEffort: resolved.reasoningEffort,
         contextLength: getModelContextLength(resolved.model, resolved.chatModel?.context_length),
         requestTransport: this.auth.createAuthorizedFetch(),
+        cacheAccount: String(this.auth.getState().profile?.id || crypto.randomUUID()),
         onModelError: () => this.auth?.invalidateModelsCache?.()
       }
     }

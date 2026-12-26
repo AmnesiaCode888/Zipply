@@ -83,6 +83,7 @@ export interface CheckpointChangedFile {
 export interface CheckpointPreview {
   available: boolean
   changedFiles: CheckpointChangedFile[]
+  token?: string
   truncated?: boolean
 }
 

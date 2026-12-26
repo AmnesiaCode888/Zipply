@@ -38,6 +38,7 @@ export interface RunJournalSubagentRecord {
 }
 
 export interface RunJournalRecord {
+  checkpointId?: string
   runId: string
   sessionId: string
   requestId: string
@@ -97,7 +98,8 @@ function canResumeJournal(record: RunJournalRecord | null): record is RunJournal
   if (!record) return false
   return record.status === 'running' || record.status === 'interrupted' || record.status === 'incomplete' ||
     ((record.status === 'error' || record.status === 'cancelled') &&
-      (record.pendingSteers.length > 0 || record.tools.some(tool =>
+      (record.pendingSteers.length > 0 || record.history.slice(record.history.findLastIndex(m => m.role === 'user' && !m.name) + 1)
+        .some(m => m.role === 'tool') || record.tools.some(tool =>
         tool.status === 'started' || tool.status === 'aborted' || (tool.status === 'completed' && Boolean(tool.targetPaths?.length)))))
 }
 
@@ -185,7 +187,7 @@ export class RunJournalStore {
     try {
       const handle = await fs.open(temp, 'wx')
       try {
-        await handle.writeFile(`${JSON.stringify(record, null, 2)}\n`, 'utf8')
+        await handle.writeFile(`${JSON.stringify(record)}\n`, 'utf8')
         await handle.sync()
       } finally {
         await handle.close()
@@ -242,6 +244,7 @@ export class RunJournalStore {
         runId: input.runId,
         sessionId: input.sessionId,
         requestId: input.requestId,
+        checkpointId: input.resumeRunId && previous ? previous.checkpointId || previous.requestId : input.requestId,
         agentId: input.agentId,
         workspacePath: input.workspacePath,
         status: 'running',

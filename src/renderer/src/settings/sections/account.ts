@@ -1,3 +1,4 @@
+import { formatWallet, usageLabels as names } from '../../services/usage'
 import type {
   SubscriptionWindowSnapshot,
   UsageHistory,
@@ -345,7 +346,6 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
 
     if (isZipply) {
       const sub = state.limits?.subscription
-      const names: Record<string, string> = { week: 'Неделя', cycle: 'Срок подписки', day: 'День', month: 'Месяц' }
       const windows = sub?.windows.filter(w => Object.hasOwn(names, w.window)) ?? []
       const rows = [
         [fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl],
@@ -358,10 +358,8 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
         if (win) renderSubscriptionWindow(names[win.window], win, label, fill, reset)
       })
       if (planEl) {
-        const wallet = state.limits?.wallet
-        const total = wallet ? wallet.balance ?? (wallet.available + wallet.reserved) : 0
-        const balance = wallet ? 'Баланс ' + (total > 0 && total < 0.01 ? '< $0.01' :
-          (total < 0 ? '−$' : '$') + Math.abs(total).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: total < 0 && total > -0.01 ? 9 : 2, useGrouping: false })) : ''
+        const amount = formatWallet(state.limits?.wallet)
+        const balance = amount ? 'Баланс ' + amount : ''
         const walletSuffix = balance ? ' · ' + balance : ''
         if (sub?.planName || state.limits?.activePlanId) {
           const name = sub?.planName || state.limits?.activePlanId

@@ -1,4 +1,3 @@
-import { createHash } from 'crypto'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { AgentBase } from './AgentBase'
@@ -16,6 +15,8 @@ import { executionArgumentKey } from './toolArguments'
 import { extractToolTargetPaths } from './ToolPathExtractor'
 import { resolveSandboxPolicy, type SandboxPolicy } from '../../../shared/sandbox'
 import type { JournalToolStart, JournalToolResult } from './RunJournal'
+import { areFileVersionsFresh, invalidateToolCache, type CachedToolResult } from './ToolResultCache'
+export type { CachedToolResult } from './ToolResultCache'
 
 interface ToolExecutionHooks {
   shouldYield: () => boolean
@@ -23,50 +24,6 @@ interface ToolExecutionHooks {
   onMutationStart?: (call: JournalToolStart) => Promise<string | undefined>
   onMutationResult?: (result: JournalToolResult) => Promise<void>
   getPreExecutedResult?: (callId: string) => ToolResult | undefined
-}
-
-export interface FileVersionStamp {
-  path: string
-  mtimeMs: number
-  size: number
-  sha256?: string
-}
-
-async function captureFileVersions(paths: readonly string[]): Promise<FileVersionStamp[]> {
-  const unique = Array.from(new Set(paths.filter(Boolean)))
-  const stamps: FileVersionStamp[] = []
-  for (const absPath of unique) {
-    try {
-      const stat = await fs.stat(absPath)
-      let sha256: string | undefined
-      if (stat.isFile() && stat.size <= 2_000_000) {
-        const bytes = await fs.readFile(absPath)
-        sha256 = createHash('sha256').update(bytes).digest('hex')
-      }
-      stamps.push({ path: absPath, mtimeMs: stat.mtimeMs, size: stat.size, ...(sha256 ? { sha256 } : {}) })
-    } catch {
-      stamps.push({ path: absPath, mtimeMs: -1, size: -1 })
-    }
-  }
-  return stamps
-}
-
-async function areFileVersionsFresh(stamps?: readonly FileVersionStamp[]): Promise<boolean> {
-  if (!stamps || stamps.length === 0) return true
-  for (const stamp of stamps) {
-    try {
-      const stat = await fs.stat(stamp.path)
-      if (stat.mtimeMs !== stamp.mtimeMs || stat.size !== stamp.size) return false
-      if (stamp.sha256) {
-        const bytes = await fs.readFile(stamp.path)
-        const liveSha = createHash('sha256').update(bytes).digest('hex')
-        if (liveSha !== stamp.sha256) return false
-      }
-    } catch {
-      if (stamp.mtimeMs !== -1 || stamp.size !== -1) return false
-    }
-  }
-  return true
 }
 
 function createScopedBlackboard(board: Blackboard, configOverride: Record<string, unknown>): Blackboard {
@@ -159,14 +116,6 @@ export interface AgentToolCall {
   id: string
   name: string
   argumentsJson: string
-}
-
-export interface CachedToolResult {
-  resultStr: string
-  isError: boolean
-  data?: unknown
-  images?: string[]
-  fileVersions?: FileVersionStamp[]
 }
 
 const DEFAULT_POLICY: ToolExecutionPolicy = {
@@ -722,7 +671,9 @@ export class ToolExecutor {
       }
       const targets = (hooks?.onMutationStart || config?.onBeforeMutate) ? workspaceTargetFiles : []
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
-      if (targets.length && config?.onBeforeMutate) await config.onBeforeMutate(targets).catch(() => {})
+      if (targets.length && config?.onBeforeMutate) await config.onBeforeMutate(targets).catch(() => {
+        this.safeEmit(onEvent, { type: 'assistant_commentary', content: 'Не удалось сохранить копию до правки. Откат может быть неполным.' })
+      })
       if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, tool.name, toolArgs)
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
       const startMutation = policy.mutates && (declaredTargetFiles.length === 0 || workspaceTargetFiles.length > 0)
@@ -830,33 +781,14 @@ export class ToolExecutor {
       }
 
       if (policy.mutates && policy.modifiesFiles !== false) {
-        if (declaredTargetFiles.length === 0 || policy.domain === 'shell') {
-          resultCache.clear()
-        } else {
-          const touchedSet = new Set(declaredTargetFiles.map(p => path.normalize(p)))
-          for (const [key, entry] of resultCache) {
-            if (!entry.fileVersions || entry.fileVersions.length === 0 || key.startsWith('list_dir:') || key.startsWith('find_files:') || key.startsWith('grep_files:')) {
-              resultCache.delete(key)
-              continue
-            }
-            if (entry.fileVersions.some(v => touchedSet.has(path.normalize(v.path)))) {
-              resultCache.delete(key)
-            }
-          }
-        }
-      } else if (cacheKey && !isError) {
-        const cachedPaths = resolvedBatchTargets?.length
-          ? resolvedBatchTargets
-          : isFileTool
-            ? [actualTarget]
-            : []
-        const fileVersions = cachedPaths.length > 0 ? await captureFileVersions(cachedPaths) : undefined
+        invalidateToolCache(resultCache, declaredTargetFiles, policy.domain === 'shell')
+      } else if (cacheKey && !isError && (tool.name !== 'read_file' || (toolRes.readVersions?.length && toolRes.readVersions.every(v => v.size <= 2_000_000)))) {
         resultCache.set(cacheKey, {
           resultStr: outputContent,
           isError,
           data: toolRes.data,
           images: toolRes.images,
-          ...(fileVersions ? { fileVersions } : {})
+          ...(toolRes.readVersions ? { fileVersions: toolRes.readVersions } : {})
         })
       }
 

@@ -5,6 +5,13 @@ import type { OpenAiToolDefinition } from './types'
 const DATA_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/i
 const MIN_MEDIA_CACHE_BYTES = 4096
 const MAX_CACHED_SESSIONS = 50
+const MAX_MEDIA_REFS = 256
+interface Upload {
+  controller: AbortController
+  result: Promise<string | null>
+  users: number
+}
+const activeUploads = new WeakMap<ZipplyCacheState, Map<string, Upload>>()
 const DEFAULT_TTL_MS = 72 * 3_600_000
 
 interface SessionCacheEntry {
@@ -45,6 +52,8 @@ function pruneSessions(state: ZipplyCacheState, now: number): void {
 export function clearZipplyContextCache(state: ZipplyCacheState = defaultState): void {
   state.sessions.clear()
   state.mediaBySha.clear()
+  for (const upload of activeUploads.get(state)?.values() ?? []) upload.controller.abort()
+  activeUploads.delete(state)
 }
 
 export function invalidateZipplySessionCache(
@@ -64,15 +73,11 @@ async function uploadMediaBlob(
   mime: string,
   transport: typeof fetch,
   headers: Record<string, string>,
-  signal?: AbortSignal,
-  state: ZipplyCacheState = defaultState
+  signal: AbortSignal,
+  state: ZipplyCacheState,
+  sha: string
 ): Promise<string | null> {
-  const sha = hashText(dataBase64)
   const now = Date.now()
-  const cached = state.mediaBySha.get(sha)
-  if (cached && cached.expiresAt > now) {
-    return cached.ref
-  }
   try {
     const res = await transport(url, {
       method: 'POST',
@@ -84,12 +89,53 @@ async function uploadMediaBlob(
     const json = (await res.json()) as { ref?: unknown; expiresAt?: unknown }
     if (typeof json?.ref === 'string' && json.ref.startsWith('zipply-cache:')) {
       const expiresAt = typeof json.expiresAt === 'number' ? json.expiresAt : now + DEFAULT_TTL_MS
+      if (signal.aborted || expiresAt <= Date.now()) return null
       state.mediaBySha.set(sha, { ref: json.ref, expiresAt })
+      while (state.mediaBySha.size > MAX_MEDIA_REFS) {
+        state.mediaBySha.delete(state.mediaBySha.keys().next().value!)
+      }
       return json.ref
     }
     return null
   } catch {
     return null
+  }
+}
+
+async function mediaRef(
+  state: ZipplyCacheState, scope: string, url: string, data: string, mime: string,
+  transport: typeof fetch, headers: Record<string, string>, signal?: AbortSignal
+): Promise<string | null> {
+  if (signal?.aborted) return null
+  const key = hashText(JSON.stringify([scope, url, mime, hashText(data)]))
+  const cached = state.mediaBySha.get(key)
+  if (cached && cached.expiresAt > Date.now()) return cached.ref
+  const pending = activeUploads.get(state) ?? new Map<string, Upload>()
+  activeUploads.set(state, pending)
+  let upload = pending.get(key)
+  if (!upload) {
+    const controller = new AbortController()
+    const result = uploadMediaBlob(url, data, mime, transport, headers, controller.signal, state, key)
+      .finally(() => { if (pending.get(key)?.controller === controller) pending.delete(key) })
+    upload = { controller, result, users: 0 }
+    pending.set(key, upload)
+  }
+  upload.users++
+  let abort: (() => void) | undefined
+  try {
+    if (!signal) return await upload.result
+    const cancelled = new Promise<null>(resolve => {
+      abort = () => resolve(null)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    })
+    return await Promise.race([upload.result, cancelled])
+  } finally {
+    if (abort) signal?.removeEventListener('abort', abort)
+    if (--upload.users === 0 && pending.get(key) === upload) {
+      pending.delete(key)
+      upload.controller.abort()
+    }
   }
 }
 
@@ -99,8 +145,15 @@ export async function replaceInlineImagesWithCacheRefs(
   transport: typeof fetch,
   headers: Record<string, string>,
   signal?: AbortSignal,
-  state: ZipplyCacheState = defaultState
+  state: ZipplyCacheState = defaultState,
+  account?: string
 ): Promise<OpenAiMessage[]> {
+  const credentials = new Headers(headers)
+  const scope = hashText(JSON.stringify([account, credentials.get('authorization'), credentials.get('x-api-key')]))
+  const now = Date.now()
+  for (const [key, entry] of state.mediaBySha) {
+    if (entry.expiresAt <= now) state.mediaBySha.delete(key)
+  }
   const mediaUrl = `${baseUrl.replace(/\/+$/, '')}/cache/media`
   let changed = false
   const out = await Promise.all(
@@ -113,7 +166,7 @@ export async function replaceInlineImagesWithCacheRefs(
           if (part.type === 'image_url' && part.image_url && typeof part.image_url.url === 'string') {
             const m = DATA_IMAGE_RE.exec(part.image_url.url)
             if (m && m[2].length >= MIN_MEDIA_CACHE_BYTES) {
-              const ref = await uploadMediaBlob(mediaUrl, m[2], m[1].toLowerCase(), transport, headers, signal, state)
+              const ref = await mediaRef(state, scope, mediaUrl, m[2], m[1].toLowerCase(), transport, headers, signal)
               if (ref) {
                 partChanged = true
                 return { ...part, image_url: { ...part.image_url, url: ref } }

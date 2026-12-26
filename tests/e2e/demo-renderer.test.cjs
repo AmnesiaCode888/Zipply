@@ -1000,7 +1000,7 @@ rendererTest('hovering the collapsed left panel shows expand caption and clickin
   assert.equal(await expand.isVisible(), true)
 })
 
-rendererTest('avatar profile opens no-caps settings with real Router, 4 model roles, drag-paste safety, and persistence', async page => {
+rendererTest('avatar profile opens no-caps settings with real Router, 2 model roles, drag-paste safety, and persistence', async page => {
   await page.goto(rendererUrl)
   await page.evaluate(() => localStorage.clear())
   await page.reload()
@@ -1034,7 +1034,8 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   assert.equal(uppercaseCount, 0)
   const settingsNav = page.locator('#sidebar-settings-nav')
   const tabLabels = await settingsNav.getByRole('tab').allTextContents()
-  assert.equal(tabLabels.length, 8)
+  assert.equal(tabLabels.length, 9)
+  assert.ok(tabLabels.some(label => label.trim() === 'Telegram'))
   assert.equal(tabLabels[0].trim(), 'Аккаунт')
   assert.equal(tabLabels[1].trim(), 'Основные')
   assert.equal(tabLabels[2].trim(), 'Темы')
@@ -1089,12 +1090,10 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
 
   const mainSelect = settingsView.locator('#settings-model-main-select')
   const fastSelect = settingsView.locator('#settings-model-fast-select')
-  const classifierSelect = settingsView.locator('#settings-model-classifier-select')
-  const embeddingSelect = settingsView.locator('#settings-model-embedding-select')
   assert.equal(await mainSelect.getAttribute('data-value'), 'z-ai-glm-5.3-flash')
   assert.equal(await fastSelect.getAttribute('data-value'), 'z-ai-glm-5.3-flash')
-  assert.equal(await classifierSelect.getAttribute('data-value'), 'typesafe/jev-1.14')
-  assert.equal(await embeddingSelect.getAttribute('data-value'), 'text-embedding-3-small')
+  assert.equal(await settingsView.locator('#settings-model-classifier-select').count(), 0)
+  assert.equal(await settingsView.locator('#settings-model-embedding-select').count(), 0)
   assert.equal(await settingsView.locator('#settings-model-voice').count(), 0)
 
   const baseUrlInput = settingsView.locator('#settings-router-base-url')
@@ -1117,8 +1116,6 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   // Configure custom OpenAI-compatible guest API, edit models/URL, and verify persistence across reload.
   await setCustomRoleModel(mainSelect, '#settings-model-main-custom', 'openai/gpt-5.4')
   await setCustomRoleModel(fastSelect, '#settings-model-fast-custom', 'gpt-4.1-mini')
-  await setCustomRoleModel(classifierSelect, '#settings-model-classifier-custom', 'liquid/d1.3-ultra')
-  await setCustomRoleModel(embeddingSelect, '#settings-model-embedding-custom', 'openai/text-embedding-3-small')
   await settingsView.locator('#settings-router-save').click()
   assert.match(await settingsView.locator('.settings-status').textContent(), /Подключения и модели сохранены/)
 
@@ -1139,13 +1136,13 @@ rendererTest('avatar profile opens no-caps settings with real Router, 4 model ro
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Провайдер и модели' }).click()
   assert.equal(await settingsView.locator('#settings-router-base-url').inputValue(), 'http://localhost:11434/v1')
   assert.equal(await settingsView.locator('#settings-model-main-select').getAttribute('data-value'), 'openai/gpt-5.4')
-  assert.equal(await settingsView.locator('#settings-model-classifier-select').getAttribute('data-value'), 'liquid/d1.3-ultra')
+  assert.equal(await settingsView.locator('#settings-model-fast-select').getAttribute('data-value'), 'gpt-4.1-mini')
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
   assert.equal(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
 
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
-  assert.match(await settingsView.locator('#settings-app-version').textContent(), /Zipply\s+0\.2\.0-beta\.1/)
+  assert.equal((await settingsView.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').version}`)
   await settingsView.locator('#settings-reset').click()
   await settingsView.locator('#settings-reset').click()
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
@@ -3227,6 +3224,7 @@ rendererTest('clicking file in timeline opens Файлы tab directly, wide pane
 })
 
 rendererTest('right panel Терминал view attaches to AI sessions from timeline, creates shells, streams ANSI output, and forwards input/signals', async page => {
+  page.setDefaultTimeout(2500)
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.addInitScript(() => {
     const agentListeners = new Set()
@@ -3360,10 +3358,10 @@ rendererTest('right panel Терминал view attaches to AI sessions from tim
   const termPanel = page.getByRole('tabpanel', { name: 'Терминал', exact: true })
   const screen = termPanel.locator('.ws-term-screen')
   await screen.waitFor()
-  await page.waitForFunction(() => document.querySelector('.ws-term-lines')?.textContent?.includes('PASS all checks'))
+  await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('PASS all checks'))
 
   // ANSI green color rendered cleanly on span
-  const passColor = await screen.locator('span', { hasText: 'PASS' }).evaluate(el => getComputedStyle(el).color)
+  const passColor = await screen.locator('.xterm-rows span', { hasText: 'PASS' }).evaluate(el => getComputedStyle(el).color)
   assert.equal(passColor, 'rgb(122, 214, 150)')
   assert.equal(await termPanel.locator('.ws-term-origin-badge').textContent(), 'AI')
 
@@ -3373,22 +3371,21 @@ rendererTest('right panel Терминал view attaches to AI sessions from tim
   await page.waitForFunction(() => document.querySelectorAll('.ws-term-chip').length === 2)
 
   await screen.getByText('Previous output', { exact: true }).waitFor()
-  const originalLine = await screen.getByText('Previous output', { exact: true }).elementHandle()
   await screen.click()
   await page.keyboard.type('hi')
   await page.keyboard.press('Enter')
   await page.waitForFunction(() => window.__termWrites.some(w => w.id === 'user-term-1' && w.chars === 'h') &&
     window.__termWrites.some(w => w.id === 'user-term-1' && w.chars === '\r') &&
-    document.querySelector('.ws-term-lines')?.textContent?.includes('hi'))
-  assert.match(await screen.locator('.ws-term-lines').textContent(), /PS C:\\Work\\proj> hi/)
+    document.querySelector('.xterm-rows')?.textContent?.includes('hi'))
+  assert.match(await screen.locator('.xterm-rows').textContent(), /PS C:\\Work\\proj> hi/)
 
-  assert.equal(await originalLine.evaluate(line => line.isConnected), true)
+  assert.match(await screen.locator('.xterm-rows').textContent(), /Previous output/)
 
   await termPanel.getByRole('button', { name: 'Прервать (Ctrl+C)' }).click()
   await page.waitForFunction(() => window.__termSignals.some(s => s.id === 'user-term-1' && s.signal === 'SIGINT'))
 
   await termPanel.getByRole('button', { name: 'Очистить экран' }).click()
-  assert.equal((await screen.locator('.ws-term-lines').textContent()).replace(/\u200B/g, '').trim(), '')
+  await page.waitForFunction(() => !document.querySelector('.xterm-rows')?.textContent?.includes('Previous output'))
 
   // Verify toolbar buttons never overlap each other horizontally
   const buttonBoxes = await termPanel.locator('.ws-term-tools button:visible').evaluateAll(els =>
@@ -3407,6 +3404,7 @@ rendererTest('right panel Терминал view attaches to AI sessions from tim
 })
 
 rendererTest('right panel Терминал restores saved AI terminal history after app restart', async page => {
+  page.setDefaultTimeout(2500)
   await page.addInitScript(() => {
     window.api = {
       workspace: {
@@ -3446,7 +3444,7 @@ rendererTest('right panel Терминал restores saved AI terminal history af
   await page.locator('.workspace-card-picker button', { hasText: 'Терминал' }).click()
 
   const termPanel = page.getByRole('tabpanel', { name: 'Терминал', exact: true })
-  await page.waitForFunction(() => document.querySelector('.ws-term-lines')?.textContent?.includes('RESTORED_OK'))
+  await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('RESTORED_OK'))
   assert.equal(await termPanel.locator('.ws-term-chip-title').textContent(), 'История')
   assert.equal(await termPanel.locator('.ws-term-origin-badge').textContent(), 'AI')
 })
@@ -3848,6 +3846,35 @@ rendererTest('plan updates stay in place across stages and show the full command
   assert.equal(await link.textContent(), command)
   assert.ok(await link.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth &&
     el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight)))
+})
+
+rendererTest('checkpoint dialog refreshes the preview and preserves the chat on partial restore', async page => {
+  page.setDefaultTimeout(4000)
+  await setupPersistentAgent(page)
+  await sendMessage(page, 'Проверь файлы')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    let revision = 0
+    window.__restores = []
+    window.api.changes = {
+      previewCheckpoint: async () => ({ data: { available: true, token: String(++revision), truncated: revision === 1,
+        changedFiles: [{path:'example.txt',action:'restore'}] } }),
+      restoreCheckpoint: async (_session, _folder, _turn, token) => {
+        window.__restores.push(token)
+        return { data: { restored: 0, skipped: ['example.txt'] } }
+      }
+    }
+    window.__emitAgentEvent({ type:'done', requestId:window.__chatCalls[0].requestId })
+  })
+  await page.locator('button[data-message-action="revert"]').first().click()
+  const dialog = page.locator('.revert-confirm-dialog')
+  await dialog.getByText(/Снимок неполный/).waitFor()
+  await dialog.getByText('Обновить список').click()
+  await dialog.getByText('Вернуть чат и файлы').click()
+  await dialog.locator('.revert-confirm-error').waitFor()
+  assert.match(await dialog.locator('.revert-confirm-error').textContent(), /example\.txt/)
+  assert.deepEqual(await page.evaluate(() => window.__restores), ['2'])
+  assert.equal(await page.locator('.chat-turn').count(), 1)
 })
 
 rendererTest('verification header follows retries while keeping failed attempts in the chat', async page => {
@@ -5270,6 +5297,7 @@ rendererTest('subagent card deduplicates repeated message IDs, clamps long resul
 })
 
 rendererTest('Субагенты workspace tab shows live team summary, tasks, roles, usage, stop controls, and updates on chat switch', async page => {
+  page.setDefaultTimeout(2500)
   await page.addInitScript(() => {
     const listeners = new Set()
     window.__chatCalls = []
@@ -5354,7 +5382,7 @@ rendererTest('Субагенты workspace tab shows live team summary, tasks, r
   const firstRow = agentsPanel.locator('.workspace-agent-item').first()
   assert.match(await firstRow.locator('.workspace-agent-name').textContent(), /Хранилище/)
   assert.match(await firstRow.locator('.workspace-agent-role').textContent(), /Исследователь/)
-  assert.match(await firstRow.locator('.workspace-agent-task').textContent(), /Изучает сохранение истории чата/)
+  assert.match(await firstRow.locator('.workspace-agent-main').getAttribute('title'), /Изучает сохранение истории чата/)
   assert.match(await firstRow.locator('.workspace-agent-activity').textContent(), /chatPersistence\.ts/)
   assert.match(await firstRow.locator('.workspace-agent-usage').textContent(), /≈300/)
 
@@ -5376,322 +5404,116 @@ rendererTest('Субагенты workspace tab shows live team summary, tasks, r
   await agentsPanel.locator('.workspace-agent-item').nth(1).waitFor()
 })
 
-rendererTest('project creator creates project by name and optional path, surfaces header status only while vectorizing, and accounts vectors in System settings', async page => {
+rendererTest('project creator creates project by name and optional path and persists projects', async page => {
+  page.setDefaultTimeout(2500)
   await page.addInitScript(() => {
-    const statusListeners = []
     window.__createdProjects = []
-    window.__vectorCleared = 0
-    window.__emitVectorStatus = status => {
-      for (const cb of statusListeners) cb(status)
-    }
     window.api = {
       platform: 'win32',
       workspace: {
-        defaultDir: 'C:\\Users\\demo\\Zipply\\workspaces',
         defaultProjectsDir: 'C:\\Users\\demo\\Zipply\\projects',
         selectFolder: async () => 'D:\\Existing\\Repo',
         createProject: async (name, parentPath) => {
-          const base = parentPath || 'C:\\Users\\demo\\Zipply\\projects'
-          const folderPath = `${base}\\${name}`
+          const folderPath = `${parentPath || 'C:\\Users\\demo\\Zipply\\projects'}\\${name}`
           window.__createdProjects.push({ name, parentPath, folderPath })
           return { success: true, folderPath, name }
         },
         openFolder: async () => ({ success: true })
-      },
-      codeContext: {
-        getSettings: async () => ({ enabled: true, compression: 'standard', embeddingMode: 'auto' }),
-        updateSettings: async patch => ({ enabled: true, compression: 'standard', embeddingMode: 'auto', ...patch }),
-        getStatus: async folder => ({
-          workspacePath: folder,
-          state: 'ready',
-          vectorState: 'ready',
-          surfaceInHeader: false,
-          fileCount: 10,
-          chunkCount: 20,
-          edgeCount: 5,
-          embeddedChunkCount: 20,
-          pendingEmbeddingCount: 0,
-          dbSizeBytes: 1024,
-          estimatedTotalBytes: 1024,
-          compression: 'standard',
-          embeddingMode: 'auto',
-          lastIndexedAt: Date.now()
-        }),
-        activateWorkspace: async folder => ({
-          workspacePath: folder,
-          state: 'indexing',
-          vectorState: 'vectorizing',
-          surfaceInHeader: true,
-          phaseLabel: 'Векторизация',
-          fileCount: 40,
-          chunkCount: 100,
-          edgeCount: 12,
-          embeddedChunkCount: 40,
-          pendingEmbeddingCount: 60,
-          dbSizeBytes: 512 * 1024,
-          estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
-          compression: 'standard',
-          embeddingMode: 'auto',
-          lastIndexedAt: Date.now()
-        }),
-        getSavings: async () => ({ totalCalls: 0, baselineTokens: 0, returnedTokens: 0, savedTokens: 0, savingsPercent: 0 }),
-        getStorageStats: async () => {
-          const all = [
-            {
-              dbFileName: 'abc.db',
-              workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\VectorApp',
-              projectName: 'VectorApp',
-              sizeBytes: 1.0 * 1024 * 1024 * 1024,
-              chunkCount: 100,
-              embeddedChunkCount: 40,
-              lastIndexedAt: Date.now()
-            },
-            {
-              dbFileName: 'def.db',
-              workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\LegacyRepo',
-              projectName: 'LegacyRepo',
-              sizeBytes: 0.5 * 1024 * 1024 * 1024,
-              chunkCount: 40,
-              embeddedChunkCount: 40,
-              lastIndexedAt: Date.now()
-            }
-          ]
-          const removed = window.__removedVectorDbs || []
-          const remaining = window.__vectorCleared > 0 ? [] : all.filter(item => !removed.includes(item.dbFileName))
-          const totalBytes = remaining.reduce((sum, item) => sum + item.sizeBytes, 0)
-          return {
-            totalBytes,
-            workspaceCount: remaining.length,
-            workspaces: remaining
-          }
-        },
-        clearCache: async (_workspacePath, dbFileName) => {
-          window.__removedVectorDbs = window.__removedVectorDbs || []
-          if (dbFileName) {
-            window.__removedVectorDbs.push(dbFileName)
-          } else {
-            window.__vectorCleared++
-          }
-          return { ok: true, removedFiles: 1 }
-        },
-        onStatusChanged: cb => {
-          statusListeners.push(cb)
-          return () => {}
-        }
       }
     }
   })
-
   await page.goto(rendererUrl)
   await page.evaluate(() => localStorage.clear())
   await page.reload()
   await page.locator('#sidebar-workspace').click()
-
-  // 1. Create project by name (with empty optional path -> uses defaultProjectsDir)
   await page.locator('.sidebar-new-project').click()
   await page.locator('#project-create-name').fill('VectorApp')
   assert.match(await page.locator('#project-create-preview').textContent(), /C:\\Users\\demo\\Zipply\\projects\\VectorApp/)
   await page.locator('#project-create-submit').click()
-
-  const createdProjects = await page.evaluate(() => window.__createdProjects)
-  assert.equal(createdProjects.length, 1)
-  assert.equal(createdProjects[0].folderPath, 'C:\\Users\\demo\\Zipply\\projects\\VectorApp')
-  assert.equal(await page.locator('.sidebar-project-button .sidebar-chat-title').textContent(), 'VectorApp')
-
-  // 2. Old banners, yellow sidebar dots, and footer popout bars are gone; top pill displays vectorization progress cleanly
-  assert.equal(await page.locator('#vectorization-banner').count(), 0)
-  assert.equal(await page.locator('#chat-vector-bar').count(), 0)
-  assert.equal(await page.locator('#chat-status-vector').count(), 0)
-  assert.equal(await page.locator('.sidebar-project-vector-badge').count(), 0)
-  assert.equal(await page.locator('.sidebar-project-vector-card').count(), 0)
-
-  const pill = page.locator('#chat-status-pill')
-  await page.waitForFunction(() => /Векторизация…\s*40%/.test(document.querySelector('#chat-status-pill .chat-status-state')?.textContent || ''))
-  assert.equal(await pill.getAttribute('data-state'), 'working')
-  assert.equal(await pill.getAttribute('data-vector-attention'), null)
-
-  // Finishing vectorization smoothly returns the pill to idle state
-  await page.evaluate(() => {
-    window.__emitVectorStatus({
-      workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\VectorApp',
-      state: 'ready',
-      vectorState: 'ready',
-      surfaceInHeader: false,
-      fileCount: 40,
-      chunkCount: 100,
-      edgeCount: 12,
-      embeddedChunkCount: 100,
-      pendingEmbeddingCount: 0,
-      dbSizeBytes: 1.5 * 1024 * 1024 * 1024,
-      estimatedTotalBytes: 1.5 * 1024 * 1024 * 1024,
-      compression: 'standard',
-      embeddingMode: 'auto',
-      lastIndexedAt: Date.now()
-    })
-  })
-  await page.waitForFunction(() => document.querySelector('#chat-status-pill')?.dataset.state === 'idle')
-  assert.match(await pill.locator('.chat-status-state').textContent(), /Зипли отдыхает/)
-
-  // 3. Pick existing folder option works cleanly too
+  await page.locator('.sidebar-project-button', { hasText: 'VectorApp' }).waitFor()
+  await page.locator('.sidebar-new-project').click()
+  await page.locator('#project-create-name').fill('CustomApp')
+  await page.locator('#project-create-path').fill('D:\\Projects')
+  assert.match(await page.locator('#project-create-preview').textContent(), /D:\\Projects\\CustomApp/)
+  await page.locator('#project-create-submit').click()
+  await page.locator('.sidebar-project-button', { hasText: 'CustomApp' }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.__createdProjects.map(p => p.folderPath)), [
+    'C:\\Users\\demo\\Zipply\\projects\\VectorApp', 'D:\\Projects\\CustomApp'
+  ])
+  await page.reload()
+  await page.locator('#sidebar-workspace').click()
+  assert.equal(await page.locator('.sidebar-project-button', { hasText: 'VectorApp' }).count(), 1)
+  assert.equal(await page.locator('.sidebar-project-button', { hasText: 'CustomApp' }).count(), 1)
+  assert.equal(await page.locator('.sidebar-project-button', { hasText: 'CustomApp' }).getAttribute('title'), 'D:\\Projects\\CustomApp')
   await page.locator('.sidebar-new-project').click()
   await page.locator('#project-create-pick').click()
-  assert.equal(await page.locator('.sidebar-project-item').count(), 2)
-
-  // 4. Data settings accounts for vector index size in GB and supports individual + bulk clearing
-  await page.locator('#sidebar-profile').click()
-  const settingsView = page.locator('#settings-workspace')
-  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
-  await page.waitForFunction(() => /ГБ/.test(document.querySelector('#settings-vector-storage-size')?.textContent || ''))
-  assert.match(await page.locator('#settings-storage-size').textContent(), /1\.5\d?\s*ГБ/)
-  assert.match(await page.locator('#settings-vector-storage-desc').textContent(), /Проектов в индексе:\s*2/)
-  assert.equal(await page.locator('#settings-vector-list .settings-vector-item').count(), 2)
-  const legacyRemoveBtn = page.locator('#settings-vector-list .settings-vector-item', { hasText: 'LegacyRepo' }).locator('button')
-  await legacyRemoveBtn.click()
-  await legacyRemoveBtn.click()
-  await page.waitForFunction(() => document.querySelectorAll('#settings-vector-list .settings-vector-item').length === 1)
-  assert.match(await page.locator('#settings-vector-list').textContent(), /VectorApp/)
-  await page.locator('#settings-vector-clear').click()
-  await page.locator('#settings-vector-clear').click()
-  await page.waitForFunction(() => document.querySelector('#settings-vector-storage-size')?.textContent === '0 Б')
-  assert.equal(await page.locator('#settings-vector-list').isVisible(), false)
-  assert.match(await page.locator('#settings-app-version').textContent(), /Zipply\s+0\.2\.0-beta\.1/)
+  assert.equal(await page.locator('.sidebar-project-button', { hasText: 'Repo' }).getAttribute('title'), 'D:\\Existing\\Repo')
 })
 
-rendererTest('silent file updates never flicker top status, scratch chats skip activation, and Agent settings sync cleanly without BM25 jargon', async page => {
+rendererTest('silent file updates never flicker top status and Agent settings sync without legacy index requests', async page => {
+  page.setDefaultTimeout(2500)
   await page.addInitScript(() => {
-    window.__activateCalls = []
-    window.__updatedSettings = []
+    window.__legacyCalls = []
+    window.__accessModes = []
     window.api = {
       platform: 'win32',
       workspace: {
         defaultProjectsDir: 'C:\\Users\\demo\\Zipply\\projects',
         create: async id => ({ success: true, folderPath: `C:\\Users\\demo\\Zipply\\workspaces\\${id}` }),
-        createProject: async (name, parentPath) => {
-          const base = parentPath || 'C:\\Users\\demo\\Zipply\\projects'
-          return { success: true, folderPath: `${base}\\${name}`, name }
-        },
+        createProject: async name => ({ success: true, folderPath: `C:\\Users\\demo\\Zipply\\projects\\${name}`, name }),
+        onUpdated: cb => { window.__emitFileUpdate = cb; return () => {} },
         openFolder: async () => ({ success: true })
       },
-      codeContext: {
-        getSettings: async () => ({ enabled: true, compression: 'standard', embeddingMode: 'auto' }),
-        updateSettings: async patch => {
-          window.__updatedSettings.push(patch)
-          return { enabled: true, compression: 'standard', embeddingMode: 'auto', ...patch }
-        },
-        getStatus: async folder => ({
-          workspacePath: folder,
-          state: 'ready',
-          vectorState: 'ready',
-          surfaceInHeader: false,
-          fileCount: 64,
-          chunkCount: 1200,
-          edgeCount: 30,
-          embeddedChunkCount: 1200,
-          pendingEmbeddingCount: 0,
-          dbSizeBytes: 1024 * 1024,
-          estimatedTotalBytes: 64 * 1024 * 1024,
-          compression: 'standard',
-          embeddingMode: 'auto',
-          lastIndexedAt: Date.now()
-        }),
-        activateWorkspace: async folder => {
-          window.__activateCalls.push(folder)
-          return {
-            workspacePath: folder,
-            state: 'ready',
-            vectorState: 'ready',
-            surfaceInHeader: false,
-            fileCount: 64,
-            chunkCount: 1200,
-            edgeCount: 30,
-            embeddedChunkCount: 1200,
-            pendingEmbeddingCount: 0,
-            dbSizeBytes: 1024 * 1024,
-            estimatedTotalBytes: 64 * 1024 * 1024,
-            compression: 'standard',
-            embeddingMode: 'auto',
-            lastIndexedAt: Date.now()
-          }
-        },
-        getSavings: async () => ({ totalCalls: 0, baselineTokens: 0, returnedTokens: 0, savedTokens: 0, savingsPercent: 0 }),
-        onStatusChanged: cb => {
-          window.__emitVectorStatus = cb
-          return () => {}
-        }
-      }
+      agent: { setAccessMode: mode => window.__accessModes.push(mode) },
+      codeContext: new Proxy({}, { get: (_, name) => (...args) => { window.__legacyCalls.push([name, args]) } })
     }
   })
-
   await page.goto(rendererUrl)
   await page.evaluate(() => localStorage.clear())
   await page.reload()
   await page.locator('#sidebar-workspace').click()
-
   await page.locator('.sidebar-new-project').click()
   await page.locator('#project-create-name').fill('CleanApp')
   await page.locator('#project-create-submit').click()
-
+  await page.locator('.sidebar-project-button').waitFor()
+  await page.locator('#window-workspace').click()
+  await page.getByRole('tabpanel', { name: /^Новая вкладка/ }).getByRole('button', { name: 'Файлы' }).click()
   const pill = page.locator('#chat-status-pill')
-  await page.waitForFunction(() => window.__activateCalls.length === 1)
   assert.equal(await pill.getAttribute('data-state'), 'idle')
-  assert.match(await pill.locator('.chat-status-state').textContent(), /Зипли отдыхает/)
-
-  // Silent background vectorization (surfaceInHeader: false, e.g. single file added) must NOT trigger top header status
   await page.evaluate(() => {
-    window.__emitVectorStatus({
-      workspacePath: 'C:\\Users\\demo\\Zipply\\projects\\CleanApp',
-      state: 'indexing',
-      vectorState: 'vectorizing',
-      surfaceInHeader: false,
-      fileCount: 65,
-      chunkCount: 1204,
-      edgeCount: 30,
-      embeddedChunkCount: 1200,
-      pendingEmbeddingCount: 4,
-      dbSizeBytes: 1024 * 1024,
-      estimatedTotalBytes: 64 * 1024 * 1024,
-      compression: 'standard',
-      embeddingMode: 'auto',
-      lastIndexedAt: Date.now()
-    })
+    window.__statusStates = []
+    const pill = document.querySelector('#chat-status-pill')
+    new MutationObserver(() => window.__statusStates.push(pill.dataset.state)).observe(pill, { attributes: true, attributeFilter: ['data-state'] })
   })
-  assert.equal(await pill.getAttribute('data-state'), 'idle')
-  assert.match(await pill.locator('.chat-status-state').textContent(), /Зипли отдыхает/)
-
-  // Right-click project context menu must NOT contain Векторизовать / Только BM25 clutter
+  await page.evaluate(async () => {
+    window.__emitFileUpdate({ folderPath: 'C:\\Users\\demo\\Zipply\\projects\\CleanApp' })
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
   await page.locator('.sidebar-project-button').click({ button: 'right' })
-  await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Новый чат в проекте' }).waitFor({ state: 'visible' })
+  await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Новый чат в проекте' }).waitFor()
   assert.equal(await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: /BM25|Векторизовать/i }).count(), 0)
   await page.keyboard.press('Escape')
-
-  // Switching/creating chats inside same project does not re-trigger activateWorkspace; standalone scratch chats skip it
-  const activateCountBefore = await page.evaluate(() => window.__activateCalls.length)
-  await sendMessage(page, 'Чат 1 в CleanApp')
   await page.locator('.sidebar-new-chat').click()
-  assert.equal(await page.evaluate(() => window.__activateCalls.length), activateCountBefore)
-
   await page.locator('#sidebar-new-standalone-chat').click()
-  await sendMessage(page, 'Обычный чат без проекта')
-  assert.equal(await page.evaluate(() => window.__activateCalls.length), activateCountBefore)
-
-  // Composer context popover shows concise index status without vector action buttons
   await page.locator('#composer-context-trigger').click()
   await page.locator('#composer-context-details').waitFor({ state: 'visible' })
   assert.equal(await page.locator('#composer-context-vectors-row').count(), 0)
   await page.keyboard.press('Escape')
-
-  // Settings -> Agent has aligned values and zero BM25 jargon
+  assert.equal(await pill.getAttribute('data-state'), 'idle')
+  assert.deepEqual(await page.evaluate(() => window.__statusStates.filter(state => state !== 'idle')), [])
+  assert.deepEqual(await page.evaluate(() => window.__legacyCalls), [])
   await page.locator('#sidebar-profile').click()
-  const settingsView = page.locator('#settings-workspace')
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
-  const agentPanel = page.locator('#settings-panel-agent')
-  await agentPanel.waitFor({ state: 'visible' })
-  assert.equal((await agentPanel.textContent()).includes('BM25'), false)
-  await agentPanel.locator('#settings-code-context-compression button[data-value="max"]').click()
-  await agentPanel.locator('#settings-code-context-embedding button[data-value="disabled"]').click()
-  const savedPatches = await page.evaluate(() => window.__updatedSettings)
-  assert.ok(savedPatches.some(p => p.compression === 'max'))
-  assert.ok(savedPatches.some(p => p.embeddingMode === 'disabled'))
+  const panel = page.locator('#settings-panel-agent')
+  assert.equal((await panel.textContent()).includes('BM25'), false)
+  await panel.getByRole('radio', { name: 'Автоматически' }).click()
+  assert.equal(await panel.getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
+  assert.ok(await page.evaluate(() => window.__accessModes.includes('automatic')))
+  await page.reload()
+  await page.locator('#sidebar-profile').click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
+  assert.equal(await panel.getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
+  assert.deepEqual(await page.evaluate(() => window.__legacyCalls), [])
 })
 
 rendererTest('project creator opens as a borderless centered modal dialog and guards text selection drags', async page => {
@@ -7536,4 +7358,41 @@ rendererTest('composer popovers use an inset outline without clipped shadows', a
       await page.keyboard.press('Escape')
     }
   }
+})
+
+rendererTest('sidebar usage shows the wallet or live plan limits and links to account settings', async page => {
+  await page.addInitScript(() => {
+    const state = {
+      authMode: 'zipply', sessionStatus: 'authenticated', profile: { id: 'qa', displayName: 'Даня' },
+      limits: { wallet: { balance: 0, available: 0, reserved: 0 } }, models: [], avatarVersion: 0
+    }
+    window.api = { auth: {
+      getState: async () => state, getAvatar: async () => null,
+      refreshProfileAndLimits: async () => state,
+      onStateChanged: callback => {
+        window.__setLimits = limits => { state.limits = limits; callback(state) }
+        return () => {}
+      }
+    } }
+  })
+  await page.goto(rendererUrl)
+  const workspace = page.locator('#sidebar-workspace')
+  if (await workspace.getAttribute('aria-expanded') === 'false') await workspace.click()
+  const trigger = page.locator('#sidebar-usage')
+  const card = page.locator('#usage-card')
+  await trigger.click({ timeout: 3000 })
+  await card.getByText('$0.00').waitFor({ timeout: 2000 })
+  assert.equal(await page.locator('#usage-topup').isVisible(), true)
+  await page.keyboard.press('Escape')
+  await card.waitFor({ state: 'hidden', timeout: 1500 })
+  await trigger.click()
+  await page.evaluate(() => window.__setLimits({ subscription: { planName: 'Pro', windows: [
+    { window: 'week', remainingPercent: 65 }, { window: 'cycle', remainingPercent: 75 }
+  ] } }))
+  await card.getByText('Осталось 65%').waitFor({ timeout: 2000 })
+  assert.equal(await card.locator('progress').count(), 2)
+  assert.equal(await page.locator('#usage-topup').isVisible(), false)
+  assert.ok((await card.boundingBox()).y + (await card.boundingBox()).height <= (await trigger.boundingBox()).y)
+  await page.locator('#usage-settings').click()
+  await page.locator('#settings-panel-account').waitFor({ timeout: 2000 })
 })

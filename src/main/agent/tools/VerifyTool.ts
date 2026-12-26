@@ -49,8 +49,10 @@ export class VerifyTool extends ToolBase {
       const tracker = board.getArtifact<RunVerification>('verification')
       if (!tracker) return { error: true, formattedContent: 'Данные проверок недоступны.' }
       tracker.refreshPending(board)
-      await tracker.recheckLiveFiles()
-      const checks = tracker.toRunChecks().map(c => ({ command: c.command, passed: c.passed, stale: !!c.stale }))
+      await tracker.recheckLiveFiles(signal)
+      const checks = tracker.toRunChecks().map(c => ({
+        command: c.command, passed: c.passed, stale: !!c.stale, staleReason: c.staleReason
+      }))
       const running = tracker.running
       const status = running.length ? 'running' : tracker.computeStatus()
       return { success: true, formattedContent: JSON.stringify({ status, checks, running, missing: tracker.unverifiedCriteria() }),

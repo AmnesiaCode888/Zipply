@@ -85,9 +85,9 @@ export class WorkspaceChangesService {
     return this.baseline.previewCheckpoint(sessionId, path.resolve(folderPath), checkpointId)
   }
 
-  async restoreCheckpoint(sessionId: string, folderPath: string, checkpointId: string): Promise<CheckpointRestoreResult> {
+  async restoreCheckpoint(sessionId: string, folderPath: string, checkpointId: string, token: string): Promise<CheckpointRestoreResult> {
     const resolved = path.resolve(folderPath)
-    const result = await this.baseline.restoreCheckpoint(sessionId, resolved, checkpointId, this.trashOrRemove)
+    const result = await this.baseline.restoreCheckpoint(sessionId, resolved, checkpointId, this.trashOrRemove, token)
     this.notifyChanged(resolved)
     return result
   }

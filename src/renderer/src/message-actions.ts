@@ -224,11 +224,13 @@ function showRevertDialog({
   preview,
   hasCheckpoint,
   onRestoreBoth,
+  onRefresh,
   onChatOnly
 }: {
   preview?: CheckpointPreview
   hasCheckpoint: boolean
   onRestoreBoth: () => Promise<string | undefined>
+  onRefresh: () => void
   onChatOnly: () => void
 }): void {
   const dialog = getOrCreateDialog()
@@ -265,10 +267,23 @@ function showRevertDialog({
 
   if (hasFileChanges && preview) {
     dialog.append(renderChangedFilesList(preview.changedFiles))
-  } else if (hasCheckpoint && preview?.available) {
+  } else if (hasCheckpoint && preview?.available && !preview.truncated) {
     const note = document.createElement('p')
     note.className = 'revert-confirm-note'
     note.textContent = 'Изменений в файлах с этого момента нет.'
+    dialog.append(note)
+  }
+
+  if (hasCheckpoint && !preview?.available) {
+    const note = document.createElement('p')
+    note.className = 'revert-confirm-note'
+    note.textContent = 'Не удалось проверить снимок файлов. Можно вернуться только в чате.'
+    dialog.append(note)
+  }
+  if (preview?.truncated) {
+    const note = document.createElement('p')
+    note.className = 'revert-confirm-note'
+    note.textContent = 'Снимок неполный: некоторые изменения файлов могут отсутствовать в списке. Переписка сохранится после восстановления файлов.'
     dialog.append(note)
   }
 
@@ -287,7 +302,15 @@ function showRevertDialog({
   cancelBtn.textContent = 'Отмена'
   cancelBtn.addEventListener('click', () => dialog.close())
 
-  const buttons: HTMLButtonElement[] = [cancelBtn]
+  const refreshBtn = document.createElement('button')
+  refreshBtn.type = 'button'
+  refreshBtn.className = 'revert-btn revert-btn-secondary'
+  refreshBtn.textContent = 'Обновить список'
+  refreshBtn.hidden = !preview?.truncated && Boolean(preview?.available)
+  refreshBtn.addEventListener('click', onRefresh)
+  actions.append(refreshBtn)
+
+  const buttons: HTMLButtonElement[] = [cancelBtn, refreshBtn]
   actions.append(cancelBtn)
 
   if (hasFileChanges) {
@@ -303,7 +326,7 @@ function showRevertDialog({
     const restoreBothBtn = document.createElement('button')
     restoreBothBtn.type = 'button'
     restoreBothBtn.className = 'revert-btn revert-btn-primary'
-    restoreBothBtn.textContent = 'Вернуть чат и файлы'
+    restoreBothBtn.textContent = preview?.truncated ? 'Восстановить доступные файлы' : 'Вернуть чат и файлы'
     restoreBothBtn.addEventListener('click', () => {
       errorEl.hidden = true
       errorEl.textContent = ''
@@ -315,9 +338,10 @@ function showRevertDialog({
           return
         }
         for (const btn of buttons) btn.disabled = false
-        restoreBothBtn.textContent = 'Вернуть чат и файлы'
+        restoreBothBtn.textContent = preview?.truncated ? 'Восстановить доступные файлы' : 'Вернуть чат и файлы'
         errorEl.textContent = err
         errorEl.hidden = false
+        refreshBtn.hidden = false
       })
     })
 
@@ -337,7 +361,7 @@ function showRevertDialog({
   }
 
   dialog.append(actions)
-  if (typeof dialog.showModal === 'function') dialog.showModal()
+  if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal()
   else dialog.setAttribute('open', '')
 }
 
@@ -375,7 +399,7 @@ export function initMessageActions({
         previewUrls: getCachedAttachmentPreviewMap(ctx.folderPath)
       }
 
-      void (async () => {
+      const openPreview = async () => {
         let preview: CheckpointPreview | undefined
         if (checkpointId && ctx.folderPath && window.api?.changes?.previewCheckpoint) {
           try {
@@ -395,19 +419,25 @@ export function initMessageActions({
               return 'Снимок файлов недоступен.'
             }
             try {
-              const res = await window.api.changes.restoreCheckpoint(ctx.sessionId, ctx.folderPath, checkpointId)
+              if (!preview?.token) return 'Предпросмотр недоступен. Обновите список.'
+              const res = await window.api.changes.restoreCheckpoint(ctx.sessionId, ctx.folderPath, checkpointId, preview.token)
               if (res.error) return res.error
+              if (!res.data) return 'Не удалось получить результат восстановления.'
+              if (res.data.skipped?.length) return `Не восстановлены: ${res.data.skipped.join(', ')}. Обновите список и повторите.`
+              if (preview.truncated) return 'Восстановлены доступные файлы. Снимок неполный, переписка сохранена.'
               onRevertChat(turn, revertPayload)
               return undefined
             } catch (err) {
               return err instanceof Error ? err.message : 'Не удалось восстановить файлы.'
             }
           },
+          onRefresh: () => { void openPreview() },
           onChatOnly: () => {
             onRevertChat(turn, revertPayload)
           }
         })
-      })()
+      }
+      void openPreview()
     }
   })
 }

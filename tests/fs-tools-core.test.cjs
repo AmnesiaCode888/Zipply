@@ -136,6 +136,15 @@ test('fuzzyEdit applies exact, trailing-space, dedent/reindent, typographic, and
   assert.match(mismatch.error, /Первое расхождение на строке 2/)
 })
 
+test('large replacements can omit preview while small changes retain accurate counts', () => {
+  const { buildFileDiff } = load('src/main/agent/tools/fs/diffBuilder.ts')
+  const input = prefix => Array.from({length: 3000}, (_, i) => prefix + i).join('\n')
+  const before = input('a')
+  assert.equal(buildFileDiff('f', before, input('b')), undefined)
+  assert.equal(buildFileDiff('f', before, before.replace('a1234', 'b1234')).summary.additions, 1)
+  assert.equal(buildFileDiff('f', '', 'x'.repeat(2_000_001)), undefined)
+})
+
 test('diffBuilder builds unified diff and bounded UI hunk summary', () => {
   const { buildFileDiff } = load('src/main/agent/tools/fs/diffBuilder.ts')
   const before = 'line1\nline2\nline3\n'

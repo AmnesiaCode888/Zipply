@@ -1,3 +1,4 @@
+import { withFileMutationLock } from '../core/fileMutationLock'
 import * as fs from 'fs/promises'
 import type { Blackboard } from '../core/Blackboard'
 import {
@@ -206,6 +207,14 @@ export class EditFileTool extends ToolBase {
   }
 
   async execute(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    const args = parseToolArgs(argumentsJson)
+    if (!args || this.validate(argumentsJson)) return this.executeLocked(argumentsJson, blackboard, abortSignal)
+    const targets = [args.path].filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    return withFileMutationLock(blackboard, targets, () => this.executeLocked(argumentsJson, blackboard, abortSignal))
+  }
+
+  private async executeLocked(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    abortSignal?.throwIfAborted()
     const valErr = this.validate(argumentsJson)
     const args = parseToolArgs(argumentsJson)
     if (!args || valErr) {
@@ -306,6 +315,7 @@ export class EditFileTool extends ToolBase {
         error: true
       }
     }
+    abortSignal?.throwIfAborted()
     const newSha = await writeFileAtomic(target.actualPath, outBuffer)
     await markFileRead(blackboard, target.actualPath, newSha)
 
@@ -314,13 +324,15 @@ export class EditFileTool extends ToolBase {
     const diagNote = formatDiagnosticsNote(diag)
 
     return {
-      formattedContent: `Файл обновлён: ${target.displayPath} (${appliedNote}, +${diff.summary.additions}/-${diff.summary.deletions})\n\n${diff.unifiedDiff}${diagNote}`,
+      formattedContent: diff
+        ? `Файл обновлён: ${target.displayPath} (${appliedNote}, +${diff.summary.additions}/-${diff.summary.deletions})\n\n${diff.unifiedDiff}${diagNote}`
+        : `Файл обновлён: ${target.displayPath} (${appliedNote}). Подробное сравнение недоступно.${diagNote}`,
       success: true,
       data: {
         toolIcon: 'patch',
         filePath: target.displayPath,
         changed: true,
-        diff: diff.summary,
+        ...(diff ? { diff: diff.summary } : {}),
         diagnosticsCount: diag?.count ?? 0
       }
     }

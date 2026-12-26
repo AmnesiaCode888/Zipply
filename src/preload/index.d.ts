@@ -147,7 +147,7 @@ export interface WindowApi {
     onNotificationSound: (callback: (sound: NotificationSound) => void) => () => void
     onScheduledTasksChanged: (callback: () => void) => () => void
     steer?: (requestId: string, sessionId: string, payload: AgentSteerPayload) => void
-    resume?: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[]) => void
+    resume?: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[], expectedRunId?: string) => void
     getJournal?: (sessionId: string) => Promise<any>
     discardSession: (sessionId: string) => void
     cancel: (requestId: string) => void
@@ -311,7 +311,8 @@ export interface WindowApi {
     restoreCheckpoint?: (
       sessionId: string,
       folderPath: string,
-      checkpointId: string
+      checkpointId: string,
+      token: string
     ) => Promise<WorkspaceChangesResult<CheckpointRestoreResult>>
     watch: (folderPath: string) => void
     unwatch: (folderPath: string) => void

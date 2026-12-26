@@ -1,3 +1,4 @@
+import { withFileMutationLock } from '../core/fileMutationLock'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import type { Blackboard } from '../core/Blackboard'
@@ -90,7 +91,15 @@ export class DeleteFileTool extends ToolBase {
     return null
   }
 
-  async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
+  async execute(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    const args = parseToolArgs(argumentsJson)
+    if (!args || this.validate(argumentsJson)) return this.executeLocked(argumentsJson, blackboard, abortSignal)
+    const targets = [args.path].filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    return withFileMutationLock(blackboard, targets, () => this.executeLocked(argumentsJson, blackboard, abortSignal))
+  }
+
+  private async executeLocked(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    abortSignal?.throwIfAborted()
     const valErr = this.validate(argumentsJson)
     const args = parseToolArgs(argumentsJson)
     if (!args || valErr) {
@@ -132,12 +141,13 @@ export class DeleteFileTool extends ToolBase {
       try {
         const bytes = await fs.readFile(target.actualPath)
         const decoded = detectLineEndingAndBom(bytes)
-        diffSummary = buildFileDiff(target.displayPath, decoded.text, '').summary
+        diffSummary = buildFileDiff(target.displayPath, decoded.text, '')?.summary
       } catch {
         // Ignore diff preview failures on non-UTF8 text
       }
     }
 
+    abortSignal?.throwIfAborted()
     await fs.unlink(target.actualPath)
 
     const readHashes = blackboard.getArtifact('readFileHashes') as Map<string, string> | undefined

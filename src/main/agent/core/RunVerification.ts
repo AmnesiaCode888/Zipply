@@ -1,6 +1,6 @@
 import type { AgentVerificationStatus } from '../../../shared/agentEvents'
 import type { Blackboard } from './Blackboard'
-import { isVerificationCommand, VerificationTracker } from './VerificationEvidence'
+import { isUnavailableWorkspaceSnapshot, isVerificationCommand, VerificationTracker } from './VerificationEvidence'
 
 export interface WorkspaceCheck {
   command: string
@@ -72,11 +72,11 @@ export class RunVerification extends VerificationTracker {
       if (key) this.pending.delete(key)
       const passed = !event.error && data?.status !== 'stopped' && data?.exitCode === 0
       this.recordAttempt({ ...check, passed, result: event.result })
-      return passed
+      return passed && !isUnavailableWorkspaceSnapshot(check.scopeHash)
     }
     if (domain !== 'analysis' && data?.verified !== true) return false
     const passed = !event.error && data?.passed !== false && data?.verified !== false
     this.recordAttempt({ toolName, sourceCallId, ...(started ?? { scopeHash: '' }), passed, result: event.result })
-    return passed
+    return passed && !isUnavailableWorkspaceSnapshot(started?.scopeHash ?? '')
   }
 }

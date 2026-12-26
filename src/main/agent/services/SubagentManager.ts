@@ -416,7 +416,9 @@ export class SubagentManager extends EventEmitter {
       beforeTeamFinal: undefined,
       onFinalizing: finalizing => { record.finalizing = finalizing },
       onRunCheckpoint: undefined, onMutationStart: undefined, onMutationResult: undefined,
-      onBeforeMutate: undefined, userPromptPath: undefined, onUserPromptUpdated: undefined,
+      // Capture the original in the parent's turn, without publishing child history into its journal.
+      onBeforeMutate: effectiveReadOnly ? undefined : parentConfig.onBeforeMutate,
+      userPromptPath: undefined, onUserPromptUpdated: undefined,
       resumeContext: undefined, resumeHasAppliedMutation: undefined,
       runLimits: { ...parentConfig.runLimits, rounds: 20 }
     }

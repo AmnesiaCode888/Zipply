@@ -6,6 +6,7 @@ import {
   type ApiPresetId
 } from '../../shared/apiPresets'
 import type { ZipplyAuthState } from '../../shared/auth'
+import { syncSidebarUsage } from './sidebar-usage'
 import {
   cancelZipplySignIn,
   enterGuestMode,
@@ -216,6 +217,7 @@ function syncSidebarProfile(state: ZipplyAuthState): void {
   }
 
   syncSidebarAvatar(state)
+  syncSidebarUsage(state)
 }
 
 function applyGateView(state: ZipplyAuthState): void {

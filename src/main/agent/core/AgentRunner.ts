@@ -41,9 +41,9 @@ import type { RunJournalCheckpoint } from './RunJournal'
 import { buildStreamingToolPreview } from './StreamingToolParser'
 import {
   computeWorkspaceSnapshotHash,
+  isUnavailableWorkspaceSnapshot,
   computeFileSnapshotHash,
-  isVerificationCommand,
-  UNAVAILABLE_WORKSPACE_SNAPSHOT
+  isVerificationCommand
 } from './VerificationEvidence'
 import { RunVerification, type WorkspaceCheck } from './RunVerification'
 import { resolveExpectsWorkspaceChange } from './workspaceChangeIntent'
@@ -155,7 +155,7 @@ export class AgentRunner {
       stages.close()
       if (!taskOutcome) {
         verification.refreshPending(blackboard)
-        await verification.recheckLiveFiles()
+        await verification.recheckLiveFiles(abortSignal)
       }
       const status = verification.computeStatus()
       const filesTouched = config.workspacePath
@@ -965,6 +965,11 @@ export class AgentRunner {
           !abortSignal?.aborted &&
           !abortedBySteer
         ) {
+          // A partial primary stream must not be joined to the replacement response.
+          streamed = false
+          previews.clear()
+          perf.retries++
+          safeEmit({ type: 'round_retry', roundId, attempt: 2, maxAttempts: 2, delayMs: 0 })
           safeEmit({ type: 'assistant_commentary', content: `Ответ остановлен фильтром провайдера — повторяю раунд на резервной модели ${fallbackModel}.`, roundId })
           response = await sendRequest(messages, fallbackModel)
         }
@@ -1096,7 +1101,7 @@ export class AgentRunner {
         }
         config.onFinalizing?.(true)
         verification.refreshPending(blackboard)
-        await verification.recheckLiveFiles()
+        await verification.recheckLiveFiles(abortSignal)
         const status = verification.computeStatus()
         const taskState = blackboard.getTaskState()
         if (taskState && syncPlanChecks(taskState, verification.toRunChecks())) blackboard.setTaskState(taskState, false)
@@ -1305,7 +1310,7 @@ export class AgentRunner {
         const commandCwd = inspected?.actualPath ?? resolveWorkspacePath(blackboard, cwd).absPath
         startedChecks.set(callId, {
           command, commandCwd, workspaceScope,
-          scopeHash: await computeWorkspaceSnapshotHash(workspaceScope.root, workspaceScope.paths)
+          scopeHash: await computeWorkspaceSnapshotHash(workspaceScope.root, workspaceScope.paths, abortSignal)
         })
       }
       const preAppliedStageCalls = new Set<string>()
@@ -1355,6 +1360,7 @@ export class AgentRunner {
       }
       // Commit evidence in execution order so a subsequent verify(status) in the same batch sees it.
       let roundHadPassingVerification = false
+      const roundPassingChecks = new Set<string>()
       const observeResult = (event: Extract<AgentEvent, { type: 'tool_result' }>): void => {
         const call = callsById.get(event.callId)
         if (!call) return
@@ -1367,6 +1373,7 @@ export class AgentRunner {
         const sourceId = streamIds.get(call.id) ?? call.id
         if (verification.observe(call.name, sourceId, domain, startedChecks.get(call.id), event)) {
           roundHadPassingVerification = true
+          roundPassingChecks.add(sourceId)
         }
         if (domain !== 'edit' || event.error || data?.changed === false) return
         invalidateBgSummary()
@@ -1472,6 +1479,14 @@ export class AgentRunner {
         }
       )
 
+      if (roundHadPassingVerification) {
+        await verification.recheckLiveFiles(abortSignal)
+        const checks = verification.toRunChecks()
+        roundHadPassingVerification = checks.some(check => roundPassingChecks.has(check.sourceCallId ?? '') && check.passed && !check.stale)
+        const state = blackboard.getTaskState()
+        if (state && syncPlanChecks(state, checks)) blackboard.setTaskState(state, false)
+      }
+
       const onlyBookkeeping = response.toolCalls.every(c => c.name === 'stage_message' || c.name === 'update_plan')
       bookkeepingRounds = onlyBookkeeping ? bookkeepingRounds + 1 : 0
       if (bookkeepingRounds === 2) messages.push({ role: 'user', name: ContextCompactor.SYSTEM_REMINDER_NAME,
@@ -1537,9 +1552,9 @@ export class AgentRunner {
         if (resultEvent) {
           const started = startedChecks.get(call.id)
           if (expectsWorkspaceChange() && !madeWorkspaceChange &&
-            policy.mutates && started && started.scopeHash !== UNAVAILABLE_WORKSPACE_SNAPSHOT) {
-            const current = await computeWorkspaceSnapshotHash(started.workspaceScope.root, started.workspaceScope.paths)
-            madeWorkspaceChange = current !== UNAVAILABLE_WORKSPACE_SNAPSHOT && current !== started.scopeHash
+            policy.mutates && started && !isUnavailableWorkspaceSnapshot(started.scopeHash)) {
+            const current = await computeWorkspaceSnapshotHash(started.workspaceScope.root, started.workspaceScope.paths, abortSignal)
+            madeWorkspaceChange = !isUnavailableWorkspaceSnapshot(current) && current !== started.scopeHash
             if (madeWorkspaceChange) hasMutations = true
           }
         }

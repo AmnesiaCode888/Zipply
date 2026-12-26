@@ -28,6 +28,8 @@ export interface ToolResult {
   success?: boolean
   noTruncate?: boolean
   images?: string[]
+  /** Internal versions of the bytes that produced this result, never sent to the model. */
+  readVersions?: Array<{ path: string; sha256: string; size: number }>
 }
 
 export interface ToolExecutionPolicy {

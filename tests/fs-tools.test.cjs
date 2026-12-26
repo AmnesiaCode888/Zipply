@@ -648,3 +648,117 @@ test('ReadFileTool supports odt/rtf/pptx/ods/audio, CSV structure hint, and Prom
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('failed ranges and skipped batch members do not authorize a later overwrite', async () => {
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-read-versions-'))
+  try {
+    const board = makeBoard(dir), agent = new ZipplyAgent()
+    const read = agent.getHandler('read_file'), write = agent.getHandler('write_file')
+    const run = (tool, args) => tool.execute(JSON.stringify(args), board)
+    await fs.writeFile(path.join(dir, 'a.txt'), 'old\r\n')
+    await run(read, { path: 'a.txt' })
+    await fs.writeFile(path.join(dir, 'a.txt'), 'new\r\n')
+    assert.equal((await run(read, { path: 'a.txt', offset: 99 })).error, true)
+    assert.equal((await run(read, { path: 'a.txt', column: 99 })).error, true)
+    assert.equal((await run(write, { path: 'a.txt', content: 'lost' })).error, true)
+    assert.equal(await fs.readFile(path.join(dir, 'a.txt'), 'utf8'), 'new\r\n')
+    assert.equal((await run(read, { path: 'a.txt', column: 1, char_limit: 2 })).success, true)
+    assert.equal((await run(write, { path: 'a.txt', content: 'ok' })).success, true)
+    await fs.writeFile(path.join(dir, 'huge.txt'), Array.from({length: 90}, () => 'x'.repeat(350)).join('\n'))
+    await fs.writeFile(path.join(dir, 'b.txt'), 'secret')
+    const batch = await run(read, { paths: ['huge.txt', 'b.txt'] })
+    assert.match(batch.formattedContent, /Пропущено/)
+    assert.equal((await run(write, { path: 'b.txt', content: 'lost' })).error, true)
+    assert.equal(await fs.readFile(path.join(dir, 'b.txt'), 'utf8'), 'secret')
+    assert.equal((await run(read, { path: 'b.txt' })).success, true)
+    assert.equal((await run(write, { path: 'b.txt', content: 'ok' })).success, true)
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('move protects a changed destination and concurrent edits are serialized', async () => {
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-move-versions-'))
+  try {
+    const board = makeBoard(dir), agent = new ZipplyAgent()
+    const read = agent.getHandler('read_file'), move = agent.getHandler('move_file'), write = agent.getHandler('write_file')
+    const run = (tool, args) => tool.execute(JSON.stringify(args), board)
+    await fs.writeFile(path.join(dir, 'a'), 'source')
+    await fs.writeFile(path.join(dir, 'b'), 'old')
+    await run(read, { paths: ['a', 'b'] })
+    await fs.writeFile(path.join(dir, 'b'), 'user')
+    assert.equal((await run(move, { source: 'a', destination: 'b', overwrite: true })).error, true)
+    assert.equal(await fs.readFile(path.join(dir, 'a'), 'utf8'), 'source')
+    assert.equal(await fs.readFile(path.join(dir, 'b'), 'utf8'), 'user')
+    await run(read, { path: 'b' })
+    const writes = await Promise.all(['one', 'two'].map(content => run(write, { path: 'b', content })))
+    assert.equal(writes.filter(r => r.success).length, 1)
+    assert.equal(writes.filter(r => r.error).length, 1)
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('read cache binds versions to returned bytes and directory searches stay current', async () => {
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const { ToolExecutor } = load('src/main/agent/core/ToolExecutor.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-cache-versions-'))
+  try {
+    const board = makeBoard(dir), agent = new ZipplyAgent(), cache = new Map()
+    const read = agent.getHandler('read_file'), original = read.execute.bind(read)
+    await fs.writeFile(path.join(dir, 'a.txt'), 'OLD')
+    let once = true
+    read.execute = async (...args) => { const result = await original(...args); if (once) { once = false; await fs.writeFile(path.join(dir, 'a.txt'), 'NEW') } return result }
+    const call = async (name, args) => { const messages = []; await ToolExecutor.executeCalls(agent, [{ id: 'x', name, argumentsJson: JSON.stringify(args) }], messages, board, () => {}, undefined, cache); return messages[0].content }
+    assert.match(await call('read_file', { path: 'a.txt' }), /OLD/)
+    assert.match(await call('read_file', { path: 'a.txt' }), /NEW/)
+    await fs.mkdir(path.join(dir, 'sub'))
+    await call('list_dir', { path: '.' })
+    await call('find_files', { pattern: '**/*.txt' })
+    await fs.writeFile(path.join(dir, 'sub', 'two.txt'), 'x')
+    assert.match(await call('list_dir', { path: '.' }), /two\.txt/)
+    assert.match(await call('find_files', { pattern: '**/*.txt' }), /two\.txt/)
+    assert.equal(cache.size, 1)
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('read verification errors stop mutations and cross-device moves preserve checked versions', async () => {
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-io-check-'))
+  const originalRead = fs.readFile, originalRename = fs.rename
+  try {
+    const board = makeBoard(dir), agent = new ZipplyAgent()
+    const run = (name, args) => agent.getHandler(name).execute(JSON.stringify(args), board)
+    const src = path.join(dir, 'a'), dst = path.join(dir, 'b')
+    await fs.writeFile(src, 'source'); await fs.writeFile(dst, 'destination')
+    await run('read_file', { paths: ['a', 'b'] })
+    fs.readFile = async (p, ...args) => { if (String(p) === dst) { const e = new Error('injected EIO'); e.code = 'EIO'; throw e } return originalRead(p, ...args) }
+    const refused = await run('move_file', { source: 'a', destination: 'b', overwrite: true })
+    assert.equal(refused.error, true)
+    fs.readFile = originalRead
+    assert.equal(await fs.readFile(src, 'utf8'), 'source')
+    assert.equal(await fs.readFile(dst, 'utf8'), 'destination')
+    fs.rename = async (from, to) => { if (String(from) !== src) return originalRename(from, to); const e = new Error('cross-device'); e.code = 'EXDEV'; throw e }
+    assert.equal((await run('move_file', { source: 'a', destination: 'b', overwrite: true })).success, true)
+    assert.equal(await fs.readFile(dst, 'utf8'), 'source')
+    fs.rename = originalRename
+    assert.equal((await run('write_file', { path: 'b', content: 'changed' })).success, true)
+  } finally { fs.readFile = originalRead; fs.rename = originalRename; await fs.rm(dir, { recursive: true, force: true }) }
+})
+
+test('large text reads and partial batches are not cached', async () => {
+  const { ZipplyAgent } = load('src/main/agent/agents/ZipplyAgent.ts')
+  const { ToolExecutor } = load('src/main/agent/core/ToolExecutor.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-large-cache-'))
+  try {
+    const board = makeBoard(dir), agent = new ZipplyAgent(), cache = new Map()
+    const file = path.join(dir, 'large.txt')
+    const call = async args => { const messages = []; await ToolExecutor.executeCalls(agent, [{ id: 'x', name: 'read_file', argumentsJson: JSON.stringify(args) }], messages, board, () => {}, undefined, cache); return messages[0].content }
+    await fs.writeFile(file, 'OLD\n' + 'x'.repeat(2_000_001))
+    assert.match(await call({ path: 'large.txt', limit: 1 }), /OLD/)
+    assert.equal(cache.size, 0)
+    await fs.writeFile(file, 'NEW\n' + 'x'.repeat(2_000_001))
+    assert.match(await call({ path: 'large.txt', limit: 1 }), /NEW/)
+    await fs.writeFile(path.join(dir, 'small.txt'), 'small')
+    await call({ paths: ['small.txt', 'missing.txt'] })
+    assert.equal(cache.size, 0)
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})

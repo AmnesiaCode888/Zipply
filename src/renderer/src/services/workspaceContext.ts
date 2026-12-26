@@ -6,6 +6,7 @@ export interface ActiveWorkspaceContext {
 }
 
 export interface WorkspaceOpenFileRequest {
+  attachment?: boolean
   filePath: string
   displayName?: string
   externalToken?: string
@@ -84,6 +85,7 @@ export function requestOpenWorkspaceFile(target: string | WorkspaceOpenFileReque
   if (!clean) return
   const req: WorkspaceOpenFileRequest = {
     filePath: clean,
+    ...(raw.attachment ? { attachment: true } : {}),
     ...(raw.displayName?.trim() ? { displayName: raw.displayName.trim() } : {}),
     ...(raw.externalToken?.trim() ? { externalToken: raw.externalToken.trim() } : {})
   }

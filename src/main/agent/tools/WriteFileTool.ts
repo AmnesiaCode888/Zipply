@@ -1,3 +1,4 @@
+import { withFileMutationLock } from '../core/fileMutationLock'
 import * as fs from 'fs/promises'
 import type { Blackboard } from '../core/Blackboard'
 import {
@@ -88,6 +89,14 @@ export class WriteFileTool extends ToolBase {
   }
 
   async execute(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    const args = parseToolArgs(argumentsJson)
+    if (!args || this.validate(argumentsJson)) return this.executeLocked(argumentsJson, blackboard, abortSignal)
+    const targets = [args.path].filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    return withFileMutationLock(blackboard, targets, () => this.executeLocked(argumentsJson, blackboard, abortSignal))
+  }
+
+  private async executeLocked(argumentsJson: string, blackboard: Blackboard, abortSignal?: AbortSignal): Promise<ToolResult> {
+    abortSignal?.throwIfAborted()
     const valErr = this.validate(argumentsJson)
     const args = parseToolArgs(argumentsJson)
     if (!args || valErr) {
@@ -123,10 +132,8 @@ export class WriteFileTool extends ToolBase {
       if (await isBinaryFile(target.actualPath)) {
         return { formattedContent: `Ошибка: файл '${target.displayPath}' бинарный и не может быть перезаписан как текст.`, error: true }
       }
-      if (existingStat.size > 0) {
-        const freshErr = await ensureFreshForEdit(blackboard, target.actualPath, target.displayPath, true)
-        if (freshErr) return { formattedContent: freshErr, error: true }
-      }
+      const freshErr = await ensureFreshForEdit(blackboard, target.actualPath, target.displayPath, existingStat.size > 0)
+      if (freshErr) return { formattedContent: freshErr, error: true }
       const bytes = await fs.readFile(target.actualPath)
       try {
         const decoded = detectLineEndingAndBom(bytes)
@@ -161,6 +168,7 @@ export class WriteFileTool extends ToolBase {
         error: true
       }
     }
+    abortSignal?.throwIfAborted()
     const newSha = await writeFileAtomic(target.actualPath, outBuffer)
     await markFileRead(blackboard, target.actualPath, newSha)
 
@@ -169,8 +177,9 @@ export class WriteFileTool extends ToolBase {
     const diagNote = formatDiagnosticsNote(diag)
     const actionWord = isNewFile ? 'Создан файл' : 'Перезаписан файл'
     const lineCount = afterLf === '' ? 0 : afterLf.split('\n').length
-    const compactOnly = isNewFile || diff.unifiedDiff.length > 2500
-    const body = compactOnly
+    const body = !diff
+      ? `${actionWord}: ${target.displayPath} (${lineCount} строк). Подробное сравнение недоступно.${diagNote}`
+      : isNewFile || diff.unifiedDiff.length > 2500
       ? `${actionWord}: ${target.displayPath} (${lineCount} строк, +${diff.summary.additions}/-${diff.summary.deletions})${diagNote}`
       : `${actionWord}: ${target.displayPath} (+${diff.summary.additions}/-${diff.summary.deletions})\n\n${diff.unifiedDiff}${diagNote}`
 
@@ -182,7 +191,7 @@ export class WriteFileTool extends ToolBase {
         filePath: target.displayPath,
         isNewFile,
         changed: true,
-        diff: diff.summary,
+        ...(diff ? { diff: diff.summary } : {}),
         diagnosticsCount: diag?.count ?? 0
       }
     }

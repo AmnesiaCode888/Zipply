@@ -389,7 +389,7 @@ test('AgentRunner retries once on fallbackModel when primary hits content_filter
     const body = JSON.parse(options.body)
     models.push(body.model)
     if (models.length === 1) {
-      return Response.json({ choices: [{ message: { content: '' }, finish_reason: 'content_filter' }] })
+      return Response.json({ choices: [{ message: { content: 'Partial response' }, finish_reason: 'content_filter' }] })
     }
     return Response.json({ choices: [{ message: { content: 'Handled by fallback.' }, finish_reason: 'stop' }] })
   }
@@ -405,6 +405,10 @@ test('AgentRunner retries once on fallbackModel when primary hits content_filter
     global.fetch = originalFetch
   }
   assert.deepEqual(models, ['primary-model', 'deepseek-v4-1-flash-1017-uncensored'])
+  const reset = events.findIndex(e => e.type === 'round_retry')
+  assert.ok(reset > 0)
+  assert.ok(events.slice(0, reset).some(e => e.type === 'token' && e.content === 'Partial response'))
+  assert.ok(events.slice(reset).some(e => e.type === 'token' && e.content === 'Handled by fallback.'))
   assert.ok(events.some(e => e.type === 'token' && e.content.includes('Handled by fallback.')))
   assert.ok(events.some(e => e.type === 'assistant_commentary' && e.content.includes('deepseek-v4-1-flash-1017-uncensored')))
 })

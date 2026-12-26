@@ -723,11 +723,11 @@ export class WorkspaceIpcHandler {
         return { error: error instanceof Error ? error.message : String(error) }
       }
     })
-    ipcMain.handle('changes:restoreCheckpoint', async (event, { sessionId, folderPath, checkpointId }) => {
+    ipcMain.handle('changes:restoreCheckpoint', async (event, { sessionId, folderPath, checkpointId, token }) => {
       try {
         requireMainFrame(event)
         if (!this.changes) throw new Error('Сервис изменений не инициализирован.')
-        return { data: await this.changes.restoreCheckpoint(sessionId || '', folderPath, checkpointId || '') }
+        return { data: await this.changes.restoreCheckpoint(sessionId || '', folderPath, checkpointId || '', typeof token === 'string' ? token : '') }
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) }
       }

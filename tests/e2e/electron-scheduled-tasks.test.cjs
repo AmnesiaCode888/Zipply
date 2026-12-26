@@ -31,7 +31,9 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString())
-    const lastUser = body.messages.findLast(message => message.role === 'user')?.content || ''
+    // Runtime context and tool reminders can follow the actual turn in the user role.
+    const lastUser = body.messages.findLast(message => message.role === 'user' &&
+      typeof message.content === 'string' && !/^\s*<(runtime_context|system_reminder)>/.test(message.content))?.content || ''
     const action = body.messages.findLast(message => message.role === 'tool')
     requestTails.push([lastUser, action?.content])
     const respond = (delta, finishReason = 'stop') => {
