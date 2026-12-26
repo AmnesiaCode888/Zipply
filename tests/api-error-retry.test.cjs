@@ -186,10 +186,10 @@ test('cancellation interrupts router backoff without another request', async () 
   await assert.rejects(ChatService.chat({
     model: 'test', requestTransport: async () => {
       calls++
-      return new Response('overloaded', { status: 429, headers: { 'Retry-After': '10' } })
+      return new Response('overloaded', { status: 429, headers: { 'Retry-After': '45' } })
     }
   }, [], undefined, undefined, undefined, undefined, controller.signal, retry => {
-    assert.ok(retry.delayMs >= 10000)
+    assert.ok(retry.delayMs >= 45000)
     setImmediate(() => controller.abort())
   }), /Cancelled by user/)
   assert.equal(calls, 1)
@@ -219,7 +219,7 @@ test('funding errors stop immediately and transient 429 retries only once', asyn
       model: 'test', retryBaseDelayMs: 0,
       requestTransport: async () => {
         calls++
-        return Response.json({ error: { code, message: code.replaceAll('_', ' ') } }, { status })
+        return Response.json({ error: { code, message: code.replaceAll('_', ' ') } }, { status, headers: { 'Retry-After': '0' } })
       }
     }, [{role: 'user', content: 'hello'}]), err => {
       assert.equal(zipplyFundingFailure(err.message), reason, err.message)
@@ -227,4 +227,22 @@ test('funding errors stop immediately and transient 429 retries only once', asyn
     })
     assert.equal(calls, count)
   }
+})
+
+test('minute limit waits for the full window and can be stopped', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const controller = new AbortController()
+  let calls = 0
+  await assert.rejects(ChatService.chat({
+    model: 'test', retryBaseDelayMs: 0, requestTransport: async () => {
+      calls++
+      return Response.json({ error: { code: 'rate_limit_exceeded' } }, { status: 429 })
+    }
+  }, [], undefined, undefined, undefined, undefined, controller.signal, retry => {
+    assert.equal(retry.delayMs, 60000)
+    assert.equal(retry.rateLimited, true)
+    assert.equal(retry.maxAttempts, 2)
+    controller.abort()
+  }), /Cancelled by user/)
+  assert.equal(calls, 1)
 })

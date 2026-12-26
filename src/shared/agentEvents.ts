@@ -108,7 +108,7 @@ export type AgentEvent =
   | { type: 'token'; content: string; roundId?: string; requestId?: string }
   | { type: 'reasoning'; content: string; roundId?: string; requestId?: string }
   | { type: 'round_end'; roundId: string; hasToolCalls: boolean; requestId?: string }
-  | { type: 'round_retry'; roundId: string; attempt: number; maxAttempts: number; delayMs: number; requestId?: string }
+  | { type: 'round_retry'; rateLimited?: boolean; roundId: string; attempt: number; maxAttempts: number; delayMs: number; requestId?: string }
   | {
       type: 'tool_start'
       callId: string

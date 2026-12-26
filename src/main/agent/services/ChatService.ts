@@ -96,6 +96,7 @@ interface ApiHttpError extends Error {
 }
 
 export interface ChatRetry {
+  rateLimited?: boolean
   attempt: number
   maxAttempts: number
   delayMs: number
@@ -106,11 +107,11 @@ function parseRetryAfterMs(response: Response): number | undefined {
   if (!raw) return undefined
   const seconds = Number(raw)
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(15_000, Math.round(seconds * 1000))
+    return Math.ceil(seconds * 1000)
   }
   const timestamp = Date.parse(raw)
   if (Number.isFinite(timestamp)) {
-    return Math.min(15_000, Math.max(0, timestamp - Date.now()))
+    return Math.max(0, timestamp - Date.now())
   }
   return undefined
 }
@@ -118,13 +119,19 @@ function parseRetryAfterMs(response: Response): number | undefined {
 function createHttpApiError(response: Response, bodyText: string, prefix = 'API error HTTP'): ApiHttpError {
   const err = new Error(formatHttpApiError(response.status, bodyText, prefix)) as ApiHttpError
   err.status = response.status
+  err.retryAfterMs = parseRetryAfterMs(response)
   if (response.status === 429) {
     try {
       const code = JSON.parse(bodyText)?.error?.code
+      // Gateway RPM and TPM use a rolling minute. Wait for it to clear once.
+      if (code === 'rate_limit' || code === 'rate_limit_exceeded' || code === 'rate_limited') {
+        err.retryAfterMs ??= 60_000
+      }
       if (code === 'quota_exhausted' || code === 'billing_limit_exceeded') err.permanent = true
     } catch { /* plain-text rate limit */ }
   }
-  err.retryAfterMs = parseRetryAfterMs(response)
+  // Never retry earlier than requested, or keep a chat waiting indefinitely.
+  if ((err.retryAfterMs ?? 0) > 120_000) err.permanent = true
   return err
 }
 
@@ -224,7 +231,12 @@ async function retryWithBackoff<T>(
             ? Math.min(12_000, baseDelayMs * 2 ** (attempt - 1)) + Math.random() * 400
             : Math.min(8_000, Math.round(baseDelayMs * 0.7) * attempt) + Math.random() * 300
         }
-        const retry = { attempt: attempt + 1, maxAttempts, delayMs: Math.round(delayMs) }
+        const retry = {
+          attempt: attempt + 1,
+          maxAttempts: error.status === 429 ? Math.min(maxAttempts, 2) : maxAttempts,
+          ...(error.status === 429 ? { rateLimited: true } : {}),
+          delayMs: Math.ceil(delayMs)
+        }
         options.onRetry?.(retry)
         await sleepWithAbort(retry.delayMs, options.abortSignal)
       }

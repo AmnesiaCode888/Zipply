@@ -1422,6 +1422,18 @@ zipply-visual [data-series='3'] { --visual-color: #9f92ad; }
   opacity: 1;
 }
 
+.activity-card:has(.agent-plan) > .activity-toggle {
+  border-radius: 0;
+  border-top: 1px solid rgb(255 255 255 / 8%);
+  padding-inline: 16px;
+}
+
+.activity-card:has(.agent-plan) > .activity-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  border-radius: 10px;
+}
+
 .activity-toggle:focus-visible {
   outline: 1px solid #9a9a9a;
   outline-offset: -2px;
