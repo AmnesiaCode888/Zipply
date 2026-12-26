@@ -4,10 +4,11 @@ export type AuthMode = 'unselected' | 'zipply' | 'guest'
 export type ZipplySessionStatus = 'signed_out' | 'authorizing' | 'authenticated' | 'expired'
 export type ZipplyModelCategory = 'chat'
 
-export const ZIPPLY_OAUTH_API_BASE_URL = 'https://api.zipply.my'
-export const ZIPPLY_OAUTH_AUTHORIZE_UI_URL = 'https://web.zipply.my/oauth/authorize'
-export const ZIPPLY_WEB_APP_URL = 'https://web.zipply.my'
-export const ZIPPLY_CODE_API_BASE_URL = 'https://api.zipply.my/api/code'
+// The Worker serves OAuth and code on the same origin. Bearer requests reject cross-origin redirects.
+export const ZIPPLY_WEB_APP_URL = 'https://zipply.my'
+export const ZIPPLY_OAUTH_API_BASE_URL = ZIPPLY_WEB_APP_URL
+export const ZIPPLY_OAUTH_AUTHORIZE_UI_URL = `${ZIPPLY_WEB_APP_URL}/oauth/authorize`
+export const ZIPPLY_CODE_API_BASE_URL = `${ZIPPLY_OAUTH_API_BASE_URL}/api/code`
 export const ZIPPLY_OAUTH_CLIENT_ID = 'zipply-code'
 export const ZIPPLY_OAUTH_SCOPES = 'profile:read limits:read code:api'
 
@@ -68,7 +69,7 @@ export interface ZipplyLimitsSnapshot {
   week: UsageWindowSnapshot
   cycle?: UsageWindowSnapshot | null
   subscription?: ZipplySubscriptionSnapshot | null
-  wallet?: { available: number; reserved: number } | null
+  wallet?: { balance?: number; available: number; reserved: number } | null
   activePlanId: string | null
   activeExpiresAt: string | null
   averageCostPerRequest: number | null
@@ -79,6 +80,8 @@ export interface UsageHistoryDay {
   date: string
   requests: number
   units: number
+  tokens?: number
+  missing?: number
   level: number
 }
 
@@ -95,6 +98,7 @@ export interface UsageHistory {
 }
 
 export interface ZipplyAvatarPayload {
+  profileId: string
   bytes: Uint8Array
   mimeType: string
 }
@@ -142,6 +146,7 @@ export function mapUserDtoToProfile(raw: unknown): ZipplyUserProfile | null {
   const email = asNonEmptyString(dto.email)
   const username = asNonEmptyString(tg?.username)
   const displayName =
+    asNonEmptyString(dto.displayName) ||
     asNonEmptyString(tg?.displayName) ||
     asNonEmptyString(google?.displayName) ||
     username ||
@@ -214,6 +219,8 @@ export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot 
     : null
   const wallet = walletRaw
     ? {
+        ...(typeof walletRaw.balance === 'number' && Number.isFinite(walletRaw.balance)
+          ? { balance: walletRaw.balance } : {}),
         available: asFiniteNumber(walletRaw.available, 0),
         reserved: asFiniteNumber(walletRaw.reserved, 0)
       }

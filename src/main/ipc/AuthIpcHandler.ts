@@ -58,9 +58,18 @@ export class AuthIpcHandler {
       return this.auth.enterGuestMode()
     })
 
+    ipcMain.handle('auth:openTopUp', event => {
+      requireMainFrame(event)
+      return this.openExternal(ZIPPLY_WEB_APP_URL + '/#plans?tab=topup')
+    })
+
     ipcMain.handle('auth:openSessionsWeb', event => {
       requireMainFrame(event)
-      return this.openExternal(ZIPPLY_WEB_APP_URL)
+      const override = process.env.ZIPPLY_WEB_ORIGIN?.trim().replace(/\/+$/, '') || process.env.ZIPPLY_API_ORIGIN?.trim().replace(/\/+$/, '')
+      const target = override && (/^https:\/\//i.test(override) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(override))
+        ? override
+        : ZIPPLY_WEB_APP_URL
+      return this.openExternal(target)
     })
 
     this.auth.on('state-changed', state => {

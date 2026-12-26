@@ -229,7 +229,7 @@ test('ZipplyAuthService prevents Bearer token leaks on external URLs, redirects,
 
     const authedFetch = service.createAuthorizedFetch()
     await assert.rejects(() => authedFetch('https://evil.example/collect'), /сторонний домен/)
-    await assert.rejects(() => authedFetch('https://api.zipply.my/api/code/redirect-out'), /перенаправление/)
+    await assert.rejects(() => authedFetch('https://zipply.my/api/code/redirect-out'), /перенаправление/)
 
     await service.refreshProfileAndLimits()
     const extAvatarReq = seen.find(r => r.url === 'https://cdn.external.example/avatar.png')

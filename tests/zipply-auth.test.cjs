@@ -75,10 +75,10 @@ test('ZipplyAuthService performs PKCE S256 loopback login, fetches me/avatar/lim
         const u = String(url)
         if (u.endsWith('/.well-known/oauth-authorization-server')) {
           return Response.json({
-            issuer: 'https://api.zipply.my',
-            authorization_endpoint: 'https://web.zipply.my/oauth/authorize',
-            token_endpoint: 'https://api.zipply.my/api/oauth/token',
-            revocation_endpoint: 'https://api.zipply.my/api/oauth/revoke',
+            issuer: 'https://zipply.my',
+            authorization_endpoint: 'https://zipply.my/oauth/authorize',
+            token_endpoint: 'https://zipply.my/api/oauth/token',
+            revocation_endpoint: 'https://zipply.my/api/oauth/revoke',
             code_challenge_methods_supported: ['S256']
           })
         }
@@ -210,7 +210,7 @@ test('ZipplyAuthService single-flight refresh prevents rotating refresh_token ra
 
     const authedFetch = service.createAuthorizedFetch()
     const responses = await Promise.all(
-      Array.from({ length: 5 }, () => authedFetch('https://api.zipply.my/api/code/chat/completions', { method: 'POST', body: '{}' }))
+      Array.from({ length: 5 }, () => authedFetch('https://zipply.my/api/code/chat/completions', { method: 'POST', body: '{}' }))
     )
     assert.equal(refreshCount, 1)
     assert.equal(responses.every(r => r.status === 200), true)
@@ -318,8 +318,8 @@ test('ZipplyAuthService handles already-consumed response bodies in refreshProfi
         if (u.endsWith('/.well-known/oauth-authorization-server')) {
           return Response.json({
             authorization_endpoint: 'https://zipply.my/oauth/authorize',
-            token_endpoint: 'https://api.zipply.my/api/oauth/token',
-            revocation_endpoint: 'https://api.zipply.my/api/oauth/revoke'
+            token_endpoint: 'https://zipply.my/api/oauth/token',
+            revocation_endpoint: 'https://zipply.my/api/oauth/revoke'
           })
         }
         if (u.endsWith('/api/oauth/token')) {
@@ -362,7 +362,7 @@ test('ZipplyAuthService handles already-consumed response bodies in refreshProfi
     assert.equal(state.history?.days?.length, 1)
 
     const authedFetch = service.createAuthorizedFetch()
-    const postRes = await authedFetch(new Request('https://api.zipply.my/api/code/chat', {
+    const postRes = await authedFetch(new Request('https://zipply.my/api/code/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: 'hello' })
@@ -374,4 +374,121 @@ test('ZipplyAuthService handles already-consumed response bodies in refreshProfi
   } finally {
     await fs.rm(userDataDir, { recursive: true, force: true })
   }
+})
+
+test('sync shares requests, preserves offline state and discards late results after sign out', async () => {
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-sync-'))
+  try {
+    const secrets = createMemorySecrets()
+    const storage = createMemoryStorage()
+    const tokens = { accessToken: 'test', refreshToken: 'test-refresh', expiresAt: Date.now() + 3600000 }
+    secrets.set('zipply_oauth_tokens_v1', JSON.stringify(tokens))
+    let profiles = 0
+    let offline = false
+    let release
+    let delay
+    const deps = {
+      userDataDir, secrets, storage, openExternal: async () => {},
+      fetchFn: async url => {
+        if (offline) throw Error('offline')
+        const route = new URL(url).pathname
+        if (route === '/api/auth/me') {
+          profiles++
+          await delay
+          return Response.json({ id: 'one', displayName: 'Full Name', email: 'demo@example.org' })
+        }
+        if (route === '/api/code/models') {
+          await delay
+          return Response.json({ data: [{ id: 'demo-model', category: 'chat' }] })
+        }
+        if (route === '/api/auth/me/limits') return Response.json({ wallet: { available: 0.02 } })
+        if (route === '/api/auth/me/limits/history') return Response.json({days: []})
+        return new Response(null, {status:404})
+      }
+    }
+    const first = new ZipplyAuthService(deps)
+    await Promise.all([first.syncInBackground(),first.syncInBackground()])
+    assert.equal(profiles,1)
+    first.dispose()
+    offline = true
+    const second = new ZipplyAuthService(deps)
+    await second.syncInBackground()
+    assert.equal(second.getState().profile.displayName,'Full Name')
+    assert.equal(second.getState().limits.wallet.available,0.02)
+    offline = false
+    delay = new Promise(resolve => { release = resolve })
+    second.invalidateModelsCache()
+    const pending = second.syncInBackground()
+    await new Promise(resolve => setImmediate(resolve))
+    await second.signOut()
+    release()
+    await pending
+    assert.equal(second.getState().profile,null)
+    assert.equal(second.getState().limits,null)
+    assert.deepEqual(second.getState().models,[])
+    assert.equal(second.hasTokens(),false)
+    second.dispose()
+  } finally {
+    await fs.rm(userDataDir, { recursive: true, force: true })
+  }
+})
+
+test('avatar disk cache requires matching profile and data, and explicit removal clears it', async t => {
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-avatar-owner-'))
+  t.after(() => fs.rm(userDataDir, { recursive: true, force: true }))
+  const secrets = createMemorySecrets()
+  const storage = createMemoryStorage()
+  secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+    accessToken: 'test', refreshToken: 'test', expiresAt: Date.now() + 3600_000, scope: 'profile:read'
+  }))
+  const bytes = Uint8Array.of(137, 80, 78, 71)
+  const avatarPath = path.join(userDataDir, 'oauth-avatar.bin')
+  const metaPath = path.join(userDataDir, 'oauth-avatar.meta.json')
+  let id = 'a'
+  let avatarUrl = '/api/auth/me/avatar'
+  let status = 200
+  let requests = 0
+  const create = () => new ZipplyAuthService({
+    secrets, storage, userDataDir, openExternal: async () => {},
+    fetchFn: async url => {
+      if (String(url).endsWith('/api/auth/me')) return Response.json({ id, avatarUrl })
+      if (String(url).endsWith('/api/auth/me/avatar')) {
+        requests++
+        return new Response(bytes, { status, headers: { 'content-type': 'image/png' } })
+      }
+      return new Response(null, { status: 404 })
+    }
+  })
+  const service = create()
+  await service.refreshProfileAndLimits()
+  assert.equal((await service.getAvatar()).profileId, 'a')
+  const restored = create()
+  assert.equal((await restored.getAvatar()).profileId, 'a')
+  restored.dispose()
+  const validMeta = await fs.readFile(metaPath, 'utf8')
+  await fs.writeFile(metaPath, JSON.stringify({ mimeType: 'image/png' }))
+  assert.equal(await create().getAvatar(), null)
+  await fs.writeFile(metaPath, validMeta)
+  await fs.writeFile(avatarPath, Uint8Array.of(9))
+  assert.equal(await create().getAvatar(), null)
+  await fs.writeFile(avatarPath, bytes)
+  storage.set('zipply_oauth_cache_v1', JSON.stringify({ profile: {id:'b',avatarUrl} }))
+  assert.equal(await create().getAvatar(), null)
+  id = 'b'
+  status = 503
+  await service.refreshProfileAndLimits()
+  assert.equal(await service.getAvatar(), null)
+  status = 200
+  await service.refreshProfileAndLimits()
+  assert.equal((await service.getAvatar()).profileId, 'b')
+  const before = requests
+  avatarUrl = null
+  await service.refreshProfileAndLimits()
+  assert.equal(requests, before)
+  assert.equal(await service.getAvatar(), null)
+  await assert.rejects(fs.access(avatarPath), {code:'ENOENT'})
+  await assert.rejects(fs.access(metaPath), {code:'ENOENT'})
+  service.dispose()
 })

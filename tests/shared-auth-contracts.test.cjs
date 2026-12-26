@@ -30,7 +30,7 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
   } = load('src/shared/auth.ts')
 
   assert.equal(ZIPPLY_OAUTH_CLIENT_ID, 'zipply-code')
-  assert.equal(ZIPPLY_CODE_API_BASE_URL, 'https://api.zipply.my/api/code')
+  assert.equal(ZIPPLY_CODE_API_BASE_URL, 'https://zipply.my/api/code')
 
   const profile = mapUserDtoToProfile({
     id: 'usr_1',
@@ -91,13 +91,14 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
         { window: 'week', status: 'active', remainingPercent: 80, usedPercent: 20, resetsAt: '2026-12-13T00:00:00Z' }
       ]
     },
-    wallet: { available: 3.5, reserved: 0 },
+    wallet: { balance: 3.6508784, available: 3.5, reserved: 0.1508784 },
     requiresTelegramLink: false
   })
   assert.equal(budgetLimits.subscription?.isBudgetPlan, true)
   assert.equal(budgetLimits.subscription?.planName, 'Plus 14d')
   assert.equal(budgetLimits.subscription?.windows[1].remainingPercent, 80)
   assert.equal(budgetLimits.wallet?.available, 3.5)
+  assert.equal(budgetLimits.wallet?.balance, 3.6508784)
 
   const models = normalizeCodeModelsResponse({
     object: 'list',
@@ -251,6 +252,6 @@ test('model brand resolution, local-only STT protocol, and Zipply update endpoin
   assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => m.category !== 'chat'))
   assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => /^zipply-/.test(m.id)))
   assert.ok(!REAL_ZIPPLY_FALLBACK_MODELS.some(m => /^zipply-1-|^hy-4$/.test(m.id)))
-  assert.equal(ZIPPLY_UPDATE_API_URL, 'https://api.zipply.my/api/oauth/apps/zipply-code/update')
+  assert.equal(ZIPPLY_UPDATE_API_URL, 'https://zipply.my/api/oauth/apps/zipply-code/update')
   assert.ok(wakeWord.VOICE_TRANSCRIBE_CHANNEL)
 })

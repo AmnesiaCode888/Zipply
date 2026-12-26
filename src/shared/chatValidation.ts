@@ -42,6 +42,7 @@ function isTool(value: unknown): boolean {
     !['file_edit', 'terminal', 'file_read', 'search', 'thinking', 'folder'].includes(String(value.type))) return false
   if (value.icon !== undefined && (typeof value.icon !== 'string' || !['plan', 'branch', 'code', 'plugins'].includes(value.icon))) return false
   if (!['terminalSessionId', 'targetName', 'baseline', 'streamTarget', 'content', 'activity', 'toolName', 'analysisDetail'].every((key) => optionalType(value[key], 'string')) ||
+    (value.imagePaths !== undefined && (!Array.isArray(value.imagePaths) || !value.imagePaths.every(path => typeof path === 'string' && path.length > 0))) ||
     !isProcessResult(value.processResult) ||
     (value.filePaths !== undefined && (!Array.isArray(value.filePaths) || !value.filePaths.every((path) => typeof path === 'string'))) ||
     (value.patchFiles !== undefined && (!Array.isArray(value.patchFiles) || !value.patchFiles.every((file) => isRecord(file) && typeof file.path === 'string' && typeof file.action === 'string' && typeof file.diff === 'string'))) ||

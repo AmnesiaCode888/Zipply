@@ -16,6 +16,7 @@ const REQUEST_TIMEOUT_MS = 8000
 export interface AppStatusServiceDeps {
   currentVersion: string
   getChannel?: () => UpdateChannel
+  onRelease?: (version: string, updatedAt: string) => void
   platform?: string
   statusApiUrls?: string[]
   fetchFn?: typeof fetch
@@ -111,6 +112,11 @@ export class AppStatusService extends EventEmitter {
           continue
         }
         const json = await response.json()
+        const release = json?.update
+        if (typeof release?.latestVersion === 'string' && typeof release.updatedAtUtc === 'string' &&
+            channel === (this.deps.getChannel?.() ?? 'stable')) {
+          this.deps.onRelease?.(release.latestVersion, release.updatedAtUtc)
+        }
         return this.setState(normalizeAppStatusDto(json, Date.now()))
       } catch (error) {
         lastError = error instanceof Error && error.name === 'AbortError'

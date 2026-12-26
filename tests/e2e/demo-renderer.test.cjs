@@ -684,7 +684,8 @@ rendererTest('showing a fifth card hides the oldest visible card and keeps its t
   const lastPanel = await page.getByRole('tabpanel', { name: 'Терминал 3' }).boundingBox()
   assert.ok(lastPanel.height > 30)
   assert.ok(lastPanel.width >= 300)
-  assert.ok(lastPanel.y + lastPanel.height <= 412.1)
+  const edge = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--window-edge-inset')))
+  assert.ok(lastPanel.y + lastPanel.height <= page.viewportSize().height - edge + 0.1)
 })
 
 rendererTest('workspace cards and tabs animate their size without fading', async page => {
@@ -923,10 +924,10 @@ rendererTest('new chats start with a temporary title and smoothly roll to the pe
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   const start = Date.parse('2026-11-29T18:00:00Z')
   await page.clock.install({ time: new Date(start - 60_000) })
-  await page.clock.pauseAt(start)
   await page.goto(rendererUrl)
   await page.locator('#sidebar-workspace').click()
 
+  await page.clock.pauseAt(start)
   await sendMessage(page, 'ку')
   const firstTitle = page.locator('.sidebar-chat-button').first().locator('.sidebar-chat-title')
   assert.equal(await firstTitle.textContent(), 'Новый чат')
@@ -1345,7 +1346,6 @@ rendererTest('chat auto-title calls light-model IPC when enabled and skips when 
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   const start = Date.parse('2026-11-29T18:00:00Z')
   await page.clock.install({ time: new Date(start - 60_000) })
-  await page.clock.pauseAt(start)
   await page.addInitScript(() => {
     window.__titleCalls = []
     window.api = {
@@ -1362,6 +1362,7 @@ rendererTest('chat auto-title calls light-model IPC when enabled and skips when 
   await page.reload()
   await page.locator('#sidebar-workspace').click()
 
+  await page.clock.pauseAt(start)
   await sendMessage(page, 'Помоги настроить openrouter роутер')
   const firstTitle = page.locator('.sidebar-chat-button').first().locator('.sidebar-chat-title')
   assert.equal(await firstTitle.textContent(), 'Новый чат')
@@ -2096,7 +2097,7 @@ rendererTest('chat persistence saves/restores turns across reload, scrollbar/bol
 
   // 3. Send a message, emit stage + tool + markdown reply, and verify bold styling + persistence
   const contextValue = page.locator('#composer-context')
-  assert.equal(await contextValue.textContent(), '—')
+  assert.equal(await contextValue.textContent(), '0%')
   await sendMessage(page, 'Привет, сохрани этот чат')
   const call1 = await page.evaluate(() => window.__chatCalls[0])
   await page.evaluate(requestId => window.__emitAgentEvent({
@@ -2153,7 +2154,7 @@ rendererTest('chat persistence saves/restores turns across reload, scrollbar/bol
   await page.evaluate(requestId => window.__emitAgentEvent({
     type: 'context_status', estimatedTokens: 4000, limit: 100000, compacted: false, requestId
   }), call2.requestId)
-  assert.equal(await contextValue.textContent(), '—')
+  assert.equal(await contextValue.textContent(), '0%')
   const firstChat = page.locator(`.sidebar-chat-item[data-chat-id="${call2.sessionId}"]`)
   await firstChat.locator('.sidebar-chat-button').click()
   assert.match(await contextValue.textContent(), /^≈4\s*%$/u)
@@ -2451,7 +2452,7 @@ rendererTest('file tool actions render diff badges, expandable inline diff, and 
   assert.equal(await fileIcon.count(), 1)
   assert.equal(await fileIcon.evaluate(img => img.complete && img.naturalWidth > 0), true)
 
-  // Verify fallback .pack-icon file icon (.env.example) stays inline-block and list_dir folder target has no file icon
+  // A flex item is blockified by Chromium. Check the icon actually sits beside the filename.
   await page.evaluate(id => {
     window.__emitAgentEvent({
       type: 'tool_start',
@@ -2475,7 +2476,11 @@ rendererTest('file tool actions render diff badges, expandable inline diff, and 
     })
   }, requestId)
   const envRow = page.locator('.activity-action').nth(2)
-  assert.equal(await envRow.locator('.activity-file-icon.pack-icon').evaluate(el => getComputedStyle(el).display), 'inline-block')
+  assert.ok(await envRow.locator('.activity-file-icon.pack-icon').evaluate(el => {
+    const icon = el.getBoundingClientRect()
+    const label = el.nextElementSibling.getBoundingClientRect()
+    return icon.width > 0 && icon.height > 0 && icon.right <= label.left && icon.top < label.bottom && icon.bottom > label.top
+  }))
   const dirRow = page.locator('.activity-action').nth(3)
   assert.equal(await dirRow.locator('.activity-file-icon').count(), 0)
 
@@ -2996,7 +3001,7 @@ rendererTest('Файлы tab browses tree, previews/edits files with diagnostics
 
   // Header top region drags window while right panel stays non-draggable; commit input keeps focus across refreshes
   const dragCheck = await page.evaluate(() => {
-    const hdr = getComputedStyle(document.querySelector('.window-header'))
+    const hdr = getComputedStyle(document.querySelector('.window-header'), '::before')
     const panel = getComputedStyle(document.querySelector('.workspace-panel'))
     return {
       headerEvents: hdr.pointerEvents,
@@ -3045,10 +3050,21 @@ rendererTest('clicking file in timeline opens Файлы tab directly, wide pane
     window.api = {
       workspace: {
         loadSessions: () => ({ success: true, sessions: [] }),
-        saveSession: () => Promise.resolve({ success: true }),
+        saveSession: async session => {
+          window.__savedImageSession = session
+          return { success: true }
+        },
         deleteSession: () => Promise.resolve({ success: true }),
         create: id => Promise.resolve({ success: true, folderPath: `C:\\Work\\${id}` }),
+        selectFolder: async () => 'D:/Фото',
         listFiles: async (_fp, rel) => {
+          if (_fp === 'D:/Фото') {
+            if (rel === 'locked') return { error: 'Доступ запрещён' }
+            return { data: [
+              { name: 'locked', path: 'locked', kind: 'directory' },
+              ...Array.from({ length: 270 }, (_, i) => ({ name: i + '.txt', path: i + '.txt', kind: 'file' }))
+            ] }
+          }
           if (rel === '.' || !rel) {
             return {
               data: [
@@ -3067,6 +3083,10 @@ rendererTest('clicking file in timeline opens Файлы tab directly, wide pane
           return { data: [] }
         },
         readPreview: async (_fp, rel) => {
+          if (rel === 'shot.gif' && _fp === 'D:/Фото') {
+            const bytes = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='), c => c.charCodeAt(0))
+            return { data: { kind: 'image', mime: 'image/gif', bytes, size: bytes.length } }
+          }
           const text = files[rel]
           return text !== undefined ? { data: { kind: 'text', text, size: text.length } } : { error: 'Not found' }
         },
@@ -3112,11 +3132,21 @@ rendererTest('clicking file in timeline opens Файлы tab directly, wide pane
     window.__emitAgentEvent({ type: 'stage_start', stageId: 's1', message: 'Читаю файл.', roundId: 'r1', requestId: id })
     window.__emitAgentEvent({ type: 'tool_start', callId: 'c1', toolName: 'read_file', displayLabel: 'Читаю', displayTarget: 'src/main.ts', stageId: 's1', roundId: 'r1', requestId: id })
     window.__emitAgentEvent({ type: 'tool_result', callId: 'c1', result: 'ok', data: { toolIcon: 'document' }, stageId: 's1', roundId: 'r1', requestId: id })
+    window.__emitAgentEvent({ type: 'tool_start', callId: 'img', toolName: 'read_file', displayLabel: 'Читаю', displayTarget: 'D:/Фото/shot.gif', stageId: 's1', roundId: 'r1', requestId: id })
+    window.__emitAgentEvent({ type: 'tool_result', callId: 'img', result: 'ok', data: { toolIcon: 'image', isImage: true, filePath: 'D:/Фото/shot.gif' }, requestId: id })
     window.__emitAgentEvent({ type: 'stage_rewrite', stageId: 's1', message: 'Прочитал файл.', state: 'done', roundId: 'r1', requestId: id })
     window.__emitAgentEvent({ type: 'done', requestId: id })
   }, requestId)
 
   await page.locator('.activity-toggle').click()
+  await page.waitForFunction(() => window.__savedImageSession?.messages.some(message =>
+    message.blocks?.some(block => block.tool?.imagePaths?.[0] === 'D:/Фото/shot.gif')))
+  await page.locator('.activity-images summary').click()
+  await page.locator('.activity-images img').click()
+  await page.locator('dialog.media-lightbox[open]').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.activity-action-file-link', { hasText: 'shot.gif' }).click()
+  await page.locator('.ws-folder-bar button', { hasText: 'D:/Фото' }).waitFor()
   await page.locator('.activity-action-file-link', { hasText: 'src/main.ts' }).click()
 
   const filesPanel = page.getByRole('tabpanel', { name: 'Файлы', exact: true })
@@ -3138,6 +3168,14 @@ rendererTest('clicking file in timeline opens Файлы tab directly, wide pane
   await filesPanel.locator('.ws-tree-row', { hasText: 'deep.txt' }).waitFor()
   await filesPanel.getByRole('button', { name: 'Очистить поиск' }).click()
   assert.equal(await searchInput.inputValue(), '')
+
+  await filesPanel.locator('.ws-folder-bar button').first().click()
+  await filesPanel.locator('.ws-tree-row', { hasText: 'locked' }).click()
+  await filesPanel.getByText('Доступ запрещён').waitFor()
+  await filesPanel.getByText('Показать ещё…').click()
+  await filesPanel.getByText('269.txt', { exact: true }).waitFor()
+  await filesPanel.locator('.ws-folder-bar button').last().click()
+  await filesPanel.locator('.ws-tree-row', { hasText: 'nested' }).waitFor()
 
   // Create notes.md via + Файл inline prompt, write full Markdown torture-test syntax and check Норм preview
   await filesPanel.getByRole('button', { name: 'Создать файл' }).click()
@@ -3666,7 +3704,7 @@ rendererTest('plan mode applies once, replaces steps, and persists the plan and 
     for (const n of [1, 2]) {
       const callId = 'plan-' + n
       const steps = [{ text: 'Изучить проект', status: n === 1 ? 'in_progress' : 'completed' },
-        { text: 'Перенести обработчик', status: 'pending' }]
+        { text: 'Перенести обработчик в src/services/authentication/SessionTokenRefreshRequestHandler.ts', status: 'pending' }]
       emit({ type: 'tool_start', callId, toolName: 'update_plan', displayLabel: 'Обновляю план' })
       emit({ type: 'tool_result', callId, result: 'ok', data: { plan: steps, toolIcon: 'plan' } })
     }
@@ -3677,7 +3715,13 @@ rendererTest('plan mode applies once, replaces steps, and persists the plan and 
   assert.equal(await plan.count(), 1)
   assert.equal(await plan.locator('summary span').textContent(), '1 из 2')
   await page.setViewportSize({ width: 360, height: 640 })
-  await plan.locator('li').last().waitFor()
+  const pending = plan.locator('li[data-state=pending]')
+  await pending.waitFor()
+  assert.equal(await pending.getByRole('img', { name: 'Предстоит' }).count(), 1)
+  assert.ok(await pending.evaluate(el => {
+    const text = el.lastElementChild
+    return text.scrollWidth <= text.clientWidth && text.clientHeight > parseFloat(getComputedStyle(text).lineHeight)
+  }))
   assert.ok(await plan.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
   await page.setViewportSize({ width: 960, height: 700 })
   await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('Перенести обработчик'))
@@ -3711,6 +3755,58 @@ rendererTest('plan mode applies once, replaces steps, and persists the plan and 
   assert.equal(await plan.locator('ol').isVisible(), false)
   assert.equal(await result.getAttribute('data-terminal-session-id'), 'terminal-1')
   assert.equal(await result.locator('button.activity-action-target').textContent(), 'npm test')
+})
+
+rendererTest('plan progress restores a single compact card with step details on a narrow screen', async page => {
+  await setupPersistentAgent(page)
+  page.setDefaultTimeout(5000)
+  await page.setViewportSize({ width: 360, height: 770 })
+  await sendMessage(page, 'Продолжай')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    const plan = [
+      { id: 'a', text: 'Изучить авторизацию', status: 'completed', result: 'Нашёл причину в AuthService.ts' },
+      { id: 'b', text: 'Запустить сборку', status: 'blocked', blocker: 'Нет доступа к серверу' },
+      { id: 'c', text: 'Проверить выход', status: 'in_progress', nextAction: 'Проверю удаление токена после выхода' }
+    ]
+    for (let i = 0; i < 2; i++) window.__emitAgentEvent({ requestId, type: 'plan_progress', plan })
+    window.__emitAgentEvent({ requestId, type: 'token', content: 'Проверяю выход.' })
+    window.__emitAgentEvent({ requestId, type: 'done' })
+  })
+  const plan = page.locator('.agent-plan')
+  await plan.waitFor()
+  assert.equal(await plan.count(), 1)
+  assert.equal(await plan.locator('.agent-step-detail').count(), 3)
+  assert.deepEqual(await plan.locator('li[data-state=completed] span').evaluateAll(
+    nodes => nodes.map(node => getComputedStyle(node).color)), Array(3).fill('rgb(89, 173, 255)'))
+  assert.deepEqual(await plan.getByRole('img').evaluateAll(icons => icons.map(icon => icon.getAttribute('aria-label'))),
+    ['Готово', 'Заблокировано', 'В работе'])
+  assert.ok(await plan.evaluate(el => {
+    const card = el.getBoundingClientRect()
+    const marks = [...el.querySelectorAll('li svg')].map(svg => svg.getBoundingClientRect())
+    return marks.length === 3 && marks.every(mark => mark.width >= 16 && mark.left - card.left >= 12 &&
+      mark.left === marks[0].left && mark.right <= card.right)
+  }))
+  assert.ok(await plan.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  async function capturePlan(path) {
+    if (!path) return
+    await plan.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      await Promise.allSettled(el.closest('.activity-stage').getAnimations().map(anim => anim.finished))
+    })
+    const { x, y, width, height } = await plan.boundingBox()
+    await page.screenshot({ path, clip: { x: x - 10, y: y - 10, width: width + 20, height: height + 20 } })
+  }
+  await capturePlan(process.env.PLAN_SCREENSHOT)
+  await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('Нет доступа к серверу'))
+  await page.reload()
+  await plan.waitFor()
+  assert.equal(await plan.locator('summary span').textContent(), '1 из 3')
+  assert.equal(await plan.locator('[data-state=blocked] .agent-step-detail').textContent(), 'Нет доступа к серверу')
+  await page.setViewportSize({ width: 960, height: 770 })
+  await capturePlan(process.env.PLAN_SCREENSHOT_WIDE)
+  assert.ok(await plan.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
 })
 
 rendererTest('plan updates stay in place across stages and show the full command in a narrow chat', async page => {
@@ -3996,6 +4092,21 @@ rendererTest('live turn shows interactive question_request options and temporary
   assert.equal(await page.locator('.composer-send').getAttribute('data-stop'), 'true')
   await page.locator('.composer-send').click()
   await page.waitForFunction(id => window.__cancelledRequests.includes(id), secondReqId)
+  await page.locator('.chat-restart-row button').click()
+  await page.waitForFunction(() => window.__chatCalls.length === 3)
+  assert.equal(await page.getByText('Долгая задача', {exact:true}).count(), 1)
+  await page.locator('.composer-input').fill('Уточнение')
+  await page.locator('.composer-stop-extra').click()
+  await page.waitForFunction(() => window.__cancelledRequests.includes(window.__chatCalls[2].requestId))
+  await page.locator('.composer-input').fill('')
+  await page.locator('.chat-restart-row button').click()
+  await page.waitForFunction(() => window.__chatCalls.length === 4)
+  await page.evaluate(() => {
+    window.api.auth = { openTopUp: async () => { window.__topUp = true } }
+    window.__emitAgentEvent({ type:'error', topUp:'wallet', message:'API error HTTP 402: insufficient balance', requestId:window.__chatCalls[3].requestId })
+  })
+  await page.locator('.chat-reply .zipply-topup').click()
+  assert.equal(await page.evaluate(() => window.__topUp), true)
   assert.equal(await page.locator('.composer-send').getAttribute('data-stop'), null)
   assert.equal(await page.locator('.composer-send').isDisabled(), true)
 })
@@ -4440,7 +4551,7 @@ rendererTest('parallel tool streaming renders slot diff stats, live header statu
     window.__emitAgentEvent({ type: 'stage_rewrite', stageId: 'search', state: 'done', requestId: id })
     window.__emitAgentEvent({ type: 'token', content: 'Все 4 файла созданы.', roundId: 'r3', requestId: id })
   }, requestId)
-  assert.equal(await pillState.textContent(), 'Печатает…')
+  assert.equal(await pillState.textContent(), 'Отвечает…')
   await page.evaluate(id => window.__emitAgentEvent({ type: 'done', requestId: id }), requestId)
 
   const reply = page.locator('.chat-reply .chat-message-assistant', { hasText: 'Все 4 файла созданы.' })
@@ -7374,4 +7485,55 @@ rendererTest('chat status pill keeps non-collapsed width when status updates whi
   const titleBox = await pill.locator('.chat-status-title').boundingBox()
   assert.ok(restoredBox && restoredBox.width > 80, `expected restored pill width > 80, got ${restoredBox?.width}`)
   assert.ok(titleBox && titleBox.width > 20, `expected visible title width > 20, got ${titleBox?.width}`)
+})
+
+rendererTest('account top-up opens the browser and refreshes the wallet on focus', async page => {
+  await page.addInitScript(() => {
+    const state = {
+      authMode:'zipply', sessionStatus:'authenticated', profile:{id:'qa',displayName:'QA'},
+      limits:{wallet:{balance:-0.05,available:0,reserved:0}},models:[],avatarVersion:0
+    }
+    window.__topUps = 0
+    window.api = { auth:{
+      getState:async()=>state, getAvatar:async()=>null, onStateChanged:()=>()=>{},
+      openTopUp:async()=>{ window.__topUps++ },
+      refreshProfileAndLimits:async()=>{
+        if(window.__topUps) state.limits.wallet.balance = 0.95
+        return state
+      },
+      refreshModels:async()=>state
+    }}
+  })
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-profile').click()
+  await page.locator('#settings-account-plan').filter({ hasText: '−$0.05'}).waitFor({timeout:3000})
+  await page.locator('#settings-account-topup').click()
+  assert.equal(await page.evaluate(()=>window.__topUps),1)
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await page.locator('#settings-account-plan').filter({ hasText: '$0.95'}).waitFor({timeout:3000})
+})
+
+rendererTest('composer popovers use an inset outline without clipped shadows', async page => {
+  await page.goto(rendererUrl)
+  for(const width of [960,510,390]){
+    await page.setViewportSize({width,height:640})
+    for(const name of ['access','context']){
+      const trigger = page.locator('#composer-'+name+'-trigger')
+      await trigger.click()
+      const card = page.locator('.composer-'+name+'-card')
+      await card.waitFor()
+      const b = await card.boundingBox()
+      const t = await trigger.boundingBox()
+      assert.ok(b.x >= 0 && b.x+b.width<=width && b.y>=0 && b.y+b.height<t.y)
+      const shadow = await card.evaluate(el=>getComputedStyle(el).boxShadow)
+      assert.ok(shadow.includes('inset') && !shadow.includes('), rgb'))
+      if (name === 'access' && width === 960) {
+        const icon = trigger.locator('.icon-lock')
+        const before = await icon.evaluate(el=>getComputedStyle(el).maskImage)
+        await card.locator('[data-access-mode="unrestricted"]').click()
+        assert.notEqual(await icon.evaluate(el=>getComputedStyle(el).maskImage), before)
+      }
+      await page.keyboard.press('Escape')
+    }
+  }
 })

@@ -7,6 +7,11 @@ export class TelemetryIpcHandler {
   constructor(private readonly telemetry: TelemetryService) {}
 
   public register(): void {
+    ipcMain.on('telemetry:paint', (event, ms: number, fresh: boolean) => {
+      requireMainFrame(event)
+      if (Number.isFinite(ms) && ms > 0 && ms < 3600000)
+        this.telemetry.recordSample({kind:3, ms:Math.round(ms), fresh:Number(fresh === true)})
+    })
     ipcMain.handle('telemetry:getStatus', event => {
       requireMainFrame(event)
       return this.telemetry.getStatus()

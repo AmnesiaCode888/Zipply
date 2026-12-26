@@ -14,9 +14,14 @@ const DEFAULT_BROWSER_STATE: ZipplyAuthState = {
   lastError: null
 }
 
-let cachedBlobUrl: string | null = null
-let cachedAvatarVersion = -1
-let avatarLoadPromise: Promise<string | null> | null = null
+interface AvatarCache {
+  key: string
+  url?: string
+  loading?: Promise<string | null>
+}
+let avatarCache: AvatarCache | undefined
+let ipcSubscribers = 0
+let stopAuthEvents: (() => void) | undefined
 let latestState: ZipplyAuthState | null = null
 
 export function isElectronAuthAvailable(): boolean {
@@ -49,61 +54,72 @@ export function subscribeAuthState(callback: (state: ZipplyAuthState) => void): 
   if (typeof window !== 'undefined') {
     window.addEventListener(AUTH_STATE_CHANGED_EVENT, onWindowEvent)
   }
-  const unsubIpc = isElectronAuthAvailable() && window.api?.auth?.onStateChanged
-    ? window.api.auth.onStateChanged(state => {
-        publishState(state)
-      })
-    : () => {}
-
+  if (!stopAuthEvents && isElectronAuthAvailable() && window.api?.auth?.onStateChanged) {
+    stopAuthEvents = window.api.auth.onStateChanged(publishState)
+  }
+  ipcSubscribers++
+  let subscribed = true
   return () => {
-    unsubIpc()
+    if (!subscribed) return
+    subscribed = false
+    if (--ipcSubscribers === 0) {
+      stopAuthEvents?.()
+      stopAuthEvents = undefined
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener(AUTH_STATE_CHANGED_EVENT, onWindowEvent)
     }
   }
 }
 
+function avatarKey(state: ZipplyAuthState): string {
+  if (!isElectronAuthAvailable() || state.authMode !== 'zipply' || state.sessionStatus !== 'authenticated' ||
+      !state.profile?.id || !state.profile.avatarUrl) return ''
+  return JSON.stringify([state.profile.id, state.avatarVersion, state.profile.avatarUrl])
+}
+
 export async function resolveAuthAvatarUrl(state: ZipplyAuthState): Promise<string | null> {
-  if (!isElectronAuthAvailable() || state.sessionStatus !== 'authenticated') {
-    if (cachedBlobUrl) {
-      URL.revokeObjectURL(cachedBlobUrl)
-      cachedBlobUrl = null
-    }
-    cachedAvatarVersion = -1
-    avatarLoadPromise = null
-    return null
+  const key = avatarKey(state)
+  if (avatarCache?.key !== key) {
+    if (avatarCache?.url) URL.revokeObjectURL(avatarCache.url)
+    avatarCache = key ? { key } : undefined
   }
-  if (cachedBlobUrl && cachedAvatarVersion === state.avatarVersion) {
-    return cachedBlobUrl
-  }
-  if (avatarLoadPromise && cachedAvatarVersion === state.avatarVersion) {
-    return avatarLoadPromise
-  }
-  const targetVersion = state.avatarVersion
-  cachedAvatarVersion = targetVersion
-  avatarLoadPromise = (async () => {
+  const entry = avatarCache
+  if (!entry) return null
+  if (entry.url) return entry.url
+  if (entry.loading) return entry.loading
+  entry.loading = (async () => {
     const payload = await window.api!.auth!.getAvatar()
-    if (!payload?.bytes?.length) {
-      if (cachedBlobUrl) {
-        URL.revokeObjectURL(cachedBlobUrl)
-        cachedBlobUrl = null
-      }
-      cachedAvatarVersion = targetVersion
-      return null
-    }
-    const nextUrl = URL.createObjectURL(
+    if (entry !== avatarCache || !payload?.bytes?.length || payload.profileId !== state.profile?.id) return null
+    entry.url = URL.createObjectURL(
       new Blob([new Uint8Array(payload.bytes)], { type: payload.mimeType || 'image/png' })
     )
-    if (cachedBlobUrl && cachedBlobUrl !== nextUrl) {
-      URL.revokeObjectURL(cachedBlobUrl)
-    }
-    cachedBlobUrl = nextUrl
-    cachedAvatarVersion = targetVersion
-    return cachedBlobUrl
-  })().finally(() => {
-    avatarLoadPromise = null
-  })
-  return avatarLoadPromise
+    return entry.url
+  })().catch(() => null).finally(() => { entry.loading = undefined })
+  return entry.loading
+}
+
+/** Retain the bundled neutral image as a fallback, including while changing accounts. */
+export function bindAuthAvatar(img: HTMLImageElement | null): (state: ZipplyAuthState) => void {
+  if (!img) return () => {}
+  const fallback = img.src
+  let sequence = 0
+  let key = ''
+  const reset = (): void => {
+    if (img.src !== fallback) img.src = fallback
+  }
+  img.addEventListener('error', reset)
+  return state => {
+    const current = ++sequence
+    const nextKey = avatarKey(state)
+    if (key !== nextKey) reset()
+    key = nextKey
+    void resolveAuthAvatarUrl(state).then(url => {
+      if (current !== sequence) return
+      if (!url) reset()
+      else if (img.src !== url) img.src = url
+    })
+  }
 }
 
 export async function startZipplySignIn(): Promise<ZipplyAuthState> {

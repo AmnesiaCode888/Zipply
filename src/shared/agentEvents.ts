@@ -101,6 +101,7 @@ export type AgentEvent =
   | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; trustFolder?: string; serverId?: string; toolId?: string; toolName?: string; rememberKey?: string; rememberLabel?: string; requestId?: string }
   | ({ type: 'question_request'; questionId: string; requestId?: string } & QuestionRequest)
   | { type: 'history'; messages: AgentHistoryMessage[]; requestId?: string }
+  | { type: 'plan_progress'; plan: import('./agentPlan').PlanStep[]; requestId?: string }
   | { type: 'reminder_schedule'; taskId: string; runAt?: number; requestId?: string }
   | { type: 'steer_applied'; content: string; requestId?: string }
   | { type: 'assistant_commentary'; content: string; roundId?: string; requestId?: string }
@@ -186,4 +187,4 @@ export type AgentEvent =
   | { type: 'run_summary'; summary: AgentRunSummary; requestId?: string }
   | { type: 'plan_update'; plan: PlanStep[]; explanation?: string; requestId?: string }
   | { type: 'done'; usage?: AgentUsage; requestId?: string }
-  | { type: 'error'; message: string; requestId?: string }
+  | { type: 'error'; message: string; requestId?: string; topUp?: 'wallet' | 'subscription' }

@@ -10,6 +10,7 @@ function isValidHttpsUrl(raw: string | undefined): boolean {
 function initUpdateBanner(): void {
   const banner = document.getElementById('update-banner')
   const actionBtn = document.getElementById('update-banner-action') as HTMLButtonElement | null
+  const downloadBtn = document.getElementById('update-banner-download') as HTMLButtonElement | null
   const titleEl = document.getElementById('update-banner-title')
   const subtitleEl = document.getElementById('update-banner-subtitle')
   const dismissBtn = document.getElementById('update-banner-dismiss') as HTMLButtonElement | null
@@ -45,8 +46,13 @@ function initUpdateBanner(): void {
     hasDirectDownload = Boolean(state.downloadUrl)
     isMandatory = state.mandatory === true
     const visibleStatuses = ['available', 'downloading', 'ready', 'installing']
+    const retry = state.status === 'error' && hasDirectDownload && Boolean(version)
+    if (downloadBtn) {
+      downloadBtn.hidden = !hasDirectDownload || (state.status !== 'available' && !retry)
+      downloadBtn.textContent = retry ? 'Повторить' : 'Скачать'
+    }
     const canShow =
-      visibleStatuses.includes(state.status) &&
+      (visibleStatuses.includes(state.status) || retry) &&
       (hasDirectDownload || isValidHttpsUrl(state.releaseUrl) || state.status === 'ready') &&
       (!version || isMandatory || dismissedVersion !== version)
 
@@ -59,7 +65,10 @@ function initUpdateBanner(): void {
     activeVersion = version
     if (dismissBtn) dismissBtn.hidden = isMandatory
 
-    if (state.status === 'downloading') {
+    if (retry) {
+      titleEl.textContent = 'Ошибка загрузки'
+      if (subtitleEl) subtitleEl.textContent = version ?? ''
+    } else if (state.status === 'downloading') {
       const pct = typeof state.progressPercent === 'number' ? `${state.progressPercent}%` : '…'
       titleEl.textContent = version ? `Загрузка ${version}` : 'Загрузка обновления'
       if (subtitleEl) subtitleEl.textContent = `Скачивается (${pct})`
@@ -73,7 +82,7 @@ function initUpdateBanner(): void {
       titleEl.textContent = version ? `Версия ${version}` : 'Обновление'
       if (subtitleEl) {
         subtitleEl.textContent = hasDirectDownload
-          ? 'Нажмите, чтобы скачать и обновить'
+          ? (state.releaseNotes || state.releaseImages?.length ? 'Что нового' : 'Доступно обновление')
           : 'Нажмите, чтобы открыть загрузку'
       }
     }
@@ -89,7 +98,9 @@ function initUpdateBanner(): void {
           : version ? `Доступна версия ${version}` : 'Доступно обновление'
     }
     if (dialogInstall) {
-      dialogInstall.textContent =
+      dialogInstall.disabled = state.status === 'downloading' || state.status === 'installing'
+      dialogInstall.textContent = dialogInstall.disabled
+        ? (state.status === 'downloading' ? 'Загрузка…' : 'Установка…') :
         state.status === 'ready'
           ? 'Установить и перезапустить'
           : hasDirectDownload
@@ -122,7 +133,7 @@ function initUpdateBanner(): void {
       void updates.installAndRestart()
       return
     }
-    if (currentStatus === 'available' && hasDirectDownload && updates.download) {
+    if ((currentStatus === 'available' || currentStatus === 'error') && hasDirectDownload && updates.download) {
       void updates.download()
       return
     }
@@ -130,6 +141,7 @@ function initUpdateBanner(): void {
     void updates.openDownload?.()
   }
 
+  downloadBtn?.addEventListener('click', triggerPrimaryAction)
   actionBtn.addEventListener('click', () => {
     if (currentStatus === 'ready') {
       triggerPrimaryAction()

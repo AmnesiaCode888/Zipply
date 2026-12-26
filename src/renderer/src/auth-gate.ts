@@ -5,14 +5,14 @@ import {
   matchApiPresetByBaseUrl,
   type ApiPresetId
 } from '../../shared/apiPresets'
-import type { UsageWindowSnapshot, ZipplyAuthState } from '../../shared/auth'
+import type { ZipplyAuthState } from '../../shared/auth'
 import {
   cancelZipplySignIn,
   enterGuestMode,
   getCachedAuthState,
   isElectronAuthAvailable,
   loadAuthState,
-  resolveAuthAvatarUrl,
+  bindAuthAvatar,
   startZipplyDeviceSignIn,
   startZipplySignIn,
   subscribeAuthState
@@ -24,10 +24,8 @@ import {
   initDropdownGlobalDismiss
 } from './settings/settings-controls'
 import { registerStartupTask } from './startup-loader'
-import defaultAvatarUrl from './assets/sidebar-avatar.png'
 import { rollText } from './text-reel'
 
-const DEFAULT_AVATAR_SRC = defaultAvatarUrl
 const CANCELLED_MESSAGE = 'Авторизация отменена.'
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
@@ -60,13 +58,12 @@ const guestSkipBtn = document.getElementById('auth-guest-skip') as HTMLButtonEle
 const guestBackBtn = document.getElementById('auth-guest-back') as HTMLButtonElement | null
 
 const sidebarProfileBtn = document.getElementById('sidebar-profile')
-const sidebarProfileImg = sidebarProfileBtn?.querySelector('img') ?? null
+const syncSidebarAvatar = bindAuthAvatar(sidebarProfileBtn?.querySelector('img') ?? null)
 const sidebarProfileNameEl = sidebarProfileBtn?.querySelector('.sidebar-profile-name') ?? null
 
 let guestFormOpen = false
 let selectedGuestPresetId: ApiPresetId = 'custom'
 let guestModelEditedManually = false
-let avatarSeq = 0
 let busy = false
 let cancelledByUser = false
 let stageHeightTimer: number | undefined
@@ -102,11 +99,6 @@ function transitionStageTo(previousView: string | null, nextView: string, applyD
     if (event.target === stageEl && event.propertyName === 'block-size') settle()
   }, { once: true })
   stageHeightTimer = window.setTimeout(settle, 280)
-}
-
-function isWindowNearLimit(win: UsageWindowSnapshot | undefined): boolean {
-  if (!win || win.limit <= 0) return false
-  return (win.spent + win.reserved) / win.limit >= 0.85
 }
 
 function shouldShowGate(state: ZipplyAuthState): boolean {
@@ -214,8 +206,8 @@ function syncSidebarProfile(state: ZipplyAuthState): void {
 
   const warn = state.authMode === 'zipply' && (
     Boolean(state.limits?.requiresTelegramLink) ||
-    isWindowNearLimit(state.limits?.fiveHours) ||
-    isWindowNearLimit(state.limits?.week)
+    (!state.limits?.wallet?.available && !state.limits?.wallet?.reserved &&
+      Boolean(state.limits?.subscription?.windows.some(w => w.remainingPercent !== null && w.remainingPercent <= 15)))
   )
   if (warn) {
     sidebarProfileBtn.setAttribute('data-limit-warning', 'true')
@@ -223,14 +215,7 @@ function syncSidebarProfile(state: ZipplyAuthState): void {
     sidebarProfileBtn.removeAttribute('data-limit-warning')
   }
 
-  const seq = ++avatarSeq
-  void resolveAuthAvatarUrl(state).then(blobUrl => {
-    if (seq !== avatarSeq || !sidebarProfileImg) return
-    sidebarProfileImg.src = blobUrl || DEFAULT_AVATAR_SRC
-  }).catch(() => {
-    if (seq !== avatarSeq || !sidebarProfileImg) return
-    sidebarProfileImg.src = DEFAULT_AVATAR_SRC
-  })
+  syncSidebarAvatar(state)
 }
 
 function applyGateView(state: ZipplyAuthState): void {

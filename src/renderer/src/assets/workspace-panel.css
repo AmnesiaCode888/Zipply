@@ -3617,3 +3617,25 @@ body:has(.workspace-card-stack[data-splitting]) {
   }
 }
 
+
+.ws-folder-bar:not([hidden]) { display: flex; gap: 6px; padding: 6px 10px 0; }
+.ws-folder-bar button {
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: 7px;
+  padding: 5px 7px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-folder-bar button:first-child {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  unicode-bidi: plaintext;
+}
+.ws-folder-bar button:hover { background: color-mix(in srgb, currentColor 7%, transparent); }

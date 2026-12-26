@@ -1,3 +1,4 @@
+import { zipplyFundingFailure } from '../../shared/apiError'
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
@@ -94,7 +95,8 @@ export class AgentRunService {
     }
   ): Promise<void> {
     if (sender.isDestroyed()) return
-    const { settings, requestId, agentId, sessionId, resume, scheduledTaskId } = params
+    const { settings, requestId, agentId, sessionId, scheduledTaskId } = params
+    let { resume } = params
     let { history } = params
     let scheduledInput: AgentHistoryMessage | undefined
     const selectedAgent = isAgentProfileId(agentId) ? agentId : 'zipply'
@@ -158,14 +160,6 @@ export class AgentRunService {
       : []
     const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig, trustedFolders: runTrustedFolders }
     if (resume?.record.taskState.planMode) runSettings.planMode = true
-    if (this.userPrompt) {
-      const promptState = await this.userPrompt.readForAgent().catch(() => undefined)
-      runSettings.userPromptPath = promptState?.filePath || this.userPrompt.getFilePath()
-      runSettings.systemPrompt = promptState?.content ?? ''
-      runSettings.onUserPromptUpdated = () => {
-        void this.userPrompt?.notifyChanged().catch(() => {})
-      }
-    }
     if (scheduled) {
       if (runSettings.accessMode !== 'read-only') runSettings.accessMode = 'confirm'
       runSettings.sandbox = undefined
@@ -212,12 +206,15 @@ export class AgentRunService {
     let hadError = false
     let lastErrorMessage = ''
     let terminalEvent: AgentEvent | undefined
+    let terminalSent = false
     let replyCompleted = false
     this.observer?.onRunStarted?.({ sessionId, requestId, folderPath: workspacePath })
     const send = (agentEvent: AgentEvent): void => {
       try {
         if (isCurrent() && !sender.isDestroyed()) {
-          sender.send('agent:event', { ...agentEvent, requestId })
+          const topUp = agentEvent.type === 'error' && providerConfig?.authMode === 'zipply'
+            ? zipplyFundingFailure(agentEvent.message) : undefined
+          sender.send('agent:event', { ...agentEvent, requestId, ...(topUp ? { topUp } : {}) })
           if (agentEvent.type === 'done') replyCompleted = true
         }
       } catch {}
@@ -266,6 +263,16 @@ export class AgentRunService {
     this.teams.set(requestKey, team)
 
     try {
+      if (controller.signal.aborted) return
+      if (this.userPrompt) {
+        const promptState = await this.userPrompt.readForAgent().catch(() => undefined)
+        runSettings.userPromptPath = promptState?.filePath || this.userPrompt.getFilePath()
+        runSettings.systemPrompt = promptState?.content ?? ''
+        runSettings.onUserPromptUpdated = () => {
+          void this.userPrompt?.notifyChanged().catch(() => {})
+        }
+      }
+      if (controller.signal.aborted) return
       const tools: ToolBase[] = [new TeamControlTool(team)]
       if (this.changes && sessionId) {
         const { WorkspaceDiffTool } = await import('../agent/tools/WorkspaceDiffTool')
@@ -299,9 +306,21 @@ export class AgentRunService {
           send({ type: 'reminder_schedule', taskId, runAt })
         }))
       }
+      if (controller.signal.aborted) return
       if (journal && sessionId) {
         const latestUser = (history || []).findLast(message => message?.role === 'user')
         const goal = this.extractUserText(latestUser) || settings?.taskState?.goal || ''
+        if (!resume && /^(?:продолжай|продолжи|продолжить|дальше|continue|resume)[.!\s]*$/iu.test(goal.trim())) {
+          const prior = await journal.load(sessionId)
+          const previousUser = (items: AgentHistoryMessage[]) => this.extractUserText(items.findLast(m => m.role === 'user' && !m.name))
+          const last = previousUser((history ?? []).slice(0, -1))
+          if (prior && prior.agentId === selectedAgent && prior.workspacePath === workspacePath &&
+            prior.taskState.plan?.some(s => s.status !== 'completed') && last && previousUser(prior.history) === last &&
+            !!prior.taskState.planMode === !!runSettings.planMode) {
+            runSettings.taskState = prior.taskState
+            resume = { record: prior, reconciliation: await journal.reconcileDiskState(prior) }
+          }
+        }
         const record = await journal.startRun({
           runId,
           sessionId,
@@ -313,7 +332,8 @@ export class AgentRunService {
             ...(runSettings.planMode ? { planMode: true } : {})
           },
           history: history || [],
-          resumeRunId: resume?.record.runId,
+          resumeRunId: params.resume?.record.runId,
+          continuePlanRunId: !params.resume ? resume?.record.runId : undefined,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
         steerQueue.unshift(...record.pendingSteers.map(steer => steer.content))
@@ -378,6 +398,7 @@ export class AgentRunService {
         askUser: this.interactions.createAskUser(interactionCtx),
         confirmAction: this.interactions.createConfirmAction(interactionCtx)
       }
+      if (controller.signal.aborted) return
       this.activeRunConfigs.set(requestKey, { senderId: sender.id, config: liveConfig, scheduled })
       await runAgent(
         selectedAgent,
@@ -411,8 +432,13 @@ export class AgentRunService {
             hadError = true
             lastErrorMessage = agentEvent.message || ''
           }
-          if (journal && (agentEvent.type === 'done' || agentEvent.type === 'error')) terminalEvent = agentEvent
-          else send(agentEvent)
+          if (agentEvent.type === 'done' || agentEvent.type === 'error') {
+            if (journal) terminalEvent = agentEvent
+            else if (!terminalSent) {
+              terminalSent = true
+              send(agentEvent)
+            }
+          } else send(agentEvent)
         },
         controller.signal,
         tools
@@ -449,7 +475,10 @@ export class AgentRunService {
       } catch {
         /* ignore observer errors */
       }
-      if (terminalEvent) send(terminalEvent)
+      if (!terminalSent) {
+        if (finalStatus === 'cancelled') send({ type: 'done' })
+        else if (terminalEvent) send(terminalEvent)
+      }
       this.activeRunConfigs.delete(requestKey)
       if (this.activeControllers.get(requestKey) === controller) this.activeControllers.delete(requestKey)
       if (sessionKey && this.activeSessionSteers.get(sessionKey)?.runId === runId) {
@@ -474,9 +503,9 @@ export class AgentRunService {
     return Array.from(this.activeSessionSteers.values()).some(run => run.sessionId === sessionId)
   }
 
-  steer(senderId: number, sessionId: string, requestId: string, payload: AgentSteerPayload): void {
+  steer(senderId: number, sessionId: string, requestId: string, payload: AgentSteerPayload): boolean {
     const active = this.activeSessionSteers.get(`${senderId}:${sessionId}`)
-    if (!active || active.requestId !== requestId || active.controller.signal.aborted) return
+    if (!active || active.requestId !== requestId || active.controller.signal.aborted) return false
     active.queue.push(payload)
     const journalText = typeof payload === 'string' ? payload : (payload.text || '[Вложение]')
     void this.journal?.appendSteer(sessionId, journalText, active.runId).catch(() => {})
@@ -485,6 +514,7 @@ export class AgentRunService {
     for (const listener of [...active.steerListeners]) {
       try { listener() } catch {}
     }
+    return true
   }
 
   cancel(senderId: number, requestId: string): void {

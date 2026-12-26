@@ -1728,3 +1728,5 @@
     transform: none;
   }
 }
+
+.settings-limit-item[hidden] { display: none; }

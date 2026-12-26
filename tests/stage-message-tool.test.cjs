@@ -20,6 +20,23 @@ function load(file) {
   return mod.exports
 }
 
+test('repeated stage reports collapse while attachments and new turns remain visible', async () => {
+  const { RunStages } = load('src/main/agent/core/RunStages.ts')
+  const { StageMessageTool } = load('src/main/agent/tools/StageMessageTool.ts')
+  const tool = new StageMessageTool()
+  const note = (await tool.execute(JSON.stringify({ action: 'message', message: 'token=secret123' }))).data.stageControl
+  const events = []
+  const stages = new RunStages('run', e => events.push(e))
+  stages.apply(note, '1')
+  stages.apply(note, '2')
+  assert.equal(events.length, 1)
+  assert.doesNotMatch(events[0].message, /secret123/)
+  stages.apply({ ...note, attachments: [{ name: 'data.txt' }] }, '3')
+  stages.endTurn()
+  stages.apply(note, '4')
+  assert.equal(events.length, 3)
+})
+
 test('StageMessageTool validates action, message length, previous_result, and returns stageControl payload', async () => {
   const { StageMessageTool } = load('src/main/agent/tools/StageMessageTool.ts')
   const { Blackboard } = load('src/main/agent/core/Blackboard.ts')

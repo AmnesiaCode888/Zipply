@@ -213,10 +213,16 @@ export class RunJournalStore {
     taskState: AgentTaskState
     history: AgentHistoryMessage[]
     resumeRunId?: string
+    continuePlanRunId?: string
     recoveredWrites?: JournalReconciliation['recoveredWrites']
   }): Promise<RunJournalRecord> {
     return this.enqueue(input.sessionId, async () => {
-      const previous = input.resumeRunId ? await this.readUnsafe(input.sessionId) : null
+      const previous = input.resumeRunId || input.continuePlanRunId ? await this.readUnsafe(input.sessionId) : null
+      if (input.continuePlanRunId && (!previous || previous.runId !== input.continuePlanRunId ||
+        previous.workspacePath !== input.workspacePath || previous.agentId !== input.agentId ||
+        !previous.taskState.plan?.some(step => step.status !== 'completed'))) {
+        throw new Error('План изменился перед продолжением.')
+      }
       if (input.resumeRunId && (!canResumeJournal(previous) || previous.runId !== input.resumeRunId)) {
         throw new Error('Журнал возобновляемого запуска изменился.')
       }
@@ -267,6 +273,11 @@ export class RunJournalStore {
         .filter(target => target.isFile)
         .map(target => path.resolve(input.workspacePath ?? record.workspacePath, target.path))
       let expectedHashes: string[] | undefined
+      const argsHash = fileHash(input.argsJson || '').slice(0, 16)
+      if (!rawTargets.length && record.tools.some(t => t.toolName === input.toolName && t.argsHash === argsHash &&
+          (t.status === 'started' || t.status === 'aborted') && !t.targetPaths?.length)) {
+        return 'Повтор пропущен. Предыдущий вызов был прерван, результат неизвестен. Сначала проверьте состояние операции.'
+      }
       try {
         const content = JSON.parse(input.argsJson).content
         if (typeof content === 'string') {
@@ -288,7 +299,7 @@ export class RunJournalStore {
       record.tools.push({
         callId: input.callId,
         toolName: input.toolName,
-        argsHash: fileHash(input.argsJson || '').slice(0, 16),
+        argsHash,
         ...(targetSnapshots.length ? { targetPaths: targetSnapshots } : {}),
         status: 'started',
         startedAt: Date.now()

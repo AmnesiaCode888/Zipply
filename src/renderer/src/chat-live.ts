@@ -1,3 +1,4 @@
+import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
 import { resolveHistorySnapshots } from '../../shared/historySnapshots'
@@ -54,6 +55,8 @@ export interface ChatTurnHandle {
 
 export interface LiveTurnOptions {
   planMode?: boolean
+  retryTurn?: HTMLElement
+  onRestart?: (start: () => ChatTurnHandle) => void
   list: Element
   text?: string
   attachments?: readonly ChatAttachment[]
@@ -186,6 +189,8 @@ function resolveToolStatus(toolName: string): string {
 
 export function startLiveTurn({
   planMode,
+  onRestart,
+  retryTurn,
   list,
   text,
   attachments,
@@ -201,7 +206,8 @@ export function startLiveTurn({
   onContext,
   onSubagentChange
 }: LiveTurnOptions): ChatTurnHandle {
-  const turn = document.createElement('article')
+  const turn = retryTurn ?? document.createElement('article')
+  list.querySelector('.chat-restart-row')?.remove()
   turn.className = 'chat-turn'
   const hasUserPayload = Boolean(text) || Boolean(attachments?.length)
   if (hasUserPayload) {
@@ -212,12 +218,16 @@ export function startLiveTurn({
       previewUrls
     }))
   }
-  list.append(turn)
+  if (!retryTurn) list.append(turn)
 
   const agent = window.api!.agent
   const requestId = nextRequestId()
-  turn.dataset.checkpointId = requestId
-  turn.dataset.historyLength = String(history.length)
+  const startedTurn = performance.now()
+  let measuredPaint = false
+  if (!retryTurn) {
+    turn.dataset.checkpointId = requestId
+    turn.dataset.historyLength = String(history.length)
+  }
   const baseHistory: AgentHistoryMessage[] = contentParts?.length
     ? [...history, { role: 'user', content: [...contentParts] }]
     : text
@@ -261,6 +271,7 @@ export function startLiveTurn({
   let settled = false
   let started = false
   const queuedSteers: AgentSteerPayload[] = []
+  const restartHistory = [...baseHistory]
   let pending: PendingPlaceholderController | undefined = createPendingPlaceholder(turn)
   let unsubscribe = (): void => {}
   let resolveFinished = (): void => {}
@@ -501,18 +512,54 @@ export function startLiveTurn({
     if (text) attachCommentary(roundKey, text, targetStageId)
   }
 
-  const appendErrorNotice = (message: string): void => {
-    const clean = formatDisplayErrorMessage(message)
+  const appendErrorNotice = (message: string, topUp?: 'wallet' | 'subscription'): void => {
+    const clean = topUp === 'subscription'
+      ? 'Лимита подписки и доступного баланса не хватило на запрос. Можно дождаться обновления лимита или пополнить баланс.'
+      : topUp === 'wallet'
+        ? 'Для этого запроса не хватает доступных средств. Можно пополнить баланс или выбрать более доступную модель.'
+        : formatDisplayErrorMessage(message)
     if (!clean) return
     const reply = document.createElement('div')
     reply.className = 'chat-reply'
     const stamp = createTime()
     const errorBubble = bubble(clean, 'assistant')
+    if (topUp && window.api?.auth?.openTopUp) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'zipply-topup'
+      button.textContent = 'Пополнить баланс'
+      bindTopUp(button, hint => { button.textContent = hint })
+      errorBubble.append(button)
+    }
     reply.append(errorBubble, stamp)
     consumePendingInto(reply, stamp, errorBubble)
   }
 
-  const settle = (): void => {
+  const offerRestart = (stopped: boolean): void => {
+    if (!onRestart || scheduledTaskId || (!hasUserPayload && !retryTurn)) return
+    const row = document.createElement('div')
+    row.className = 'chat-restart-row'
+    if (stopped) row.append('Остановлено')
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = stopped ? 'Запустить заново' : 'Повторить запрос'
+    button.title = 'Повторить задачу с учётом уточнений. Уже внесённые изменения сохранятся.'
+    button.addEventListener('click', () => {
+      if (!row.isConnected || turn.nextElementSibling) return
+      onRestart(() => {
+        row.remove()
+        return startLiveTurn({
+          list: turn.parentElement!, retryTurn: turn, sessionId, history: restartHistory,
+          workspacePath, prepareWorkspace: workspacePath ? undefined : prepareWorkspace,
+          planMode, onHistory, onContext, onSubagentChange, onRestart
+        })
+      })
+    })
+    row.append(button)
+    turn.append(row)
+  }
+
+  const settle = (interrupted = false): void => {
     if (settled) return
     settled = true
     for (const view of subagents.values()) {
@@ -559,7 +606,7 @@ export function startLiveTurn({
     if (started) clearWorkspaceLiveFileStreams(workspacePath)
     syncHeaderStatus()
     unsubscribe()
-    if (document.hidden || animations.length === 0) {
+    if (interrupted || document.hidden || animations.length === 0) {
       resolveFinished()
       return
     }
@@ -622,6 +669,19 @@ export function startLiveTurn({
         const { estimatedTokens, promptTokens, limit, compacted } = event
         const status = { estimatedTokens, promptTokens, limit, compacted }
         if (isAgentContextStatus(status)) onContext?.(status)
+        break
+      }
+      case 'plan_progress': {
+        let record = [...stages.values()].find(s => s.view.card.querySelector('.agent-plan')) ?? resolveWorkingStageRecord()
+        if (!record) {
+          const view = createStageView('Ход работы', 'working')
+          view.stageItem.dataset.autoStage = 'true'
+          view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
+          record = { view, queue: Promise.resolve(), state: 'working' }
+          stages.set('__fallback__', record)
+          lastStageId = '__fallback__'
+        }
+        showPlanSnapshot(record.view.stageItem, event.plan)
         break
       }
       case 'stage_start': {
@@ -761,13 +821,16 @@ export function startLiveTurn({
         break
       }
       case 'tool_start': {
+        // Earlier event payloads used name/label instead of toolName/displayLabel.
+        const legacy = event as { name?: unknown; label?: unknown }
+        const toolName = event.toolName || (typeof legacy.name === 'string' ? legacy.name : 'tool')
         if (!hasActiveTools()) resetStageWorkingStatus()
         const prevStream = streamingTools.get(event.callId)
         streamingTools.delete(event.callId)
-        runningTools.set(event.callId, { name: event.toolName, startedAt: performance.now() })
+        runningTools.set(event.callId, { name: toolName, startedAt: performance.now() })
         const roundKey = event.roundId || '__default__'
         foldRoundStream(roundKey, event.stageId)
-        const label = event.displayLabel || event.toolName
+        const label = event.displayLabel || (typeof legacy.label === 'string' ? legacy.label : toolName)
         const target = event.displayTarget
         const targetStageId = event.stageId || '__fallback__'
         let record = event.stageId ? stages.get(event.stageId) : resolveWorkingStageRecord()
@@ -787,18 +850,18 @@ export function startLiveTurn({
           existingRow.row.setStreaming(false)
           if (existingRow.stage !== record) {
             existingRow.stage.view.removeAction(existingRow.row)
-            record.view.appendAction(existingRow.row, resolveToolIcon(event.toolName))
+            record.view.appendAction(existingRow.row, resolveToolIcon(toolName))
             existingRow.stage = record
           }
           if (existingRow.label !== label || existingRow.target !== target) {
-            void existingRow.row.rewrite({ label, target }, resolveToolIcon(event.toolName))
+            void existingRow.row.rewrite({ label, target }, resolveToolIcon(toolName))
           }
           existingRow.label = label
           existingRow.target = target
-          existingRow.toolName = event.toolName
+          existingRow.toolName = toolName
         } else {
-          const row = record.view.addAction({ label, target }, resolveToolIcon(event.toolName))
-          toolRows.set(event.callId, { row, label, target, toolName: event.toolName, stage: record })
+          const row = record.view.addAction({ label, target }, resolveToolIcon(toolName))
+          toolRows.set(event.callId, { row, label, target, toolName, stage: record })
         }
 
         const editTarget = target || prevStream?.targetPath
@@ -897,6 +960,9 @@ export function startLiveTurn({
           break
         }
         const payload = event.data as {
+          isImage?: boolean
+          filePath?: string
+          imagePaths?: string[]
           toolIcon?: unknown
           diff?: TimelineActionDetails['diff']
           diagnosticsCount?: unknown
@@ -910,7 +976,12 @@ export function startLiveTurn({
           const terminalSessionId = typeof payload.terminalSessionId === 'string' && payload.terminalSessionId.trim()
             ? payload.terminalSessionId.trim()
             : undefined
+          const imagePaths = tracked.toolName === 'read_file'
+            ? payload.isImage && payload.filePath ? [payload.filePath] : payload.imagePaths
+            : undefined
           tracked.row.setResultDetails({
+            imagePaths,
+            folderPath: workspacePath,
             diff: payload.diff,
             diagnosticsCount,
             iconClass,
@@ -973,6 +1044,13 @@ export function startLiveTurn({
       }
       case 'token': {
         if (!event.content) break
+        if (!measuredPaint && event.content.trim()) {
+          measuredPaint = true
+          if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (!document.hidden && turn.isConnected)
+              window.api?.telemetry?.paint?.(performance.now() - startedTurn, !history.length)
+          }))
+        }
         if (!hasActiveTools()) {
           resetStageWorkingStatus()
           livePhaseHint = 'Печатает…'
@@ -1062,8 +1140,9 @@ export function startLiveTurn({
         resolvePendingApprovals('cancelled')
         closeWorkingStages()
         finishStreams(new Date())
-        appendErrorNotice(event.message)
-        settle()
+        appendErrorNotice(event.message, event.topUp)
+        settle(true)
+        offerRestart(false)
         break
       }
       case 'done': {
@@ -1123,6 +1202,7 @@ export function startLiveTurn({
       const steerPayload: AgentSteerPayload = workOptions?.contentParts?.length
         ? { text: nextText, contentParts: [...workOptions.contentParts] }
         : nextText
+      restartHistory.push({ role: 'user', content: workOptions?.contentParts?.length ? [...workOptions.contentParts] : nextText })
       if (started) agent.steer?.(requestId, sessionId, steerPayload)
       else queuedSteers.push(steerPayload)
       return true
@@ -1133,7 +1213,8 @@ export function startLiveTurn({
       resolvePendingApprovals('cancelled')
       closeWorkingStages()
       finishStreams(new Date())
-      settle()
+      settle(true)
+      offerRestart(true)
     },
     finished
   }

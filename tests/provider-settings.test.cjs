@@ -130,7 +130,7 @@ test('ProviderSettings resolves zipply models from /api/code/models cache and pr
 
   const initialZipply = store.getChatConfig()
   assert.equal(initialZipply.authMode, 'zipply')
-  assert.equal(initialZipply.baseUrl, 'https://api.zipply.my/api/code')
+  assert.equal(initialZipply.baseUrl, 'https://zipply.my/api/code')
   assert.equal(initialZipply.model, 'glm-5-3-flash-uncensored')
   assert.equal(initialZipply.contextLength, 65536)
   assert.equal(initialZipply.reasoningEffort, 'low')
@@ -143,7 +143,7 @@ test('ProviderSettings resolves zipply models from /api/code/models cache and pr
 
   const chatResult = await ChatService.chat({ ...updatedZipply, stream: false }, [{ role: 'user', content: 'hi' }])
   assert.equal(chatResult.content, 'zipply ok')
-  assert.equal(chatCalls[0].url, 'https://api.zipply.my/api/code/chat/completions')
+  assert.equal(chatCalls[0].url, 'https://zipply.my/api/code/chat/completions')
   assert.equal(chatCalls[0].auth, 'Bearer oauth-token-1')
   assert.equal(chatCalls[0].body.reasoning_effort, 'max')
 

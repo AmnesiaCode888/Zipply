@@ -166,6 +166,8 @@ export async function deleteWorkspaceEntry(root: string, relative: string): Prom
   await fs.rm(real || target, { recursive: true, force: false })
 }
 
+const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
 export async function listWorkspaceFiles(root: string, relative: string): Promise<WorkspaceFileEntry[]> {
   const directory = await resolveInside(root, relative)
   const entries = await fs.readdir(directory, { withFileTypes: true })
@@ -184,7 +186,7 @@ export async function listWorkspaceFiles(root: string, relative: string): Promis
     else continue
     result.push({ name: entry.name, path: entryPath, kind })
   }
-  return result.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) : a.kind === 'directory' ? -1 : 1)
+  return result.sort((a, b) => a.kind === b.kind ? fileNameOrder.compare(a.name, b.name) : a.kind === 'directory' ? -1 : 1)
 }
 
 export async function resolveWorkspaceRevealPath(root: string, relative: string): Promise<string> {

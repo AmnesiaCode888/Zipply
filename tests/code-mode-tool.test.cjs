@@ -69,20 +69,20 @@ test('CodeModeTool batches read-only tool calls in one execution and enforces sa
     assert.equal(mutRes.success, true)
     assert.equal(mutRes.formattedContent, 'undefined')
 
-    // 4. Infinite sync and async microtask loops terminate at timeout
+    // 4. Loops terminate at the step budget or the wall-clock timeout, whichever comes first
     const loopRes = await tool.execute(JSON.stringify({
       code: `while (true) {}`,
       timeout_ms: 150
     }), board)
     assert.equal(loopRes.error, true)
-    assert.match(loopRes.formattedContent, /timed out|Script execution timed out/i)
+    assert.match(loopRes.formattedContent, /timed out|exceeded max steps/i)
 
     const asyncLoopRes = await tool.execute(JSON.stringify({
       code: `while (true) { await Promise.resolve(); }`,
       timeout_ms: 150
     }), board)
     assert.equal(asyncLoopRes.error, true)
-    assert.match(asyncLoopRes.formattedContent, /timed out/i)
+    assert.match(asyncLoopRes.formattedContent, /timed out|exceeded max steps/i)
 
     // 5. Prototype/constructor escapes and host-realm codegen are strictly blocked
     const ctorEscapeRes = await tool.execute(JSON.stringify({

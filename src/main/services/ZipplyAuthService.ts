@@ -1,3 +1,4 @@
+import { measure, taskContext } from './PerformanceSamples'
 import * as crypto from 'crypto'
 import { EventEmitter } from 'events'
 import * as fs from 'fs/promises'
@@ -136,6 +137,11 @@ export class ZipplyAuthService extends EventEmitter {
   private discoveryCache: DiscoveryMetadata | null = null
   private pendingFlow: PendingAuthFlow | null = null
   private pendingDeviceAbort: AbortController | null = null
+  // Invalidate all pending responses when the account changes, including rotating tokens.
+  private sessionEpoch = 0
+  private signInAttempt = 0
+  private profileRefreshPromise: Promise<ZipplyAuthState> | null = null
+  private avatarWrites = Promise.resolve()
   private refreshPromise: Promise<string> | null = null
   private modelsRefreshPromise: Promise<ZipplyAuthState> | null = null
   private cachedState: ZipplyAuthState
@@ -149,8 +155,9 @@ export class ZipplyAuthService extends EventEmitter {
     this.avatarBinPath = path.join(deps.userDataDir, 'oauth-avatar.bin')
     this.avatarMetaPath = path.join(deps.userDataDir, 'oauth-avatar.meta.json')
 
-    const cache = this.readCache()
     const tokens = this.readTokens()
+    const saved = this.readCache()
+    const cache: AuthCachePayload = tokens ? saved : { authMode: saved.authMode }
     const authMode: AuthMode = tokens
       ? 'zipply'
       : cache.authMode === 'guest' || cache.authMode === 'zipply'
@@ -213,15 +220,26 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   public async getAvatar(): Promise<ZipplyAvatarPayload | null> {
-    if (this.cachedAvatar) return this.cachedAvatar
+    const epoch = this.sessionEpoch
+    const profile = this.cachedState.profile
+    if (!profile?.id || !profile.avatarUrl || !this.hasTokens() || this.cachedState.authMode !== 'zipply') return null
+    if (this.cachedAvatar) return this.cachedAvatar.profileId === profile.id ? this.cachedAvatar : null
+    const version = this.cachedState.avatarVersion
+    const writes = this.avatarWrites
     try {
+      await writes
       const [bytes, metaRaw] = await Promise.all([
         fs.readFile(this.avatarBinPath),
         fs.readFile(this.avatarMetaPath, 'utf8')
       ])
-      const meta = JSON.parse(metaRaw) as { mimeType?: unknown }
-      if (typeof meta.mimeType === 'string' && bytes.length > 0) {
-        this.cachedAvatar = { bytes: new Uint8Array(bytes), mimeType: meta.mimeType }
+      const meta = JSON.parse(metaRaw) as { mimeType?: unknown; profileId?: string; sha256?: string }
+      if (writes !== this.avatarWrites || epoch !== this.sessionEpoch || version !== this.cachedState.avatarVersion ||
+          profile.id !== this.cachedState.profile?.id || this.cachedState.authMode !== 'zipply') return null
+      // Older caches have no owner. Do not display those or a mismatched pair after an interrupted write.
+      if (meta.profileId === profile.id && typeof meta.mimeType === 'string' &&
+          bytes.length > 0 && bytes.length <= MAX_AVATAR_BYTES &&
+          meta.sha256 === crypto.createHash('sha256').update(bytes).digest('hex')) {
+        this.cachedAvatar = { profileId: profile.id, bytes: new Uint8Array(bytes), mimeType: meta.mimeType }
         return this.cachedAvatar
       }
     } catch { /* missing avatar cache */ }
@@ -229,6 +247,7 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   public cancelSignIn(): void {
+    this.signInAttempt++
     if (this.pendingDeviceAbort) {
       const controller = this.pendingDeviceAbort
       this.pendingDeviceAbort = null
@@ -305,7 +324,10 @@ export class ZipplyAuthService extends EventEmitter {
     try {
       while (Date.now() < expiresAt) {
         await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(resolve, pollIntervalMs)
+          const timer = setTimeout(() => {
+            controller.signal.removeEventListener('abort', onAbort)
+            resolve()
+          }, pollIntervalMs)
           const onAbort = () => {
             clearTimeout(timer)
             reject(new Error('Авторизация отменена.'))
@@ -339,6 +361,9 @@ export class ZipplyAuthService extends EventEmitter {
           error?: string
         }
         if (tokenRes.ok && tokenBody.access_token && tokenBody.refresh_token) {
+          if (controller.signal.aborted) throw new Error('Авторизация отменена.')
+          await this.resetAccount()
+          if (controller.signal.aborted) throw new Error('Авторизация отменена.')
           this.pendingDeviceAbort = null
           this.writeTokens({
             accessToken: tokenBody.access_token,
@@ -372,7 +397,8 @@ export class ZipplyAuthService extends EventEmitter {
       }
       throw new Error('Срок действия кода истёк. Попробуйте снова.')
     } catch (error) {
-      if (this.pendingDeviceAbort === controller) this.pendingDeviceAbort = null
+      if (this.pendingDeviceAbort !== controller) throw error
+      this.pendingDeviceAbort = null
       const msg = controller.signal.aborted
         ? 'Авторизация отменена.'
         : (error instanceof Error ? error.message : 'Не удалось выполнить вход по коду.')
@@ -387,11 +413,16 @@ export class ZipplyAuthService extends EventEmitter {
 
   public async startSignIn(): Promise<ZipplyAuthState> {
     this.cancelSignIn()
+    const attempt = this.signInAttempt
     const discovery = await this.getDiscovery()
     const { codeVerifier, codeChallenge } = this.createPkcePair()
     const state = crypto.randomBytes(24).toString('base64url')
 
     const { server, port } = await this.startLoopbackServer()
+    if (attempt !== this.signInAttempt) {
+      server.close()
+      throw new Error('Авторизация отменена.')
+    }
     const redirectUri = `http://127.0.0.1:${port}/callback`
 
     const codePromise = new Promise<string>((resolve, reject) => {
@@ -423,6 +454,9 @@ export class ZipplyAuthService extends EventEmitter {
       await this.deps.openExternal(authUrl.toString())
       const code = await codePromise
       const tokens = await this.exchangeAuthorizationCode(discovery.token_endpoint, code, redirectUri, codeVerifier)
+      if (attempt !== this.signInAttempt) throw new Error('Авторизация отменена.')
+      await this.resetAccount()
+      if (attempt !== this.signInAttempt) throw new Error('Авторизация отменена.')
       this.writeTokens(tokens)
       this.updateState({
         authMode: 'zipply',
@@ -434,6 +468,7 @@ export class ZipplyAuthService extends EventEmitter {
       await this.syncInBackground()
       return this.getState()
     } catch (error) {
+      if (attempt !== this.signInAttempt) throw error
       this.cancelSignIn()
       const msg = error instanceof Error ? error.message : 'Не удалось войти через Zipply.'
       this.updateState({
@@ -473,20 +508,30 @@ export class ZipplyAuthService extends EventEmitter {
     return true
   }
 
+  private invalidateSession(): void {
+    this.sessionEpoch++
+    this.refreshPromise = null
+    this.modelsRefreshPromise = null
+    this.profileRefreshPromise = null
+    this.clearTokens()
+  }
+
+  private async resetAccount(): Promise<void> {
+    this.invalidateSession()
+    const epoch = this.sessionEpoch
+    this.updateState({
+      profile: null, limits: null, history: null, models: [], modelsFetchedAt: null,
+      avatarVersion: this.cachedState.avatarVersion + 1
+    })
+    await this.clearAvatarCache()
+    if (epoch !== this.sessionEpoch) throw new ZipplyAuthExpiredError()
+  }
+
   public async signOut(): Promise<ZipplyAuthState> {
     this.cancelSignIn()
     const tokens = this.readTokens()
-    if (tokens) {
-      try {
-        const discovery = await this.getDiscovery()
-        await Promise.allSettled([
-          this.revokeToken(discovery.revocation_endpoint, tokens.refreshToken),
-          this.revokeToken(discovery.revocation_endpoint, tokens.accessToken)
-        ])
-      } catch { /* best-effort revoke */ }
-    }
-    this.clearTokens()
-    await this.clearAvatarCache()
+    this.invalidateSession()
+    const clearing = this.clearAvatarCache()
     this.updateState({
       authMode: 'unselected',
       sessionStatus: 'signed_out',
@@ -498,6 +543,16 @@ export class ZipplyAuthService extends EventEmitter {
       modelsFetchedAt: null,
       lastError: null
     })
+    if (tokens) {
+      try {
+        const discovery = await this.getDiscovery()
+        await Promise.allSettled([
+          this.revokeToken(discovery.revocation_endpoint, tokens.refreshToken),
+          this.revokeToken(discovery.revocation_endpoint, tokens.accessToken)
+        ])
+      } catch { /* best-effort revoke */ }
+    }
+    await clearing
     return this.getState()
   }
 
@@ -524,6 +579,7 @@ export class ZipplyAuthService extends EventEmitter {
       return current.accessToken
     }
     if (this.refreshPromise) return this.refreshPromise
+    const epoch = this.sessionEpoch
 
     const run = (async (): Promise<string> => {
       const discovery = await this.getDiscovery()
@@ -541,6 +597,7 @@ export class ZipplyAuthService extends EventEmitter {
         body: body.toString(),
         signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
       })
+      if (epoch !== this.sessionEpoch) throw new ZipplyAuthExpiredError()
       if (response.status === 400 || response.status === 401) {
         this.deps.onAuthRefreshFailure?.()
         this.handleExpiredTokens()
@@ -555,6 +612,7 @@ export class ZipplyAuthService extends EventEmitter {
         expires_in?: number
         scope?: string
       }
+      if (epoch !== this.sessionEpoch) throw new ZipplyAuthExpiredError()
       if (!payload.access_token || !payload.refresh_token) {
         this.handleExpiredTokens()
         throw new ZipplyAuthExpiredError()
@@ -569,7 +627,7 @@ export class ZipplyAuthService extends EventEmitter {
       this.updateState({ sessionStatus: 'authenticated', lastError: null })
       return next.accessToken
     })().finally(() => {
-      this.refreshPromise = null
+      if (epoch === this.sessionEpoch) this.refreshPromise = null
     })
 
     this.refreshPromise = run
@@ -588,6 +646,7 @@ export class ZipplyAuthService extends EventEmitter {
   public createAuthorizedFetch(): typeof fetch {
     const trusted = new URL(this.apiBaseUrl)
     return async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
+      const epoch = this.sessionEpoch
       const initialRawUrl = typeof input === 'string'
         ? input
         : input instanceof URL
@@ -618,6 +677,10 @@ export class ZipplyAuthService extends EventEmitter {
             redirect: 'manual',
             headers
           })
+          if (currentUrl.pathname.startsWith('/api/code/') && !currentUrl.pathname.endsWith('/models')) {
+            const request = Number.parseInt((res.headers.get('x-request-id') || '').replaceAll('-', '').slice(0,12),16)
+            measure({ kind:5, status:res.status, ms:Date.now()-startedAt, task:taskContext.getStore() ?? 0, request:request || 0 })
+          }
           this.deps.onHttpOutcome?.(res.status, Date.now() - startedAt)
           if (!manualRedirect && res.status >= 300 && res.status < 400) {
             const location = res.headers.get('location')
@@ -639,6 +702,7 @@ export class ZipplyAuthService extends EventEmitter {
       if (response.status !== 401 || init?.signal?.aborted) {
         return response
       }
+      if (epoch !== this.sessionEpoch) throw new ZipplyAuthExpiredError()
       const refreshed = await this.refreshSession(token)
       return sendWithToken(refreshed)
     }
@@ -646,6 +710,17 @@ export class ZipplyAuthService extends EventEmitter {
 
   public async refreshProfileAndLimits(): Promise<ZipplyAuthState> {
     if (!this.hasTokens()) return this.getState()
+    if (this.profileRefreshPromise) return this.profileRefreshPromise
+    const run = this.fetchProfileAndLimits(this.sessionEpoch)
+    this.profileRefreshPromise = run
+    try {
+      return await run
+    } finally {
+      if (this.profileRefreshPromise === run) this.profileRefreshPromise = null
+    }
+  }
+
+  private async fetchProfileAndLimits(epoch: number): Promise<ZipplyAuthState> {
     const authedFetch = this.createAuthorizedFetch()
     const timeZoneId = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
     const historyUrl = `${this.apiBaseUrl}/api/auth/me/limits/history?days=196&timeZoneId=${encodeURIComponent(timeZoneId)}`
@@ -655,16 +730,19 @@ export class ZipplyAuthService extends EventEmitter {
       authedFetch(historyUrl, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
     ])
 
+    if (epoch !== this.sessionEpoch) return this.getState()
     let nextProfile = this.cachedState.profile
     let nextAvatarVersion = this.cachedState.avatarVersion
     if (meRes.status === 'fulfilled' && meRes.value.ok) {
       const mePayload = await this.readJsonSafely<unknown>(meRes.value, 'profile')
       const parsed = mePayload ? mapUserDtoToProfile(mePayload) : null
-      if (parsed) {
+      if (parsed && epoch === this.sessionEpoch) {
+        const previous = nextProfile
         nextProfile = parsed
-        const avatarTarget = parsed.avatarUrl || '/api/auth/me/avatar'
-        const updated = await this.fetchAndCacheAvatar(authedFetch, avatarTarget)
-        if (updated) nextAvatarVersion++
+        const changed = previous && (previous.id !== parsed.id || previous.avatarUrl !== parsed.avatarUrl)
+        if (changed) await this.clearAvatarCache()
+        const updated = parsed.avatarUrl && await this.fetchAndCacheAvatar(authedFetch, parsed.avatarUrl, parsed.id, epoch)
+        if (changed || updated) nextAvatarVersion++
       }
     }
 
@@ -683,6 +761,7 @@ export class ZipplyAuthService extends EventEmitter {
       }
     }
 
+    if (epoch !== this.sessionEpoch) return this.getState()
     this.updateState({
       profile: nextProfile,
       avatarVersion: nextAvatarVersion,
@@ -699,6 +778,7 @@ export class ZipplyAuthService extends EventEmitter {
 
   public async refreshModels(options: { force?: boolean } = {}): Promise<ZipplyAuthState> {
     if (!this.hasTokens()) return this.getState()
+    const epoch = this.sessionEpoch
     const fetchedAt = this.cachedState.modelsFetchedAt
     if (
       !options.force &&
@@ -718,8 +798,10 @@ export class ZipplyAuthService extends EventEmitter {
       if (!res.ok) {
         throw new Error(`Не удалось загрузить каталог моделей Zipply (HTTP ${res.status}).`)
       }
-      const models = normalizeCodeModelsResponse(await res.json())
-      if (models.length > 0) {
+      const payload = await res.json() as { data?: unknown[] }
+      const models = normalizeCodeModelsResponse(payload)
+      const list = Array.isArray(payload) ? payload : payload?.data
+      if (epoch === this.sessionEpoch && (models.length > 0 || (Array.isArray(list) && list.length === 0))) {
         this.updateState({ models, modelsFetchedAt: Date.now(), lastError: null })
       }
       return this.getState()
@@ -737,10 +819,20 @@ export class ZipplyAuthService extends EventEmitter {
 
   public async syncInBackground(): Promise<void> {
     if (!this.hasTokens()) return
+    const epoch = this.sessionEpoch
+    const previous = this.cachedState.limits
     await Promise.allSettled([this.refreshProfileAndLimits(), this.refreshModels()])
+    const next = this.cachedState.limits
+    if (epoch === this.sessionEpoch && previous && next && (
+      previous.subscription?.planId !== next.subscription?.planId ||
+      Boolean(previous.wallet?.available) !== Boolean(next.wallet?.available)
+    )) {
+      await this.refreshModels({ force: true }).catch(() => {})
+    }
   }
 
   public dispose(): void {
+    this.sessionEpoch++
     this.cancelSignIn()
   }
 
@@ -757,12 +849,13 @@ export class ZipplyAuthService extends EventEmitter {
     }
   }
 
-  private async fetchAndCacheAvatar(authedFetch: typeof fetch, avatarPath: string): Promise<boolean> {
+  private async fetchAndCacheAvatar(authedFetch: typeof fetch, avatarPath: string, profileId: string, epoch: number): Promise<boolean> {
     try {
       const apiOrigin = new URL(this.apiBaseUrl).origin
       let currentUrl = new URL(avatarPath, this.apiBaseUrl)
       let res: Response | null = null
       for (let hop = 0; hop <= 3; hop++) {
+        if (epoch !== this.sessionEpoch) return false
         if (currentUrl.username || currentUrl.password) return false
         const isSameOrigin = currentUrl.origin === apiOrigin
         if (!isSameOrigin && currentUrl.protocol !== 'https:') return false
@@ -780,6 +873,7 @@ export class ZipplyAuthService extends EventEmitter {
       if (!res) return false
       if (res.status === 404) {
         const hadCached = Boolean(this.cachedAvatar) || await this.hasAvatarCacheFiles()
+        if (epoch !== this.sessionEpoch) return false
         await this.clearAvatarCache()
         return hadCached
       }
@@ -790,13 +884,19 @@ export class ZipplyAuthService extends EventEmitter {
       const bytes = new Uint8Array(await res.arrayBuffer())
       if (bytes.length === 0 || bytes.length > MAX_AVATAR_BYTES) return false
       const mimeType = resolveImageMimeType(rawMime, bytes)
-      if (!mimeType) return false
-      this.cachedAvatar = { bytes, mimeType }
-      await fs.mkdir(path.dirname(this.avatarBinPath), { recursive: true })
-      await Promise.all([
-        fs.writeFile(this.avatarBinPath, bytes),
-        fs.writeFile(this.avatarMetaPath, JSON.stringify({ mimeType }), 'utf8')
-      ])
+      if (!mimeType || epoch !== this.sessionEpoch) return false
+      if (this.cachedAvatar?.profileId === profileId && this.cachedAvatar.mimeType === mimeType &&
+          Buffer.from(this.cachedAvatar.bytes).equals(bytes)) return false
+      this.cachedAvatar = { profileId, bytes, mimeType }
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+      this.avatarWrites = this.avatarWrites.then(async () => {
+        await fs.mkdir(path.dirname(this.avatarBinPath), { recursive: true })
+        await Promise.allSettled([
+          fs.writeFile(this.avatarBinPath, bytes),
+          fs.writeFile(this.avatarMetaPath, JSON.stringify({ profileId, mimeType, sha256 }), 'utf8')
+        ])
+      }).catch(() => {})
+      await this.avatarWrites
       return true
     } catch {
       return false
@@ -814,7 +914,10 @@ export class ZipplyAuthService extends EventEmitter {
 
   private async clearAvatarCache(): Promise<void> {
     this.cachedAvatar = null
-    await Promise.allSettled([fs.unlink(this.avatarBinPath), fs.unlink(this.avatarMetaPath)])
+    this.avatarWrites = this.avatarWrites.then(async () => {
+      await Promise.allSettled([fs.unlink(this.avatarBinPath), fs.unlink(this.avatarMetaPath)])
+    })
+    await this.avatarWrites
   }
 
   private async getDiscovery(): Promise<DiscoveryMetadata> {
@@ -947,8 +1050,11 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   private handleExpiredTokens(): void {
-    this.clearTokens()
+    this.invalidateSession()
+    void this.clearAvatarCache()
     this.updateState({
+      profile: null, limits: null, history: null, models: [], modelsFetchedAt: null,
+      avatarVersion: this.cachedState.avatarVersion + 1,
       sessionStatus: 'expired',
       lastError: 'Сессия Zipply истекла — войдите снова или переключитесь на свой API.'
     })

@@ -37,8 +37,8 @@ export interface AppStatusSnapshot {
   error: string | null
 }
 
-export const ZIPPLY_STATUS_API_URL = 'https://api.zipply.my/api/app/status'
-export const ZIPPLY_FALLBACK_STATUS_URL = 'https://zipply.my/api/app/status'
+export const ZIPPLY_STATUS_API_URL = 'https://zipply.my/api/app/status'
+export const ZIPPLY_FALLBACK_STATUS_URL = 'https://api.zipply.my/api/app/status'
 
 const MODES = new Set<AppServiceMode>(['operational', 'degraded', 'maintenance'])
 const COMP_STATUSES = new Set<AppComponentStatus>(['operational', 'degraded', 'outage', 'maintenance'])

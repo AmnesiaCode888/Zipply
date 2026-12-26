@@ -1,7 +1,9 @@
 /**
  * ContextCompactor — Context window management & message compaction.
  */
+import { createHash } from 'node:crypto'
 import type { AgentTaskState } from './Blackboard'
+import { planForModel, summaryTranscript } from './PlanProgress'
 import { AttachmentResolver, type AttachmentResolutionMap } from './AttachmentResolver'
 import { DEFAULT_MODEL_CONTEXT_LENGTH } from '../../../shared/models'
 
@@ -33,11 +35,12 @@ export interface CompactorOptions {
   force?: boolean
   taskState?: AgentTaskState
   attachmentMeta?: AttachmentResolutionMap
+  currentRead?: (path: string, version: string) => Promise<boolean>
   [key: string]: unknown
 }
 
 export class ContextCompactor {
-  static readonly DEFAULT_MAX_HISTORY_MESSAGES = 60
+  static readonly DEFAULT_MAX_HISTORY_MESSAGES = 0
   static readonly KEEP_RECENT_TOKENS = 15_000
   static readonly RUNTIME_CONTEXT_NAME = 'zipply_runtime_context'
   static readonly SYSTEM_REMINDER_NAME = 'zipply_system_reminder'
@@ -58,7 +61,7 @@ export class ContextCompactor {
       confirmedFacts: [...state.confirmedFacts],
       ...(state.userCorrections?.length ? { userCorrections: [...state.userCorrections] } : {}),
       ...(state.checksSummary?.length ? { checksSummary: [...state.checksSummary] } : {}),
-      ...(state.plan?.length ? { plan: state.plan } : {}),
+      ...(state.plan?.length ? { plan: planForModel(state.plan) } : {}),
       nextStep: state.nextStep
     }
     return `${this.TASK_STATE_OPEN}\n${JSON.stringify(record)}\n${this.TASK_STATE_CLOSE}`
@@ -108,7 +111,7 @@ export class ContextCompactor {
       if (message.name === this.RUNTIME_CONTEXT_NAME) {
         runtimeIdx = i
       }
-      if (typeof message.content === 'string' && message.content.includes(this.TASK_STATE_OPEN)) {
+      if (message.name === this.RUNTIME_CONTEXT_NAME && typeof message.content === 'string' && message.content.includes(this.TASK_STATE_OPEN)) {
         message.content = message.content.replace(this.TASK_STATE_PATTERN, '').trim()
       }
     }
@@ -212,7 +215,8 @@ export class ContextCompactor {
     if (!eqArr(prev.confirmedFacts, next.confirmedFacts)) diff.confirmedFacts = [...next.confirmedFacts]
     if (!eqArr(prev.userCorrections, next.userCorrections)) diff.userCorrections = [...(next.userCorrections ?? [])]
     if (!eqArr(prev.checksSummary, next.checksSummary)) diff.checksSummary = [...(next.checksSummary ?? [])]
-    if (!eqArr(prev.plan, next.plan)) diff.plan = next.plan ?? []
+    const nextPlan = planForModel(next.plan ?? [])
+    if (!eqArr(planForModel(prev.plan ?? []), nextPlan)) diff.plan = nextPlan
     if (prev.nextStep !== next.nextStep) diff.nextStep = next.nextStep
     if (Object.keys(diff).length === 0) return null
     return `<state_delta>\n${JSON.stringify(diff)}\n</state_delta>`
@@ -220,7 +224,7 @@ export class ContextCompactor {
 
   /** Large windows (>=200K) tolerate full history far better than frequent mid-history KV-cache invalidations. */
   static resolveSoftMaskThreshold(limit: number, baseBudget: number): number {
-    if (limit >= 200_000) return Math.floor(baseBudget * 0.65)
+    if (limit >= 200_000) return Math.floor(baseBudget * 0.6)
     return Math.min(baseBudget, 80_000)
   }
 
@@ -247,26 +251,30 @@ export class ContextCompactor {
     return `[masked ${parts.join(' ')}; re-read if needed]`
   }
 
-  /** Lightweight structural signature for verifying a precomputed summary still matches its message slice. */
   static computeSliceSignature(messages: readonly OpenAiMessage[]): string {
-    return `${messages.length}:${messages.map(m => `${m.role}:${m.name || ''}:${m.tool_call_id || ''}:${m.tool_calls?.length || 0}`).join(',')}`
+    return createHash('sha256').update(JSON.stringify(messages)).digest('hex')
   }
 
-  /** Finds a safe split index preserving at least keepRecentTokens in the exact tail without splitting tool call/result pairs. */
+  static recentTokens(budget: number): number {
+    return Math.max(1, Math.floor(budget * 0.4))
+  }
+
   static computeRecentTailSplit(
     messages: OpenAiMessage[],
     keepRecentTokens = ContextCompactor.KEEP_RECENT_TOKENS,
     meta?: AttachmentResolutionMap
   ): number {
     if (messages.length <= 2) return -1
-    let tailTokens = 0
-    let split = messages.length
+    // Only split at a user boundary. Never separate a tool call from its result.
+    let tokens = 0
+    let split = -1
     for (let i = messages.length - 1; i >= 1; i--) {
-      tailTokens += Math.ceil(this._messageChars(messages[i], meta) / 3.2)
+      tokens += Math.ceil(this._messageChars(messages[i], meta) / 3.2)
+      if (!this.isRealUserMessage(messages[i])) continue
+      if (tokens > keepRecentTokens && split >= 0) break
       split = i
-      if (tailTokens >= keepRecentTokens && messages[i].role !== 'tool') break
+      if (tokens >= keepRecentTokens) break
     }
-    while (split > 1 && messages[split].role === 'tool') split--
     return split > 1 ? split : -1
   }
 
@@ -274,21 +282,20 @@ export class ContextCompactor {
     return content.startsWith('[masked tool=') || (content.startsWith('[Результат ') && content.includes('скрыт'))
   }
 
-  private static countMaskableToolOutputs(messages: OpenAiMessage[], keepRecentTools = 6): number {
-    const toolIndices: number[] = []
-    for (let i = 0; i < messages.length; i++) {
-      if (messages[i].role === 'tool' && messages[i].name !== 'stage_message') toolIndices.push(i)
+  private static deduplicateTools(messages: OpenAiMessage[]): OpenAiMessage[] {
+    const seen = new Map<string, Set<string>>()
+    const result = messages.map(m => ({ ...m }))
+    for (let i = result.length - 1; i >= 0; i--) {
+      const m = result[i]
+      if (m.role !== 'tool' || m.name === 'stage_message' || typeof m.content !== 'string'
+        || m.content.length <= 350 || this.isMaskedToolContent(m.content)) continue
+      const name = m.name || 'tool'
+      const outputs = seen.get(name) ?? new Set<string>()
+      if (outputs.has(m.content)) m.content = this.formatMaskedToolResult(m)
+      else outputs.add(m.content)
+      seen.set(name, outputs)
     }
-    if (toolIndices.length <= keepRecentTools) return 0
-    const cutoff = toolIndices.length - keepRecentTools
-    let count = 0
-    for (let i = 0; i < cutoff; i++) {
-      const msg = messages[toolIndices[i]]
-      if (typeof msg.content !== 'string' || msg.content.length <= 350) continue
-      if (this.isMaskedToolContent(msg.content)) continue
-      count++
-    }
-    return count
+    return result
   }
 
   private static maskStaleToolOutputs(messages: OpenAiMessage[], keepRecentTools = 4): OpenAiMessage[] {
@@ -308,54 +315,9 @@ export class ContextCompactor {
     return result
   }
 
-  static async compactAsync(messages: OpenAiMessage[], options: CompactorOptions = {}): Promise<OpenAiMessage[]> {
-    const preservePrefix = options.preserveExistingPrefix === true
-    if (!preservePrefix) {
-      messages = this.withTaskState(messages, options.taskState)
-    }
-    // Summarize older turns before enforcing a message-count limit; dropping them
-    // here silently erased earlier user requests even when the context still fit.
-    const historyLimit = options.maxHistoryMessages ?? this.DEFAULT_MAX_HISTORY_MESSAGES
-    const overHistoryLimit = historyLimit > 0 && messages.length > historyLimit && !!options.summarize
+  static async summarizeHistory(oldMessages: OpenAiMessage[], options: CompactorOptions): Promise<string> {
     const meta = options.attachmentMeta
-    const limit = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)
-    const reserve = Math.max(Math.floor(limit * 0.2), typeof options.maxTokens === 'number' ? options.maxTokens : 0)
-    // The provider receives tool schemas on every request too.
-    const schemaTokens = typeof options.toolSchemaTokens === 'number' ? options.toolSchemaTokens : 0
-    const baseBudget = Math.max(1, limit - reserve - schemaTokens)
-    const initialTokens = this._estimateTokens(messages, meta)
-    const softMaskThreshold = this.resolveSoftMaskThreshold(limit, baseBudget)
-    if (!options.force && !overHistoryLimit && initialTokens <= softMaskThreshold) return messages.map(m => ({ ...m }))
-
-    // For large context windows, mask stale tool bodies only in larger waves (>= 12)
-    // once over the window-aware threshold to preserve KV/prefix cache across rounds.
-    if (!options.force && !overHistoryLimit && initialTokens <= baseBudget) {
-      if (this.countMaskableToolOutputs(messages, 6) < 12) return messages.map(m => ({ ...m }))
-      return this.maskStaleToolOutputs(messages, 6)
-    }
-    if (preservePrefix) {
-      messages = this.withTaskState(messages, options.taskState)
-    }
-
-    // When forced after a provider context-limit rejection, target a tighter budget
-    // so compaction actually shrinks the payload even if our token estimate was optimistic.
-    const budget = options.force && initialTokens <= baseBudget
-      ? Math.max(1, Math.floor(initialTokens * 0.7))
-      : baseBudget
-
-    // Cheap deterministic observation masking first: drop stale tool bodies before paying for LLM summarization.
-    const masked = this.maskStaleToolOutputs(messages, 4)
-    if (!options.force && !overHistoryLimit && this._estimateTokens(masked, meta) <= budget) {
-      return masked
-    }
-
-    const userIndexes = masked.map((m, i) => this.isRealUserMessage(m) ? i : -1).filter(i => i >= 0)
-    // Keep two recent turns when they fit; otherwise preserve the latest one.
-    const candidate = userIndexes.length >= 3 ? userIndexes[userIndexes.length - 2] : undefined
-    const split = candidate !== undefined && this._estimateTokens([masked[0], ...masked.slice(candidate)], meta) < budget * 0.6
-      ? candidate : userIndexes[userIndexes.length - 1]
-    let result = masked.map(m => ({ ...m }))
-    const expandAttachmentsForSummary = ({ responsesOutput: _responsesOutput, reasoning_content: _reasoningContent, content: originalContent, ...msg }: OpenAiMessage): OpenAiMessage => {
+    const expandAttachmentsForSummary = ({ anthropicBlocks: _blocks, responsesOutput: _responsesOutput, reasoning_content: _reasoningContent, content: originalContent, ...msg }: OpenAiMessage): OpenAiMessage => {
       const summaryContent = AttachmentResolver.withoutGeneratedImages(originalContent)
       if (!Array.isArray(summaryContent)) return { ...msg, content: summaryContent }
       const content = summaryContent.map((part) => {
@@ -370,35 +332,6 @@ export class ContextCompactor {
       })
       return { ...msg, content }
     }
-    const truncateMessageForSummary = (message: OpenAiMessage, maxContentChars: number): void => {
-      if (typeof message.content === 'string' && message.content.length > maxContentChars) {
-        const keep = Math.max(80, maxContentChars)
-        const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
-        message.content = `${message.content.slice(0, head)}\n[Содержимое усечено перед резюмированием.]\n${tail ? message.content.slice(-tail) : ''}`
-      } else if (Array.isArray(message.content)) {
-        const keep = Math.max(80, maxContentChars)
-        const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
-        message.content = message.content.map((part) => {
-          if (part.type === 'text' && typeof part.text === 'string' && part.text.length > maxContentChars) {
-            return {
-              ...part,
-              text: `${part.text.slice(0, head)}\n[Содержимое усечено перед резюмированием.]\n${tail ? part.text.slice(-tail) : ''}`
-            }
-          }
-          return part
-        })
-      }
-      if (message.tool_calls?.length) {
-        message.tool_calls = message.tool_calls.map((tc) =>
-          tc.function.arguments && tc.function.arguments.length > maxContentChars
-            ? {
-                ...tc,
-                function: { ...tc.function, arguments: `${tc.function.arguments.slice(0, Math.max(60, maxContentChars))}...` }
-              }
-            : tc
-        )
-      }
-    }
     const callSummarizer = async (chunk: OpenAiMessage[]): Promise<string> => {
       let summary: string
       try { summary = (await options.summarize!(chunk)).trim() }
@@ -409,116 +342,153 @@ export class ContextCompactor {
       if (!summary) throw new Error('Не удалось выполнить резюмирование контекста: модель вернула пустой ответ.')
       return summary
     }
-    const precomputed = options.precomputedSummary as { splitIndex: number; summary: string; sliceSignature?: string } | undefined
-    const summarize = async (oldMessages: OpenAiMessage[], precomputedText?: string): Promise<string> => {
-      if (precomputedText && precomputedText.trim()) return precomputedText.trim()
-      if (!options.summarize) throw new Error('Не удалось выполнить резюмирование контекста.')
-      // The summarizer is another model request with its own context limit.
-      // Shrink tool outputs first, then other oversized messages, and chunk if still above budget.
-      const input = oldMessages
-        .filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
-        .map(expandAttachmentsForSummary)
-        .filter(m => m.name !== this.TOOL_ATTACHMENTS_NAME || !Array.isArray(m.content) || m.content.length > 0)
-      const inputBudget = typeof options.summaryInputBudgetTokens === 'number' ? options.summaryInputBudgetTokens : undefined
-      if (inputBudget === undefined) {
-        return callSummarizer(input)
-      }
-      const maxChars = Math.max(512, Math.floor(inputBudget * 3.2))
-      let currentJsonLen = JSON.stringify(input).length
-      for (const message of input) {
-        if (currentJsonLen <= maxChars) break
-        if (message.role !== 'tool' || typeof message.content !== 'string') continue
-        const prevContent = message.content
-        const overflow = currentJsonLen - maxChars
-        const keep = Math.max(0, prevContent.length - overflow - 150)
-        if (keep >= prevContent.length) continue
-        const head = Math.ceil(keep / 2); const tail = Math.floor(keep / 2)
-        message.content = `${prevContent.slice(0, head)}\n[Результат усечён перед резюмированием.]\n${tail ? prevContent.slice(-tail) : ''}`
-        currentJsonLen -= JSON.stringify(prevContent).length - JSON.stringify(message.content).length
-      }
-      if (currentJsonLen <= maxChars) {
-        return callSummarizer(input)
-      }
-      // Shrink any individual oversized messages so every single item fits inside a chunk.
-      const perMessageCap = Math.max(200, Math.floor(maxChars * 0.45))
-      for (const message of input) {
-        if (JSON.stringify(message).length > perMessageCap) {
-          truncateMessageForSummary(message, perMessageCap)
-        }
-      }
-      if (JSON.stringify(input).length <= maxChars) {
-        return callSummarizer(input)
-      }
-      // Chunked incremental summarization for very long histories (hundreds of messages).
-      const chunkBudget = Math.max(512, Math.floor(maxChars * 0.85))
-      let runningSummary = ''
-      let idx = 0
-      while (idx < input.length) {
-        const chunk: OpenAiMessage[] = runningSummary
-          ? [{ role: 'user', name: this.SUMMARY_NAME, content: `Предыдущее резюме диалога:\n${runningSummary}` }]
-          : []
-        let chunkLen = JSON.stringify(chunk).length
-        while (idx < input.length) {
-          const item = input[idx]
-          const itemLen = JSON.stringify(item).length + 2
-          if (chunk.length > (runningSummary ? 1 : 0) && chunkLen + itemLen > chunkBudget) break
-          if (chunkLen + itemLen > maxChars && chunk.length === 0) {
-            truncateMessageForSummary(item, Math.max(120, Math.floor(chunkBudget * 0.6)))
-          }
-          chunk.push(item)
-          chunkLen += JSON.stringify(item).length + 2
-          idx++
-          if (chunkLen >= chunkBudget) break
-        }
-        runningSummary = await callSummarizer(chunk)
-        if (runningSummary.length > Math.floor(maxChars * 0.35)) {
-          runningSummary = runningSummary.slice(0, Math.floor(maxChars * 0.35))
-        }
-      }
-      return runningSummary
+    if (!options.summarize) throw new Error('Не удалось выполнить резюмирование контекста.')
+    // The summarizer is another model request with its own context limit.
+    // Keep individual observations intact whenever the summary model can accept them.
+    const input = (await summaryTranscript(oldMessages, options.taskState, options.currentRead))
+      .filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+      .map(expandAttachmentsForSummary)
+      .filter(m => m.name !== this.TOOL_ATTACHMENTS_NAME || !Array.isArray(m.content) || m.content.length > 0)
+    const inputBudget = typeof options.summaryInputBudgetTokens === 'number' ? options.summaryInputBudgetTokens : undefined
+    if (inputBudget === undefined) {
+      return callSummarizer(input)
     }
+    const maxChars = Math.max(512, Math.floor(inputBudget * 3.2))
+    if (JSON.stringify(input).length <= maxChars) return callSummarizer(input)
+    // Split very large records as data instead of deleting their middle. The
+    // summary model receives JSON, not executable tool calls.
+    const cap = Math.floor(maxChars * 0.55)
+    const parts: OpenAiMessage[] = []
+    for (const message of input) {
+      const serialized = JSON.stringify(message)
+      if (serialized.length <= cap) {
+        parts.push(message)
+        continue
+      }
+      const text = typeof message.content === 'string' && !message.tool_calls?.length
+        ? message.content : serialized
+      for (let offset = 0; offset < text.length;) {
+        let size = Math.min(cap - 96, text.length - offset)
+        const part: OpenAiMessage = { role: message.role, name: message.name, content: '' }
+        do {
+          part.content = text.slice(offset, offset + size)
+          if (JSON.stringify(part).length <= cap) break
+          size = Math.floor(size / 2)
+        } while (size > 0)
+        if (!size) throw new Error('Слишком мало места для резюме. История сохранена.')
+        parts.push(part)
+        offset += size
+      }
+    }
+
+    let runningSummary = ''
+    let index = 0
+    while (index < parts.length) {
+      const chunk: OpenAiMessage[] = runningSummary
+        ? [{ role: 'user', name: this.SUMMARY_NAME, content: runningSummary }]
+        : []
+      let length = JSON.stringify(chunk).length
+      const start = index
+      while (index < parts.length) {
+        const size = JSON.stringify(parts[index]).length + (chunk.length ? 1 : 0)
+        if (length + size > maxChars) break
+        chunk.push(parts[index++])
+        length += size
+      }
+      if (index === start) throw new Error('Резюме не помещается вместе с продолжением. История сохранена.')
+      runningSummary = await callSummarizer(chunk)
+    }
+    return runningSummary
+  }
+
+  static async compactAsync(messages: OpenAiMessage[], options: CompactorOptions = {}): Promise<OpenAiMessage[]> {
+    const preservePrefix = options.preserveExistingPrefix === true
+    if (!preservePrefix) {
+      messages = this.withTaskState(messages, options.taskState)
+    }
+    const overHistoryLimit = !!options.maxHistoryMessages && options.maxHistoryMessages > 0
+      && messages.length > options.maxHistoryMessages && !!options.summarize
+    const meta = options.attachmentMeta
+    const limit = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)
+    const reserve = Math.max(Math.floor(limit * 0.2), typeof options.maxTokens === 'number' ? options.maxTokens : 0)
+    // The provider receives tool schemas on every request too.
+    const schemaTokens = typeof options.toolSchemaTokens === 'number' ? options.toolSchemaTokens : 0
+    const baseBudget = Math.max(1, limit - reserve - schemaTokens)
+    const initialTokens = this._estimateTokens(messages, meta)
+    if (!options.force && !overHistoryLimit && initialTokens <= baseBudget * 0.9) {
+      if (initialTokens <= this.resolveSoftMaskThreshold(limit, baseBudget)) return messages.map(m => ({ ...m }))
+      return this.deduplicateTools(messages)
+    }
+    if (preservePrefix) {
+      messages = this.withTaskState(messages, options.taskState)
+    }
+
+    // When forced after a provider context-limit rejection, target a tighter budget
+    // so compaction actually shrinks the payload even if our token estimate was optimistic.
+    const budget = options.force && initialTokens <= baseBudget
+      ? Math.max(1, Math.floor(initialTokens * 0.7))
+      : baseBudget
+
+    // Build the summary from original observations, before any lossy masking.
+    const summarize = (slice: OpenAiMessage[]) => this.summarizeHistory(slice, options)
+    const precomputed = options.precomputedSummary as { splitIndex: number; summary: string; sliceSignature?: string } | undefined
+    const recent = this.computeRecentTailSplit(messages, this.recentTokens(budget), meta)
+    const latest = messages.findLastIndex(m => this.isRealUserMessage(m))
+    const split = recent > 1 ? recent : latest
+    let result = messages.map(m => ({ ...m }))
     const canUsePrecomputed = Boolean(
       precomputed &&
       precomputed.splitIndex > 1 &&
-      precomputed.splitIndex < masked.length &&
+      precomputed.splitIndex <= latest &&
+      this._estimateTokens(messages.slice(precomputed.splitIndex), meta) < budget * 0.9 &&
       precomputed.summary.trim() &&
-      masked[precomputed.splitIndex].role !== 'tool' &&
+      this.isRealUserMessage(messages[precomputed.splitIndex]) &&
       (!precomputed.sliceSignature ||
         this.computeSliceSignature(
-          masked.slice(1, precomputed.splitIndex).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+          messages.slice(1, precomputed.splitIndex).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
         ) === precomputed.sliceSignature)
     )
     if (canUsePrecomputed && precomputed) {
-      const runtimeBeforeSplit = masked.slice(1, precomputed.splitIndex).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
+      const runtimeBeforeSplit = messages.slice(1, precomputed.splitIndex).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
       result = [
-        masked[0],
+        messages[0],
         { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${precomputed.summary.trim()}` },
         ...(runtimeBeforeSplit ? [{ ...runtimeBeforeSplit }] : []),
-        ...masked.slice(precomputed.splitIndex)
+        ...result.slice(precomputed.splitIndex)
       ]
-    } else if (split !== undefined && split > 1) {
-      const runtimeBeforeSplit = masked.slice(1, split).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
-      const oldSlice = masked.slice(1, split).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
-      if (oldSlice.length > 0) {
+    } else if (split > 1) {
+      const runtimeBeforeSplit = messages.slice(1, split).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
+      const oldSlice = messages.slice(1, split).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+      if (oldSlice.length > 0 && !(oldSlice.length === 1 && oldSlice[0].name === this.SUMMARY_NAME)) {
         const summary = await summarize(oldSlice)
         result = [
-          masked[0],
+          messages[0],
           { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${summary}` },
           ...(runtimeBeforeSplit ? [{ ...runtimeBeforeSplit }] : []),
-          ...masked.slice(split)
+          ...result.slice(split)
         ]
       }
     }
-    if (this._estimateTokens(result, meta) > budget) {
+    if (this._estimateTokens(result, meta) > budget * 0.9) {
       const latestUser = result.findLastIndex(m => this.isRealUserMessage(m))
       const lastCall = result.findLastIndex(m => m.role === 'assistant' && !!m.tool_calls?.length)
-      if (lastCall > latestUser + 1) {
-        const summary = await summarize(result.slice(latestUser + 1, lastCall))
-        result.splice(latestUser + 1, lastCall - latestUser - 1, {
+      if (latestUser >= 0 && lastCall > latestUser + 1) {
+        // Keep recent tool exchanges intact even during a single long user turn.
+        let boundary = lastCall
+        let remaining = this.recentTokens(budget)
+        for (let i = result.length - 1; i > latestUser + 1; i--) {
+          remaining -= Math.ceil(this._messageChars(result[i], meta) / 3.2)
+          if (remaining < 0) break
+          if (result[i].role === 'assistant' && result[i].tool_calls?.length) boundary = i
+        }
+        const actions = result.slice(latestUser + 1, boundary)
+        const summary = await summarize([result[latestUser], ...actions])
+        result.splice(latestUser + 1, actions.length, {
           role: 'user', name: this.SUMMARY_NAME, content: `${this.ACTION_SUMMARY_PREFIX}${summary}`
         })
       }
     }
+    if (this._estimateTokens(result, meta) > budget) result = this.maskStaleToolOutputs(result, 4)
     // Retain every remaining call/result pair and shorten large tool outputs
     // as a last resort; the explicit marker tells the model to reread.
     const budgetChars = Math.floor(budget * 3.2)
@@ -555,9 +525,11 @@ export class ContextCompactor {
         const oldSlice = result.slice(1, latestUser).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
         if (oldSlice.length > 0 && !(oldSlice.length === 1 && oldSlice[0].name === this.SUMMARY_NAME)) {
           const summary = await summarize(oldSlice)
+          const runtime = result.slice(1, latestUser).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
           result = [
             result[0],
             { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${summary}` },
+            ...(runtime ? [runtime] : []),
             ...result.slice(latestUser)
           ]
         }
@@ -567,7 +539,7 @@ export class ContextCompactor {
         const excessChars = totalChars - budgetChars
         if (excessChars <= 0) break
         const message = result[i]
-        if (message.name === this.RUNTIME_CONTEXT_NAME) continue
+        if (message.name === this.RUNTIME_CONTEXT_NAME || message.name === this.SUMMARY_NAME || this.isRealUserMessage(message)) continue
         if (typeof message.content === 'string' && message.content.length > 160) {
           const prevLen = message.content.length
           const keep = Math.max(80, prevLen - Math.ceil(excessChars) - 100)

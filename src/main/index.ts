@@ -188,11 +188,23 @@ app.whenReady().then(async () => {
       ? app.getVersion()
       : (typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : app.getVersion())
   let activeTelemetry: TelemetryService | undefined
+  const rawApiOrigin = process.env.ZIPPLY_API_ORIGIN?.trim().replace(/\/+$/, '')
+  const envApiOrigin =
+    rawApiOrigin && (/^https:\/\//i.test(rawApiOrigin) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(rawApiOrigin))
+      ? rawApiOrigin
+      : undefined
+  const rawWebOrigin = process.env.ZIPPLY_WEB_ORIGIN?.trim().replace(/\/+$/, '') || envApiOrigin
+  const envWebOrigin =
+    rawWebOrigin && (/^https:\/\//i.test(rawWebOrigin) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(rawWebOrigin))
+      ? rawWebOrigin
+      : undefined
   const authService = new ZipplyAuthService({
     userDataDir: app.getPath('userData'),
     secrets,
     storage,
     appVersion,
+    ...(envApiOrigin ? { apiBaseUrl: envApiOrigin } : {}),
+    ...(envWebOrigin ? { authorizeUiUrl: `${envWebOrigin}/oauth/authorize` } : {}),
     onAuthRefreshFailure: () => activeTelemetry?.recordAuthRefreshFailure(),
     onHttpOutcome: (status, latencyMs) => activeTelemetry?.recordHttpOutcome(status, latencyMs),
     openExternal: safeOpenExternal,
@@ -259,7 +271,14 @@ app.whenReady().then(async () => {
   })
   const appStatusService = new AppStatusService({
     currentVersion: appVersion,
-    getChannel: () => updateService.getChannel()
+    getChannel: () => updateService.getChannel(),
+    onRelease: (version, updatedAt) => {
+      const current = updateService.getState()
+      if (!current.checkedAt || ['checking', 'downloading', 'installing'].includes(current.status)) return
+      if (current.latestVersion !== version || current.publishedAt !== updatedAt) {
+        void updateService.checkForUpdates()
+      }
+    }
   })
   new AppStatusIpcHandler(appStatusService).register()
   appStatusService.start()
@@ -269,6 +288,7 @@ app.whenReady().then(async () => {
     storage,
     authService,
     userDataDir: app.getPath('userData'),
+    ...(envApiOrigin ? { apiBaseUrl: envApiOrigin } : {}),
     getUpdateStatus: () => updateService.getState().status,
     getLocale: () => app.getLocale?.() ?? null,
     onFatalCrash: () => {
@@ -525,7 +545,19 @@ app.whenReady().then(async () => {
   mainWindow.webContents.on('render-process-gone', () => agentIpcHandler.getRunService().cancelSender(senderId))
   mainWindow.on('show', () => trayManager.refresh())
   mainWindow.on('hide', () => trayManager.refresh())
-  void authService.syncInBackground().catch(() => {})
+  let lastSync = 0
+  const syncAccount = (force = false) => {
+    if (!force && Date.now() - lastSync < 5000) return
+    if (authService.getState().authMode !== 'zipply' || !authService.hasTokens()) return
+    lastSync = Date.now()
+    void authService.syncInBackground().catch(() => {})
+  }
+  syncAccount()
+  mainWindow.on('focus', () => syncAccount())
+  const accountTimer = setInterval(() => {
+    if (!mainWindow.isDestroyed() && mainWindow.isVisible()) syncAccount()
+  }, 120_000)
+  accountTimer.unref()
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (!debugLogger.isEnabled() || input.type !== 'keyDown') return
     const isF12 = input.key === 'F12'
@@ -537,6 +569,8 @@ app.whenReady().then(async () => {
   })
   voiceOverlay.attachMainWindow(mainWindow)
   const onSystemResume = () => {
+    syncAccount(true)
+    void appStatusService.refresh()
     scheduledTasks.refresh()
     if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send(POWER_RESUME_CHANNEL)
@@ -546,6 +580,7 @@ app.whenReady().then(async () => {
   scheduledTasks.refresh()
 
   shutdownServices = async () => {
+    clearInterval(accountTimer)
     authService.dispose()
     appStatusService.dispose()
     updateService.installOnQuitIfReady()

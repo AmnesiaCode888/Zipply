@@ -13,7 +13,7 @@ const file = path.join(root, 'agent-review-bundle.cjs')
 const mod = new Module(file, module)
 mod.filename = file
 mod.paths = projectRequire.resolve.paths('esbuild')
-const imports = ['index', 'tools/TerminalTool', 'tools/VerifyTool', 'tools/WorkspaceDiffTool', 'services/TerminalSessionManager',
+const imports = ['index', 'core/RunJournal', 'core/PlanProgress', 'core/ExplorationProgress', 'core/ContextCompactor', 'tools/TerminalTool', 'tools/VerifyTool', 'tools/WorkspaceDiffTool', 'services/TerminalSessionManager',
   'core/VisualContext', 'core/workspaceChangeIntent', 'core/VerificationEvidence', '../services/changes/WorkspaceChangesService',
   '../services/AgentRunService', '../ipc/AgentInteractionBroker']
 const output = projectRequire('esbuild').buildSync({
@@ -49,7 +49,7 @@ async function fixture(t) {
     }, undefined, cache)
     return { ...result, text: messages[0].content }
   }
-  async function run(goal, next, options = {}) {
+  async function run(goal, next, options = {}, observe = () => {}) {
     const requests = [], results = []
     let summary, history
     ChatService.chat = async (_config, messages, tools) => {
@@ -63,6 +63,7 @@ async function fixture(t) {
     await AgentRunner.run(agent, [{ role: 'user', content: goal }], {
       workspacePath: dir, model: 'test', accessMode: 'automatic', runLimits: { rounds: 12 }, ...options
     }, event => {
+      observe(event)
       if (event.type === 'history') history = event.messages
       if (event.type === 'run_summary') summary = event.summary
       if (event.type === 'tool_result') results.push(event)
@@ -72,6 +73,254 @@ async function fixture(t) {
   }
   return { dir, agent, run, tool, write, board }
 }
+
+test('step ids survive reorder, blocked dependencies are skipped and untrusted evidence is ignored', async t => {
+  const { tool, board } = await fixture(t)
+  const a = { id: 'a', text: 'Server', status: 'blocked', blocker: 'TOKEN=secret-value' }
+  const b = { id: 'b', text: 'Deploy', status: 'pending', dependsOn: ['a'] }
+  const c = { text: 'Inspect', status: 'pending' }
+  await tool('update_plan', { steps: [a, b, c] })
+  const state = board.getTaskState()
+  assert.equal(state.nextStep, 'Inspect')
+  assert.doesNotMatch(state.plan[0].blocker, /secret-value/)
+  const id = state.plan[2].id
+  await tool('update_plan', { steps: [c, b, a] })
+  assert.equal(board.getTaskState().plan[0].id, id)
+  await tool('update_plan', { steps: [{ ...c, status: 'completed', result: 'ok', evidence: [{ outcome: 'ok', kind: 'research' }] }] })
+  assert.equal(board.getTaskState().plan[0].status, 'pending')
+  await tool('update_plan', { steps: [a, b] })
+  assert.equal(board.getTaskState().nextStep, '')
+  assert.ok((await tool('update_plan', { steps: [{ ...a, dependsOn: ['b'] }, b] })).error)
+  await tool('update_plan', { steps: [c, c] })
+  assert.notEqual(board.getTaskState().plan[0].id, board.getTaskState().plan[1].id)
+})
+
+test('pending steps collect evidence in sequence and an early final triggers plan reconciliation', async t => {
+  const { run, write } = await fixture(t)
+  await write('a.ts', 'first')
+  await write('b.ts', 'second')
+  const a = { id: 'a', text: 'Inspect a', kind: 'research', status: 'pending' }
+  const b = { id: 'b', text: 'Inspect b', kind: 'research', status: 'pending', dependsOn: ['a'] }
+  const done = { ...a, status: 'completed', result: 'Read a.ts' }
+  const sequence = [
+    { toolName: 'update_plan', steps: [a, b] },
+    { toolName: 'read_file', path: 'a.ts' },
+    { toolName: 'update_plan', steps: [done, b] },
+    { toolName: 'read_file', path: 'b.ts' },
+    null,
+    { toolName: 'update_plan', steps: [done, { ...b, status: 'completed', result: 'Read b.ts' }] }
+  ]
+  let state
+  const { requests } = await run('Inspect both files', n => sequence[n - 1],
+    { onRunCheckpoint: async cp => { state = cp.taskState } })
+  assert.match(JSON.stringify(requests[5].messages), /plan has unfinished steps/)
+  assert.deepEqual(state.plan.map(s => [s.status, s.files]), [['completed', ['a.ts']], ['completed', ['b.ts']]])
+  assert.equal(requests.length, 7)
+})
+
+test('a mid-task question keeps the active step and its evidence through a visible answer', async t => {
+  const { run, write } = await fixture(t)
+  await write('a.ts', 'first')
+  await write('b.ts', 'second')
+  const step = { id: 'inspect', kind: 'research', text: 'Inspect both files', status: 'in_progress' }
+  const question = 'Расскажи, что уже выяснил'
+  const reply = 'В a.ts записано first. Проверяю b.ts.'
+  const sequence = [
+    { toolName: 'update_plan', steps: [step] },
+    { toolName: 'read_file', path: 'a.ts' },
+    { toolName: 'stage_message', action: 'message', message: reply },
+    { toolName: 'read_file', path: 'b.ts' },
+    { toolName: 'update_plan', steps: [{ ...step, status: 'completed', result: 'Read both files' }] }
+  ]
+  const pending = [], events = []
+  let applied, latest, revision
+  const { requests } = await run('Inspect both files', n => sequence[n - 1], {
+    consumeSteers: () => pending.splice(0),
+    onRunCheckpoint: async cp => {
+      latest = cp.taskState
+      if (cp.appliedSteers?.includes(question)) applied = structuredClone(latest)
+    }
+  }, event => {
+    if (event.type === 'tool_start' && event.toolName === 'read_file') {
+      events.push('read')
+    }
+    if (event.type === 'tool_result' && events.length === 1 && !applied) {
+      revision = latest.planRevision
+      pending.push(question)
+    }
+    if (event.type === 'assistant_message') events.push(event.message)
+  })
+  assert.match(requests[0].messages[0].content, /stage_message with action="message"/)
+  assert.ok(requests[2].messages.some(m => m.role === 'user' && m.content === question))
+  assert.equal(applied.planRevision, revision)
+  assert.equal(applied.plan[0].status, 'in_progress')
+  assert.deepEqual(applied.plan[0].files, ['a.ts'])
+  assert.deepEqual(events, ['read', reply, 'read'])
+  assert.deepEqual(latest.plan[0].files.sort(), ['a.ts', 'b.ts'])
+})
+
+test('parallel reads are bound to their step and only confirmed current reads shrink during compaction', async t => {
+  const { run, write } = await fixture(t)
+  await write('a.ts', 'const found = 1\n'.repeat(250))
+  await write('b.ts', 'const other = 2\n'.repeat(250))
+  const step = { id: 'find', kind: 'research', text: 'Find cause', status: 'in_progress' }
+  const sequence = [
+    { toolName: 'update_plan', steps: [step] },
+    ['a.ts','b.ts'].map(path => ({ toolName: 'read_file', path })),
+    { toolName: 'stage_message', action: 'start', message: 'Next', previous_result: 'Found the cause in a.ts' },
+    { toolName: 'update_plan', steps: [{ ...step, text: 'Inspect both files', status: 'completed', result: 'Found the cause in a.ts' }] }
+  ]
+  let cp
+  await run('Inspect code', n => sequence[n-1], { onRunCheckpoint: async x => { cp = x } })
+  const saved = cp.taskState.plan[0]
+  assert.equal(saved.status, 'completed')
+  assert.deepEqual(saved.files.sort(), ['a.ts', 'b.ts'])
+  const project = current => mod.exports.summaryTranscript(cp.history, cp.taskState, current)
+  const full = await project(async () => false)
+  const compact = await project(async p => p === 'a.ts')
+  const text = JSON.stringify(compact)
+  assert.match(JSON.stringify(full), /const found/)
+  assert.doesNotMatch(text, /const found/)
+  assert.match(text, /const other/)
+  assert.match(text, /Found the cause/)
+  assert.match(JSON.stringify(cp.history), /const found/)
+  assert.ok(text.length < JSON.stringify(full).length)
+  t.diagnostic('Transcript characters: raw ' + JSON.stringify(cp.history).length + ', notes ' + JSON.stringify(full).length + ', notes + one verified read ' + text.length)
+})
+
+test('late and duplicate results do not affect a different plan, old checks cannot certify the next run', () => {
+  const { recordEvidence, syncPlanChecks, mergePlan } = mod.exports
+  const step = { id: 'test', text: 'Verify', kind: 'check', status: 'in_progress' }
+  const state = { plan: [step], planRevision: 2 }
+  const entry = { callId: 'v1', kind: 'check', outcome: 'ok', tool: 'verify' }
+  assert.equal(recordEvidence(state, 'test', 1, entry), false)
+  assert.equal(recordEvidence(state, 'test', 2, entry), true)
+  assert.equal(recordEvidence(state, 'test', 2, entry), false)
+  state.plan = mergePlan(state, [{ ...step, status: 'completed', result: 'Passed' }], false)
+  assert.equal(state.plan[0].status, 'completed')
+  syncPlanChecks(state, [], true)
+  assert.equal(state.plan[0].status, 'pending')
+  assert.equal(state.plan[0].result, undefined)
+})
+
+test('same search across restored checkpoints blocks, changed file and new ranges stay available', () => {
+  const { ExplorationProgress } = mod.exports
+  let progress = new ExplorationProgress()
+  const read = version => [{ name: 'read_file', result: 'data', data: { range: { path: 'a', start: 1, end: 9, version } } },
+    { name: 'update_plan', result: 'new heading' }]
+  let action
+  for (let i = 0; i < 7; i++) {
+    action = progress.observe(read('a'))
+    progress = new ExplorationProgress(JSON.parse(JSON.stringify(progress.snapshot())))
+  }
+  assert.equal(action, 'blocked')
+  assert.notEqual(progress.observe(read('b')), 'blocked')
+})
+
+test('continue restores the unfinished plan only in the same workspace and a new task starts fresh', async t => {
+  const { dir } = await fixture(t)
+  const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
+  const journal = new RunJournalStore(dir)
+  const service = new AgentRunService(new AgentInteractionBroker(), { getChatConfig: () => ({ model: 'test' }) }, journal)
+  const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send() {} }
+  const requests = []
+  ChatService.chat = async (_, messages) => {
+    requests.push(JSON.stringify(messages))
+    if (requests.length === 1) return { content: '', toolCalls: [{ id: 'p', name: 'update_plan',
+      argumentsJson: JSON.stringify({ steps: [{ id: 'read', text: 'Inspect parser', status: 'in_progress' }] }) }] }
+    return { content: 'ok' }
+  }
+  const history = [], firstRequests = []
+  for (const goal of ['Inspect project', 'Продолжай', 'Tell me the time']) {
+    const start = requests.length
+    history.push({ role: 'user', content: goal })
+    await service.execute(sender, { sessionId: 'chat', requestId: String(history.length), history: [...history],
+      settings: { accessMode: 'automatic', workspacePath: dir } })
+    firstRequests.push(requests[start])
+    history.push({ role: 'assistant', content: 'ok' })
+  }
+  assert.match(firstRequests[1], /Inspect parser/)
+  assert.match(firstRequests[1], /Inspect project/)
+  assert.doesNotMatch(firstRequests[2], /Inspect parser/)
+  assert.equal(requests.length, 6)
+  assert.equal((await journal.load('chat')).taskState.plan, undefined)
+})
+
+test('three 512K compactions retain the goal, latest correction, active step and error', async () => {
+  const { ContextCompactor: C } = mod.exports
+  const taskState = { goal: 'Repair export', constraints: ['No API changes'], confirmedFacts: [], acceptanceCriteria: [],
+    plan: [{ id: 'check', text: 'Verify export', status: 'in_progress', attempts: ['E42 invalid CSV'] }],
+    nextStep: 'Check delimiter', userCorrections: [] }
+  let history = [{ role: 'system', content: 'sys' }, { role: 'user', content: taskState.goal }]
+  let calls = 0
+  for (const correction of ['Keep JSON', 'Drop JSON, only CSV', 'Use comma']) {
+    taskState.userCorrections.push(correction)
+    history.push({ role: 'assistant', content: 'x'.repeat(1_210_000) }, { role: 'user', content: correction })
+    history = await C.compactAsync(history, { contextLength: 512000, taskState, summarize: async messages => {
+      calls++
+      const current = JSON.parse(messages.at(-1).content)
+      assert.equal(current.corrections.at(-1), correction)
+      return 'Prior summary'
+    } })
+    const state = history.find(m => m.name === C.RUNTIME_CONTEXT_NAME).content
+    for (const text of ['No API changes', 'Repair export', 'E42 invalid CSV', 'Check delimiter', correction, 'in_progress']) {
+      assert.ok(state.includes(text), text)
+    }
+    assert.equal(history.at(-1).content, correction)
+  }
+  assert.equal(calls, 3)
+})
+
+test('repeating reads despite stage messages switches to independent work and leaves dependencies pending', async t => {
+  const { run, write } = await fixture(t)
+  await write('a.ts', 'hello')
+  const steps = [{ id: 'stuck', text: 'Study', status: 'in_progress' },
+    { id: 'follow', text: 'Edit', status: 'pending', dependsOn: ['stuck'] },
+    { id: 'free', text: 'Check config', status: 'pending' }]
+  let state
+  await run('Исправь ошибку в a.ts', n => {
+    if (n === 1) return { toolName: 'update_plan', steps }
+    if (n <= 8) return [{ toolName: 'read_file', path: 'a.ts' }, { toolName: 'stage_message', action: 'start', message: 'Inspect ' + n }]
+    return null
+  }, { onRunCheckpoint: async cp => { state = cp.taskState } })
+  assert.deepEqual(state.plan.map(s => s.status), ['blocked', 'pending', 'in_progress'])
+  assert.equal(state.nextStep, 'Check config')
+})
+
+test('interruption after writing but before publication prevents duplicate writes and uncertain external actions', async t => {
+  const { dir } = await fixture(t)
+  const store = new mod.exports.RunJournalStore(dir)
+  const base = { sessionId: 'session', requestId: 'r', agentId: 'zipply', workspacePath: dir, history: [],
+    taskState: { goal: 'write', plan: [{ text: 'Write', status: 'in_progress' }] } }
+  await store.startRun({ ...base, runId: 'first' })
+  const target = path.join(dir, 'result.txt')
+  const write = { callId: 'w', toolName: 'write_file', argsJson: JSON.stringify({ path: 'result.txt', content: 'done' }), targetPaths: [target] }
+  const external = { callId: 'x', toolName: 'remote_action', argsJson: '{"ref":"example"}', targetPaths: [] }
+  await store.recordToolStart('session', write, 'first')
+  await fs.writeFile(target, 'done')
+  await store.recordToolStart('session', external, 'first')
+  const rec = await store.reconcileDiskState(await store.load('session'))
+  assert.equal(rec.recoveredWrites.length, 1)
+  await store.startRun({ ...base, runId: 'second', continuePlanRunId: 'first', recoveredWrites: rec.recoveredWrites })
+  assert.match(await store.recordToolStart('session', write, 'second'), /уже содержит/)
+  assert.match(await store.recordToolStart('session', external, 'second'), /результат неизвестен/)
+  assert.equal((await store.load('session')).tools.length, 2)
+})
+
+test('a failed tool followed by a success claim cannot complete the step', async t => {
+  const { run } = await fixture(t)
+  let state
+  const step = { id: 'check', kind: 'research', status: 'in_progress', text: 'Read configuration' }
+  const turns = [
+    { toolName: 'update_plan', steps: [step] },
+    [{ toolName: 'read_file', path: 'absent.ts' }, { toolName: 'stage_message', action: 'finish', message: 'File is fine' }],
+    { toolName: 'update_plan', steps: [{ ...step, status: 'completed', result: 'File is fine' }] }
+  ]
+  await run('Read configuration', n => turns[n - 1], { onRunCheckpoint: async cp => { state = cp.taskState } })
+  assert.notEqual(state.plan[0].status, 'completed')
+  assert.equal(state.plan[0].result, undefined)
+  assert.equal(state.plan[0].attempts.length, 1)
+})
 
 test('A runnable terminal must be described as available', async t => {
   const { run, agent } = await fixture(t)

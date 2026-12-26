@@ -208,6 +208,7 @@ export type ModelBrandKey =
   | 'hunyuan'
   | 'minimax'
   | 'kimi'
+  | 'qwen'
   | 'other'
 
 export function resolveModelBrand(modelId: string, iconKey?: string | null): ModelBrandKey {
@@ -217,6 +218,7 @@ export function resolveModelBrand(modelId: string, iconKey?: string | null): Mod
   if (/(?:^|[\s/_-])(claude|anthropic|fable)(?:$|[\s/_.-])/.test(target)) return 'claude'
   if (/(?:^|[\s/_-])(openai|gpt-|o[134](?:$|[-._])|codex)/.test(target)) return 'openai'
   if (/(?:^|[\s/_-])(gemini|google)(?:$|[\s/_.-])/.test(target)) return 'gemini'
+  if (/qwen|tongyi/.test(target)) return 'qwen'
   if (/deepseek/.test(target)) return 'deepseek'
   if (/(?:z-?ai|glm)/.test(target)) return 'zai'
   if (/(?:hunyuan|hy-4)/.test(target)) return 'hunyuan'

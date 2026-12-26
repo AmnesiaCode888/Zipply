@@ -18,6 +18,9 @@ export interface AgentTaskState {
   userCorrections?: string[]
   checksSummary?: string[]
   plan?: PlanStep[]
+  planRevision?: number
+  recentAttempts?: string[]
+  exploration?: import('./ExplorationProgress').ExplorationSnapshot
   planMode?: boolean
   nextStep: string
 }
@@ -33,7 +36,10 @@ export function normalizeAgentTaskState(value: Partial<AgentTaskState> | undefin
     confirmedFacts: strings(value?.confirmedFacts),
     ...(userCorrections.length ? { userCorrections } : {}),
     ...(value?.planMode === true ? { planMode: true } : {}),
-    ...(isAgentPlan(value?.plan) ? { plan: value.plan.map(({ text, status }) => ({ text: text.trim(), status })) } : {}),
+    ...(isAgentPlan(value?.plan) ? { plan: structuredClone(value.plan).map(step => ({ ...step, text: step.text.trim() })) } : {}),
+    ...(value?.planRevision ? { planRevision: value.planRevision } : {}),
+    ...(value?.recentAttempts?.length ? { recentAttempts: strings(value.recentAttempts).slice(-8) } : {}),
+    ...(value?.exploration ? { exploration: structuredClone(value.exploration) } : {}),
     ...(checksSummary.length ? { checksSummary } : {}),
     nextStep: typeof value?.nextStep === 'string' ? value.nextStep.trim() : ''
   }

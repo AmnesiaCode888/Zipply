@@ -574,7 +574,7 @@ export class WorkspaceIpcHandler {
         const win = BrowserWindow.fromWebContents(event.sender)
         const options: Electron.OpenDialogOptions = {
           properties: ['openDirectory', 'createDirectory'],
-          title: 'Выберите рабочую папку для чата'
+          title: 'Выберите папку'
         }
         const result = win
           ? await dialog.showOpenDialog(win, options)

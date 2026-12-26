@@ -40,11 +40,6 @@ export interface TelegramBotServiceDeps {
   createClient?: (token: string) => TelegramBotClient
 }
 
-interface PendingQuestionMeta {
-  questionId: string
-  options: string[]
-}
-
 /**
  * Orchestrates the Telegram bot lifecycle, pairing auth, project/session routing,
  * single-message menu navigation (no chat litter), and live desktop session sync.
@@ -63,7 +58,6 @@ export class TelegramBotService {
   private readonly activeBridges = new Map<string, TelegramRunBridge>()
   private readonly menuMessageIds = new Map<number, number>()
   private readonly awaitingProjectPrompts = new Map<number, number>()
-  private readonly pendingQuestions = new Map<string, PendingQuestionMeta>()
 
   constructor(private readonly deps: TelegramBotServiceDeps) {
     this.status = this.deps.config.hasToken() ? 'stopped' : 'unconfigured'
@@ -201,6 +195,7 @@ export class TelegramBotService {
     this.pollPromise = undefined
     this.client = undefined
     for (const bridge of this.activeBridges.values()) {
+      bridge.requestStop()
       bridge.destroy()
     }
     this.activeBridges.clear()
@@ -283,9 +278,12 @@ export class TelegramBotService {
     if (!client) return
 
     if (update.stopped_message_generation) {
-      const userId = update.stopped_message_generation.from.id
+      const { from: { id: userId }, chat, draft_id, message_id } = update.stopped_message_generation
       if (this.deps.config.isPaired(userId)) {
-        this.cancelActiveForUser(userId)
+        const target = draft_id !== undefined || message_id !== undefined
+          ? this.findBridge(userId, chat.id, bridge => bridge.matchesGeneration(draft_id, message_id))
+          : this.currentBridge(userId, chat.id)
+        target?.requestStop()
       }
       return
     }
@@ -300,17 +298,16 @@ export class TelegramBotService {
     }
   }
 
-  private cancelActiveForUser(userId: number): boolean {
-    const prefix = `${userId}:`
-    let cancelled = false
-    for (const [key, bridge] of this.activeBridges.entries()) {
-      if (!key.startsWith(prefix)) continue
-      const requestId = key.slice(prefix.length)
-      this.deps.runs.cancel(-Math.abs(userId), requestId)
-      void bridge.finalize()
-      cancelled = true
+  private findBridge(userId: number, chatId: number, matches: (bridge: TelegramRunBridge) => boolean): TelegramRunBridge | undefined {
+    for (const bridge of this.activeBridges.values()) {
+      if (bridge.belongsTo(userId, chatId) && matches(bridge)) return bridge
     }
-    return cancelled
+    return undefined
+  }
+
+  private currentBridge(userId: number, chatId: number): TelegramRunBridge | undefined {
+    const sessionId = this.deps.config.getPairedUser(userId)?.activeSessionId
+    return this.findBridge(userId, chatId, bridge => bridge.sessionId === sessionId)
   }
 
   private async handleMessage(msg: TelegramMessage, client: TelegramBotClient): Promise<void> {
@@ -407,7 +404,7 @@ export class TelegramBotService {
     }
     if (text === '/stop') {
       this.safeDelete(client, chatId, msg.message_id)
-      this.cancelActiveForUser(userId)
+      this.currentBridge(userId, chatId)?.requestStop()
       return
     }
     if (text === '/help') {
@@ -541,20 +538,16 @@ export class TelegramBotService {
 
     if (data.startsWith('tg:stop:')) {
       const requestId = data.slice('tg:stop:'.length)
-      if (requestId) {
-        this.deps.runs.cancel(-Math.abs(userId), requestId)
-        const bridge = this.activeBridges.get(`${userId}:${requestId}`)
-        if (bridge) void bridge.finalize()
-      } else {
-        this.cancelActiveForUser(userId)
-      }
-      await client.answerCallbackQuery({ callback_query_id: query.id, text: 'Останавливаю…' })
+      const target = requestId
+        ? this.findBridge(userId, chatId, bridge => bridge.requestId === requestId)
+        : this.currentBridge(userId, chatId)
+      await client.answerCallbackQuery({ callback_query_id: query.id, text: target?.requestStop() ? 'Останавливаю…' : 'Задача уже закрыта' })
       return
     }
 
     if (data.startsWith('tg:kit:')) {
       const requestId = data.slice('tg:kit:'.length)
-      const bridge = this.activeBridges.get(`${userId}:${requestId}`)
+      const bridge = this.findBridge(userId, chatId, item => item.requestId === requestId)
       if (bridge) await bridge.toggleToolkit()
       await client.answerCallbackQuery({ callback_query_id: query.id })
       return
@@ -565,9 +558,10 @@ export class TelegramBotService {
       const lastColon = rest.lastIndexOf(':')
       const approvalId = rest.slice(0, lastColon)
       const action = rest.slice(lastColon + 1)
-      const user = this.deps.config.getPairedUser(userId)
-      const ok = this.deps.interactions.resolveApproval(approvalId, action === '1' || action === 'trust', {
-        trustFolder: action === 'trust' ? user?.activeFolderPath : undefined
+      const target = this.findBridge(userId, chatId, bridge => bridge.ownsInteraction(approvalId))
+      const ok = target && this.deps.interactions.resolveApproval(approvalId, action === '1' || action === 'trust', {
+        senderId: target.id, requestId: target.requestId,
+        trustFolder: action === 'trust' ? target.trustFolder(approvalId) : undefined
       })
       await client.answerCallbackQuery({
         callback_query_id: query.id,
@@ -583,9 +577,11 @@ export class TelegramBotService {
       const lastColon = rest.lastIndexOf(':')
       const questionId = rest.slice(0, lastColon)
       const optIdx = Number(rest.slice(lastColon + 1))
-      const meta = this.pendingQuestions.get(questionId)
-      const answer = meta?.options[optIdx]
-      const ok = answer ? this.deps.interactions.resolveQuestion(questionId, answer) : false
+      const target = this.findBridge(userId, chatId, bridge => bridge.ownsInteraction(questionId))
+      const answer = target?.questionOption(questionId, optIdx)
+      const ok = target && answer && this.deps.interactions.resolveQuestion(questionId, answer, {
+        senderId: target.id, requestId: target.requestId
+      })
       await client.answerCallbackQuery({
         callback_query_id: query.id,
         text: ok ? `Выбрано: ${answer}` : 'Вопрос уже закрыт'
@@ -843,12 +839,13 @@ export class TelegramBotService {
     editMessageId?: number
   ): Promise<void> {
     const session = await this.ensureActiveSession(userId)
+    const active = this.currentBridge(userId, chatId)
     const running = this.deps.runs.hasActiveRun(session.id)
     const row: TelegramInlineKeyboardButton[] = []
-    if (running) {
+    if (running && active?.accepting) {
       row.push({
         text: 'Стоп',
-        callback_data: 'tg:stop:',
+        callback_data: `tg:stop:${active.requestId}`,
         style: 'danger',
         icon_custom_emoji_id: TELEGRAM_BUTTON_ICONS.stop
       })
@@ -882,15 +879,13 @@ export class TelegramBotService {
     text: string
   ): Promise<void> {
     const session = await this.ensureActiveSession(userId)
-    const senderId = -Math.abs(userId)
-
-    if (this.deps.runs.hasActiveRun(session.id)) {
-      const prefix = `${userId}:`
-      const activeKey = [...this.activeBridges.keys()].find(k => k.startsWith(prefix))
-      const activeReqId = activeKey ? activeKey.slice(prefix.length) : ''
-      if (activeReqId && this.deps.runs.steer(senderId, session.id, activeReqId, text)) {
-        return
-      }
+    const active = this.currentBridge(userId, chatId)
+    if (active?.accepting && active.sessionId === session.id &&
+        this.deps.runs.steer(active.id, session.id, active.requestId, text)) return
+    if (this.deps.runs.hasActiveRun(session.id) ||
+        [...this.activeBridges.values()].some(bridge => bridge.sessionId === session.id)) {
+      await client.sendMessage({ chat_id: chatId, text: 'В этом чате уже выполняется или завершается задача. Повторите сообщение чуть позже.' })
+      return
     }
 
     const requestId = `tg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -911,7 +906,7 @@ export class TelegramBotService {
       .filter(m => m.role === 'user' || m.role === 'assistant')
       .map(m => ({ role: m.role, content: m.content || '' }))
 
-    const bridge = new TelegramRunBridge({
+    const bridge: TelegramRunBridge = new TelegramRunBridge({
       client,
       chatId,
       userId,
@@ -919,14 +914,15 @@ export class TelegramBotService {
       sessionId: session.id,
       mirrorSink: this.deps.getLiveWebContents,
       onCancelRequested: () => {
-        this.deps.runs.cancel(senderId, requestId)
+        this.deps.runs.cancel(bridge.id, requestId)
       },
-      onQuestionSent: (questionId, options) => {
-        this.pendingQuestions.set(questionId, { questionId, options })
+      onConversation: async (role, content) => {
+        session.messages.push({ id: `msg_${randomUUID().slice(0, 8)}`, role, content })
+        session.updatedAt = Date.now()
+        await this.deps.sessions.save(session)
+        this.deps.onSessionUpdated?.(session)
       },
       onFinalized: async ({ replyText, thinkingText, error }) => {
-        this.activeBridges.delete(`${userId}:${requestId}`)
-        bridge.destroy()
         if (replyText || error) {
           const blocks: PersistedChatMessage['blocks'] = []
           if (thinkingText) {
@@ -950,21 +946,29 @@ export class TelegramBotService {
 
     this.activeBridges.set(`${userId}:${requestId}`, bridge)
 
-    try {
-      await this.deps.runs.execute(bridge, {
-        history,
-        settings: {
-          ...(session.folderPath ? { workspacePath: session.folderPath } : {})
-        },
-        requestId,
-        sessionId: session.id
-      })
-    } catch (error) {
-      bridge.send('agent:event', {
-        type: 'error',
-        message: error instanceof Error ? error.message : String(error),
-        requestId
-      })
+    // Keep ordered update handling, but release polling as soon as the session is registered.
+    const execute = async (): Promise<void> => {
+      try {
+        await this.deps.runs.execute(bridge, {
+          history,
+          settings: {
+            ...(session.folderPath ? { workspacePath: session.folderPath } : {})
+          },
+          requestId,
+          sessionId: session.id
+        })
+      } catch (error) {
+        bridge.send('agent:event', {
+          type: 'error',
+          message: error instanceof Error ? error.message : String(error),
+          requestId
+        })
+      } finally {
+        if (!bridge.isDestroyed()) await bridge.finalize()
+        this.activeBridges.delete(`${userId}:${requestId}`)
+        bridge.destroy()
+      }
     }
+    void execute()
   }
 }

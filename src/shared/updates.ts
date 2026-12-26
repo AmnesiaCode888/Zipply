@@ -28,6 +28,7 @@ export interface UpdateState {
   releaseNotes: string | null
   releaseImages: string[]
   mandatory: boolean
+  releaseAutoDownload?: boolean
   autoInstall: boolean
   minSupportedVersion: string | null
   progressPercent: number | null
@@ -41,7 +42,7 @@ export interface UpdateState {
 }
 
 export const ZIPPLY_DOWNLOAD_URL = 'https://zipply.my'
-export const ZIPPLY_UPDATE_API_URL = 'https://api.zipply.my/api/oauth/apps/zipply-code/update'
+export const ZIPPLY_UPDATE_API_URL = 'https://zipply.my/api/oauth/apps/zipply-code/update'
 export const ZIPPLY_GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/AmnesiaCode888/Zipply/releases?per_page=10'
 
 interface ParsedSemver {

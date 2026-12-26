@@ -17,7 +17,7 @@ import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { resolveTargetFileIcon } from './file-icons'
 import { markdownHtmlToFragment, renderInlineMarkdown, renderMarkdown, renderMarkdownBlocks, type MarkdownCodeCache } from './markdown'
 import { handleMarkdownClick } from './markdown-actions'
-import { requestOpenWorkspaceFile, requestOpenWorkspaceTerminal } from './services/workspaceContext'
+import { splitAbsoluteFile, requestOpenWorkspaceFile, requestOpenWorkspaceTerminal } from './services/workspaceContext'
 import { isUserPromptFilePath, looksLikeUserPromptFilePath } from './services/settingsService'
 import { USER_PROMPT_FILENAME } from '../../shared/userPrompt'
 import { rollText } from './text-reel'
@@ -38,6 +38,8 @@ export interface TimelineActionDetails {
     deletions: number
   }
   animateDiff?: boolean
+  imagePaths?: string[]
+  folderPath?: string
   diagnosticsCount?: number
   iconClass?: string
   terminalSessionId?: string
@@ -1222,6 +1224,73 @@ function renderActionContent(action: TimelineActionInput, iconClass: string): HT
   return content
 }
 
+function createReadImages(paths: string[], folderPath?: string): HTMLElement {
+  const details = document.createElement('details')
+  details.className = 'activity-images'
+  const summary = document.createElement('summary')
+  summary.textContent = 'Изображения · ' + paths.length
+  const grid = document.createElement('div')
+  details.append(summary, grid)
+  const urls = new Set<string>()
+  let generation = 0
+  const observer = new MutationObserver(() => {
+    if (!details.isConnected) release()
+  })
+  function release(): void {
+    generation++
+    observer.disconnect()
+    grid.replaceChildren()
+    for (const url of urls) URL.revokeObjectURL(url)
+    urls.clear()
+  }
+  details.addEventListener('toggle', async () => {
+    release()
+    const current = generation
+    if (!details.open || !details.isConnected) return
+    for (let node = details.parentNode; node; node = node.parentNode) {
+      observer.observe(node, { childList: true })
+    }
+    const gallery: LightboxItem[] = []
+    for (const path of paths) {
+      const target = splitAbsoluteFile(path) ?? { folderPath, filePath: path }
+      const name = path.split(/[\\/]/).pop() || path
+      const tile = document.createElement('button')
+      tile.type = 'button'
+      tile.title = path
+      tile.disabled = true
+      tile.textContent = name
+      grid.append(tile)
+      try {
+        if (!target.folderPath) throw new Error('Нет папки')
+        const api = window.api?.workspace
+        const preview = (await api?.readPreview?.(target.folderPath, target.filePath))?.data
+        const image = preview?.kind === 'too-large' && preview.mediaType === 'image'
+          ? await api?.readAttachmentBytes?.(target.folderPath, target.filePath)
+          : preview?.kind === 'image' ? preview : undefined
+        if (!image?.bytes || !image.mime?.startsWith('image/')) throw new Error('Недоступно')
+        const { bytes, mime } = image
+        if (current !== generation || !details.isConnected) return
+        const src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mime }))
+        urls.add(src)
+        const img = new Image()
+        img.alt = ''
+        img.src = src
+        await img.decode()
+        if (current !== generation || !details.isConnected) return
+        const index = gallery.push({ id: path, kind: 'image', src, name, originEl: tile }) - 1
+        tile.prepend(img)
+        tile.disabled = false
+        tile.addEventListener('click', () => openMediaLightbox([...gallery], index, tile))
+      } catch {
+        tile.textContent = name + ' · недоступно'
+        tile.title = path + ' — не удалось открыть изображение'
+      }
+      if (current !== generation || !details.isConnected) return
+    }
+  })
+  return details
+}
+
 export function createActionRow(action: TimelineActionInput, iconClass: string): TimelineActionRow {
   const item = document.createElement('li')
   item.className = 'activity-action'
@@ -1327,7 +1396,12 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       if (streaming) item.dataset.streaming = 'true'
       else delete item.dataset.streaming
     },
-    setResultDetails: ({ diff, animateDiff = true, iconClass: nextIcon, terminalSessionId }) => {
+    setResultDetails: ({ diff, animateDiff = true, diagnosticsCount, iconClass: nextIcon, terminalSessionId, imagePaths, folderPath }) => {
+      if (imagePaths?.length && !item.dataset.imagePaths) {
+        const paths = [...new Set(imagePaths)]
+        item.dataset.imagePaths = JSON.stringify(paths)
+        item.append(createReadImages(paths, folderPath))
+      }
       if (nextIcon) {
         currentIcon = nextIcon
         item.dataset.toolIcon = nextIcon
@@ -1361,7 +1435,16 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
         }
       }
 
-      badges.querySelector<HTMLElement>('.activity-diag-badge')?.remove()
+      if (diagnosticsCount !== undefined) {
+        badges.querySelector('.activity-diag-badge')?.remove()
+        if (diagnosticsCount > 0) {
+          const warning = document.createElement('span')
+          warning.className = 'activity-diag-badge'
+          warning.title = 'Замечания диагностики'
+          warning.textContent = '⚠ ' + diagnosticsCount
+          badges.append(warning)
+        }
+      }
 
       syncBadgesVisibility()
     },
@@ -2196,8 +2279,9 @@ export function createStageView(
   const chevron = document.createElement('span')
   chevron.className = 'ui-icon pack-icon icon-chevron activity-chevron'
   chevron.setAttribute('aria-hidden', 'true')
+  toggle.append(message.element, chevron)
+
   const counter = createActivityCounter()
-  toggle.append(message.element, counter.element, chevron)
   const status = state === 'working' ? document.createElement('span') : undefined
   const statusLabel = status ? document.createElement('span') : undefined
   const statusTimer = status ? document.createElement('span') : undefined
@@ -2223,8 +2307,7 @@ export function createStageView(
   const stamp = createTime(timestamp)
   const footer = document.createElement('div')
   footer.className = 'activity-footer'
-  if (status) footer.append(status)
-  footer.append(stamp)
+  footer.append(...(status ? [counter.element, status, stamp] : [counter.element, stamp]))
 
   const actions = document.createElement('ul')
   actions.className = 'activity-actions'

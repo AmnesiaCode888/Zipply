@@ -18,6 +18,14 @@ const STALE_ROUNDS_PER_ATTEMPT = 3
 
 type Observation = { name: string; result: string; data?: unknown }
 
+export interface ExplorationSnapshot {
+  files: Array<[string, { version: string; spans: [number, number][] }]>
+  outputs: string[]
+  stale: number
+  rounds: number
+  recovering: boolean
+}
+
 /** One assessment per model round. New evidence can trigger a focus hint, never a stop. */
 export class ExplorationProgress {
   static isDiscovery(name: string): boolean {
@@ -30,6 +38,22 @@ export class ExplorationProgress {
   private stale = 0
   private recovering = false
   private refocused = false
+
+  constructor(saved?: ExplorationSnapshot) {
+    if (!saved) return
+    for (const [file, info] of saved.files) this.files.set(file, info)
+    for (const id of saved.outputs) this.outputs.add(id)
+    this.stale = saved.stale
+    this.rounds = saved.rounds
+    this.recovering = saved.recovering
+  }
+
+  snapshot(): ExplorationSnapshot {
+    return {
+      files: [...this.files].slice(-24).map(([file, info]) => [file, { ...info, spans: info.spans.slice(-8) }]),
+      outputs: [...this.outputs].slice(-32), stale: this.stale, rounds: this.rounds, recovering: this.recovering
+    }
+  }
 
   private observeRange(range: ReadRange): boolean {
     const { path, version, start, end } = range

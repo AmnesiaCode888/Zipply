@@ -153,3 +153,30 @@ test('opt-out stops persisting crashes and removes queued files instead of uploa
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('performance samples are batched, account scoped and dropped on opt-out',async()=>{
+  const {TelemetryService}=load('src/main/services/TelemetryService.ts')
+  const history=[]
+  let id='user-a'
+  const service=new TelemetryService({
+    appVersion:'0.2.3.3',isPackaged:true,storage:makeMemoryStorage(),
+    authService:{
+      hasTokens:()=>true,getState:()=>({profile:{id}}),
+      createAuthorizedFetch:()=>async(_,init)=>{history.push(JSON.parse(init.body));return Response.json({ok:true})}
+    }
+  })
+  for(let i=0;i<10000;i++)service.recordSample({kind:1,ms:100})
+  assert.equal(history.length,0)
+  await service.sendHeartbeat()
+  assert.equal(history[0].samples.length,13)
+  assert.ok(JSON.stringify(history[0]).length<12288)
+  id='user-b'
+  await service.sendHeartbeat()
+  assert.deepEqual(history[1].samples.map(x=>x.kind),[4])
+  service.recordSample({kind:3,ms:4242})
+  service.setEnabled(false)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(history.at(-1).telemetryEnabled,false)
+  assert.equal(history.at(-1).samples,undefined)
+  service.dispose()
+})

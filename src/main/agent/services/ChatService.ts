@@ -35,7 +35,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.3-beta.1'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.5'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -118,6 +118,12 @@ function parseRetryAfterMs(response: Response): number | undefined {
 function createHttpApiError(response: Response, bodyText: string, prefix = 'API error HTTP'): ApiHttpError {
   const err = new Error(formatHttpApiError(response.status, bodyText, prefix)) as ApiHttpError
   err.status = response.status
+  if (response.status === 429) {
+    try {
+      const code = JSON.parse(bodyText)?.error?.code
+      if (code === 'quota_exhausted' || code === 'billing_limit_exceeded') err.permanent = true
+    } catch { /* plain-text rate limit */ }
+  }
   err.retryAfterMs = parseRetryAfterMs(response)
   return err
 }
@@ -204,7 +210,7 @@ async function retryWithBackoff<T>(
         throw new Error('Cancelled by user.')
       }
       lastError = error
-      if (isNonTransientApiError(error)) {
+      if (isNonTransientApiError(error) || (error.status === 429 && attempt >= 2)) {
         throw error
       }
       console.warn(`[ChatService] ${options.label} attempt ${attempt}/${maxAttempts} failed:`, error.message)

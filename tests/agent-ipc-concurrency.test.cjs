@@ -34,7 +34,7 @@ function harness(options = {}) {
         svc._compile(transformSync(fs.readFileSync(svcFile, 'utf8'), { loader: 'ts', format: 'cjs' }).code, svcFile)
         return svc.exports
       }
-      if (id === '../../shared/chatTitle' || id === '../../shared/agentProfiles' || id === '../../shared/scheduledTasks') {
+      if (id === '../../shared/apiError' || id === '../../shared/chatTitle' || id === '../../shared/agentProfiles' || id === '../../shared/scheduledTasks') {
         const sharedFile = path.resolve('src/shared', `${path.basename(id)}.ts`)
         const shared = new Module(sharedFile, module)
         shared.filename = sharedFile

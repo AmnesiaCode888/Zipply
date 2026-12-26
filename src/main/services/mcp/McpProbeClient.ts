@@ -1,3 +1,6 @@
+declare const __APP_VERSION__: string | undefined
+const clientVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.2.5'
+
 import type { McpLastTestSummary, McpToolSummary } from '../../../shared/mcp'
 import type { McpServerResolvedConfig } from './McpConfigStore'
 import { collectInheritedEnv, spawnMcpStdio, terminateProcessTree } from './McpProcessUtils'
@@ -134,7 +137,7 @@ async function probeHttp(config: McpServerResolvedConfig, timeoutMs: number): Pr
         params: {
           protocolVersion: '2025-03-26',
           capabilities: {},
-          clientInfo: { name: 'Zipply', version: '0.2.3-beta.1' }
+          clientInfo: { name: 'Zipply', version: clientVersion }
         }
       },
       controller.signal
@@ -269,7 +272,7 @@ async function probeStdio(config: McpServerResolvedConfig, timeoutMs: number): P
     const initRes = await callStdioRpc(1, 'initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
-      clientInfo: { name: 'Zipply', version: '0.2.3-beta.1' }
+      clientInfo: { name: 'Zipply', version: clientVersion }
     })
     if (initRes.error) {
       throw new Error(initRes.error.message || 'MCP handshake отклонён сервером.')

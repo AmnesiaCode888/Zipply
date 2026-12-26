@@ -16,6 +16,14 @@ const HTTP_STATUS_DESCRIPTIONS: Record<number, string> = {
   524: 'Превышено время ожидания ответа через прокси'
 }
 
+// Only call for the built-in Zipply transport. A custom provider may use 402 for unrelated errors.
+export function zipplyFundingFailure(message: string): 'wallet' | 'subscription' | undefined {
+  const reason = message.trim().toLowerCase().replace(/_/g, ' ')
+  if (reason === 'api error http 402: insufficient balance') return 'wallet'
+  if (reason === 'quota exhausted' || reason === 'api error http 429: quota exhausted') return 'subscription'
+  return undefined
+}
+
 export function isHtmlPayload(text: string): boolean {
   const trimmed = text.trim()
   if (!trimmed) return false
@@ -99,22 +107,39 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   if (!trimmed) return ''
 
   const match = trimmed.match(API_HTTP_ERROR_RE)
-  if (match) {
-    const status = Number(match[2])
-    const body = match[3]
-    if (isHtmlPayload(body)) {
-      const desc = describeHttpStatus(status) ?? extractApiErrorMessage(status, body)
-      return `${desc} (HTTP ${status}).`
-    }
-    if (status >= 500 && status < 600) {
-      return `${body} (HTTP ${status}).`
-    }
-    return trimmed
-  }
-
-  if (isHtmlPayload(trimmed)) {
-    return 'Сервер вернул HTML-страницу ошибки вместо ожидаемого ответа.'
-  }
-
+  const status = match ? Number(match[2]) : undefined
+  const reason = (match?.[3] ?? trimmed).toLowerCase().replace(/[_-]+/g, ' ')
+  if (/context (?:length|window)|too many tokens|prompt too long|context exceeded/.test(reason))
+    return 'Диалог не помещается в контекст модели. Начните новый чат или сократите вложения.'
+  if (/quota exhausted|plan limit|weekly limit|subscription limit/.test(reason))
+    return 'Лимит тарифа исчерпан. Проверьте дату обновления лимита в разделе «Использование».'
+  if (status === 402 || /insufficient (?:balance|funds|credits|quota)|balance too low/.test(reason))
+    return 'Недостаточно средств для этого запроса. Пополните баланс или выберите более доступную модель.'
+  if (/invalid api key|incorrect api key|api key revoked/.test(reason))
+    return 'Ключ API недействителен. Проверьте его в настройках провайдера.'
+  if (status === 401 || /token expired|invalid token|session expired/.test(reason))
+    return 'Не удалось подтвердить вход. Войдите в аккаунт заново или проверьте ключ провайдера.'
+  if (/model (?:unavailable|not found|disabled|not allowed)|unknown model/.test(reason))
+    return 'Эта модель сейчас недоступна. Обновите список моделей или выберите другую.'
+  if (status === 403) return 'Нет доступа к запросу. Проверьте права ключа и доступность модели на вашем тарифе.'
+  if (status === 404) return 'Модель или адрес API не найдены. Проверьте настройки подключения.'
+  if (status === 413 || /payload too large|file too large/.test(reason))
+    return 'Запрос слишком большой. Уменьшите размер или количество файлов.'
+  if (reason === 'billing limit exceeded')
+    return 'Достигнут лимит ключа или одновременных запросов. Дождитесь окончания других задач и проверьте настройки ключа.'
+  if (reason === 'rate limit' || reason === 'rate limit exceeded' || reason === 'rate limited')
+    return 'Слишком много запросов или токенов за минуту. Повторите попытку через минуту.'
+  if (status === 429 || /rate limit|too many requests|concurrency limit|лимит запросов исчерпан/.test(reason))
+    return 'Слишком много запросов. Дождитесь окончания других задач и повторите попытку.'
+  if (status === 408 || status === 504 || /timed? out|timeout/.test(reason))
+    return 'Модель не ответила вовремя. Повторите запрос или выберите другую модель.'
+  if (/fetch failed|failed to fetch|econnreset|enotfound|econnrefused|network error|err internet disconnected/.test(reason))
+    return 'Нет связи с сервером. Проверьте подключение к интернету и повторите запрос.'
+  if (/maintenance|service maintenance/.test(reason))
+    return 'На сервере идут технические работы. Попробуйте позже.'
+  if (status === 400 || status === 422) return 'Модель отклонила формат запроса. Проверьте вложения и параметры модели.'
+  if (status === 409) return 'Запрос уже обрабатывается. Дождитесь результата перед повторной отправкой.'
+  if (status && status >= 500) return 'Сервис временно недоступен. Повторите запрос позже или смените модель.'
+  if (status || isHtmlPayload(trimmed)) return 'Не удалось выполнить запрос. Повторите попытку или обратитесь в поддержку @zipplyhelp.'
   return trimmed
 }

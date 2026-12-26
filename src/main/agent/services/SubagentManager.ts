@@ -91,6 +91,7 @@ export interface ChildWaitOutcome {
 }
 
 type RecordState = {
+  origin?: string
   snapshot: SubagentSnapshot
   controller: AbortController
   inbox: SubagentMailboxMessage[]
@@ -99,6 +100,12 @@ type RecordState = {
   startedAt: number
   pendingStart?: { config: ChatConfig; tools: ToolBase[]; budget?: RunBudget; tokenLimit?: number }
   running?: Promise<void>
+}
+
+function stepOrigin(board: Blackboard): string | undefined {
+  const task = board.getTaskState?.()
+  const id = task?.plan?.find(step => step.status === 'in_progress')?.id
+  return id ? `[Шаг ${id}, версия ${task?.planRevision ?? 0}] ` : undefined
 }
 
 function pairKey(a: string, b: string): string {
@@ -203,7 +210,7 @@ export class SubagentManager extends EventEmitter {
     const touched = new Set<RecordState>()
     const incoming = this.parentInbox.splice(0).map(msg => {
       this.markDelivered(msg.id, now, touched)
-      return `${msg.fromName} (${msg.fromId}): ${msg.content}`
+      return `${this.records.get(msg.fromId)?.origin ?? ''}${msg.fromName} (${msg.fromId}): ${msg.content}`
     })
     for (const record of touched) this.publish(record)
     const observations = this.parentObservations.splice(0)
@@ -282,6 +289,7 @@ export class SubagentManager extends EventEmitter {
       : undefined
     const shouldQueue = this.runningOrWaitingCount() >= this.maxActive
     const record: RecordState = {
+      origin: stepOrigin(board),
       snapshot: {
         id,
         parentId: this.parentId,
@@ -476,7 +484,7 @@ export class SubagentManager extends EventEmitter {
         }
         this.activity(record, { id: randomUUID(), kind: 'result', text: record.snapshot.result, status: record.snapshot.status === 'failed' ? 'error' : 'completed' })
         if (!this.closed) {
-          this.parentObservations.push(`Сабагент ${record.snapshot.name} (${record.snapshot.id}) — ${record.snapshot.status}: ${record.snapshot.result}`)
+          this.parentObservations.push(`${record.origin ?? ''}Сабагент ${record.snapshot.name} (${record.snapshot.id}) — ${record.snapshot.status}: ${record.snapshot.result}`)
         }
         this.drainQueue()
       }
@@ -668,6 +676,7 @@ export class SubagentManager extends EventEmitter {
     record.controller = new AbortController()
     record.finalizing = false
     record.history.push({ role: 'user', content: task })
+    record.origin = stepOrigin(board)
     record.snapshot.result = undefined
     const shouldQueue = this.runningOrWaitingCount() >= this.maxActive
     record.snapshot.status = shouldQueue ? 'queued' : 'running'

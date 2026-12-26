@@ -16,6 +16,7 @@ export interface PersistedToolBlock {
     type: PersistedToolType
     icon?: 'plan' | 'branch' | 'code' | 'plugins'
     terminalSessionId?: string
+    imagePaths?: string[]
     label: string
     targetName?: string
     status?: 'running' | 'completed' | 'error'

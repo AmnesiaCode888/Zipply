@@ -125,7 +125,7 @@ export class ReadFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Read path or paths[] with LINE#HASH|. Use a focused range around a match. Continue only if relevant. Images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP.'
+    return 'Read relevant ranges of path or paths[] with LINE#HASH|. Images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -260,11 +260,16 @@ export class ReadFileTool extends ToolBase {
       const sections: string[] = []
       const ranges: ReadRange[] = []
       const images: string[] = []
+      const imagePaths: string[] = []
       let usedChars = 0
       let hadError = false
       for (const p of cleanPaths) {
         const res = await this.readSingleFile(p, offset, perFileLimit, blackboard)
-        if (res.images?.length) images.push(...res.images)
+        if (res.images?.length) {
+          images.push(...res.images)
+          const data = res.data as { filePath?: string }
+          if (data.filePath) imagePaths.push(data.filePath)
+        }
         if (res.error) hadError = true
         const remaining = MAX_PAGE_CHARS - usedChars
         if (sections.length > 0 && remaining < 300) {
@@ -284,7 +289,7 @@ export class ReadFileTool extends ToolBase {
         ...(hadError && sections.length === cleanPaths.length && sections.every(s => s.startsWith('Ошибка')) ? { error: true } : { success: true }),
         noTruncate: true,
         ...(images.length ? { images } : {}),
-        data: { toolIcon: 'document', batch: true, count: cleanPaths.length, ranges }
+        data: { toolIcon: 'document', batch: true, count: cleanPaths.length, ranges, ...(imagePaths.length ? { imagePaths } : {}) }
       }
     }
 

@@ -27,7 +27,7 @@ export interface TelegramRunBridgeOptions {
   sessionId: string
   mirrorSink?: () => AgentEventSink | undefined
   onCancelRequested: () => void
-  onQuestionSent?: (questionId: string, options: string[]) => void
+  onConversation?: (role: 'user' | 'assistant', content: string) => Promise<void>
   onFinalized: (result: { replyText: string; thinkingText: string; error?: string }) => void | Promise<void>
 }
 
@@ -36,7 +36,11 @@ export interface TelegramRunBridgeOptions {
  * expandable thinking/toolkit cards, colored interactive buttons, and zero chat clutter.
  */
 export class TelegramRunBridge implements AgentEventSink {
-  readonly id: number
+  // Destroying a sender closes its processes. Each concurrent session needs its own sender.
+  private static nextSenderId = -1
+  readonly id = TelegramRunBridge.nextSenderId--
+  private readonly interactions = new Map<string, { options?: string[]; trustFolder?: string }>()
+  private cancelled = false
   private destroyed = false
   private readonly destroyListeners = new Set<() => void>()
 
@@ -63,13 +67,35 @@ export class TelegramRunBridge implements AgentEventSink {
   private pendingOps: Promise<void> = Promise.resolve()
 
   constructor(private readonly opts: TelegramRunBridgeOptions) {
-    this.id = -Math.abs(opts.userId || 1)
     this.draftId = Math.max(1, (Date.now() ^ Math.floor(Math.random() * 1_000_000)) & 0x7fffffff)
     this.startTypingPulse()
   }
 
   isDestroyed(): boolean {
     return this.destroyed
+  }
+
+  get requestId(): string { return this.opts.requestId }
+  get sessionId(): string { return this.opts.sessionId }
+  ownsInteraction(id: string): boolean { return this.accepting && this.interactions.has(id) }
+  trustFolder(id: string): string | undefined { return this.interactions.get(id)?.trustFolder }
+  questionOption(id: string, index: number): string | undefined { return this.interactions.get(id)?.options?.[index] }
+  get accepting(): boolean { return !this.finished && !this.cancelled && !this.destroyed }
+
+  belongsTo(userId: number, chatId: number): boolean {
+    return this.opts.userId === userId && this.opts.chatId === chatId
+  }
+
+  matchesGeneration(draftId?: number, messageId?: number): boolean {
+    return draftId !== undefined ? this.draftId === draftId :
+      messageId !== undefined && messageId === this.fallbackPreviewMessageId
+  }
+
+  requestStop(): boolean {
+    if (!this.accepting) return false
+    this.cancelled = true
+    this.opts.onCancelRequested()
+    return true
   }
 
   once(event: 'destroyed', listener: () => void): void {
@@ -118,15 +144,32 @@ export class TelegramRunBridge implements AgentEventSink {
   }
 
   send(_channel: string, payload: unknown): void {
+    if (this.destroyed || this.finished || !payload || typeof payload !== 'object') return
+    const event = payload as AgentEvent
     const mirror = this.opts.mirrorSink?.()
     if (mirror && !mirror.isDestroyed()) {
       try { mirror.send('agent:event', payload) } catch {}
     }
 
-    if (this.destroyed || !payload || typeof payload !== 'object') return
-    const event = payload as AgentEvent
-
     switch (event.type) {
+      case 'steer_applied':
+        void this.enqueue(() => this.opts.onConversation?.('user', event.content))
+        break
+      case 'assistant_message': {
+        const text = event.message?.trim()
+        if (!text) break
+        void this.enqueue(() => this.opts.onConversation?.('assistant', text))
+        void this.enqueue(async () => {
+          for (const chunk of splitTelegramMessage(markdownToTelegramHtml(text), 4096)) {
+            await this.opts.client.sendMessage({
+              chat_id: this.opts.chatId, text: chunk, parse_mode: 'HTML', disable_web_page_preview: true
+            }).catch(() => this.opts.client.sendMessage({
+              chat_id: this.opts.chatId, text: chunk, disable_web_page_preview: true
+            }))
+          }
+        })
+        break
+      }
       case 'round_end':
         this.committedTextLength = this.draftText.length
         this.committedThinkingLength = this.thinkingText.length
@@ -176,6 +219,7 @@ export class TelegramRunBridge implements AgentEventSink {
         break
       }
       case 'approval_request': {
+        this.interactions.set(event.approvalId, { trustFolder: event.trustFolder })
         void this.enqueue(() => this.sendApprovalPrompt(event))
         break
       }
@@ -199,7 +243,7 @@ export class TelegramRunBridge implements AgentEventSink {
 
   private buildStatusHtml(): string {
     const stateLabel = this.finished
-      ? (this.errorMessage ? 'Ошибка' : 'Выполнено')
+      ? (this.cancelled ? 'Остановлено' : this.errorMessage ? 'Ошибка' : 'Выполнено')
       : 'В работе'
     const header = `<b>${escapeTelegramHtml(this.currentStage)}</b> · <i>${stateLabel}</i>`
     const parts: string[] = [header]
@@ -402,7 +446,7 @@ export class TelegramRunBridge implements AgentEventSink {
     if (!event.questionId) return
     const item = event.questions?.[0] || (event.question ? { question: event.question, options: event.options || [] } : undefined)
     if (!item) return
-    this.opts.onQuestionSent?.(event.questionId, item.options)
+    this.interactions.set(event.questionId, { options: item.options })
 
     const text = `<b>Вопрос от агента</b>\n${escapeTelegramHtml(item.question)}`
     const inline_keyboard: TelegramInlineKeyboardButton[][] = item.options.slice(0, 6).map((opt, idx) => [{
@@ -432,7 +476,9 @@ export class TelegramRunBridge implements AgentEventSink {
         await this.opts.client.deleteMessage(this.opts.chatId, this.statusMessageId).catch(() => {})
         this.statusMessageId = undefined
       } else if (this.statusMessageId || hasToolkitOrError) {
-        if (!this.errorMessage && this.currentStage === 'Обработка запроса…') {
+        if (this.cancelled) {
+          this.currentStage = 'Задача'
+        } else if (!this.errorMessage && this.currentStage === 'Обработка запроса…') {
           this.currentStage = 'Готово'
         }
         this.lastStatusHtml = ''

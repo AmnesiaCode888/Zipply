@@ -151,3 +151,58 @@ test('UpdateService supports beta channel from backend, verifies SHA-256, reject
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('release policy and user preference independently control automatic downloads', async () => {
+  const { UpdateService } = load('src/main/services/UpdateService.ts')
+  for (const [policy, preference] of [[false,true],[true,false],[true,true]]) {
+    let calls = 0
+    const service = new UpdateService({
+      currentVersion: '1.0.0', isPackaged: true, platform: 'win32',
+      openExternal: async () => {},
+      fetchFn: async () => Response.json({
+        latestVersion: '1.1.0', autoDownload: policy,
+        downloadUrlWindows: 'https://zipply.my/setup.exe'
+      })
+    })
+    service.downloadUpdate = async () => { calls++; return service.getState() }
+    service.setPreferences({ autoDownload: preference })
+    const state = await service.checkForUpdates()
+    assert.equal(state.downloadUrl, 'https://zipply.my/setup.exe')
+    assert.equal(state.autoDownload, preference)
+    assert.equal(calls, policy && preference ? 1 : 0)
+  }
+})
+
+test('status poll reports the release revision and a replacement installer invalidates ready state', async () => {
+  const { AppStatusService } = load('src/main/services/AppStatusService.ts')
+  const { UpdateService } = load('src/main/services/UpdateService.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-replace-'))
+  try {
+    const payload = {
+      latestVersion: '1.2.0', updatedAtUtc: '2026-01-01T10:00:00Z',
+      downloadUrlWindows: 'https://zipply.my/first.exe', autoDownload: false
+    }
+    const seen = []
+    const status = new AppStatusService({
+      currentVersion: '1.0.0', onRelease: (...args) => seen.push(args),
+      fetchFn: async () => Response.json({update:payload})
+    })
+    await status.refresh()
+    assert.deepEqual(seen, [[payload.latestVersion, payload.updatedAtUtc]])
+    const service = new UpdateService({
+      currentVersion: '1.0.0', isPackaged: false, platform: 'win32', userDataDir: dir,
+      openExternal: async () => {},
+      fetchFn: async url => String(url).endsWith('.exe')
+        ? new Response(Buffer.from('test installer')) : Response.json(payload)
+    })
+    await service.checkForUpdates()
+    assert.equal((await service.downloadUpdate()).status, 'ready')
+    assert.equal((await service.checkForUpdates()).status, 'ready')
+    payload.downloadUrlWindows = 'https://zipply.my/replaced.exe'
+    const changed = await service.checkForUpdates()
+    assert.equal(changed.status, 'available')
+    assert.equal(changed.downloadPath, null)
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true})
+  }
+})

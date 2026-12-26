@@ -185,6 +185,7 @@ export function serializeContainerToMessages(
               id: toolId,
               type: toolType,
               ...(icon === 'plan' || icon === 'code' || icon === 'branch' || icon === 'plugins' ? { icon } : {}),
+              ...(actionEl.dataset.imagePaths ? { imagePaths: JSON.parse(actionEl.dataset.imagePaths) } : {}),
               ...(actionEl.dataset.terminalSessionId ? { terminalSessionId: actionEl.dataset.terminalSessionId } : {}),
               label,
               ...(targetName ? { targetName } : {}),
@@ -367,6 +368,7 @@ export function restoreMessagesToContainer(
           fallbackView.entry = appendChatEntry(turn, fallbackView.stageItem, fallbackView.stamp)
           orphanStage = fallbackView
         }
+        if (block.tool.imagePaths?.length) row.setResultDetails({ imagePaths: block.tool.imagePaths, folderPath, iconClass: 'icon-image' })
         if (block.tool.terminalSessionId) row.setResultDetails({ terminalSessionId: block.tool.terminalSessionId })
         if (block.tool.diff) {
           row.setResultDetails({

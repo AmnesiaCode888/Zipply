@@ -52,6 +52,7 @@ interface ZipplyAppUpdateResponse {
   releaseImageUrls?: string[] | null
   mandatory?: boolean
   minSupportedVersion?: string | null
+  autoDownload?: boolean
   autoInstall?: boolean
   hasUpdate?: boolean
   updatedAtUtc?: string | null
@@ -338,6 +339,7 @@ export class UpdateService extends EventEmitter {
   }
 
   public async checkForUpdates(options: { manual?: boolean } = {}): Promise<UpdateState> {
+    if (this.inflightDownload) return this.inflightDownload
     if (this.inflightCheck) return this.inflightCheck
     const run = this.performCheck(options.manual === true).finally(() => {
       this.inflightCheck = null
@@ -460,7 +462,7 @@ export class UpdateService extends EventEmitter {
       const result = await this.checkFromBackend()
       if (result) {
         const next = this.setState(result)
-        if (next.status === 'available' && next.autoDownload && this.deps.isPackaged && next.downloadUrl) {
+        if (next.status === 'available' && next.autoDownload && next.releaseAutoDownload !== false && this.deps.isPackaged && next.downloadUrl) {
           void this.downloadUpdate()
         }
         return next
@@ -475,7 +477,7 @@ export class UpdateService extends EventEmitter {
       const fallback = await this.checkFromGitHub()
       if (fallback) {
         const next = this.setState(fallback)
-        if (next.status === 'available' && next.autoDownload && this.deps.isPackaged && next.downloadUrl) {
+        if (next.status === 'available' && next.autoDownload && next.releaseAutoDownload !== false && this.deps.isPackaged && next.downloadUrl) {
           void this.downloadUpdate()
         }
         return next
@@ -528,12 +530,12 @@ export class UpdateService extends EventEmitter {
         directUrl = payload.downloadUrlWindows || null
         sha256 = parseSha256(payload.sha256Windows)
       } else if (this.platform === 'linux') {
-        if (process.env.APPIMAGE && payload.downloadUrlLinuxAppimage) {
+        if (payload.downloadUrlLinuxAppimage && (process.env.APPIMAGE || !payload.downloadUrlLinuxDeb)) {
           directUrl = payload.downloadUrlLinuxAppimage
           sha256 = parseSha256(payload.sha256LinuxAppimage)
         } else {
-          directUrl = payload.downloadUrlLinuxAppimage || payload.downloadUrlLinuxDeb || payload.downloadUrlLinux || null
-          sha256 = parseSha256(payload.sha256LinuxAppimage || payload.sha256LinuxDeb)
+          directUrl = payload.downloadUrlLinuxDeb || payload.downloadUrlLinux || null
+          sha256 = parseSha256(payload.sha256LinuxDeb)
         }
       } else if (this.platform === 'darwin') {
         directUrl = payload.downloadUrlMac || null
@@ -544,23 +546,28 @@ export class UpdateService extends EventEmitter {
         ? directUrl
         : null
 
+      const cachedPath = this.state.downloadPath
+      const reusable = available && validDirect && cachedPath && this.state.latestVersion === latestVersion &&
+        this.state.downloadUrl === validDirect && fs.existsSync(cachedPath) &&
+        (sha256 ? this.state.sha256 === sha256 : this.state.publishedAt === (payload.updatedAtUtc || null))
       return {
         ...this.state,
-        status: available ? (this.state.downloadPath && this.state.latestVersion === latestVersion && fs.existsSync(this.state.downloadPath) ? 'ready' : 'available') : 'up-to-date',
+        status: available ? (reusable ? 'ready' : 'available') : 'up-to-date',
         latestVersion,
         releaseName: payload.displayName?.trim() || null,
         releaseUrl: safeHttpsUrl(directUrl || payload.downloadUrl, this.downloadUrl),
         downloadUrl: validDirect,
-        downloadPath: available && this.state.latestVersion === latestVersion ? this.state.downloadPath : null,
-        sha256,
+        downloadPath: reusable ? cachedPath : null,
+        sha256: reusable ? this.state.sha256 : sha256,
         releaseNotes: typeof payload.releaseNotes === 'string' && payload.releaseNotes.trim() ? payload.releaseNotes.trim() : null,
         releaseImages: sanitizeHttpsImageUrls(payload.releaseImageUrls),
         mandatory: payload.mandatory === true,
+        releaseAutoDownload: payload.autoDownload !== false,
         autoInstall: payload.autoInstall !== false,
         minSupportedVersion: payload.minSupportedVersion ? normalizeVersion(payload.minSupportedVersion) : null,
-        progressPercent: available ? this.state.progressPercent : null,
-        downloadedBytes: available ? this.state.downloadedBytes : 0,
-        totalBytes: available ? this.state.totalBytes : null,
+        progressPercent: reusable ? this.state.progressPercent : null,
+        downloadedBytes: reusable ? this.state.downloadedBytes : 0,
+        totalBytes: reusable ? this.state.totalBytes : null,
         publishedAt: payload.updatedAtUtc || null,
         checkedAt: Date.now(),
         error: null
@@ -617,6 +624,7 @@ export class UpdateService extends EventEmitter {
         releaseNotes: typeof latest.body === 'string' && latest.body.trim() ? latest.body.trim() : null,
         releaseImages: [],
         mandatory: false,
+        releaseAutoDownload: true,
         autoInstall: true,
         minSupportedVersion: null,
         progressPercent: null,

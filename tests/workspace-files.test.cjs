@@ -172,3 +172,12 @@ test('create, rename, and delete workspace files/dirs safely enforce root contai
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test('external file links keep drive roots, POSIX roots and network shares intact', () => {
+  const { splitAbsoluteFile } = load('src/renderer/src/services/workspaceContext.ts')
+  assert.deepEqual(splitAbsoluteFile('D:\\shot.png'), { folderPath: 'D:/', filePath: 'shot.png' })
+  assert.deepEqual(splitAbsoluteFile('/notes.txt'), { folderPath: '/', filePath: 'notes.txt' })
+  assert.deepEqual(splitAbsoluteFile('\\\\host\\share\\two words.jpg'), { folderPath: '//host/share', filePath: 'two words.jpg' })
+  assert.equal(splitAbsoluteFile('images/shot.png'), undefined)
+  assert.equal(splitAbsoluteFile('../outside.png'), undefined)
+})

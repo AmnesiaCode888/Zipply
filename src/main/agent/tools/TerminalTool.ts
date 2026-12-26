@@ -217,7 +217,7 @@ export class TerminalTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Persistent shell. Run commands, background=true for servers. Read by id. Use dedicated tools for files and web.'
+    return 'Persistent shell. Servers: background=true. Read by id. Prefer file/web tools.'
   }
 
   getReadOnlyDefinition() {

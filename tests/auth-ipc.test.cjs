@@ -35,7 +35,7 @@ function loadWithMockedElectron(file, ipcMainMock) {
   }
 }
 
-test('AuthIpcHandler registers all auth channels, enforces mainFrame, and opens web.zipply.my safely', async () => {
+test('AuthIpcHandler registers all auth channels, enforces mainFrame, and opens zipply.my safely', async () => {
   const handlers = new Map()
   const ipcMainMock = {
     handle: (ch, fn) => handlers.set(ch, fn),
@@ -78,5 +78,7 @@ test('AuthIpcHandler registers all auth channels, enforces mainFrame, and opens 
   const okEvent = { senderFrame: mainFrame, sender: { mainFrame } }
   assert.equal(handlers.get('auth:getState')(okEvent).authMode, 'zipply')
   await handlers.get('auth:openSessionsWeb')(okEvent)
-  assert.deepEqual(opened, ['https://web.zipply.my'])
+  assert.throws(() => handlers.get('auth:openTopUp')(badEvent))
+  await handlers.get('auth:openTopUp')(okEvent, 'https://other.invalid/')
+  assert.deepEqual(opened, ['https://zipply.my', 'https://zipply.my/#plans?tab=topup'])
 })

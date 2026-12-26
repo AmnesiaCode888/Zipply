@@ -103,6 +103,7 @@ const api = {
     refreshProfileAndLimits: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:refreshProfileAndLimits'),
     refreshModels: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:refreshModels'),
     enterGuestMode: (): Promise<ZipplyAuthState> => ipcRenderer.invoke('auth:enterGuestMode'),
+    openTopUp: (): Promise<void> => ipcRenderer.invoke('auth:openTopUp'),
     openSessionsWeb: (): Promise<void> => ipcRenderer.invoke('auth:openSessionsWeb'),
     onStateChanged: (callback: (state: ZipplyAuthState) => void): (() => void) => {
       const listener = (_: unknown, state: ZipplyAuthState) => callback(state)
@@ -514,6 +515,7 @@ const api = {
     }
   },
   telemetry: {
+    paint: (ms: number, fresh: boolean) => ipcRenderer.send('telemetry:paint', ms, fresh),
     getStatus: (): Promise<TelemetryStatus> => ipcRenderer.invoke('telemetry:getStatus'),
     setEnabled: (enabled: boolean): Promise<TelemetryStatus> =>
       ipcRenderer.invoke('telemetry:setEnabled', { enabled }),

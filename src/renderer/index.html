@@ -229,7 +229,7 @@
             aria-controls="settings-workspace"
             aria-pressed="false"
           >
-            <img src="./src/assets/sidebar-avatar.png" width="40" height="40" alt="" draggable="false" />
+            <img src="./src/assets/default-avatar.svg" width="40" height="40" alt="" draggable="false" />
             <span class="sidebar-profile-name">Гость</span>
           </button>
         </div>
@@ -324,6 +324,7 @@
             <span class="update-banner-title" id="update-banner-title">Доступно обновление</span>
             <span class="update-banner-subtitle" id="update-banner-subtitle">Нажмите, чтобы установить</span>
           </button>
+          <button class="update-banner-download" id="update-banner-download" type="button" hidden>Скачать</button>
           <button class="update-banner-dismiss" id="update-banner-dismiss" type="button" aria-label="Скрыть уведомление об обновлении" title="Скрыть">
             <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
           </button>
@@ -566,7 +567,7 @@
               <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
             </button>
             <div
-              class="composer-input"
+              class="composer-input zipply-scroll"
               contenteditable="plaintext-only"
               role="textbox"
               aria-multiline="true"
@@ -577,6 +578,7 @@
             <button class="composer-mic" type="button" aria-label="Голосовой ввод" aria-pressed="false" title="Голосовой ввод">
               <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
             </button>
+            <button type="button" class="composer-stop-extra" aria-label="Остановить работу" title="Остановить работу (Esc)" hidden></button>
             <button class="composer-send" type="submit" aria-label="Отправить сообщение" disabled>
               <span class="ui-icon pack-icon icon-send" aria-hidden="true"></span>
             </button>
@@ -852,7 +854,7 @@
                 <p class="settings-panel-section-label" hidden>Аккаунт</p>
                 <div class="settings-account-header" data-search-block="true">
                   <div class="settings-account-avatar-frame">
-                    <img class="settings-account-avatar" id="settings-account-avatar" src="./src/assets/sidebar-avatar.png" width="76" height="76" alt="" draggable="false" />
+                    <img class="settings-account-avatar" id="settings-account-avatar" src="./src/assets/default-avatar.svg" width="76" height="76" alt="" draggable="false" />
                   </div>
                   <div class="settings-account-info">
                     <span class="settings-account-name" id="settings-account-name">Гость</span>
@@ -861,25 +863,27 @@
                   </div>
                 </div>
                 <div class="settings-account-alert" id="settings-account-telegram-alert" hidden>
-                  <span>Привяжите Telegram на web.zipply.my для полного доступа к лимитам.</span>
+                  <span>Привяжите Telegram на zipply.my для полного доступа к лимитам.</span>
                 </div>
                 <div class="settings-card settings-account-card" id="settings-account-limits-card" hidden>
                   <div class="settings-card-header-row">
-                    <h4 class="settings-card-title">Лимиты использования</h4>
-                    <span class="settings-value-tag settings-account-plan" id="settings-account-plan">Тариф не загружен</span>
+                    <h4 class="settings-card-title">Баланс и подписка</h4>
+                    <button class="zipply-topup" id="settings-account-topup" type="button" hidden>Пополнить баланс</button>
                   </div>
-                  <div class="settings-limit-item">
+                  <span class="settings-value-tag settings-account-plan" id="settings-account-plan">Тариф не загружен</span>
+                  <small class="settings-funding-hint" hidden>Сначала расходуется лимит подписки. Если его не хватит или модель не входит в тариф, запрос будет оплачен с баланса.</small>
+                  <div class="settings-limit-item" hidden>
                     <div class="settings-limit-header">
-                      <span class="settings-limit-label" id="settings-limit-5h-text">Окно 5 часов · 0%</span>
+                      <span class="settings-limit-label" id="settings-limit-5h-text">—</span>
                       <span class="settings-limit-reset" id="settings-limit-5h-reset"></span>
                     </div>
                     <div class="settings-limit-track" aria-hidden="true">
                       <div class="settings-limit-fill" id="settings-limit-5h-fill" style="width: 0%"></div>
                     </div>
                   </div>
-                  <div class="settings-limit-item">
+                  <div class="settings-limit-item" hidden>
                     <div class="settings-limit-header">
-                      <span class="settings-limit-label" id="settings-limit-week-text">Неделя · 0%</span>
+                      <span class="settings-limit-label" id="settings-limit-week-text">—</span>
                       <span class="settings-limit-reset" id="settings-limit-week-reset"></span>
                     </div>
                     <div class="settings-limit-track" aria-hidden="true">

@@ -97,7 +97,7 @@ test('authService returns guest fallback without Electron API and manages blob a
           modelsFetchedAt: null,
           lastError: null
         }),
-        getAvatar: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), mimeType: 'image/png' })
+        getAvatar: async () => ({ profileId: 'u1', bytes: new Uint8Array([137, 80, 78, 71]), mimeType: 'image/png' })
       }
     }
   }
@@ -127,4 +127,47 @@ test('authService returns guest fallback without Electron API and manages blob a
     URL.createObjectURL = origCreate
     URL.revokeObjectURL = origRevoke
   }
+})
+
+test('avatars are isolated across accounts, guest mode, failed requests and delayed IPC replies', async t => {
+  const { bindAuthAvatar, resolveAuthAvatarUrl } = load('src/renderer/src/services/authService.ts')
+  const image = { src: 'file:///default-avatar.svg', addEventListener(type, cb) { this[type] = cb } }
+  const bind = bindAuthAvatar(image)
+  const state = id => ({ authMode: 'zipply', sessionStatus: 'authenticated', avatarVersion: 1,
+    profile: { id, avatarUrl: '/api/auth/me/avatar' } })
+  const photo = id => ({ profileId: id, bytes: Uint8Array.of(1,2,3), mimeType: 'image/png' })
+  const auth = { getState: async () => state('a'), getAvatar: async () => photo('a') }
+  global.window = { api: { auth } }
+  t.after(() => { delete global.window })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+
+  bind(state('a'))
+  await flush()
+  assert.match(image.src, /^blob:/)
+  const original = image.src
+  auth.getAvatar = async () => { throw new Error('unavailable') }
+  bind(state('b'))
+  assert.equal(image.src, 'file:///default-avatar.svg')
+  await flush()
+  assert.equal(image.src, 'file:///default-avatar.svg')
+  auth.getAvatar = async () => photo('a')
+  assert.equal(await resolveAuthAvatarUrl(state('b')), null)
+
+  let finish
+  auth.getAvatar = () => new Promise(resolve => { finish = resolve })
+  bind(state('a'))
+  auth.getAvatar = async () => photo('b')
+  bind(state('b'))
+  await flush()
+  const fresh = image.src
+  assert.match(fresh, /^blob:/)
+  assert.notEqual(fresh, original)
+  finish(photo('a'))
+  await flush()
+  assert.equal(image.src, fresh)
+  image.error()
+  assert.equal(image.src, 'file:///default-avatar.svg')
+  bind({ ...state('b'), authMode: 'guest' })
+  await flush()
+  assert.equal(image.src, 'file:///default-avatar.svg')
 })

@@ -5,6 +5,15 @@ import { ZIPPLY_CODE_API_BASE_URL, type AuthMode } from '../../shared/auth'
 
 const TAVILY_SEARCH_URL = 'https://api.tavily.com/search'
 const ZIPPLY_SEARCH_URL = `${ZIPPLY_CODE_API_BASE_URL}/tools/search`
+
+function resolveZipplySearchUrl(): string {
+  const raw = process.env.ZIPPLY_API_ORIGIN?.trim().replace(/\/+$/, '')
+  if (!raw) return ZIPPLY_SEARCH_URL
+  if (/^https:\/\//i.test(raw) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(raw)) {
+    return `${raw}/api/code/tools/search`
+  }
+  return ZIPPLY_SEARCH_URL
+}
 const SEARCH_TIMEOUT_MS = 20_000
 const MAX_SNIPPET_CHARS = 400
 const MAX_ANSWER_CHARS = 800
@@ -106,7 +115,7 @@ export async function executeWebSearch(
 
   if (config?.authMode === 'zipply') {
     const response = await runWithTimeout(abortSignal, signal =>
-      transport(ZIPPLY_SEARCH_URL, {
+      transport(resolveZipplySearchUrl(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query }),

@@ -4,6 +4,7 @@ import { isSafeAttachmentRelativePath, type ChatAttachment } from '../../../shar
 import { MAX_ATTACHMENT_BYTES, readAttachmentProbe, saveAttachment } from '../../services/DocumentUploads'
 import { isPathWithinFolder } from '../core/CommandPolicy'
 import type { Blackboard } from '../core/Blackboard'
+import { cleanProgress } from '../core/PlanProgress'
 import { ToolBase, type ToolApprovalRequest, type ToolExecutionPolicy, type ToolParameterDef, type ToolResult } from '../core/ToolBase'
 import { resolveAndInspectPath } from './fs/fsShared'
 
@@ -131,7 +132,7 @@ export class StageMessageTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Show phases, updates or attachments. start closes the previous phase. finish is optional.'
+    return 'Start closes prior phase. Finish optional.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -148,12 +149,11 @@ export class StageMessageTool extends ToolBase {
       },
       previous_result: {
         type: 'string',
-        description: 'Closed phase summary.',
         maxLength: MAX_STAGE_TEXT_LENGTH
       },
       attachments: {
         type: 'array',
-        description: 'File/media paths (<=10).',
+        description: 'Paths.',
         items: { type: 'string' },
         maxItems: MAX_STAGE_ATTACHMENTS
       },
@@ -334,8 +334,8 @@ export class StageMessageTool extends ToolBase {
 
     const stageControl: StageControlPayload = {
       action,
-      message,
-      ...(previousResult ? { previousResult } : {}),
+      message: cleanProgress(message),
+      ...(previousResult ? { previousResult: cleanProgress(previousResult) } : {}),
       ...(resolvedAttachments?.length ? { attachments: resolvedAttachments } : {}),
       ...(resolvedTarget ? { target: resolvedTarget } : {})
     }

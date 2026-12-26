@@ -60,4 +60,5 @@
 .icon-copy { --icon-image: url('./openai-icons/community/copy.svg'); }
 .icon-revert { --icon-image: url('./openai-icons/community/revert.svg'); }
 .icon-lock { --icon-image: url('./openai-icons/community/Lock.svg'); }
+.composer-access-trigger[data-access-mode="unrestricted"] .icon-lock { --icon-image: url('./unlocked.svg'); }
 .icon-bot { --icon-image: url('./model-icons/zipply.svg'); }

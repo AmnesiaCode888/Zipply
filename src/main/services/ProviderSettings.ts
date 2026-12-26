@@ -7,6 +7,7 @@ import {
   type ApiPresetId
 } from '../../shared/apiPresets'
 import {
+  ZIPPLY_CODE_API_BASE_URL,
   isModelLocked,
   normalizeCodeModelsResponse,
   type AuthMode,
@@ -23,7 +24,16 @@ const LEGACY_STORAGE_KEY_V1 = 'openrouter_settings_v1'
 const TAVILY_SECRET_KEY = 'tavilyApiKey'
 const FISH_AUDIO_SECRET_KEY = 'fishAudioApiKey'
 const MODEL_ID = /^[!-~]{1,256}$/
-export const ZIPPLY_CODE_BASE_URL = 'https://api.zipply.my/api/code'
+export const ZIPPLY_CODE_BASE_URL = ZIPPLY_CODE_API_BASE_URL
+
+function resolveZipplyCodeBaseUrl(): string {
+  const raw = process.env.ZIPPLY_API_ORIGIN?.trim().replace(/\/+$/, '')
+  if (!raw) return ZIPPLY_CODE_BASE_URL
+  if (/^https:\/\//i.test(raw) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(raw)) {
+    return `${raw}/api/code`
+  }
+  return ZIPPLY_CODE_BASE_URL
+}
 
 export interface ZipplyAuthBridge {
   hasTokens(): boolean
@@ -398,7 +408,7 @@ export class ProviderSettings {
       const zipplyCatalog = this.auth?.getState().models ?? []
       return {
         authMode,
-        baseUrl: ZIPPLY_CODE_BASE_URL,
+        baseUrl: resolveZipplyCodeBaseUrl(),
         apiMode: 'chat_completions',
         model: resolved.model,
         reasoningEffort: resolved.reasoningEffort,
@@ -628,7 +638,7 @@ export class ProviderSettings {
         model: resolved.model,
         fastModel: resolved.fastModel,
         voiceModel: saved.voiceModel,
-        baseUrl: ZIPPLY_CODE_BASE_URL,
+        baseUrl: resolveZipplyCodeBaseUrl(),
         apiMode: 'chat_completions',
         reasoningEffort: resolved.reasoningEffort,
         contextLength: getModelContextLength(resolved.model, resolved.chatModel?.context_length),

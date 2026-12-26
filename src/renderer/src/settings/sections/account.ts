@@ -2,7 +2,6 @@ import type {
   SubscriptionWindowSnapshot,
   UsageHistory,
   UsageHistoryDay,
-  UsageWindowSnapshot,
   ZipplyAuthState
 } from '../../../../shared/auth'
 import {
@@ -11,16 +10,15 @@ import {
   loadAuthState,
   openZipplySessionsWeb,
   refreshProfileAndLimits,
-  resolveAuthAvatarUrl,
+  bindAuthAvatar,
   signOutZipply,
   startZipplySignIn,
   subscribeAuthState
 } from '../../services/authService'
+import { bindTopUp } from '../../services/topUp'
 import { CHAT_STORAGE_KEY } from '../../../../shared/chatSession'
 import { loadPersistedSessions } from '../../services/chatPersistence'
 import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
-
-import defaultAvatarUrl from '../../assets/sidebar-avatar.png'
 
 export interface AccountSectionContext {
   root: HTMLElement
@@ -31,8 +29,6 @@ export interface AccountSectionContext {
 export interface AccountSectionHandle {
   refresh(): Promise<void>
 }
-
-const DEFAULT_AVATAR_SRC = defaultAvatarUrl
 
 function formatResetAt(iso: string | null): string {
   if (!iso) return '—'
@@ -63,47 +59,10 @@ function renderSubscriptionWindow(
     textEl.textContent = `${label} · осталось ${remaining}% (исп. ${used}%)`
   }
   if (fillEl) {
-    fillEl.style.width = `${used}%`
+    fillEl.style.width = `${remaining}%`
     if (used >= 95) fillEl.dataset.tone = 'danger'
     else if (used >= 80) fillEl.dataset.tone = 'warn'
     else fillEl.removeAttribute('data-tone')
-  }
-  if (resetEl) {
-    resetEl.textContent = win.resetsAt ? `Сброс ${formatResetAt(win.resetsAt)}` : ''
-  }
-}
-
-function renderUsageWindow(
-  label: string,
-  win: UsageWindowSnapshot | undefined,
-  textEl: HTMLElement | null,
-  fillEl: HTMLElement | null,
-  resetEl: HTMLElement | null
-): void {
-  if (!win || win.limit <= 0) {
-    if (textEl) textEl.textContent = `${label} · нет данных`
-    if (fillEl) {
-      fillEl.style.width = '0%'
-      fillEl.removeAttribute('data-tone')
-    }
-    if (resetEl) resetEl.textContent = ''
-    return
-  }
-
-  const used = Math.max(0, win.spent + win.reserved)
-  const pct = Math.max(0, Math.min(100, Math.round((used / win.limit) * 100)))
-  if (textEl) {
-    textEl.textContent = `${label} · использовано ${pct}%`
-  }
-  if (fillEl) {
-    fillEl.style.width = `${pct}%`
-    if (pct >= 95) {
-      fillEl.dataset.tone = 'danger'
-    } else if (pct >= 80) {
-      fillEl.dataset.tone = 'warn'
-    } else {
-      fillEl.removeAttribute('data-tone')
-    }
   }
   if (resetEl) {
     resetEl.textContent = win.resetsAt ? `Сброс ${formatResetAt(win.resetsAt)}` : ''
@@ -127,12 +86,13 @@ function parseIsoDate(iso: string): Date {
   return new Date(y, (m || 1) - 1, d || 1)
 }
 
-function formatDayMeta(requests: number, units: number): string {
-  if (requests <= 0 && units <= 0) return 'Нет активности'
-  const parts: string[] = [`${requests} запр.`]
-  if (units > 0) {
-    const formatted = Number.isInteger(units) ? String(units) : units.toFixed(2).replace(/\.?0+$/, '')
-    parts.push(`${formatted} ед.`)
+function formatDayMeta(day: UsageHistoryDay): string {
+  if (!day.requests && !day.tokens) return 'Нет активности'
+  const parts = [`${day.requests} запр.`]
+  if (typeof day.tokens !== 'number' || (day.missing && day.missing === day.requests)) {
+    parts.push('Нет данных о токенах')
+  } else {
+    parts.push(`${day.tokens.toLocaleString('ru-RU')} ток.${day.missing ? ' (частично)' : ''}`)
   }
   return parts.join(' · ')
 }
@@ -212,7 +172,7 @@ async function renderDailyActivityGrid(
   const showTooltip = (day: UsageHistoryDay, colIdx: number): void => {
     if (!tooltipEl || !tooltipDateEl || !tooltipMetaEl) return
     tooltipDateEl.textContent = DAY_FORMATTER.format(parseIsoDate(day.date))
-    tooltipMetaEl.textContent = formatDayMeta(day.requests || 0, day.units || 0)
+    tooltipMetaEl.textContent = formatDayMeta(day)
     const xPct = ((colIdx + 0.5) / Math.max(1, cols.length)) * 100
     tooltipEl.style.left = `${xPct}%`
     tooltipEl.dataset.align = xPct < 18 ? 'left' : xPct > 82 ? 'right' : 'center'
@@ -284,12 +244,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     return { refresh: async () => {} }
   }
 
-  const avatarImg = panel.querySelector<HTMLImageElement>('#settings-account-avatar')
-  avatarImg?.addEventListener('error', () => {
-    if (avatarImg.src !== DEFAULT_AVATAR_SRC && !avatarImg.src.endsWith(DEFAULT_AVATAR_SRC)) {
-      avatarImg.src = DEFAULT_AVATAR_SRC
-    }
-  })
+  const syncAvatar = bindAuthAvatar(panel.querySelector<HTMLImageElement>('#settings-account-avatar'))
   const nameEl = panel.querySelector<HTMLElement>('#settings-account-name')
   const metaEl = panel.querySelector<HTMLElement>('#settings-account-meta')
   const modeBadgeEl = panel.querySelector<HTMLElement>('#settings-account-mode-badge')
@@ -317,11 +272,13 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
 
   const refreshBtn = panel.querySelector<HTMLButtonElement>('#settings-account-refresh')
   const webBtn = panel.querySelector<HTMLButtonElement>('#settings-account-web')
+  const topUp = panel.querySelector<HTMLButtonElement>('#settings-account-topup')
+  const fundingHint = panel.querySelector<HTMLElement>('.settings-funding-hint')
+  if (topUp) bindTopUp(topUp, message => showStatus(message, 'error'))
   const switchGuestBtn = panel.querySelector<HTMLButtonElement>('#settings-account-switch-guest')
   const signInBtn = panel.querySelector<HTMLButtonElement>('#settings-account-signin')
   const signOutBtn = panel.querySelector<HTMLButtonElement>('#settings-account-signout')
 
-  let avatarSeq = 0
   let busy = false
 
   const setButtonsDisabled = (disabled: boolean): void => {
@@ -388,18 +345,24 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
 
     if (isZipply) {
       const sub = state.limits?.subscription
-      if (sub?.isBudgetPlan) {
-        const weekSub = sub.windows.find(w => w.window === 'week')
-        const cycleSub = sub.windows.find(w => w.window === 'cycle')
-        renderSubscriptionWindow('7 дней', weekSub, fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl)
-        renderSubscriptionWindow('14 дней', cycleSub, weekTextEl, weekFillEl, weekResetEl)
-      } else {
-        renderUsageWindow('Окно 5 часов', state.limits?.fiveHours, fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl)
-        renderUsageWindow('Неделя', state.limits?.week, weekTextEl, weekFillEl, weekResetEl)
-      }
+      const names: Record<string, string> = { week: 'Неделя', cycle: 'Срок подписки', day: 'День', month: 'Месяц' }
+      const windows = sub?.windows.filter(w => Object.hasOwn(names, w.window)) ?? []
+      const rows = [
+        [fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl],
+        [weekTextEl, weekFillEl, weekResetEl]
+      ]
+      rows.forEach(([label, fill, reset], index) => {
+        const win = windows[index]
+        const item = label?.closest<HTMLElement>('.settings-limit-item')
+        if (item) item.hidden = !win
+        if (win) renderSubscriptionWindow(names[win.window], win, label, fill, reset)
+      })
       if (planEl) {
-        const walletAvail = state.limits?.wallet?.available ?? 0
-        const walletSuffix = walletAvail > 0 ? ` · Кошелёк $${walletAvail.toFixed(2)}` : ''
+        const wallet = state.limits?.wallet
+        const total = wallet ? wallet.balance ?? (wallet.available + wallet.reserved) : 0
+        const balance = wallet ? 'Баланс ' + (total > 0 && total < 0.01 ? '< $0.01' :
+          (total < 0 ? '−$' : '$') + Math.abs(total).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: total < 0 && total > -0.01 ? 9 : 2, useGrouping: false })) : ''
+        const walletSuffix = balance ? ' · ' + balance : ''
         if (sub?.planName || state.limits?.activePlanId) {
           const name = sub?.planName || state.limits?.activePlanId
           const expRaw = sub?.expiresAt || state.limits?.activeExpiresAt
@@ -407,7 +370,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
           planEl.textContent = `Тариф: ${name}${exp}${walletSuffix}`
         } else {
           planEl.textContent = state.limits
-            ? `Оплата по кошельку${walletSuffix}`
+            ? balance || 'Баланс недоступен'
             : 'Лимиты не загружены'
         }
       }
@@ -421,6 +384,8 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
       activityTooltipMetaEl
     )
 
+    if (topUp) topUp.hidden = !isAuthed || !electron
+    if (fundingHint) fundingHint.hidden = !isAuthed || !state.limits?.subscription
     if (refreshBtn) refreshBtn.hidden = !isZipply || !electron
     if (switchGuestBtn) switchGuestBtn.hidden = !isZipply || !electron
     if (signOutBtn) signOutBtn.hidden = !isZipply || !electron
@@ -430,14 +395,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }
     if (webBtn) webBtn.hidden = !electron
 
-    const seq = ++avatarSeq
-    void resolveAuthAvatarUrl(state).then(blobUrl => {
-      if (seq !== avatarSeq || !avatarImg) return
-      avatarImg.src = blobUrl || DEFAULT_AVATAR_SRC
-    }).catch(() => {
-      if (seq !== avatarSeq || !avatarImg) return
-      avatarImg.src = DEFAULT_AVATAR_SRC
-    })
+    syncAvatar(state)
   }
 
   const refresh = async (): Promise<void> => {

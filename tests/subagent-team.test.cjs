@@ -33,12 +33,18 @@ test('child can message its parent and returns an isolated read-only result', as
   }
   const controller = new AbortController()
   const team = new SubagentManager(event => events.push(event), controller.signal)
-  const child = team.spawn('Изучи модуль', 'reviewer', board(transport))
+  const parent = board(transport)
+  let stepId = 'inspect'
+  parent.getTaskState = () => ({ planRevision: 7, plan: [{ id: stepId, status: 'in_progress' }] })
+  const child = team.spawn('Изучи модуль', 'reviewer', parent)
+  stepId = 'edit'
   const [result] = await team.wait(child.id, 10000)
   assert.equal(result.status, 'completed')
   assert.match(result.result, /подтверждена/)
   assert.ok(result.activities.some(item => item.kind === 'message' && item.text.includes('Нашёл проблему')))
-  assert.ok(team.consumeParentMessages().some(message => message.includes('Нашёл проблему')))
+  const inbox = team.consumeParentMessages()
+  assert.ok(inbox.some(message => message.includes('Нашёл проблему')))
+  assert.ok(inbox.some(message => message.includes('Шаг inspect, версия 7') && message.includes('подтверждена')))
   const tools = requests[0].tools.map(item => item.function.name)
   assert.ok(tools.includes('team_message'))
   assert.ok(tools.includes('team_list'))

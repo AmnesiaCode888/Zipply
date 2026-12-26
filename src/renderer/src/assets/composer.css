@@ -165,7 +165,7 @@
   max-height: min(184px, max(64px, 35dvh));
   padding: 8px 0;
   overflow-y: auto;
-  scrollbar-width: none;
+  scrollbar-gutter: stable;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   outline: none;
@@ -174,10 +174,6 @@
   font: 400 15.5px/22px Inter, system-ui, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-}
-
-.composer-input::-webkit-scrollbar {
-  display: none;
 }
 
 .composer-input[data-empty='true']::before {
@@ -457,12 +453,11 @@
   inset-block-end: 100%;
   inset-inline-start: -5px;
   inline-size: min(290px, calc(100vw - 32px));
-  padding-block-end: 8px;
+  padding-block-end: 12px;
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(var(--context-details-offset));
-  clip-path: inset(0 0 var(--context-details-offset) 0);
   transition:
     opacity 150ms ease,
     --context-details-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
@@ -486,7 +481,7 @@
   padding: 12px 14px;
   border-radius: 16px;
   background: #1c1c1c;
-  box-shadow: inset 0 0 0 0.5px var(--control-outline), 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 0 0 1px var(--control-outline);
   color: var(--text-secondary);
   font: 400 12px/1.45 Inter, system-ui, sans-serif;
   text-align: start;
@@ -639,12 +634,11 @@
   inset-block-end: 100%;
   inset-inline-start: -5px;
   inline-size: min(296px, calc(100vw - 32px));
-  padding-block-end: 8px;
+  padding-block-end: 12px;
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(var(--access-menu-offset));
-  clip-path: inset(0 0 var(--access-menu-offset) 0);
   transition:
     opacity 150ms ease,
     --access-menu-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
@@ -668,7 +662,7 @@
   padding: 8px;
   border-radius: 16px;
   background: #1c1c1c;
-  box-shadow: inset 0 0 0 0.5px var(--control-outline), 0 12px 32px rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 0 0 1px var(--control-outline);
   color: var(--text-secondary);
   font: 400 12px/1.4 Inter, system-ui, sans-serif;
   text-align: start;
@@ -1236,6 +1230,7 @@
     max-height: min(140px, max(44px, 26dvh));
   }
 
+  .composer-access-menu,
   .composer-context-details {
     max-block-size: calc(100dvh - 88px);
     overflow-y: auto;
@@ -1250,4 +1245,26 @@
     max-block-size: calc(100dvh - 88px);
     overflow-y: auto;
   }
+}
+
+.composer-field:has(.composer-stop-extra:not([hidden])) .composer-mic { display: none; }
+.composer-stop-extra:not([hidden]) {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 3px;
+  color: inherit;
+  background: var(--hover-fill);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.composer-stop-extra:hover { background: var(--surface); }
+.composer-stop-extra::before {
+  content: '';
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: currentColor;
 }

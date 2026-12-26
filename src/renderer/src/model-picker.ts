@@ -47,6 +47,7 @@ const BRAND_ORDER: readonly CatalogBrandKey[] = [
   'hunyuan',
   'minimax',
   'kimi',
+  'qwen',
   'other'
 ]
 
@@ -59,6 +60,7 @@ const BRAND_GROUP_LABELS: Record<CatalogBrandKey, string> = {
   hunyuan: 'Tencent Hunyuan',
   minimax: 'MiniMax',
   kimi: 'Moonshot AI',
+  qwen: 'Qwen',
   other: 'Другие'
 }
 

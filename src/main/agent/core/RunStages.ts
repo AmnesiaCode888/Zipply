@@ -6,12 +6,14 @@ export class RunStages {
   private sequence = 0
   private currentId?: string
   private lastId?: string
+  private lastNote?: string
 
   constructor(private readonly runId: string, private readonly emit: (event: AgentEvent) => void) {}
 
   endTurn(): void {
     this.close()
     this.lastId = undefined
+    this.lastNote = undefined
   }
 
   get activeId(): string | undefined {
@@ -35,6 +37,11 @@ export class RunStages {
 
   apply(control: StageControlPayload, roundId: string): void {
     const attachments = control.attachments?.length ? control.attachments : undefined
+    // Consecutive identical progress reports should not create extra cards.
+    const note = [control.action, control.message, control.previousResult].join('\n')
+    if (!attachments && note === this.lastNote && (control.action === 'message' ||
+      (control.action === 'start' && this.currentId))) return
+    this.lastNote = attachments ? undefined : note
     const target = control.target ?? (
       control.action === 'start'
         ? 'stage'

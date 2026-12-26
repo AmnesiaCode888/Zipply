@@ -5,6 +5,7 @@ import {
   consumePendingOpenWorkspaceFile,
   getActiveWorkspaceContext,
   normalizeToWorkspaceRelative,
+  splitAbsoluteFile,
   subscribeOpenWorkspaceFile,
   subscribeWorkspaceContext,
   type WorkspaceOpenFileRequest
@@ -55,7 +56,11 @@ const MAX_SEARCH_SCAN_DIRS = 200
 
 export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHandle {
   let destroyed = false
-  let context = getActiveWorkspaceContext()
+  let workspace = getActiveWorkspaceContext()
+  let context = workspace
+  const directoryErrors = new Map<string, string>()
+  const visibleCounts = new Map<string, number>()
+  const pageSize = 250
   let activeSubTab: FilesSubTab = 'tree'
   let filterText = ''
   let openFilePath: string | null = null
@@ -81,6 +86,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   let overlaySeq = 0
   let treeSeq = 0
   let scanSeq = 0
+  let scanIncomplete = false
   let pointerPressedInTree = false
   let deferredTreeRender = false
   let savedTreeScrollTop = 0
@@ -101,7 +107,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     watchedFolder = clean
     if (watchedFolder) {
       window.api?.workspace?.watch?.(watchedFolder)
-      window.api?.changes?.watch?.(watchedFolder)
+      if (context === workspace) window.api?.changes?.watch?.(watchedFolder)
     }
   }
 
@@ -133,12 +139,16 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     if (!folderPath || !window.api?.workspace?.listFiles) return
     const generation = treeSeq
     const res = await window.api.workspace.listFiles(folderPath, relDir)
+      .catch(error => ({ error: String(error), data: undefined }))
     if (destroyed || context.folderPath !== folderPath || generation !== treeSeq) return
     if (res.error) {
+      dirCache.delete(relDir)
       if (relDir === '.') treeError = res.error
+      else directoryErrors.set(relDir, res.error)
       return
     }
-    treeError = ''
+    directoryErrors.delete(relDir)
+    if (relDir === '.') treeError = ''
     dirCache.set(relDir, res.data || [])
     scannedDirs.add(relDir)
   }
@@ -146,6 +156,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   const ensureSearchScan = async (): Promise<void> => {
     const folderPath = context.folderPath
     if (!folderPath || !window.api?.workspace?.listFiles || !filterText.trim()) return
+    scanIncomplete = false
     const seq = ++scanSeq
     if (!dirCache.has('.')) await loadDirectory('.')
     if (destroyed || seq !== scanSeq || context.folderPath !== folderPath || !filterText.trim()) return
@@ -153,17 +164,18 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     const queue: string[] = ['.']
     const visited = new Set<string>()
     let count = 0
-    while (queue.length > 0 && count < MAX_SEARCH_SCAN_DIRS) {
+    let cursor = 0
+    while (cursor < queue.length && count < MAX_SEARCH_SCAN_DIRS) {
       if (destroyed || seq !== scanSeq || context.folderPath !== folderPath || !filterText.trim()) return
-      const dir = queue.shift()!
+      const dir = queue[cursor++]
       if (visited.has(dir)) continue
       visited.add(dir)
 
-      if (!scannedDirs.has(dir)) {
+      if (!scannedDirs.has(dir) && !directoryErrors.has(dir)) {
         await loadDirectory(dir)
         count++
         if (destroyed || seq !== scanSeq || context.folderPath !== folderPath) return
-        if (activeSubTab === 'tree') renderTreePane()
+        if (count % 20 === 0 && activeSubTab === 'tree') renderTreePane()
       }
       const entries = dirCache.get(dir) || []
       for (const entry of entries) {
@@ -173,13 +185,15 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
         if (!visited.has(norm)) queue.push(norm)
       }
     }
+    scanIncomplete = cursor < queue.length
+    if (activeSubTab === 'tree') renderTreePane()
   }
 
   const refreshChangesOverlay = async (reqFolder?: string): Promise<void> => {
     const folderPath = reqFolder ?? context.folderPath
     const sessionId = context.sessionId
     const seq = ++overlaySeq
-    if (!folderPath || !window.api?.changes) {
+    if (context !== workspace || !folderPath || !window.api?.changes) {
       statusByPath.clear()
       changesCount = 0
       syncSubTabBadge()
@@ -207,6 +221,9 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
 
   const refreshTree = async (): Promise<void> => {
     const req = ++treeSeq
+    scanSeq++
+    scanIncomplete = false
+    directoryErrors.clear()
     scannedDirs.clear()
     const folderPath = context.folderPath
     if (!folderPath) {
@@ -345,6 +362,9 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   clearFilterBtn.hidden = true
 
   const applyFilterValue = (next: string): void => {
+    visibleCounts.clear()
+    scanIncomplete = false
+    scanSeq++
     filterText = next
     clearFilterBtn.hidden = !filterText
     renderTreePane()
@@ -380,7 +400,24 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   const treeScrollHost = document.createElement('div')
   treeScrollHost.className = 'ws-tree-host'
 
-  treePane.append(treeTools, promptHost, treeScrollHost)
+  const folderBar = document.createElement('div')
+  folderBar.className = 'ws-folder-bar'
+  const browse = document.createElement('button')
+  browse.type = 'button'
+  browse.title = 'Выбрать папку для просмотра'
+  browse.ariaLabel = browse.title
+  const back = document.createElement('button')
+  back.type = 'button'
+  back.textContent = 'К проекту'
+  back.addEventListener('click', () => setFolder(workspace))
+  browse.addEventListener('click', async () => {
+    const original = workspace
+    const selected = await window.api?.workspace?.selectFolder?.().catch(() => null)
+    if (!selected || destroyed || workspace !== original) return
+    setFolder(selected === workspace.folderPath ? workspace : { ...workspace, folderPath: selected })
+  })
+  folderBar.append(browse, back)
+  treePane.append(folderBar, treeTools, promptHost, treeScrollHost)
 
   const changesHost = document.createElement('div')
   changesHost.className = 'ws-changes-host'
@@ -397,6 +434,11 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   const syncSubTabsUi = (): void => {
     treeTabBtn.ariaPressed = String(activeSubTab === 'tree')
     changesTabBtn.ariaPressed = String(activeSubTab === 'changes')
+    folderBar.hidden = !window.api?.workspace?.selectFolder
+    browse.textContent = context.folderPath || 'Выбрать папку…'
+    browse.title = context.folderPath ? 'Выбрать другую папку · ' + context.folderPath : 'Выбрать папку для просмотра'
+    back.hidden = context === workspace
+    back.textContent = workspace.isProject ? 'К проекту' : 'К чату'
     const hasFolder = Boolean(context.folderPath)
     const inTree = activeSubTab === 'tree'
     newFileBtn.hidden = !hasFolder || !window.api?.workspace?.createFile
@@ -472,7 +514,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       if (prompt.kind === 'create_file') {
         const target = prompt.parentDir ? `${prompt.parentDir}/${trimmed}` : trimmed
         const res = await window.api.workspace.createFile!(folderPath, target, '')
-        if (destroyed) return
+        if (destroyed || context.folderPath !== folderPath) return
         if (res.error || !res.data) {
           actionError = res.error || 'Не удалось создать файл.'
           renderPromptBar()
@@ -482,13 +524,13 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
         activePromptId = 0
         renderPromptBar()
         await refreshTree()
-        openFile(res.data, true)
+        if (!destroyed && context.folderPath === folderPath) openFile(res.data, true)
         return
       }
       if (prompt.kind === 'create_dir') {
         const target = prompt.parentDir ? `${prompt.parentDir}/${trimmed}` : trimmed
         const res = await window.api.workspace.createDir!(folderPath, target)
-        if (destroyed) return
+        if (destroyed || context.folderPath !== folderPath) return
         if (res.error || !res.data) {
           actionError = res.error || 'Не удалось создать папку.'
           renderPromptBar()
@@ -506,7 +548,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
         const dir = parentRel(oldRel)
         const newRel = trimmed.includes('/') ? trimmed : (dir ? `${dir}/${trimmed}` : trimmed)
         const res = await window.api.workspace.renameEntry!(folderPath, oldRel, newRel)
-        if (destroyed) return
+        if (destroyed || context.folderPath !== folderPath) return
         if (res.error || !res.data) {
           actionError = res.error || 'Не удалось переименовать.'
           renderPromptBar()
@@ -542,7 +584,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     const rel = normalizeRel(entry.path)
     try {
       const res = await window.api.workspace.deleteEntry(folderPath, rel)
-      if (destroyed) return
+      if (destroyed || context.folderPath !== folderPath) return
       if (res.error) {
         actionError = res.error
         renderPromptBar()
@@ -800,11 +842,35 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
 
   const renderTreeEntries = (relDir: string, depth: number): DocumentFragment => {
     const frag = document.createDocumentFragment()
+    const error = directoryErrors.get(relDir)
+    if (error) {
+      const notice = document.createElement('div')
+      notice.className = 'ws-inline-notice'
+      notice.dataset.kind = 'error'
+      notice.textContent = error
+      frag.append(notice)
+      return frag
+    }
+    const limit = visibleCounts.get(relDir) ?? pageSize
+    let visible = 0
     const entries = mergeLiveEntries(relDir, dirCache.get(relDir) || [])
     const hasSiblingDirs = entries.some(entry => entry.kind === 'directory' && matchesFilter(entry))
     const filtering = Boolean(filterText.trim())
     for (const entry of entries) {
       if (!matchesFilter(entry)) continue
+      if (++visible > limit) {
+        const more = document.createElement('button')
+        more.type = 'button'
+        more.className = 'ws-tree-row'
+        more.style.setProperty('--ws-tree-depth', String(depth))
+        more.textContent = 'Показать ещё…'
+        more.addEventListener('click', () => {
+          visibleCounts.set(relDir, limit + pageSize)
+          renderTreePane(true)
+        })
+        frag.append(more)
+        break
+      }
       const normPath = normalizeRel(entry.path)
       const isDir = entry.kind === 'directory'
       const hasMatchingChild = isDir && filtering && Boolean(dirCache.get(normPath)?.some(child => matchesFilter(child)))
@@ -914,7 +980,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     if (!context.folderPath) {
       const empty = document.createElement('div')
       empty.className = 'ws-empty-state'
-      empty.textContent = 'Рабочая папка появится после первого сообщения или привязки проекта.'
+      empty.textContent = 'Выберите папку для просмотра или отправьте первое сообщение.'
       treeScrollHost.replaceChildren(empty)
       return
     }
@@ -959,6 +1025,17 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       } else {
         contents.append(frag)
       }
+    }
+    if (filterText.trim() && scanIncomplete) {
+      const more = document.createElement('button')
+      more.type = 'button'
+      more.className = 'ws-tree-row'
+      more.textContent = 'Продолжить поиск в остальных папках'
+      more.addEventListener('click', () => {
+        more.disabled = true
+        void ensureSearchScan()
+      })
+      contents.append(more)
     }
     treeWrap.replaceChildren(contents)
     if (!existingTree) {
@@ -1009,7 +1086,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
         teardownViewer()
         renderedViewerKey = desiredKey
         fileViewerHandle = mountWorkspaceFileViewer(viewerPane, {
-          getSessionId: () => context.sessionId,
+          getSessionId: () => context === workspace ? context.sessionId : '',
           folderPath: viewerFolder,
           filePath: openFilePath,
           ...(openFileDisplayName ? { displayName: openFileDisplayName } : {}),
@@ -1051,12 +1128,13 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   window.addEventListener('pointercancel', releaseTreePointer)
 
   treeTabBtn.addEventListener('click', () => {
-    if (activeSubTab === 'tree' && !openFilePath) return
+    if (activeSubTab === 'tree') return closeFile()
     activeSubTab = 'tree'
     renderBody()
   })
   changesTabBtn.addEventListener('click', () => {
     if (activeSubTab === 'changes') return
+    if (context !== workspace) setFolder(workspace)
     activeSubTab = 'changes'
     renderBody()
   })
@@ -1089,11 +1167,16 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
     if (context.folderPath) void window.api?.workspace?.openFolder?.(context.folderPath)
   })
 
-  const unsubContext = subscribeWorkspaceContext(next => {
+  function setFolder(next: typeof workspace): void {
     const folderChanged = next.folderPath !== context.folderPath
     const sessionChanged = next.sessionId !== context.sessionId
     context = next
     if (folderChanged) {
+      savedTreeScrollTop = 0
+      treeScrollHost.replaceChildren()
+      directoryErrors.clear()
+      visibleCounts.clear()
+      treeError = ''
       openFilePath = null
       openFileDisplayName = undefined
       openFileExternalToken = undefined
@@ -1119,10 +1202,29 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       if (activeSubTab === 'tree') void refreshChangesOverlay()
     }
     renderBody()
+  }
+
+  const unsubContext = subscribeWorkspaceContext(next => {
+    const keepFolder = context !== workspace && next.sessionId === workspace.sessionId && next.folderPath === workspace.folderPath
+    workspace = next
+    if (!keepFolder) setFolder(next)
   })
 
+  const openRequest = (req: WorkspaceOpenFileRequest): void => {
+    if (req.externalToken) return openFile(req)
+    const relative = normalizeToWorkspaceRelative(req.filePath, workspace.folderPath)
+    const external = !looksLikeUserPromptFilePath(relative) && splitAbsoluteFile(relative)
+    if (external) {
+      if (context.folderPath !== external.folderPath) setFolder({ ...workspace, folderPath: external.folderPath })
+      openFile({ ...req, filePath: external.filePath })
+    } else {
+      if (context !== workspace) setFolder(workspace)
+      openFile(req)
+    }
+  }
   const unsubOpenRequest = subscribeOpenWorkspaceFile(req => {
-    openFile(req)
+    consumePendingOpenWorkspaceFile()
+    openRequest(req)
   })
 
   const unsubWorkspaceUpdate = window.api?.workspace?.onUpdated?.(payload => {
@@ -1151,22 +1253,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   })
 
   const pending = consumePendingOpenWorkspaceFile()
-  if (pending) {
-    openFilePath = pending.externalToken
-      ? pending.filePath.trim()
-      : normalizeToWorkspaceRelative(pending.filePath, context.folderPath)
-    openFileDisplayName = pending.displayName?.trim() || undefined
-    openFileExternalToken = pending.externalToken?.trim() || undefined
-    if (!openFileExternalToken) {
-      if (!isAbsoluteFilePath(openFilePath)) {
-        expandAncestors(openFilePath)
-      } else if (looksLikeUserPromptFilePath(openFilePath) && !isUserPromptFilePath(openFilePath)) {
-        void ensureUserPromptPathLoaded().then(() => {
-          if (!destroyed && activeSubTab === 'tree') renderBody()
-        })
-      }
-    }
-  }
+  if (pending) openRequest(pending)
 
   syncWatches(context.folderPath)
   void refreshTree()

@@ -1,3 +1,4 @@
+import { bindMeasurements } from './PerformanceSamples'
 import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as os from 'os'
@@ -34,7 +35,7 @@ export interface TelemetryServiceDeps {
   appVersion: string
   isPackaged: boolean
   storage: Pick<AppStorage, 'get' | 'set'>
-  authService: Pick<ZipplyAuthService, 'hasTokens' | 'createAuthorizedFetch'>
+  authService: Pick<ZipplyAuthService, 'hasTokens' | 'createAuthorizedFetch'> & Partial<Pick<ZipplyAuthService,'getState'>>
   userDataDir?: string
   apiBaseUrl?: string
   getUpdateStatus?: () => string
@@ -95,6 +96,7 @@ export class TelemetryService {
 
   public setEnabled(enabled: boolean): TelemetryStatus {
     this.enabled = Boolean(enabled)
+    if (!this.enabled) this.samples = []
     this.deps.storage.set(ENABLED_KEY, this.enabled ? 'true' : 'false')
     void this.sendHeartbeat()
     return this.getStatus()
@@ -114,7 +116,34 @@ export class TelemetryService {
     if (status === 401 || status === 403) this.securityEventsCount++
   }
 
+  private samples: Array<Record<string, number>> = []
+  private owner = ''
+  private sampleTimer?: ReturnType<typeof setTimeout>
+  private delivering = false
+  private lastCpu = process.cpuUsage()
+  private cpuTime = Date.now()
+
+  public recordSample(sample: Record<string, number>): void {
+    if (!this.enabled || !this.deps.authService.hasTokens()) return
+    const id = this.deps.authService.getState?.().profile?.id
+    if (!id) return
+    if (this.owner !== id) { this.samples = []; this.owner = id }
+    if (this.samples.length >= 24) {
+      if (sample.kind === 5 && sample.status < 400) return
+      this.samples.shift()
+    }
+    this.samples.push({ ...sample, at: Date.now() })
+    if (!this.sampleTimer) {
+      this.sampleTimer = setTimeout(() => {
+        this.sampleTimer = undefined
+        if (this.samples.length) void this.sendHeartbeat()
+      }, 60000 + Math.random() * 15000)
+      this.sampleTimer.unref?.()
+    }
+  }
+
   public start(): void {
+    bindMeasurements(sample => this.recordSample(sample))
     if (this.initialTimer || this.intervalTimer) return
     this.initialTimer = setTimeout(() => {
       this.initialTimer = null
@@ -129,6 +158,8 @@ export class TelemetryService {
   }
 
   public dispose(): void {
+    bindMeasurements()
+    if (this.sampleTimer) clearTimeout(this.sampleTimer)
     if (this.initialTimer) { clearTimeout(this.initialTimer); this.initialTimer = null }
     if (this.intervalTimer) { clearInterval(this.intervalTimer); this.intervalTimer = null }
   }
@@ -309,7 +340,15 @@ export class TelemetryService {
   }
 
   public async sendHeartbeat(): Promise<boolean> {
-    if (!this.deps.authService.hasTokens()) return false
+    if (!this.deps.authService.hasTokens()) { this.samples = []; return false }
+    if (this.delivering) return false
+    if (this.owner !== this.deps.authService.getState?.().profile?.id) this.samples = []
+    this.samples = this.samples.filter(s => Date.now() - s.at < 600000)
+    const batch = this.samples.slice(0,12)
+    const cpu = process.cpuUsage(this.lastCpu)
+    const cpuPct = Math.round((cpu.user + cpu.system) / Math.max(1,Date.now()-this.cpuTime) / 10)
+    this.lastCpu = process.cpuUsage()
+    this.cpuTime = Date.now()
     const avgLatencyMs = this.latencies.length
       ? Math.round(this.latencies.reduce((a, b) => a + b, 0) / this.latencies.length)
       : null
@@ -317,6 +356,7 @@ export class TelemetryService {
     const payload = this.enabled
       ? {
           telemetryEnabled: true,
+          samples: [...batch, {kind:4, rss: Math.round(process.memoryUsage.rss()/1048576), cpu:cpuPct, at: Date.now()}],
           appVersion: this.deps.appVersion,
           buildChannel: this.deps.appVersion.includes('-') ? 'beta' : 'stable',
           platform: process.platform,
@@ -345,6 +385,7 @@ export class TelemetryService {
           appVersion: this.deps.appVersion
         }
     try {
+      this.delivering = true
       const authedFetch = this.deps.authService.createAuthorizedFetch()
       const res = await authedFetch(
         `${this.apiBaseUrl}/api/oauth/apps/${ZIPPLY_OAUTH_CLIENT_ID}/telemetry`,
@@ -359,12 +400,19 @@ export class TelemetryService {
         }
       )
       if (res.ok) {
+        if (batch.length && this.samples[0] === batch[0]) this.samples.splice(0,batch.length)
         this.lastHeartbeatAt = Date.now()
         void this.flushPendingCrashes()
       }
       return res.ok
     } catch {
       return false
+    } finally {
+      this.delivering = false
+      if (this.enabled && this.samples.length && !this.sampleTimer) {
+        this.sampleTimer = setTimeout(() => { this.sampleTimer = undefined; void this.sendHeartbeat() }, 90000)
+        this.sampleTimer.unref?.()
+      }
     }
   }
 
@@ -388,6 +436,7 @@ export class TelemetryService {
       }
     }
     try {
+      this.delivering = true
       const authedFetch = this.deps.authService.createAuthorizedFetch()
       const res = await authedFetch(
         `${this.apiBaseUrl}/api/oauth/apps/${ZIPPLY_OAUTH_CLIENT_ID}/reports`,

@@ -87,6 +87,10 @@ test('ReadFileTool reads zip archives, sqlite databases, bmp images, and uploade
     const bmpRes = await tool.execute(JSON.stringify({ path: 'pixel.bmp' }), board)
     assert.equal(bmpRes.success, true)
     assert.deepEqual(bmpRes.images, ['pixel.bmp'])
+    assert.equal(bmpRes.data.filePath, 'pixel.bmp')
+    await fs.writeFile(path.join(dir, 'second.bmp'), bmpBytes)
+    const mixed = await tool.execute(JSON.stringify({ paths: ['pixel.bmp', uploadedPy.path, 'missing.png', 'second.bmp'] }), board)
+    assert.deepEqual(mixed.data.imagePaths, ['pixel.bmp', 'second.bmp'])
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

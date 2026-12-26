@@ -903,6 +903,22 @@ body:is([data-section='voice'], [data-section='plugins'], [data-section='setting
   transition: background-color 140ms ease;
 }
 
+.update-banner-download {
+  align-self: center;
+  margin-inline: 5px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 999px;
+  color: #fff;
+  background: #007aff;
+  font: 600 12px/1.2 Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.update-banner-download:hover {
+  background: #1687ff;
+}
+
 .update-banner-action:hover {
   background-color: var(--hover-fill);
 }

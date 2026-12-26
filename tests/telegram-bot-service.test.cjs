@@ -91,6 +91,7 @@ test('TelegramBotService handles pairing, commands, draft streaming, and approva
   const executedRuns = []
   const cancelledRuns = []
   const resolvedApprovals = []
+  const completed = Promise.withResolvers()
 
   const fakeClient = {
     getMe: async () => ({ id: 1, is_bot: true, first_name: 'ZipplyBot', username: 'zipply_test_bot' }),
@@ -127,6 +128,7 @@ test('TelegramBotService handles pairing, commands, draft streaming, and approva
       sender.send('agent:event', { type: 'token', content: 'Zipply!', requestId: params.requestId })
       sender.send('agent:event', { type: 'done', requestId: params.requestId })
       await sender.finalize()
+      completed.resolve()
     },
     steer: () => false,
     cancel: (senderId, requestId) => {
@@ -176,10 +178,11 @@ test('TelegramBotService handles pairing, commands, draft streaming, and approva
     message: { message_id: 3, from: { id: 777, is_bot: false, first_name: 'Bob' }, chat: { id: 777, type: 'private' }, text: 'Проверь статус' }
   })
   assert.equal(executedRuns.length, 1)
+  await completed.promise
   assert.ok(sentDrafts.some(d => d.can_stop === true))
   assert.ok(sentMessages.some(m => !m.edited && m.text.includes('Привет из Zipply!')))
 
-  // 4. Approval callback
+  // 4. Stale approval callback cannot authorize an unrelated request.
   await svc.handleUpdate({
     update_id: 4,
     callback_query: {
@@ -189,6 +192,91 @@ test('TelegramBotService handles pairing, commands, draft streaming, and approva
       data: 'tg:apr:apr_123:1'
     }
   })
-  assert.deepEqual(resolvedApprovals, [{ approvalId: 'apr_123', approved: true }])
+  assert.deepEqual(resolvedApprovals, [])
   assert.equal(answeredCallbacks.length, 1)
+})
+
+test('Telegram polling routes questions, approvals and stops to the owning session while runs execute', { timeout: 5000 }, async t => {
+  const { TelegramBotService } = load('src/main/services/telegram/TelegramBotService.ts')
+  const chats = ['a', 'b'].map(id => ({ id, title: id, messages: [] }))
+  const user = { activeSessionId: 'a' }
+  const runs = [], steers = [], approvals = [], cancelled = [], messages = []
+  const from = { id: 777, is_bot: false }
+  const chat = { id: 777, type: 'private' }
+  const msg = text => ({ message: { from, chat, text, message_id: 1 } })
+  const callback = data => ({ callback_query: { id: 'cb', data, from, message: { chat, message_id: 2 } } })
+  const done = Promise.withResolvers()
+  let poll = 0
+  const client = {
+    sendChatAction: async () => true,
+    sendMessage: async p => { messages.push(p.text); return { message_id: messages.length } },
+    deleteMessage: async () => true,
+    answerCallbackQuery: async () => true,
+    getUpdates: async (_, signal) => {
+      const current = ++poll
+      if (current === 1) return [{ update_id: current, ...msg('start A') }]
+      if (current === 2) {
+        user.activeSessionId = 'b'
+        return [{ update_id: current, ...msg('start B') }]
+      }
+      if (current === 3) return [{ update_id: current, ...msg('progress') }]
+      if (current === 4) return [{ update_id: current, ...callback('tg:apr:taskB:1') }]
+      if (current === 5) return [{ update_id: current, ...msg('/stop') }]
+      done.resolve()
+      return new Promise(resolve => signal.addEventListener('abort', () => resolve([]), { once: true }))
+    }
+  }
+  const svc = new TelegramBotService({
+    config: {
+      hasToken: () => true, isPaired: () => true, getPairedUser: () => user,
+      isEnabled: () => true, getPairedUsers: () => [user], getActivePairingCode: () => undefined
+    },
+    sessions: {
+      initialize: async () => ({ sessions: structuredClone(chats) }),
+      save: async s => { chats[chats.findIndex(c => c.id === s.id)] = structuredClone(s) }
+    },
+    runs: {
+      hasActiveRun: id => runs.some(run => run.sessionId === id),
+      execute: async (bridge, params) => {
+        const gate = Promise.withResolvers()
+        runs.push({ ...params, bridge, gate })
+        if (params.sessionId === 'b') bridge.send('agent:event', { type: 'approval_request', approvalId: 'taskB', command: 'check' })
+        await gate.promise
+        bridge.send('agent:event', { type: 'done' })
+      },
+      steer: (senderId, sessionId, requestId, content) => {
+        steers.push({ senderId, sessionId, requestId, content })
+        const { bridge } = runs.find(r => r.requestId === requestId)
+        bridge.send('agent:event', { type: 'steer_applied', content })
+        bridge.send('agent:event', { type: 'assistant_message', message: '**Checking B**' })
+        return true
+      },
+      cancel: (senderId, requestId) => { cancelled.push({ senderId, requestId }) }
+    },
+    interactions: { resolveApproval: (...args) => { approvals.push(args); return true } }
+  })
+  t.after(async () => { runs.forEach(r => r.gate.resolve()); await svc.stop() })
+  svc.startPollingLoop(client)
+  await done.promise
+  assert.equal(runs.length, 2)
+  const [a, b] = runs
+  assert.notEqual(a.bridge.id, b.bridge.id)
+  const target = { senderId: b.bridge.id, requestId: b.requestId }
+  assert.deepEqual(steers, [{ ...target, sessionId: 'b', content: 'progress' }])
+  assert.deepEqual(cancelled, [target])
+  assert.deepEqual(approvals, [['taskB', true, { ...target, trustFolder: undefined }]])
+  const foreign = callback('tg:stop:' + a.requestId)
+  foreign.callback_query.from = { ...from, id: 888 }
+  await svc.handleUpdate(foreign, client)
+  await svc.handleUpdate({ stopped_message_generation: { from, chat: { ...chat, id: 888 }, draft_id: a.bridge.draftId } }, client)
+  assert.deepEqual(cancelled, [target])
+  await svc.handleUpdate({ stopped_message_generation: { from, chat, draft_id: a.bridge.draftId } }, client)
+  assert.deepEqual(cancelled[1], { senderId: a.bridge.id, requestId: a.requestId })
+  runs.forEach(r => r.gate.resolve())
+  await Promise.all(runs.map(r => r.bridge.finalize()))
+  assert.deepEqual(chats[0].messages.map(m => m.content), ['start A'])
+  assert.deepEqual(chats[1].messages.map(m => [m.role, m.content]), [
+    ['user', 'start B'], ['user', 'progress'], ['assistant', '**Checking B**']
+  ])
+  assert.equal(messages.filter(text => text.includes('Checking B')).length, 1)
 })

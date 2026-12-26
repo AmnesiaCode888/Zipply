@@ -226,25 +226,18 @@ test('summary failure preserves its cause without changing caller history', asyn
   assert.equal(history[1].content, 'before')
 })
 
-test('message-count compaction summarizes older turns instead of silently forgetting them', async () => {
+test('short history stays verbatim beyond 60 messages on a 512K model', async () => {
   const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
-  const history = [{ role: 'system', content: 'system' }]
-  for (let i = 0; i < 32; i++) {
-    history.push({ role: 'user', content: `question ${i}` }, { role: 'assistant', content: `answer ${i}` })
+  const history = [{ role: 'system', content: 'system' }, { role: 'user', content: 'read files' }]
+  for (let i = 0; i < 30; i++) {
+    history.push({ role: 'assistant', tool_calls: [{ id: String(i), function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: String(i), content: String(i) + 'x'.repeat(351) })
   }
-  history.push({ role: 'user', content: 'latest question' })
-  let summarized = false
+  history.push({ role: 'user', content: 'continue' })
   const compacted = await ContextCompactor.compactAsync(history, {
-    contextLength: 100000,
-    summarize: async messages => {
-      assert.ok(messages.some(message => message.content === 'question 0'))
-      summarized = true
-      return 'Earlier discussion includes question 0.'
-    }
+    contextLength: 512000, summarize: async () => assert.fail('unnecessary summary')
   })
-  assert.ok(summarized)
-  assert.ok(compacted.some(message => String(message.content).includes('question 0')))
-  assert.equal(compacted.at(-1).content, 'latest question')
+  assert.deepEqual(compacted, history)
 })
 
 test('resolveMessageAttachments tracks real user turns across synthetic runtime messages', async () => {

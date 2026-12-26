@@ -43,6 +43,7 @@ const tray = form?.querySelector<HTMLElement>('.composer-attachments')
 const mic = form?.querySelector<HTMLButtonElement>('.composer-mic')
 const send = form?.querySelector<HTMLButtonElement>('.composer-send')
 const sendIcon = send?.querySelector<HTMLElement>('.ui-icon')
+const stopExtra = form?.querySelector<HTMLButtonElement>('.composer-stop-extra')
 const field = form?.querySelector<HTMLElement>('.composer-field')
 const contextValue = form?.querySelector<HTMLElement>('#composer-context')
 const contextWrap = form?.querySelector<HTMLElement>('#composer-context-wrap')
@@ -385,6 +386,7 @@ if (form && input && tray && send && field && header && feed && list) {
       || composerEditor.getItems().some(item => item.status === 'ready')
     ) && !composerEditor.hasUploading()
     const stopMode = Boolean(busy && activeTurn?.cancel && !hasSendable)
+    if (stopExtra) stopExtra.hidden = !activeTurn?.cancel || stopMode
     send.disabled = !hasSendable && !stopMode
     send.type = stopMode ? 'button' : 'submit'
     if (stopMode) {
@@ -504,6 +506,11 @@ if (form && input && tray && send && field && header && feed && list) {
     sessionId: chat.id,
     workspacePath,
     history: chat.history,
+    onRestart: (start: () => ChatTurnHandle) => {
+      if (chat.activeTurn || sessions?.getActiveChat() !== chat) return
+      trackChatTurn(chat, start())
+      syncComposer()
+    },
     onSubagentChange: () => sessions?.saveChat(chat),
     onHistory: (messages: AgentHistoryMessage[]) => {
       chat.history = messages
@@ -535,6 +542,7 @@ if (form && input && tray && send && field && header && feed && list) {
     void turn.finished
       .catch(error => console.error('Ошибка переписки', error))
       .finally(() => {
+        if (chat.activeTurn !== turn) return
         sessions?.setActiveTurn(chat, undefined)
         requestScheduledTasks()
       })
@@ -1134,11 +1142,16 @@ if (form && input && tray && send && field && header && feed && list) {
   resizeObserver.observe(header, { box: 'border-box' })
   resizeObserver.observe(field, { box: 'border-box' })
 
-  send.addEventListener('click', () => {
-    if (send.dataset.stop !== 'true') return
+  const stopActiveTurn = (): void => {
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
     activeTurn?.cancel?.()
     syncComposer()
+  }
+  stopExtra?.addEventListener('click', stopActiveTurn)
+  send.addEventListener('click', event => {
+    if (send.dataset.stop !== 'true') return
+    event.preventDefault()
+    stopActiveTurn()
   })
   field.addEventListener('pointerdown', event => {
     const target = event.target as HTMLElement | null
@@ -1157,7 +1170,7 @@ if (form && input && tray && send && field && header && feed && list) {
   })
 
   input.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !composerEditor.hasContent()) {
+    if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
       const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
       if (activeTurn?.cancel) {
         event.preventDefault()
@@ -1282,6 +1295,7 @@ if (form && input && tray && send && field && header && feed && list) {
         })
     }
 
+    syncComposer()
     input.focus({ preventScroll: true })
   })
 }

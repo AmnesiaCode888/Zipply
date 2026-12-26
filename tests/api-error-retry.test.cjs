@@ -46,7 +46,7 @@ test('apiError formats HTML 502/503/504 and JSON errors cleanly', () => {
 
   const displayFromRawHtml = formatDisplayErrorMessage(`API error HTTP 502: ${CLOUDFLARE_502_HTML}`)
   assert.equal(displayFromRawHtml.includes('<!DOCTYPE'), false)
-  assert.match(displayFromRawHtml, /HTTP 502/)
+  assert.match(displayFromRawHtml, /временно недоступен/)
 
   const displayStandaloneHtml = formatDisplayErrorMessage(CLOUDFLARE_502_HTML)
   assert.equal(displayStandaloneHtml.includes('<!DOCTYPE'), false)
@@ -193,4 +193,38 @@ test('cancellation interrupts router backoff without another request', async () 
     setImmediate(() => controller.abort())
   }), /Cancelled by user/)
   assert.equal(calls, 1)
+})
+
+test('chat maps provider errors to actionable messages without leaking response bodies', () => {
+  const {formatDisplayErrorMessage: show} = load('src/shared/apiError.ts')
+  assert.match(show('API error HTTP 402: insufficient balance'), /Пополните баланс/)
+  assert.match(show('API error HTTP 400: context_length_exceeded'), /новый чат/)
+  assert.match(show('fetch failed'), /интернет/)
+  for(const status of [400,401,402,403,404,408,409,413,418,422,429,500,502,503,504,524])
+    assert.doesNotMatch(show('API error HTTP '+status+': private content'), /HTTP|private/)
+  const {resolveModelBrand} = load('src/shared/models.ts')
+  assert.equal(resolveModelBrand('qwen4-35b'), 'qwen')
+})
+
+test('funding errors stop immediately and transient 429 retries only once', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const { zipplyFundingFailure } = load('src/shared/apiError.ts')
+  for (const [status, code, count, reason] of [
+    [402, 'insufficient_balance', 1, 'wallet'],
+    [429, 'quota_exhausted', 1, 'subscription'],
+    [429, 'rate_limit_exceeded', 2, undefined]
+  ]) {
+    let calls = 0
+    await assert.rejects(ChatService.chat({
+      model: 'test', retryBaseDelayMs: 0,
+      requestTransport: async () => {
+        calls++
+        return Response.json({ error: { code, message: code.replaceAll('_', ' ') } }, { status })
+      }
+    }, [{role: 'user', content: 'hello'}]), err => {
+      assert.equal(zipplyFundingFailure(err.message), reason, err.message)
+      return true
+    })
+    assert.equal(calls, count)
+  }
 })

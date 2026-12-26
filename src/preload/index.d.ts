@@ -64,6 +64,7 @@ export interface WindowApi {
     refreshProfileAndLimits: () => Promise<ZipplyAuthState>
     refreshModels: () => Promise<ZipplyAuthState>
     enterGuestMode: () => Promise<ZipplyAuthState>
+    openTopUp: () => Promise<void>
     openSessionsWeb: () => Promise<void>
     onStateChanged: (callback: (state: ZipplyAuthState) => void) => () => void
   }
@@ -95,6 +96,7 @@ export interface WindowApi {
     onStateChanged: (callback: (state: AppStatusSnapshot) => void) => () => void
   }
   telemetry?: {
+    paint?: (ms: number, fresh: boolean) => void
     getStatus: () => Promise<TelemetryStatus>
     setEnabled: (enabled: boolean) => Promise<TelemetryStatus>
     sendBugReport: (input: BugReportInput) => Promise<{ ok: boolean; error?: string }>

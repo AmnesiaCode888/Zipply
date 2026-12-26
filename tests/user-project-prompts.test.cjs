@@ -378,3 +378,21 @@ test('user-prompt.md cannot be edited in read-only mode, cannot be deleted witho
     global.fetch = originalFetch
   }
 })
+
+test('cancel is effective even while loading user instructions', async () => {
+  const { AgentRunService } = load('src/main/services/AgentRunService.ts')
+  const { AgentInteractionBroker } = load('src/main/ipc/AgentInteractionBroker.ts')
+  let resolve
+  const pending = new Promise(done => { resolve = done })
+  const events = []
+  const sender = { id: 999, isDestroyed: () => false, once() {}, removeListener() {}, send: (_, e) => events.push(e) }
+  const service = new AgentRunService(new AgentInteractionBroker(), {
+    getChatConfig: () => ({model: 'test', baseUrl: 'https://example.invalid/v1', apiKey: 'test'})
+  }, undefined, undefined, undefined, undefined, { readForAgent: () => pending, getFilePath: () => 'test' })
+  const running = service.execute(sender, { requestId: 'early', sessionId: 'sess', history: [{role:'user', content:'go'}], settings: {} })
+  service.cancel(sender.id, 'early')
+  resolve('')
+  await running
+  assert.equal(service.hasActiveRun('sess'), false)
+  assert.deepEqual(events.filter(e => ['done','error'].includes(e.type)).map(e => e.type), ['done'])
+})

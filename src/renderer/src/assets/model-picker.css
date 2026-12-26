@@ -395,6 +395,10 @@
   --model-brand-image: url('./model-icons/minimax.svg');
 }
 
+[data-model-brand='qwen'] {
+  --model-brand-image: url('./model-icons/qwen.svg');
+}
+
 [data-model-brand='kimi'] {
   --model-brand-image: url('./model-icons/kimi.svg');
 }

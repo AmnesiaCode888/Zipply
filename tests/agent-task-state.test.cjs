@@ -4,6 +4,115 @@ const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
 
+const checkpoint = [
+  '## Objective\nRepair export', '## Requirements\nKeep CSV', '## Decisions\nUTF-8',
+  '## Work State\nTest failed E42', '## Next Move\nRetest',
+  '## Relevant Files\nsrc/export.ts', '## Important Context\nNo API changes'
+].join('\n')
+
+test('summary chunks retain the middle of oversized observations and the complete prior summary', async () => {
+  const { ContextCompactor: C } = load('src/main/agent/core/ContextCompactor.ts')
+  const content = 'x'.repeat(5000) + 'ERROR E42' + 'y'.repeat(5000)
+  let observed = ''
+  await C.summarizeHistory([{ role: 'tool', content }], {
+    summaryInputBudgetTokens: 800,
+    summarize: async chunk => {
+      assert.ok(JSON.stringify(chunk).length <= 2560)
+      if (observed) assert.equal(chunk[0].content, checkpoint)
+      observed += chunk.filter(m => m.role === 'tool').map(m => m.content).join('')
+      return checkpoint
+    }
+  })
+  assert.equal(observed, content)
+})
+
+test('soft compaction only removes repeated output and preserves the latest copy', async () => {
+  const { ContextCompactor: C } = load('src/main/agent/core/ContextCompactor.ts')
+  const tool = content => ({ role: 'tool', name: 'read_file', content })
+  const repeated = 'a'.repeat(300000)
+  const unique = 'b'.repeat(300000)
+  const history = [{ role: 'system', content: 'rules' }, { role: 'user', content: 'inspect' },
+    tool(repeated), tool(unique), tool(repeated)]
+  const result = await C.compactAsync(history, { contextLength: 512000 })
+  assert.match(result[2].content, /^\[masked/)
+  assert.equal(result[3].content, unique)
+  assert.equal(result[4].content, repeated)
+  assert.equal(history[2].content, repeated)
+})
+
+test('summary budget scales with transcript and invalid sections fail validation', () => {
+  const { validSummary, summaryOutputLimit } = load('src/main/agent/core/CompactionSummary.ts')
+  assert.equal(summaryOutputLimit(512000, 90000), 8192)
+  assert.equal(summaryOutputLimit(512000, 300000), 16384)
+  assert.equal(validSummary(checkpoint), true)
+  assert.equal(validSummary(checkpoint.replace('Keep CSV', '')), false)
+  assert.equal(validSummary(checkpoint.replace('## Work State', '## Objective')), false)
+})
+
+test('512K agent retries malformed summaries and updates the checkpoint across successive compactions', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const originalFetch = global.fetch
+  const summaries = []
+  const requests = []
+  const original = 'Repair export. Keep CSV. No API changes.'
+  const correction = 'Keep CSV, drop XML.'
+  const history = [{ role: 'user', content: original }]
+  const agent = { id: 'zipply', getTools: () => [], getHandler: () => undefined }
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    const summary = body.messages[0].content.includes('## Objective')
+    if (summary) summaries.push(body)
+    else requests.push(body.messages)
+    const content = summary ? (summaries.length === 1 ? '## Objective\nIncomplete' : checkpoint) : 'ok'
+    return Response.json({ choices: [{ message: { content } }] })
+  }
+  try {
+    for (const prompt of [correction, 'continue']) {
+      history.push({ role: 'assistant', content: 'a'.repeat(1_200_000) }, { role: 'user', content: prompt })
+      const events = []
+      await AgentRunner.run(agent, history, { model: 'test', contextLength: 512000, stream: false }, event => events.push(event))
+      const sent = requests.at(-1)
+      assert.ok(sent?.some(m => m.content === prompt))
+      assert.ok(sent.some(m => String(m.content).includes(checkpoint)))
+      const saved = events.findLast(e => e.type === 'history').messages
+      assert.ok(saved.some(m => m.name === 'zipply_context_snapshot'))
+      history.splice(0, history.length, ...saved)
+    }
+    assert.equal(summaries.length, 3)
+    assert.match(summaries[0].messages[1].content, /Repair export/)
+    assert.match(summaries[1].messages[0].content, /Retry/)
+    assert.match(summaries[2].messages[0].content, /Update the existing summary/)
+    assert.match(summaries[2].messages[1].content, /Keep CSV, drop XML/)
+    assert.match(summaries[2].messages[1].content, /Test failed E42/)
+  } finally { global.fetch = originalFetch }
+})
+
+test('512K compaction summarizes original tool output, protects latest request and rejects stale text', async () => {
+  const { ContextCompactor: C } = load('src/main/agent/core/ContextCompactor.ts')
+  const history = [{ role: 'system', content: 'rules' }, { role: 'user', content: 'Repair export' }]
+  for (let i = 0; i < 6; i++) {
+    history.push({ role: 'assistant', content: '', tool_calls: [{ id: String(i), function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: String(i), content: 'error-' + i + 'x'.repeat(200000) })
+  }
+  const splitIndex = history.length
+  const sliceSignature = C.computeSliceSignature(history.slice(1))
+  history[1].content = 'Keep CSV'
+  history.push({ role: 'user', content: 'Drop XML only' })
+  const result = await C.compactAsync(history, {
+    contextLength: 512000,
+    precomputedSummary: { splitIndex, sliceSignature, summary: 'obsolete' },
+    summarize: async input => {
+      assert.equal(input[2].content, history[3].content)
+      return checkpoint
+    }
+  })
+  assert.ok(result.some(m => String(m.content).includes(checkpoint)))
+  assert.deepEqual(result.at(-1), history.at(-1))
+  const huge = [{ role: 'system', content: 'rules' }, { role: 'user', content: 'a'.repeat(10000) }]
+  await assert.rejects(C.compactAsync(huge, { contextLength: 1000 }), /История сохранена/)
+  assert.equal(huge[1].content.length, 10000)
+})
+
 test('AgentRunner restores saved compaction snapshots before sending history to the model', async () => {
   const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
   const originalFetch = global.fetch
@@ -229,7 +338,7 @@ test('AgentRunner initializes an explicit state from the latest user turn withou
 test('ContextCompactor preserves metadata when masking and raises softMaskThreshold for large windows', async () => {
   const { ContextCompactor } = load('src/main/agent/core/ContextCompactor.ts')
   assert.equal(ContextCompactor.resolveSoftMaskThreshold(128_000, 100_000), 80_000)
-  assert.equal(ContextCompactor.resolveSoftMaskThreshold(1_000_000, 800_000), 520_000)
+  assert.equal(ContextCompactor.resolveSoftMaskThreshold(1_000_000, 800_000), 480_000)
 
   const masked = ContextCompactor.formatMaskedToolResult({
     role: 'tool',
@@ -313,13 +422,14 @@ test('ContextCompactor swaps precomputed background summary without re-calling s
   assert.ok(split > 1 && split < messages.length, `Expected split in (1, ${messages.length}), got ${split}`)
   let summarizeCalls = 0
   const compacted = await ContextCompactor.compactAsync(messages, {
-    contextLength: 6_000,
+    contextLength: 28_000,
     maxTokens: 512,
     precomputedSummary: { splitIndex: split, summary: 'Precomputed background summary.' },
     summarize: async () => { summarizeCalls++; return 'should not run' }
   })
   assert.equal(summarizeCalls, 0)
   assert.match(JSON.stringify(compacted), /Precomputed background summary\./)
+  assert.deepEqual(compacted.slice(-2), messages.slice(-2))
 })
 
 test('updating one acceptance criterion increments only that criterion revision and keeps unchanged criteria verified', async () => {

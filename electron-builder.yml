@@ -32,6 +32,7 @@ extraResources:
     to: scripts/local-stt-server.py
 
 extraMetadata:
+  version: 0.2.5
   homepage: https://zipply.my
 
 publish:
