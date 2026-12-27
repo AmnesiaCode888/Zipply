@@ -210,6 +210,7 @@ export function startLiveTurn({
   onSubagentChange
 }: LiveTurnOptions): ChatTurnHandle {
   const turn = retryTurn ?? document.createElement('article')
+  if (retryTurn) turn.querySelectorAll('[data-retry-notice]').forEach(entry => entry.remove())
   list.querySelector('.chat-restart-row')?.remove()
   turn.className = 'chat-turn'
   const hasUserPayload = Boolean(text) || Boolean(attachments?.length)
@@ -547,7 +548,7 @@ export function startLiveTurn({
       errorBubble.append(button)
     }
     reply.append(errorBubble, stamp)
-    consumePendingInto(reply, stamp, errorBubble)
+    consumePendingInto(reply, stamp, errorBubble).dataset.retryNotice = ''
   }
 
   const offerRestart = (stopped: boolean): void => {

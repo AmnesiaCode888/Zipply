@@ -1033,17 +1033,24 @@ export class AgentRunner {
       }
 
       if (responseIncomplete) {
+        const outputLimit = response.status === 'incomplete' &&
+          ['length', 'max_tokens', 'max_output_tokens'].includes(response.incompleteReason ?? '')
         if (!streamed && response.content) {
           safeEmit({ type: 'token', content: response.content, roundId })
         }
-        if (response.content || response.reasoningContent) {
+        if (response.content || (!outputLimit && response.reasoningContent)) {
           const partialMsg: OpenAiMessage = { role: 'assistant', content: response.content || '' }
-          if (response.reasoningContent) partialMsg.reasoning_content = response.reasoningContent
+          if (!outputLimit && response.reasoningContent) partialMsg.reasoning_content = response.reasoningContent
           messages.push(partialMsg)
+        }
+        // A terminal length marker also closes an empty or tool-only response.
+        // A broken stream without a terminal marker still needs reconciliation.
+        if (response.status === 'truncated_stream') responseReady = false
+        if (outputLimit || response.content || response.reasoningContent) {
           await publishHistory()
         }
         const detail = response.incompleteReason ? ` (${response.incompleteReason})` : ''
-        const reasonMsg = ['length', 'max_tokens', 'max_output_tokens'].includes(response.incompleteReason ?? '')
+        const reasonMsg = outputLimit
           ? 'Достигнут лимит длины ответа. Нажмите «Продолжить», чтобы закончить задачу по частям. Незавершённые команды не запускались.'
           : response.status === 'truncated_stream'
           ? 'Поток ответа модели оборвался до завершения. Частичный текст сохранён; вызовы инструментов не выполнялись.'

@@ -13,7 +13,7 @@ const file = path.join(root, 'agent-review-bundle.cjs')
 const mod = new Module(file, module)
 mod.filename = file
 mod.paths = projectRequire.resolve.paths('esbuild')
-const imports = ['index', 'core/RunJournal', 'core/PlanProgress', 'core/ExplorationProgress', 'core/ContextCompactor', 'tools/TerminalTool', 'tools/VerifyTool', 'tools/WorkspaceDiffTool', 'services/TerminalSessionManager',
+const imports = ['../services/operationStatus', 'index', 'core/RunJournal', 'core/PlanProgress', 'core/ExplorationProgress', 'core/ContextCompactor', 'tools/TerminalTool', 'tools/VerifyTool', 'tools/WorkspaceDiffTool', 'services/TerminalSessionManager',
   'core/VisualContext', 'core/workspaceChangeIntent', 'core/VerificationEvidence', '../services/changes/WorkspaceChangesService',
   '../services/AgentRunService', '../ipc/AgentInteractionBroker']
 const output = projectRequire('esbuild').buildSync({
@@ -678,3 +678,39 @@ test('unsettled first operation survives interruption, failed reconciliation and
   assert.equal(record.pendingOperation, undefined)
   assert.equal(record.history.at(-1).content, 'OK')
 })
+
+test('operation polling only reads the same key and stops on settlement or cancellation', async () => {
+  const {checkOperation} = mod.exports
+  const controller = new AbortController()
+  const responses = ['reserved','pending','confirmed']
+  const transport = async (url, opts) => {
+    assert.equal(url,'https://example.test/operation')
+    assert.equal(opts.method,'GET')
+    assert.equal(opts.headers['Idempotency-Key'],'original')
+    return Response.json({status:responses.shift()})
+  }
+  const poll = fn => checkOperation(fn,'https://example.test/','original',controller.signal,[0,0,0])
+  assert.equal((await poll(transport)).status,'confirmed')
+  assert.equal((await poll(async()=>Response.json({status:'released'}))).status,'released')
+  assert.equal(await poll(async()=>new Response(null,{status:404})),undefined)
+  await assert.rejects(poll(async()=>Response.json({status:'reserved'})),/через минуту/)
+  await assert.rejects(poll(async()=>Response.json({status:'disputed'})),/сверки/)
+  controller.abort()
+  await assert.rejects(poll(transport),{name:'AbortError'})
+})
+
+for (const status of ['incomplete','truncated_stream']) {
+  test('checkpoint on '+status+' with unfinished command never executes the command', async t => {
+    const {dir,agent} = await fixture(t)
+    const checkpoints=[], events=[]
+    ChatService.chat = async () => ({status, incompleteReason:status==='incomplete'?'length':undefined,
+      content: status==='incomplete'?'':'draft', toolCalls:[{id:'one',name:'write_file',argumentsJson:'{"path":"partial.txt","content":"bad"}'}]})
+    await AgentRunner.run(agent,[{role:'user',content:'Review a sample'}],{
+      workspacePath:dir,model:'test',trackOperation:async()=>{},onRunCheckpoint:async cp=>checkpoints.push(cp)
+    }, event=>events.push(event))
+    assert.ok(checkpoints.length)
+    assert.equal(checkpoints.at(-1).pendingOperation,status==='incomplete'?null:undefined)
+    assert.equal(events.some(e=>e.type==='tool_result'),false)
+    await assert.rejects(fs.stat(path.join(dir,'partial.txt')),{code:'ENOENT'})
+  })
+}

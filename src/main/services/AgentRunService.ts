@@ -1,4 +1,5 @@
 import { zipplyFundingFailure } from '../../shared/apiError'
+import { checkOperation } from './operationStatus'
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
@@ -354,14 +355,7 @@ export class AgentRunService {
           if (runSettings.authMode !== 'zipply' || !runSettings.requestTransport || !runSettings.baseUrl) {
             throw new Error('Войдите в Zipply, чтобы проверить оплату предыдущего запроса.')
           }
-          const status = await runSettings.requestTransport(runSettings.baseUrl.replace(/\/+$/, '') + '/operation', {
-            headers: { 'Idempotency-Key': record.pendingOperation }, signal: controller.signal
-          })
-          if (!status.ok && status.status !== 404) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
-          const previous = status.ok ? await status.json() as { status: string } : undefined
-          if (status.ok && previous?.status !== 'released' && previous?.status !== 'confirmed') {
-            throw new Error('Прошлый запрос ещё обрабатывается. Дождитесь завершения.')
-          }
+          const previous = await checkOperation(runSettings.requestTransport, runSettings.baseUrl, record.pendingOperation, controller.signal)
           if (previous?.status !== 'released') {
             const proceed = 'Отправить новый запрос'
             const reason = previous?.status === 'confirmed'
@@ -382,8 +376,8 @@ export class AgentRunService {
         backgroundRequest: scheduled,
         resumeContext: resume
           ? (resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>') +
-            (resume.record.summary?.message?.startsWith('Достигнут лимит длины ответа')
-              ? '\n<system_reminder>The last response reached its output limit. Continue from the saved text without repeating it. Split remaining work into smaller complete steps and keep each response short.</system_reminder>'
+            (/Достигнут лимит длины ответа|\((length|max_tokens|max_output_tokens)\)/.test(resume.record.summary?.message ?? '')
+              ? '\n<system_reminder>The last response hit the output limit. Resume where the saved text ends. Do not repeat previous work. Complete only a small portion per round. Split large file changes into small individual edits. Keep reasoning and replies concise. Never assume a partial tool call ran.</system_reminder>'
               : '')
           : undefined,
         resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
