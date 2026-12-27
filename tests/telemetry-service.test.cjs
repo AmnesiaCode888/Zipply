@@ -215,3 +215,24 @@ test('boot failure records missing dependency before imports, redacts paths, hon
   boot(error)
   assert.equal(await reporter.flushPendingCrashes(),0)
 })
+
+test('queue rollover during a heartbeat does not report the same request twice',async()=>{
+  const {TelemetryService}=load('src/main/services/TelemetryService.ts')
+  const history=[]
+  const service=new TelemetryService({
+    appVersion:'0.2.6.7',isPackaged:true,storage:makeMemoryStorage(),
+    authService:{
+      hasTokens:()=>true,getState:()=>({profile:{id:'test'}}),
+      createAuthorizedFetch:()=>async(_,init)=>{
+        history.push(JSON.parse(init.body).samples)
+        if(history.length===1)service.recordSample({kind:1,task:25})
+        return Response.json({ok:true})
+      }
+    }
+  })
+  try {
+    for(let i=1;i<=24;i++)service.recordSample({kind:1,task:i})
+    for(let i=0;i<3;i++)await service.sendHeartbeat()
+    assert.deepEqual(history.flat().filter(x=>x.kind===1).map(x=>x.task),Array.from({length:25},(_,i)=>i+1))
+  } finally { service.dispose() }
+})

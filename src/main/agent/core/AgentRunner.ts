@@ -176,9 +176,20 @@ export class AgentRunner {
         ...(taskOutcome ? { taskOutcome } : {}),
         ...(message ? { message } : {})
       }
-      measure({ kind: isChildRun ? 2 : 1, ...perf, repeatedReads, repeatedTests,
+      // Only numeric categories leave the process. Do not send error text or prompts.
+      const detail = message ?? ''
+      const outcome = reason === 'cancelled' && detail.startsWith('Оплата из кошелька отменена') ? 1
+        : reason !== 'error' && reason !== 'incomplete' ? 0
+        : /Поток ответа модели оборвался/.test(detail) ? 2
+        : /пустой ответ/i.test(detail) ? 3
+        : /task_budget_exceeded|лимит задачи/i.test(detail) ? 4
+        : /insufficient_balance|недостаточно средств/i.test(detail) ? 5
+        : /idempotency_conflict|автоматический повтор остановлен/i.test(detail) ? 6
+        : /timeout|время ожидания/i.test(detail) ? 7
+        : /fetch failed|ECONNRESET|ENOTFOUND|network error/i.test(detail) ? 8 : 0
+      measure({ kind: isChildRun ? 2 : 1, ...perf, outcome, repeatedReads, repeatedTests,
         ms: summary.elapsedMs, steps: iteration, done: Number(reason === 'completed'),
-        fail: Number(reason === 'error'), stop: Number(Boolean(abortSignal?.aborted)),
+        fail: Number(reason === 'error'), stop: Number(reason === 'cancelled' || Boolean(abortSignal?.aborted)),
         interrupted: Number(reason === 'error' && perf.firstToken > 0),
         files: filesTouched.length, verified: Number(summary.verificationStatus === 'verified'),
         input: rawUsage.promptTokens ?? 0, output: rawUsage.completionTokens ?? 0 })
@@ -1006,6 +1017,10 @@ export class AgentRunner {
           continue
         }
         const error = err instanceof Error ? err : new Error(String(err))
+        if (error.name === 'WalletApprovalCancelled') {
+          await finish('cancelled', error.message)
+          return
+        }
         await finish(abortSignal?.aborted || error.message === 'Cancelled by user.' ? 'cancelled' : 'error',
           abortSignal?.aborted || error.message === 'Cancelled by user.' ? 'Операция отменена пользователем.' : error.message)
         return
@@ -1498,7 +1513,7 @@ export class AgentRunner {
             : event)
         }
       }
-      const completed = await ToolExecutor.executeCalls(
+      const completed = await taskContext.run(task, () => ToolExecutor.executeCalls(
         agent,
         response.toolCalls,
         messages,
@@ -1519,7 +1534,7 @@ export class AgentRunner {
             parentBlackboard ? undefined : checkpoint(undefined, batchStart)
           ) : undefined
         }
-      )
+      ))
 
       if (roundHadPassingVerification) {
         await verification.recheckLiveFiles(abortSignal)

@@ -153,7 +153,8 @@ test('ZipplyAuthService.startDeviceSignIn polls pending code and stores OAuth to
         }
         if (u.endsWith('/api/oauth/device/token')) {
           polls++
-          if (polls === 1) return Response.json({ error: 'authorization_pending' }, { status: 400 })
+          if (polls === 1) throw Object.assign(new Error('slow network'), {name:'TimeoutError'})
+          if (polls === 2) return Response.json({ error: 'authorization_pending' }, { status: 400 })
           return Response.json({
             access_token: 'zpa_' + 'A'.repeat(43),
             refresh_token: 'zpr_' + 'B'.repeat(43),
@@ -168,7 +169,7 @@ test('ZipplyAuthService.startDeviceSignIn polls pending code and stores OAuth to
     })
     const state = await service.startDeviceSignIn()
     assert.equal(openedUrl, 'https://web.zipply.test/#device?code=ABCD-2345')
-    assert.equal(polls, 2)
+    assert.equal(polls, 3)
     assert.equal(state.authMode, 'zipply')
     assert.equal(state.sessionStatus, 'authenticated')
     assert.equal(state.deviceFlow, null)
@@ -223,7 +224,7 @@ test('no automatic wallet approval for cancelled, scheduled and background calls
         assert.equal(new Headers(init.headers).get('x-zipply-wallet'),null)
         return Response.json({error:{code:'wallet_approval_required',wallet:100000}}, {status:402})
       }}
-    await assert.rejects(ChatService.chat(cfg,[{role:'user',content:'hi'}]))
+    await assert.rejects(ChatService.chat(cfg,[{role:'user',content:'hi'}]),err=>kind!=='cancel'||err.name==='WalletApprovalCancelled')
     assert.equal(calls,1)
     assert.equal(prompts,kind==='cancel'?1:0)
   }
@@ -271,4 +272,38 @@ test('handoff pricing counts UTF-8 bytes of the draft without changing history',
   const { historySize } = load('src/renderer/src/model-handoff.ts')
   const history = Object.freeze([{role:'user', content:'привет'}])
   assert.equal(historySize(history, 'Да👍'), Buffer.byteLength(JSON.stringify(history)+'Да👍'))
+})
+
+test('expired or missing cache metadata cannot renew a stale prefix for 72 hours',()=>{
+  const cache=load('src/main/agent/services/chat/zipplyContextCache.ts')
+  const args={sessionKey:'s',sessionId:'s',messages:[{role:'user',content:'test'}]}
+  const full=cache.buildZipplyCacheEnvelope(args)
+  const record=headers=>cache.recordZipplyCacheResponse('s','s',new Headers(headers),full.nextLocalPrefixHash,full.nextToolsHash)
+  const valid={'x-zipply-cache-hash':'hash','x-zipply-cache-count':'1'}
+  for(const stale of [{...valid,'x-zipply-cache-expires-at':String(Date.now()-1)},{}]){
+    record(valid)
+    assert.equal(cache.buildZipplyCacheEnvelope(args).mode,'delta')
+    record(stale)
+    assert.equal(cache.buildZipplyCacheEnvelope(args).mode,'full')
+  }
+})
+
+test('502 after a cached round with released hold never retransmits the paid POST',async()=>{
+  const {ChatService}=load('src/main/agent/services/ChatService.ts')
+  const calls=[]
+  const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
+    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},retryBaseDelayMs:0,maxAttempts:3,
+    sessionId:'cached-retry',stream:false,
+    requestTransport:async(url,init)=>{
+      calls.push(init.method)
+      if(init.method==='GET')return Response.json({status:'released'})
+      if(calls.length===1)return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]},
+        {headers:{'x-zipply-cache-hash':'hash','x-zipply-cache-count':'1'}})
+      assert.equal(JSON.parse(init.body).zipply_cache.mode,'delta')
+      return Response.json({error:{code:'upstream_error'}},{status:502})
+    }}
+  const first=[{role:'user',content:'hi'}]
+  await ChatService.chat(cfg,first)
+  await assert.rejects(ChatService.chat(cfg,[...first,{role:'assistant',content:'ok'},{role:'user',content:'more'}]),/Резерв снят/)
+  assert.deepEqual(calls,['POST','POST','GET'])
 })

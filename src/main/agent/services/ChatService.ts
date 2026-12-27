@@ -540,12 +540,12 @@ export class ChatService {
           const once = 'Разрешить один запрос'
           const all = 'Разрешить на всю задачу'
           const answer = await config.askUser({
-            question: `Модель ${cleanModel}. Для этого запроса потребуется до ${usd(error.wallet)} из API-кошелька. Общий предел задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}. Разрешить расход?`,
+            question: `Модель ${cleanModel}. Для этого запроса потребуется до ${usd(error.wallet)} из API-кошелька. Общий предел задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}. Если модель вызовет инструмент, ей может понадобиться ещё один запрос. При разовом разрешении я спрошу снова. Разрешить расход?`,
             options:['Остановиться', once, all]
           })
           if (answer !== once && answer !== all) {
             await config.trackOperation?.(null)
-            throw Object.assign(new Error('Оплата из кошелька отменена. Запрос не отправлен провайдеру.'), { permanent:true })
+            throw Object.assign(new Error('Оплата из кошелька отменена. Этот запрос не отправлен. Предыдущие ответы оплачиваются отдельно.'), { permanent:true, name:'WalletApprovalCancelled' })
           }
           signal.throwIfAborted()
           if (answer === all) task.walletApproved = true

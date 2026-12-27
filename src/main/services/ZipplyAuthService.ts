@@ -340,19 +340,31 @@ export class ZipplyAuthService extends EventEmitter {
           controller.signal.addEventListener('abort', onAbort, { once: true })
         })
 
-        const tokenRes = await this.fetchFn(`${this.apiBaseUrl}/api/oauth/device/token`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...buildZipplyClientHeaders(this.deps.appVersion ?? '0.0.0')
-          },
-          body: JSON.stringify({
-            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-            device_code: initData.device_code,
-            client_id: ZIPPLY_OAUTH_CLIENT_ID
-          }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
-        })
+        if (Date.now() >= expiresAt) break
+        let tokenRes: Response
+        try {
+          tokenRes = await this.fetchFn(`${this.apiBaseUrl}/api/oauth/device/token`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...buildZipplyClientHeaders(this.deps.appVersion ?? '0.0.0')
+            },
+            body: JSON.stringify({
+              grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+              device_code: initData.device_code,
+              client_id: ZIPPLY_OAUTH_CLIENT_ID
+            }),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
+          })
+        } catch (error) {
+          // A single slow poll does not expire the device grant. Never reissue the code.
+          if (controller.signal.aborted) throw new Error('Авторизация отменена.')
+          if (error instanceof Error && error.name === 'TimeoutError') {
+            pollIntervalMs = Math.min(30000, pollIntervalMs * 2)
+            continue
+          }
+          throw error
+        }
         const tokenBody = (await tokenRes.json().catch(() => ({}))) as {
           access_token?: string
           refresh_token?: string
@@ -672,14 +684,29 @@ export class ZipplyAuthService extends EventEmitter {
             ? currentUrl.toString()
             : input.clone()
           const startedAt = Date.now()
-          const res = await this.fetchFn(reqInput, {
-            ...init,
-            redirect: 'manual',
-            headers
-          })
-          if (currentUrl.pathname.startsWith('/api/code/') && !currentUrl.pathname.endsWith('/models')) {
+          const path = currentUrl.pathname
+          const endpoint = !path.startsWith('/api/code/') || path.endsWith('/models') ? 0
+            : path.endsWith('/task/chat/completions') ? 2 : path.endsWith('/chat/completions') ? 1
+            : path.endsWith('/operation') ? 3 : path.endsWith('/quote') ? 4
+            : path.endsWith('/tools/search') ? 5 : path.endsWith('/cache/media') ? 6 : 7
+          const task = taskContext.getStore() ?? 0
+          let res: Response
+          try {
+            res = await this.fetchFn(reqInput, { ...init, redirect: 'manual', headers })
+          } catch (error) {
+            if (endpoint) {
+              const reason = init?.signal?.reason ?? error
+              const timeout = reason?.name === 'TimeoutError' || reason?.message === 'Превышено время ожидания ответа от сервера.'
+              measure({ kind:5, endpoint, task, ms:Date.now()-startedAt, status:0,
+                transport:timeout ? 2 : init?.signal?.aborted ? 3 : 1 })
+            }
+            throw error
+          }
+          if (endpoint) {
             const request = Number.parseInt((res.headers.get('x-request-id') || '').replaceAll('-', '').slice(0,12),16)
-            measure({ kind:5, status:res.status, ms:Date.now()-startedAt, task:taskContext.getStore() ?? 0, request:request || 0 })
+            const cache = res.headers.get('x-zipply-cache-status')
+            measure({ kind:5, endpoint, status:res.status, ms:Date.now()-startedAt, task, request:request || 0,
+              cache:cache === 'hit' ? 1 : cache === 'store' ? 2 : 0 })
           }
           this.deps.onHttpOutcome?.(res.status, Date.now() - startedAt)
           if (!manualRedirect && res.status >= 300 && res.status < 400) {

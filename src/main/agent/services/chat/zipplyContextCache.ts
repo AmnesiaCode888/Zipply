@@ -250,8 +250,14 @@ export function recordZipplyCacheResponse(
 ): void {
   const serverHash = headers?.get('x-zipply-cache-hash')?.trim()
   const rawCount = Number(headers?.get('x-zipply-cache-count') ?? NaN)
-  const rawExpires = Number(headers?.get('x-zipply-cache-expires-at') ?? NaN)
-  if (!serverHash || !Number.isSafeInteger(rawCount) || rawCount < 0) return
+  const now = Date.now()
+  const expiresAt = Number(headers?.get('x-zipply-cache-expires-at') ?? now + DEFAULT_TTL_MS)
+  // Never extend a server-expired snapshot or retain the old prefix after a failed store.
+  if (!serverHash || !Number.isSafeInteger(rawCount) || rawCount < 1 ||
+      !Number.isSafeInteger(expiresAt) || expiresAt <= now) {
+    state.sessions.delete(sessionKey)
+    return
+  }
   state.sessions.set(sessionKey, {
     key: sessionKey,
     sessionId,
@@ -259,7 +265,7 @@ export function recordZipplyCacheResponse(
     count: rawCount,
     localPrefixHash,
     toolsHash,
-    expiresAt: Number.isFinite(rawExpires) && rawExpires > Date.now() ? rawExpires : Date.now() + DEFAULT_TTL_MS
+    expiresAt: Math.min(expiresAt, now + DEFAULT_TTL_MS)
   })
 }
 

@@ -130,7 +130,7 @@ export class TelemetryService {
     if (!id) return
     if (this.owner !== id) { this.samples = []; this.owner = id }
     if (this.samples.length >= 24) {
-      if (sample.kind === 5 && sample.status < 400) return
+      if (sample.kind === 5 && !sample.transport && sample.status < 400) return
       this.samples.shift()
     }
     this.samples.push({ ...sample, at: Date.now() })
@@ -418,7 +418,7 @@ export class TelemetryService {
         }
       )
       if (res.ok) {
-        if (batch.length && this.samples[0] === batch[0]) this.samples.splice(0,batch.length)
+        if (batch.length) this.samples = this.samples.filter(sample => !batch.includes(sample))
         this.lastHeartbeatAt = Date.now()
         void this.flushPendingCrashes()
       }

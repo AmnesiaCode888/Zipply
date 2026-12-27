@@ -492,3 +492,36 @@ test('avatar disk cache requires matching profile and data, and explicit removal
   await assert.rejects(fs.access(metaPath), {code:'ENOENT'})
   service.dispose()
 })
+
+test('request telemetry links search and cache to tasks without URLs, bodies or network errors', async () => {
+  const built = buildSync({
+    stdin:{contents:"export * from './src/main/services/ZipplyAuthService'; export * from './src/main/services/PerformanceSamples'",resolveDir:process.cwd()},
+    platform:'node',bundle:true,format:'cjs',write:false,packages:'external'
+  })
+  const mod = new Module(__filename,module)
+  mod.paths=module.paths
+  mod._compile(built.outputFiles[0].text,__filename)
+  const {ZipplyAuthService,taskContext,bindMeasurements}=mod.exports
+  const userDataDir=await fs.mkdtemp(path.join(os.tmpdir(),'zipply-tel-'))
+  const rows=[]
+  bindMeasurements(row=>rows.push(row))
+  const service=new ZipplyAuthService({userDataDir,storage:createMemoryStorage(),secrets:createMemorySecrets(),
+    openExternal:async()=>{},apiBaseUrl:'https://example.test',fetchFn:async url=>{
+      if(String(url).includes('/search'))throw new DOMException('private data','TimeoutError')
+      return Response.json({}, {headers:{'x-zipply-cache-status':'hit'}})
+    }})
+  service.getValidAccessToken=async()=>'dummy'
+  try {
+    const send=service.createAuthorizedFetch()
+    await taskContext.run(123,async()=>{
+      await send('https://example.test/api/code/task/chat/completions')
+      await assert.rejects(send('https://example.test/api/code/tools/search?q=private'),/private data/)
+    })
+    assert.deepEqual(rows.map(x=>[x.task,x.endpoint,x.status,x.transport,x.cache]),[[123,2,200,undefined,1],[123,5,0,2,undefined]])
+    assert.ok(rows.every(row=>Object.values(row).every(Number.isSafeInteger)))
+  } finally {
+    bindMeasurements()
+    service.dispose()
+    await fs.rm(userDataDir,{recursive:true,force:true})
+  }
+})
