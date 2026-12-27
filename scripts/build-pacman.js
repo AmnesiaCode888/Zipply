@@ -1,11 +1,11 @@
 const fs = require('fs')
 const path = require('path')
-const { execSync } = require('child_process')
+const { execFileSync } = require('child_process')
 const os = require('os')
 
 const rootDir = path.resolve(__dirname, '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'))
-const distDir = path.join(rootDir, 'dist')
+const distDir = path.resolve(rootDir, process.env.ZIPPLY_DIST_DIR || 'dist')
 const linuxUnpacked = path.join(distDir, 'linux-unpacked')
 const iconPath = path.join(rootDir, 'resources', 'icon.png')
 
@@ -22,7 +22,7 @@ const packager = authorObj
 
 if (!fs.existsSync(linuxUnpacked)) {
   console.log('===> 1. Packaging Linux directory with electron-builder...')
-  execSync('npx electron-builder --linux dir', { cwd: rootDir, stdio: 'inherit' })
+  execFileSync('npx', ['electron-builder', '--linux', 'dir', '-c.directories.output=' + distDir], { cwd: rootDir, stdio: 'inherit' })
 } else {
   console.log('===> 1. Reusing existing linux-unpacked directory...')
 }
@@ -138,7 +138,7 @@ post_remove() {
   const tempOutputFile = path.join(tmpDir, 'output.pkg.tar.zst')
 
   console.log(`===> 4. Packing ${pacmanFileName}...`)
-  execSync(`tar --zstd -cf "${tempOutputFile}" .PKGINFO .INSTALL opt usr`, {
+  execFileSync('tar', ['--zstd', '-cf', tempOutputFile, '.PKGINFO', '.INSTALL', 'opt', 'usr'], {
     cwd: stageDir,
     stdio: 'inherit'
   })

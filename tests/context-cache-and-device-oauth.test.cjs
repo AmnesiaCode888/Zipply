@@ -474,3 +474,94 @@ test('ambiguous long 503 keeps its key even though Retry-After prevents automati
   assert.ok(journal[0])
   assert.deepEqual(seen, ['POST'])
 })
+
+test('managed SSE parse errors recover only text beyond the visible prefix', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  for (const answer of ['Hello world', 'Different answer']) {
+    const methods = [], chunks = []
+    const result = ChatService.chat({
+      authMode: 'zipply', model: 'test', retryBaseDelayMs: 0,
+      taskBudget: {id:'prefix',cap:1000000,scheduled:false},
+      requestTransport: async (_, init) => {
+        methods.push(init.method)
+        if (init.method === 'GET') return Response.json({status:'confirmed',answer})
+        return new Response('data: {"choices":[{"delta":{"content":"Hello"}}]}\n\ndata: invalid\n\n')
+      }
+    }, [], undefined, text => chunks.push(text))
+    if (answer === 'Hello world') {
+      assert.equal((await result).content, answer)
+      assert.deepEqual(chunks, ['Hello', ' world'])
+    } else {
+      await assert.rejects(result, /Повреждён/)
+      assert.deepEqual(chunks, ['Hello'])
+    }
+    assert.deepEqual(methods, ['POST','GET'])
+  }
+})
+
+test('dialog failures cannot trigger new wallet requests', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const waits = [], methods = []
+  await assert.rejects(ChatService.chat({
+    authMode: 'zipply', model:'test', retryBaseDelayMs: 0,
+    taskBudget: {id:'payment',cap:1000000,scheduled:false},
+    onWalletWait: active => waits.push(active),
+    askUser: async () => { throw new Error('dialog disconnected') },
+    requestTransport: async (_, init) => {
+      methods.push(init.method)
+      return Response.json({error:{code:'wallet_approval_required',wallet:100}}, {status:402})
+    }
+  }, []), /разрешение на оплату/)
+  assert.deepEqual(waits,[true,false])
+  assert.deepEqual(methods,['POST'])
+})
+
+test('approval pauses network expiry without disabling user cancellation', async () => {
+  const { RequestDeadline } = load('src/main/agent/services/chat/requestDeadline.ts')
+  const parent = new AbortController()
+  const deadline = new RequestDeadline(parent.signal, 5)
+  deadline.clear()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(deadline.signal.aborted, false)
+  parent.abort()
+  deadline.restart()
+  assert.equal(deadline.signal.aborted, true)
+  const next = new RequestDeadline(undefined, 5)
+  next.clear()
+  next.restart()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(next.signal.aborted, true)
+})
+
+test('first text latency excludes overlapping user decisions only once', () => {
+  const { TurnTiming } = load('src/shared/turnTiming.ts')
+  let now = 100
+  const timing = new TurnTiming(() => now)
+  now += 50
+  timing.waiting(true)
+  now += 1000
+  timing.waiting(true)
+  now += 2500
+  assert.deepEqual(timing.sample(), {ms:50,approvalMs:3500})
+  timing.waiting(false)
+  now += 300
+  assert.deepEqual(timing.sample(), {ms:350,approvalMs:3500})
+})
+
+test('task outcome uses the actual v1 code, never guesses a budget refusal from 402 alone', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const { runOutcome } = load('src/main/agent/core/runTelemetry.ts')
+  for (const [code, outcome] of [
+    ['insufficient_balance',5], ['context_budget_exceeded',5],
+    ['task_budget_exceeded',4], ['unknown_payment_error',0]
+  ]) {
+    await assert.rejects(ChatService.chat({
+      authMode:'zipply', model:'test', retryBaseDelayMs:0,
+      requestTransport: async () => Response.json({error:{code,message:code.replaceAll('_',' ')}}, {status:402})
+    }, []), error => {
+      assert.equal(error.status,402)
+      assert.equal(runOutcome('error',error.message,error),outcome)
+      return true
+    })
+  }
+})

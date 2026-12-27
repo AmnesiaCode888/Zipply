@@ -13,6 +13,7 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   authMode?: AuthMode
   cacheAccount?: string
   taskBudget?: { id: string; cap: number; scheduled: boolean; walletApproved?: boolean }
+  onWalletWait?: (active: boolean) => void
   trackOperation?: (id: string | null) => Promise<void>
   backgroundRequest?: boolean
   presetId?: ApiPresetId

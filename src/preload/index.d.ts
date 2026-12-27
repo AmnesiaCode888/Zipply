@@ -97,7 +97,7 @@ export interface WindowApi {
     onStateChanged: (callback: (state: AppStatusSnapshot) => void) => () => void
   }
   telemetry?: {
-    paint?: (ms: number, fresh: boolean) => void
+    paint?: (ms: number, fresh: boolean, approvalMs?: number) => void
     getStatus: () => Promise<TelemetryStatus>
     setEnabled: (enabled: boolean) => Promise<TelemetryStatus>
     sendBugReport: (input: BugReportInput) => Promise<{ ok: boolean; error?: string }>

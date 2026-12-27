@@ -1,3 +1,5 @@
+import { TurnTiming } from '../../../shared/turnTiming'
+import { runOutcome } from './runTelemetry'
 import { measure, taskContext } from '../../services/PerformanceSamples'
 import { AgentBase } from './AgentBase'
 import type { ToolBase, ToolExecutionPolicy, ToolResult } from './ToolBase'
@@ -106,6 +108,7 @@ export class AgentRunner {
   ): Promise<void> {
     history = resolveHistorySnapshots(history)
     const runStartedAt = Date.now()
+    const timing = new TurnTiming()
     const task = Math.floor(Math.random() * 2 ** 48)
     const perf = { task, calls:0, tool:0, reads:0, edits:0, failedTools:0, tests:0, repeats:0, retries:0, compact:0,
       modelMs:0, toolMs:0, verifyMs:0, firstEdit:0, firstAction:0, firstToken:0, gap:0, input:0, output:0 }
@@ -151,7 +154,8 @@ export class AgentRunner {
       }
       bgState.promise = null
     }
-    const finish = async (reason: AgentRunReason, message?: string, completedResponse = false, taskOutcome?: AgentRunSummary['taskOutcome']): Promise<void> => {
+    const finish = async (reason: AgentRunReason, detail?: string | Error, completedResponse = false, taskOutcome?: AgentRunSummary['taskOutcome']): Promise<void> => {
+      const message = detail instanceof Error ? detail.message : detail
       invalidateBgSummary()
       stages.close()
       if (!taskOutcome) {
@@ -176,21 +180,12 @@ export class AgentRunner {
         ...(taskOutcome ? { taskOutcome } : {}),
         ...(message ? { message } : {})
       }
-      // Only numeric categories leave the process. Do not send error text or prompts.
-      const detail = message ?? ''
-      const outcome = reason === 'cancelled' && detail.startsWith('Оплата из кошелька отменена') ? 1
-        : reason !== 'error' && reason !== 'incomplete' ? 0
-        : /Поток ответа модели оборвался/.test(detail) ? 2
-        : /пустой ответ/i.test(detail) ? 3
-        : /task_budget_exceeded|лимит задачи/i.test(detail) ? 4
-        : /insufficient_balance|недостаточно средств/i.test(detail) ? 5
-        : /idempotency_conflict|автоматический повтор остановлен/i.test(detail) ? 6
-        : /timeout|время ожидания/i.test(detail) ? 7
-        : /fetch failed|ECONNRESET|ENOTFOUND|network error/i.test(detail) ? 8 : 0
-      measure({ kind: isChildRun ? 2 : 1, ...perf, outcome, repeatedReads, repeatedTests,
+      const outcome = runOutcome(reason, message ?? '', detail instanceof Error ? detail : undefined)
+      const { approvalMs } = timing.sample()
+      measure({ kind: isChildRun ? 2 : 1, ...perf, approvalMs, outcome, repeatedReads, repeatedTests,
         ms: summary.elapsedMs, steps: iteration, done: Number(reason === 'completed'),
         fail: Number(reason === 'error'), stop: Number(reason === 'cancelled' || Boolean(abortSignal?.aborted)),
-        interrupted: Number(reason === 'error' && perf.firstToken > 0),
+        interrupted: Number(reason === 'error' && outcome !== 4 && outcome !== 5 && perf.firstToken > 0),
         files: filesTouched.length, verified: Number(summary.verificationStatus === 'verified'),
         input: rawUsage.promptTokens ?? 0, output: rawUsage.completionTokens ?? 0 })
       debugLogger.log('agent', 'run_finish', {
@@ -864,6 +859,7 @@ export class AgentRunner {
           return await taskContext.run(task, () => ChatService.chat(
             {
               ...effectiveChatConfig,
+              onWalletWait: active => timing.waiting(active),
               ...(parentBlackboard && sessionId ? { sessionId: sessionId + ':' + agentRunId } : {}),
               backgroundRequest: Boolean(parentBlackboard || config.backgroundRequest),
               ...(modelOverride ? { model: modelOverride } : {}),
@@ -876,7 +872,7 @@ export class AgentRunner {
               streamed = true
               if (chunk) {
                 const now = Date.now()
-                if (!perf.firstToken) perf.firstToken = Math.max(1, now - runStartedAt)
+                if (!perf.firstToken && chunk.trim()) perf.firstToken = timing.sample().ms
                 if (previousChunk) perf.gap = Math.max(perf.gap, now - previousChunk)
                 previousChunk = now
               }
@@ -1018,11 +1014,11 @@ export class AgentRunner {
         }
         const error = err instanceof Error ? err : new Error(String(err))
         if (error.name === 'WalletApprovalCancelled') {
-          await finish('cancelled', error.message)
+          await finish('cancelled', error)
           return
         }
         await finish(abortSignal?.aborted || error.message === 'Cancelled by user.' ? 'cancelled' : 'error',
-          abortSignal?.aborted || error.message === 'Cancelled by user.' ? 'Операция отменена пользователем.' : error.message)
+          abortSignal?.aborted || error.message === 'Cancelled by user.' ? 'Операция отменена пользователем.' : error)
         return
       }
 

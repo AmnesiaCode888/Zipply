@@ -1,3 +1,4 @@
+import { TurnTiming } from '../../shared/turnTiming'
 import { taskBudgetCents } from './task-budget'
 import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
@@ -227,7 +228,7 @@ export function startLiveTurn({
 
   const agent = window.api!.agent
   const requestId = nextRequestId()
-  const startedTurn = performance.now()
+  const timing = new TurnTiming()
   let measuredPaint = false
   if (!retryTurn) {
     turn.dataset.checkpointId = requestId
@@ -341,6 +342,7 @@ export function startLiveTurn({
       card.cancel()
     }
     pendingQuestions.clear()
+    timing.waiting(false)
   }
 
   const hasActiveTools = (): boolean => runningTools.size > 0 || streamingTools.size > 0
@@ -1068,6 +1070,7 @@ export function startLiveTurn({
         resetStageWorkingStatus()
         const card = createApprovalCard(event, (approved, trustFolder, remember) => {
           pendingApprovals.delete(event.approvalId)
+          timing.waiting(pendingApprovals.size + pendingQuestions.size > 0)
           resetStageWorkingStatus()
           syncHeaderStatus()
           if (approved && trustFolder) {
@@ -1076,6 +1079,7 @@ export function startLiveTurn({
           agent.approve?.(requestId, event.approvalId, approved, trustFolder, remember)
         })
         pendingApprovals.set(event.approvalId, card)
+        timing.waiting(true)
         consumePendingInto(card.element)
         syncHeaderStatus()
         break
@@ -1084,11 +1088,13 @@ export function startLiveTurn({
         resetStageWorkingStatus()
         const card = createQuestionCard(event.questionId, event, answer => {
           pendingQuestions.delete(event.questionId)
+          timing.waiting(pendingApprovals.size + pendingQuestions.size > 0)
           resetStageWorkingStatus()
           syncHeaderStatus()
           agent.answer?.(requestId, event.questionId, answer)
         })
         pendingQuestions.set(event.questionId, card)
+        timing.waiting(true)
         consumePendingInto(card.element)
         syncHeaderStatus()
         break
@@ -1115,8 +1121,10 @@ export function startLiveTurn({
         if (!measuredPaint && event.content.trim()) {
           measuredPaint = true
           if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (!document.hidden && turn.isConnected)
-              window.api?.telemetry?.paint?.(performance.now() - startedTurn, !history.length)
+            if (!document.hidden && turn.isConnected) {
+              const { ms, approvalMs } = timing.sample()
+              window.api?.telemetry?.paint?.(ms, !history.length, approvalMs)
+            }
           }))
         }
         if (!hasActiveTools()) {

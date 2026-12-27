@@ -1,3 +1,4 @@
+import type { RequestDeadline } from './requestDeadline'
 import { randomUUID } from 'crypto'
 import { checkOperation } from '../../../services/operationStatus'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../../shared/auth'
@@ -77,9 +78,10 @@ export class ManagedOperation {
 
 export async function requestWalletApproval(args: {
   config: ChatConfig; task: ChatConfig['taskBudget']; model: string; headers: Record<string,string>;
-  signal: AbortSignal; send: () => Promise<Response>
+  deadline: RequestDeadline; send: () => Promise<Response>
 }): Promise<Response> {
-  const { config, task, model, headers, signal, send } = args
+  const { config, task, model, headers, deadline, send } = args
+  const { signal } = deadline
   const response = await send()
   if (response.status !== 402 || !task || task.walletApproved || task.scheduled || config.backgroundRequest || !config.askUser) return response
   const error = await response.clone().json().then(v => v?.error).catch(() => undefined)
@@ -88,10 +90,23 @@ export async function requestWalletApproval(args: {
   const usd = (nano: number) => '$' + (Math.ceil(nano / 10000) / 100000).toFixed(5)
   const once = 'Разрешить один запрос'
   const all = 'Разрешить на всю задачу'
-  const answer = await config.askUser({
-    question: `Модель ${model}. Для этого запроса потребуется до ${usd(error.wallet)} из API-кошелька. Общий предел задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}. Если модель вызовет инструмент, ей может понадобиться ещё один запрос. При разовом разрешении я спрошу снова. Разрешить расход?`,
-    options:['Остановиться', once, all]
-  })
+  signal.throwIfAborted()
+  let answer
+  deadline.clear()
+  config.onWalletWait?.(true)
+  try {
+    answer = await config.askUser({
+      question: `Модель ${model}. Для этого запроса потребуется до ${usd(error.wallet)} из API-кошелька. Общий предел задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}. Если модель вызовет инструмент, ей может понадобиться ещё один запрос. При разовом разрешении я спрошу снова. Разрешить расход?`,
+      options:['Остановиться', once, all]
+    })
+  } catch (cause) {
+    // The operation has been declined. A broken dialog must not trigger
+    // another POST or another prompt through transport backoff.
+    throw Object.assign(new Error('Не удалось получить разрешение на оплату.', { cause }), { permanent: true })
+  } finally {
+    config.onWalletWait?.(false)
+    deadline.restart()
+  }
   if (answer !== once && answer !== all) {
     throw Object.assign(new Error('Оплата из кошелька отменена. Этот запрос не отправлен. Предыдущие ответы оплачиваются отдельно.'), { permanent:true, name:'WalletApprovalCancelled' })
   }

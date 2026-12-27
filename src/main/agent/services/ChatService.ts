@@ -1,3 +1,4 @@
+import { RequestDeadline } from './chat/requestDeadline'
 import { prepareManagedCache } from './chat/prepareManagedCache'
 import { isNonTransientApiError, retryWithBackoff } from './chat/retry'
 import { ManagedOperation, requestWalletApproval } from './chat/managedOperation'
@@ -36,7 +37,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.8'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.8'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -57,37 +58,6 @@ function detectRejectedOptionalField(body: Record<string, unknown>, errorText: s
     }
   }
   return null
-}
-
-function combineAbortSignals(abortSignal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; cleanup: () => void } {
-  const timeoutController = new AbortController()
-  const timer = setTimeout(() => {
-    timeoutController.abort(new Error('Превышено время ожидания ответа от сервера.'))
-  }, timeoutMs)
-  timer.unref?.()
-
-  if (!abortSignal) {
-    return {
-      signal: timeoutController.signal,
-      cleanup: () => clearTimeout(timer)
-    }
-  }
-  if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any === 'function') {
-    return {
-      signal: (AbortSignal as { any: (signals: AbortSignal[]) => AbortSignal }).any([abortSignal, timeoutController.signal]),
-      cleanup: () => clearTimeout(timer)
-    }
-  }
-  const onAbort = (): void => timeoutController.abort(abortSignal.reason)
-  if (abortSignal.aborted) onAbort()
-  else abortSignal.addEventListener('abort', onAbort, { once: true })
-  return {
-    signal: timeoutController.signal,
-    cleanup: () => {
-      clearTimeout(timer)
-      abortSignal.removeEventListener('abort', onAbort)
-    }
-  }
 }
 
 interface ApiHttpError extends Error {
@@ -164,10 +134,17 @@ export class ChatService {
   ): Promise<ChatResponse> {
     const managed = config.authMode === 'zipply'
     const dispatch = managed ? new ManagedOperation(config) : undefined
+    // A parse error can throw after text was already rendered. A recovered
+    // answer must extend that exact prefix, never emit it a second time.
+    let visible = ''
+    const deliver = dispatch && onContentChunk ? (chunk: string) => {
+      visible += chunk
+      onContentChunk(chunk)
+    } : onContentChunk
     const attempt = () => retryWithBackoff(
       async lastAttempt => {
         const result = await this._sendRequest(
-          config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal, false, dispatch
+          config, messages, tools, deliver, onReasoningChunk, onToolCallChunk, abortSignal, false, dispatch
         )
         if (dispatch && config.taskBudget && result.status === 'truncated_stream') {
           // A partial stream is never an instruction to submit a second generation.
@@ -204,7 +181,7 @@ export class ChatService {
         const failure = (error instanceof Error ? error : new Error(String(error))) as ApiHttpError
         const duplicate = failure.status === 409 && /^request_(confirmed|pending|reserved)$/.test(failure.code ?? '')
         if (!duplicate && isNonTransientApiError(failure)) throw error
-        const saved = await dispatch.recover(abortSignal, onContentChunk)
+        const saved = await dispatch.recover(abortSignal, onContentChunk, visible)
         if (saved) return saved
         throw error
       }
@@ -308,7 +285,8 @@ export class ChatService {
     const transport = config.requestTransport ?? fetch
     const useZipplyCache = config.authMode === 'zipply' && !useAnthropicApi && !useResponsesApi && Boolean(sessionId)
     const timeoutMs = isStreaming ? STREAM_REQUEST_TIMEOUT_MS : UNARY_REQUEST_TIMEOUT_MS
-    const { signal, cleanup } = combineAbortSignals(abortSignal, timeoutMs)
+    const deadline = new RequestDeadline(abortSignal, timeoutMs)
+    const { signal } = deadline
 
     try {
       const prepared = useZipplyCache && sessionId
@@ -378,7 +356,7 @@ export class ChatService {
       })
       const send = () => dispatch ? dispatch.post(post) : post()
 
-      const response = await requestWalletApproval({ config, task, model: cleanModel, headers, signal, send })
+      const response = await requestWalletApproval({ config, task, model: cleanModel, headers, deadline, send })
       if (!response.ok) {
         const text = await response.text()
         const failure = createHttpApiError(response, text)
@@ -476,7 +454,7 @@ export class ChatService {
 
       return result
     } finally {
-      cleanup()
+      deadline.clear()
     }
   }
 }

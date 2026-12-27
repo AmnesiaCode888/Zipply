@@ -517,7 +517,7 @@ const api = {
     }
   },
   telemetry: {
-    paint: (ms: number, fresh: boolean) => ipcRenderer.send('telemetry:paint', ms, fresh),
+    paint: (ms: number, fresh: boolean, approvalMs?: number) => ipcRenderer.send('telemetry:paint', ms, fresh, approvalMs),
     getStatus: (): Promise<TelemetryStatus> => ipcRenderer.invoke('telemetry:getStatus'),
     setEnabled: (enabled: boolean): Promise<TelemetryStatus> =>
       ipcRenderer.invoke('telemetry:setEnabled', { enabled }),
