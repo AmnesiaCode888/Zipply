@@ -26,7 +26,7 @@ function harness(options = {}) {
         local._compile(transformSync(fs.readFileSync(ipcFile, 'utf8'), { loader: 'ts', format: 'cjs' }).code, ipcFile)
         return local.exports
       }
-      if (id === './PlatformPaths' || id === '../services/AgentRunService') {
+      if (id === './PlatformPaths' || id === './operationStatus' || id === '../services/AgentRunService') {
         const svcFile = path.resolve('src/main/services', `${path.basename(id)}.ts`)
         const svc = new Module(svcFile, module)
         svc.filename = svcFile
