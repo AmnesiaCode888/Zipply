@@ -3632,7 +3632,7 @@ async function setupPersistentAgent(page) {
         }
       },
       agent: {
-        chat: (_h, settings, requestId) => { window.__chatCalls.push({ requestId, settings }) },
+        chat: (history, settings, requestId) => { window.__chatCalls.push({ history, requestId, settings }) },
         steer: () => {},
         cancel: () => {},
         discardSession: () => {},
@@ -7417,4 +7417,35 @@ rendererTest('text-only model rejects photos before upload and leaves typed text
   assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
   await page.locator('#composer-model').evaluate(el => { el.dataset.modelId = 'glm-5.3-flash' })
   assert.equal(await page.locator('.composer-image-warning').textContent(), '')
+})
+
+rendererTest('model handoff preserves draft on cancel and sends only the chosen history', async page => {
+  page.setDefaultTimeout(4500)
+  await setupPersistentAgent(page)
+  const setModel = id => page.evaluate(model => { document.querySelector('#composer-model').dataset.modelId = model }, id)
+  await setModel('first')
+  await sendMessage(page, 'первый запрос')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const { requestId } = window.__chatCalls[0]
+    window.__emitAgentEvent({ type: 'context_status', modelId: 'first', limit: 60000, estimatedTokens: 11000, compacted: false, requestId })
+    window.__emitAgentEvent({ type: 'history', messages: [{ role: 'assistant', content: 'abc'.repeat(2000) }], requestId })
+    window.__emitAgentEvent({ type: 'done', requestId })
+  })
+  await setModel('second')
+  await page.locator('.model-cost-hint:not(:empty)').waitFor()
+  await sendMessage(page, 'моя правка')
+  await page.locator('.model-handoff').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.model-handoff').waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.composer-input').innerText(), 'моя правка')
+  assert.equal(await page.evaluate(() => window.__chatCalls.length), 1)
+  await page.locator('.composer-input').press('Enter')
+  await page.locator('.model-handoff button[value="short"]').click()
+  await page.waitForFunction(() => window.__chatCalls.length === 2)
+  const history = await page.evaluate(() => window.__chatCalls[1].history)
+  assert.equal(history[0].name, 'zipply_context_summary')
+  assert.match(history[0].content, /первый запрос/)
+  assert.equal(history.at(-1).content, 'моя правка')
+  assert.ok(JSON.stringify(history).length < 3000)
 })

@@ -1277,3 +1277,36 @@
   font-size: 13px;
   line-height: 1.45;
 }
+
+.model-cost-hint { color: var(--text-secondary); }
+.model-handoff {
+  width: min(440px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 22px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--surface);
+  color: inherit;
+  margin: auto;
+  -webkit-app-region: no-drag;
+}
+.model-handoff::backdrop { background: rgb(0 0 0 / 46%); }
+.model-handoff h2 { font-size: 17px; font-weight: 600; margin: 0; }
+.model-handoff p { color: var(--text-secondary); font-size: 13px; line-height: 1.5; margin: 10px 0 0; }
+.model-handoff > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 20px; }
+.model-handoff button {
+  flex: 1 0 auto;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--hover-fill);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: inherit;
+  cursor: pointer;
+}
+.model-handoff button:first-child { background: var(--accent); color: var(--accent-text); }
+.model-handoff button:last-child { background: transparent; }
+.model-handoff button:hover { filter: brightness(1.13); }
+.model-handoff button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }

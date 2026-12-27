@@ -35,7 +35,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.1'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.2'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -425,6 +425,9 @@ export class ChatService {
 
       const payloadJson = JSON.stringify(body)
       const payloadBytes = Buffer.byteLength(payloadJson, 'utf8')
+      if (config.authMode === 'zipply' && payloadBytes > 4 * 1024 * 1024) {
+        throw new Error('API error HTTP 413: body_too_large')
+      }
       if (payloadBytes > MAX_REQUEST_PAYLOAD_BYTES) {
         const sizeMb = (payloadBytes / (1024 * 1024)).toFixed(1)
         throw new Error(`Размер запроса (${sizeMb} МБ) превышает допустимый лимит (28 МБ). Уменьшите размер или количество вложений.`)

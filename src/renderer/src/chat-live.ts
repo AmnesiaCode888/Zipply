@@ -1,6 +1,7 @@
 import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
+import { chooseHistory, selectedModel } from './model-handoff'
 import { resolveHistorySnapshots } from '../../shared/historySnapshots'
 import { isSubagentActiveStatus } from '../../shared/subagents'
 import type { AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentSteerPayload } from '../../shared/agentEvents'
@@ -273,6 +274,8 @@ export function startLiveTurn({
   let settled = false
   let started = false
   const queuedSteers: AgentSteerPayload[] = []
+  let turnModel = selectedModel()
+  let turnContext: AgentContextStatus | undefined
   let restartHistory = [...baseHistory]
   let hasProgress = false
   let pending: PendingPlaceholderController | undefined = createPendingPlaceholder(turn)
@@ -574,10 +577,20 @@ export function startLiveTurn({
         button.disabled = false
         if (!row.isConnected || turn.nextElementSibling) return
       }
+      const nextModel = selectedModel()
+      let nextHistory = restartHistory
+      if (turnModel && nextModel && turnModel !== nextModel) {
+        const chosen = await chooseHistory(restartHistory, turnContext, true)
+        if (!chosen || selectedModel() !== nextModel || !row.isConnected || turn.nextElementSibling) return
+        if (chosen !== restartHistory) {
+          nextHistory = [...chosen]
+          savedRunId = undefined
+        }
+      }
       onRestart(() => {
         row.remove()
         return startLiveTurn({
-          list: turn.parentElement!, retryTurn: turn, sessionId, history: restartHistory,
+          list: turn.parentElement!, retryTurn: turn, sessionId, history: nextHistory,
           resumeRunId: savedRunId,
           workspacePath, prepareWorkspace: workspacePath ? undefined : prepareWorkspace,
           planMode, onHistory, onContext, onSubagentChange, onRestart
@@ -706,8 +719,12 @@ export function startLiveTurn({
       }
       case 'context_status': {
         const { estimatedTokens, promptTokens, limit, compacted } = event
-        const status = { estimatedTokens, promptTokens, limit, compacted }
-        if (isAgentContextStatus(status)) onContext?.(status)
+        const status = { estimatedTokens, promptTokens, limit, compacted, modelId: event.modelId || turnModel || undefined }
+        if (isAgentContextStatus(status)) {
+          turnModel = status.modelId || turnModel
+          turnContext = status
+          onContext?.(status)
+        }
         break
       }
       case 'plan_progress': {

@@ -198,6 +198,7 @@ test('cancellation interrupts router backoff without another request', async () 
 test('chat maps provider errors to actionable messages without leaking response bodies', () => {
   const {formatDisplayErrorMessage: show} = load('src/shared/apiError.ts')
   assert.match(show('API error HTTP 402: insufficient balance'), /Пополните баланс/)
+  assert.match(show('API error HTTP 402: context budget exceeded'), /истории/)
   assert.match(show('API error HTTP 400: context_length_exceeded'), /новый чат/)
   assert.match(show('fetch failed'), /интернет/)
   for(const status of [400,401,402,403,404,408,409,413,418,422,429,500,502,503,504,524])
@@ -211,6 +212,7 @@ test('funding errors stop immediately and transient 429 retries only once', asyn
   const { zipplyFundingFailure } = load('src/shared/apiError.ts')
   for (const [status, code, count, reason] of [
     [402, 'insufficient_balance', 1, 'wallet'],
+    [402, 'context_budget_exceeded', 1, 'wallet'],
     [429, 'quota_exhausted', 1, 'subscription'],
     [429, 'rate_limit_exceeded', 2, undefined]
   ]) {

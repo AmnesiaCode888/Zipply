@@ -326,3 +326,76 @@ test('image capability distinguishes GLM 5.3 from Flash and keeps old chats usab
   assert.doesNotMatch(JSON.stringify(await resolveMessageAttachments(history,config)), /image_url|base64/)
   assert.match(JSON.stringify(await resolveMessageAttachments(history,{model:'glm-5.3-flash'})), /image_url/)
 })
+
+test('model handoff keeps the goal and recent text but excludes tool data, scratchpads and media', () => {
+  const { shortHistory, fitRejectedHistory } = load('src/shared/contextHandoff.ts')
+  const history = [
+    { role: 'user', content: 'first goal' },
+    { role: 'assistant', content: 'private action', tool_calls: [{}] },
+    { role: 'tool', content: 'private output'.repeat(1000) },
+    { role: 'assistant', content: 'private status', isProgressUpdate: true },
+    { role: 'user', content: [{ type: 'text', text: 'recent' }, { type: 'image_url', image_url: { url: 'private photo' } }] },
+    { role: 'assistant', content: 'last response', reasoning_content: 'private notes' }
+  ]
+  const [brief] = shortHistory(history)
+  assert.equal(brief.name, 'zipply_context_summary')
+  assert.match(brief.content, /first goal[\s\S]*recent[\s\S]*last response/)
+  assert.doesNotMatch(JSON.stringify(brief), /private/)
+  const sys = { role: 'developer', content: 'rules' }
+  const user = { role: 'user', content: 'current'.repeat(4000) }
+  const action = { role: 'assistant', content: '', tool_calls: [{ id: 'a' }] }
+  const result = { role: 'tool', tool_call_id: 'a', content: 'abc'.repeat(6000) }
+  const isUser = m => m.role === 'user' && !m.name
+  const adjusted = fitRejectedHistory([sys, ...history, user, action, result], isUser)
+  assert.equal(adjusted[0], sys)
+  assert.equal(adjusted[2], user)
+  assert.equal(adjusted[3], action)
+  assert.equal(adjusted[4].tool_call_id, 'a')
+  assert.ok(adjusted[4].content.length < 8192)
+  assert.equal(result.content.length, 18000)
+  assert.equal(fitRejectedHistory([sys, user], isUser), undefined)
+})
+
+test('HTTP 413 gets one local retry only, preserving the latest user request and skipping paid summarization', async () => {
+  const { AgentRunner } = load('src/main/agent/core/AgentRunner.ts')
+  const originalFetch = global.fetch
+  const bodies = []
+  const events = []
+  const agent = { id: 'test-agent', name: 'Test', description: 'test', systemPrompt: 'sys', getTools: () => [] }
+  const messages = [{ role: 'user', content: 'goal' }, { role: 'assistant', content: 'older'.repeat(3000) },
+    { role: 'user', content: 'current prompt' }]
+  global.fetch = async (_, init) => {
+    bodies.push(JSON.parse(init.body))
+    return Response.json({ error: { message: 'request too big' } }, { status: 413 })
+  }
+  try {
+    await AgentRunner.run(agent, messages, { model: 'test', stream: false }, e => events.push(e))
+    assert.equal(bodies.length, 2)
+    assert.ok(JSON.stringify(bodies[1]).length < JSON.stringify(bodies[0]).length)
+    assert.ok(bodies[1].messages.some(m => m.content === 'current prompt'))
+    assert.ok(events.some(e => e.type === 'error'))
+    assert.ok(!events.some(e => e.type === 'history' && e.messages.some(m => m.name === 'zipply_context_snapshot')))
+    bodies.length = 0
+    await AgentRunner.run(agent, messages.slice(-1), { model: 'test', stream: false }, () => {})
+    assert.equal(bodies.length, 1)
+    bodies.length = 0
+    events.length = 0
+    global.fetch = async (_, init) => {
+      bodies.push(JSON.parse(init.body))
+      return bodies.length === 1
+        ? Response.json({ error: { message: 'provider context too large' } }, { status: 413 })
+        : Response.json({ choices: [{ message: { content: 'Finished.' }, finish_reason: 'stop' }] })
+    }
+    await AgentRunner.run(agent, messages, { model: 'test', stream: false }, e => events.push(e))
+    assert.equal(bodies.length, 2)
+    assert.ok(events.some(e => e.type === 'history' && e.messages.some(m => m.name === 'zipply_context_snapshot')))
+    assert.ok(!events.some(e => e.type === 'error'))
+    let denied = 0
+    global.fetch = async () => {
+      denied++
+      return Response.json({ error: { message: 'context budget exceeded' } }, { status: 402 })
+    }
+    await AgentRunner.run(agent, messages, { model: 'test', stream: false }, () => {})
+    assert.equal(denied, 1)
+  } finally { global.fetch = originalFetch }
+})

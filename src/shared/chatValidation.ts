@@ -14,7 +14,7 @@ function optionalType(value: unknown, type: 'string' | 'boolean' | 'number'): bo
 
 export function isAgentContextStatus(value: unknown): value is AgentContextStatus {
   const isTokenCount = (count: unknown): count is number => typeof count === 'number' && Number.isFinite(count) && count >= 0
-  return isRecord(value) && isTokenCount(value.estimatedTokens) &&
+  return isRecord(value) && optionalType(value.modelId, 'string') && isTokenCount(value.estimatedTokens) &&
     (value.promptTokens === undefined || isTokenCount(value.promptTokens)) &&
     isTokenCount(value.limit) && value.limit > 0 && typeof value.compacted === 'boolean'
 }

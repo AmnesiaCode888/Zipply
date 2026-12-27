@@ -27,6 +27,7 @@ export interface AgentUsage {
 }
 
 export interface AgentContextStatus {
+  modelId?: string
   estimatedTokens: number
   promptTokens?: number
   cachedTokens?: number

@@ -183,7 +183,7 @@ test('ContextCompactor.applySlidingWindow trims oldest turns while preserving sy
   assert.equal(windowed[1].role, 'user')
 })
 
-test('ChatService sends Accept-Encoding: gzip, br, defaults to stream: true, rejects >28MB payload, and calls onModelError', async () => {
+test('ChatService sends Accept-Encoding: gzip, br, defaults to stream: true, enforces separate Zipply and custom payload caps, and calls onModelError', async () => {
   const { ChatService, MAX_REQUEST_PAYLOAD_BYTES } = load('src/main/agent/services/ChatService.ts')
   assert.equal(MAX_REQUEST_PAYLOAD_BYTES, 28 * 1024 * 1024)
 
@@ -212,13 +212,17 @@ test('ChatService sends Accept-Encoding: gzip, br, defaults to stream: true, rej
   assert.equal(capturedInit.headers['Accept-Encoding'], 'gzip, br')
   assert.equal(modelErrorCalled, true)
 
-  // Oversized payload > 28 MB is rejected locally without calling transport
   let transportCalled = false
+  await assert.rejects(() => ChatService.chat({
+    authMode: 'zipply', model: 'test', requestTransport: async () => { transportCalled = true }
+  }, [{ role: 'user', content: 'я'.repeat(2 * 1024 * 1024) }]), /HTTP 413: body_too_large/)
+  assert.equal(transportCalled, false)
+  // Custom providers retain the previous 28 MiB limit.
   const hugeText = 'a'.repeat(29 * 1024 * 1024)
   await assert.rejects(
     () => ChatService.chat(
       {
-        authMode: 'zipply',
+        authMode: 'guest',
         model: 'gpt-4.1',
         maxAttempts: 1,
         requestTransport: async () => {

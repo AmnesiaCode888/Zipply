@@ -19,7 +19,7 @@ const HTTP_STATUS_DESCRIPTIONS: Record<number, string> = {
 // Only call for the built-in Zipply transport. A custom provider may use 402 for unrelated errors.
 export function zipplyFundingFailure(message: string): 'wallet' | 'subscription' | undefined {
   const reason = message.trim().toLowerCase().replace(/_/g, ' ')
-  if (reason === 'api error http 402: insufficient balance') return 'wallet'
+  if (reason === 'api error http 402: insufficient balance' || reason === 'api error http 402: context budget exceeded') return 'wallet'
   if (reason === 'quota exhausted' || reason === 'api error http 429: quota exhausted') return 'subscription'
   return undefined
 }
@@ -128,6 +128,8 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
     return 'Диалог не помещается в контекст модели. Начните новый чат или сократите вложения.'
   if (/quota exhausted|plan limit|weekly limit|subscription limit/.test(reason))
     return 'Лимит тарифа исчерпан. Проверьте дату обновления лимита в разделе «Использование».'
+  if (/context budget exceeded/.test(reason))
+    return 'Остатка подписки и средств на балансе недостаточно для такой длинной истории. Начните новый чат или выберите более доступную модель.'
   if (status === 402 || /insufficient (?:balance|funds|credits|quota)|balance too low/.test(reason))
     return 'Недостаточно средств для этого запроса. Пополните баланс или выберите более доступную модель.'
   if (/invalid api key|incorrect api key|api key revoked/.test(reason))
@@ -139,7 +141,7 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   if (status === 403) return 'Нет доступа к запросу. Проверьте права ключа и доступность модели на вашем тарифе.'
   if (status === 404) return 'Модель или адрес API не найдены. Проверьте настройки подключения.'
   if (status === 413 || /payload too large|file too large/.test(reason))
-    return 'Запрос слишком большой. Уменьшите размер или количество файлов.'
+    return 'Запрос не помещается целиком. Сократите сообщение или вложения. Если чат длинный, начните новый с кратким описанием задачи.'
   if (reason === 'billing limit exceeded')
     return 'Достигнут лимит ключа или одновременных запросов. Дождитесь окончания других задач и проверьте настройки ключа.'
   if (reason === 'rate limit' || reason === 'rate limit exceeded' || reason === 'rate limited')

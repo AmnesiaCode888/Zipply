@@ -35,6 +35,7 @@ import { extractToolTargetPaths } from './ToolPathExtractor'
 import { executionArgumentKey } from './toolArguments'
 import { AttachmentResolver, createAttachmentResolutionMap } from './AttachmentResolver'
 import { getModelContextLength } from '../../../shared/models'
+import { fitRejectedHistory } from '../../../shared/contextHandoff'
 import { resolveHistorySnapshots } from '../../../shared/historySnapshots'
 import { MAX_USER_PROMPT_BYTES, countUtf8Bytes, sliceUtf8ByBytes } from '../../../shared/userPrompt'
 import type { RunJournalCheckpoint } from './RunJournal'
@@ -798,6 +799,7 @@ export class AgentRunner {
           modelMessages.splice(insertAt, 0, visualMessage)
         }
         requestContext = {
+          modelId: modelOverride || effectiveChatConfig.model,
           estimatedTokens: ContextCompactor._estimateTokens(modelMessages, attachmentMeta) + compactOptions.toolSchemaTokens,
           toolSchemaTokens: compactOptions.toolSchemaTokens,
           backgroundCompaction: bgState.status,
@@ -948,13 +950,26 @@ export class AgentRunner {
         try { response = await sendRequest(messages) }
         catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          if (streamed || abortSignal?.aborted || abortedBySteer || !/(context.{0,30}(length|window|limit|exceed|large)|too many tokens|maximum context)/i.test(message)) throw error
-          const shortened = await ContextCompactor.compactAsync(messages, { ...compactOptions, force: true })
-          if (JSON.stringify(shortened) === JSON.stringify(messages)) {
+          if (streamed || abortSignal?.aborted || abortedBySteer || /context[_ ]budget[_ ]exceeded/i.test(message)) throw error
+          const sizeRejected = /^API error HTTP 413\b|body_too_large|provider_context_too_large/i.test(message)
+          if (!sizeRejected && !/(context.{0,30}(length|window|limit|exceed|large)|too many tokens|maximum context)/i.test(message)) throw error
+          const shortened = sizeRejected
+            ? fitRejectedHistory(messages, item => ContextCompactor.isRealUserMessage(item))
+            : await ContextCompactor.compactAsync(messages, { ...compactOptions, force: true })
+          if (!shortened || abortSignal?.aborted || hasPendingSteers()) throw error
+          if (!sizeRejected && JSON.stringify(shortened) === JSON.stringify(messages)) {
             throw new Error('Модель отклонила контекст, но автоматически сократить его не удалось. История сохранена; сократите запрос или проверьте размер контекста модели.')
           }
-          await applyCompaction(shortened)
-          response = await sendRequest(messages)
+          perf.retries++
+          if (sizeRejected) safeEmit({ type: 'assistant_commentary', roundId, content: 'Запрос слишком большой. Сокращаю историю и вывод инструментов на устройстве. Текущее сообщение сохраню целиком.' })
+          if (sizeRejected) {
+            // Do not replace saved history on a second rejection.
+            response = await sendRequest(shortened)
+            await applyCompaction(shortened)
+          } else {
+            await applyCompaction(shortened)
+            response = await sendRequest(messages)
+          }
         }
         const fallbackModel = typeof config.fallbackModel === 'string' ? config.fallbackModel.trim() : ''
         if (

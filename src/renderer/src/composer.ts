@@ -1,3 +1,4 @@
+import { chooseHistory, selectedModel } from './model-handoff'
 import { allowsImages, imageWarning } from '../../shared/modelImages'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { normalizeProjectFolderKey } from '../../shared/chatProject'
@@ -404,7 +405,9 @@ if (form && input && tray && send && field && header && feed && list) {
     }
   }
 
+  let syncModelHint = (): void => {}
   const syncComposer = (): void => {
+    syncModelHint()
     const busy = Boolean(sessions ? sessions.getActiveChat().activeTurn : fallbackTurn)
     input.setAttribute('placeholder', busy ? 'Добавьте уточнение…' : idlePlaceholder)
     input.ariaLabel = busy ? 'Дополнение к запросу' : idleInputLabel
@@ -553,7 +556,8 @@ if (form && input && tray && send && field && header && feed && list) {
     chat: DemoChatSession,
     rawText: string,
     turnPayload?: UserTurnPayloadOptions,
-    planMode = false
+    planMode = false,
+    history?: readonly AgentHistoryMessage[]
   ): 'started' | 'steered' => {
     if (chat.activeTurn) {
       if (chat.activeTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: chat.folderPath } : undefined)) {
@@ -566,6 +570,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const turn = isLiveAgentAvailable()
       ? startLiveTurn({
           ...liveTurnOptions(chat, container, chat.folderPath),
+          history: history ?? chat.history,
           planMode,
           ...workspaceOptions(chat.folderPath, chat.id, chat.title, path => {
             if (chat.folderPath) return
@@ -920,6 +925,22 @@ if (form && input && tray && send && field && header && feed && list) {
   }
 
   const modelLabel = document.getElementById('composer-model')
+  const modelHint = document.createElement('div')
+  modelHint.className = 'composer-image-warning model-cost-hint'
+  modelHint.setAttribute('role', 'status')
+  form.prepend(modelHint)
+  const previousModels = new Map<string, string>()
+  const changedModel = (): boolean => {
+    const chat = sessions?.getActiveChat()
+    const history = chat ? chat.history : fallbackHistory
+    const status = chat ? chat.contextStatus : fallbackContext
+    const prev = status?.modelId || previousModels.get(draftKey())
+    return !!(history.length && prev && selectedModel() && prev !== selectedModel() && !(chat ? chat.activeTurn : fallbackTurn))
+  }
+  syncModelHint = () => {
+    modelHint.textContent = changedModel() ? 'Смена модели может увеличить стоимость запроса. Перед отправкой выберите объём истории.' : ''
+  }
+  syncModelHint()
   const warning = document.createElement('div')
   warning.className = 'composer-image-warning'
   warning.setAttribute('role', 'status')
@@ -932,10 +953,13 @@ if (form && input && tray && send && field && header && feed && list) {
     warningTimer = window.setTimeout(() => { warning.textContent = '' }, 6000)
     return true
   }
-  if (modelLabel) new MutationObserver(() => {
+  if (modelLabel) new MutationObserver(records => {
+    const prev = records.find(r => r.oldValue)?.oldValue
+    if (prev && !previousModels.has(draftKey())) previousModels.set(draftKey(), prev)
+    syncModelHint()
     warning.textContent = ''
     if (composerEditor.serialize().attachments.some(a => a.kind === 'image')) blockImage()
-  }).observe(modelLabel, { attributes: true, attributeFilter: ['data-model-id'] })
+  }).observe(modelLabel, { attributes: true, attributeOldValue: true, attributeFilter: ['data-model-id'] })
 
   const attachRawEntries = async (entries: readonly RawAttachmentInput[], insertInline: boolean): Promise<void> => {
     if (!entries.length) return
@@ -1203,8 +1227,9 @@ if (form && input && tray && send && field && header && feed && list) {
     event.preventDefault()
     form.requestSubmit()
   })
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault()
+    if (document.querySelector('.model-handoff[open]')) return
     if (composerEditor.hasUploading()) return
     const serialized = composerEditor.serialize()
     const readyAttachments = serialized.attachments.filter(att => {
@@ -1269,6 +1294,17 @@ if (form && input && tray && send && field && header && feed && list) {
         }
       : undefined
 
+    const key = draftKey()
+    const model = selectedModel()
+    let chosen: readonly AgentHistoryMessage[] | undefined
+    if (changedModel()) {
+      const current = sessions?.getActiveChat()
+      const history = current ? current.history : fallbackHistory
+      chosen = await chooseHistory(history, current ? current.contextStatus : fallbackContext)
+      if (!chosen || key !== draftKey() || model !== selectedModel() || current?.activeTurn ||
+        history !== (current ? current.history : fallbackHistory)) return
+    }
+    if (model && !(sessions?.getActiveChat().activeTurn || fallbackTurn)) previousModels.set(key, model)
     const planMode = planningChats.delete(draftKey())
     syncPlan(false)
     composerEditor.clear(false)
@@ -1277,7 +1313,7 @@ if (form && input && tray && send && field && header && feed && list) {
 
     if (sessions) {
       const chat = sessions.prepareActiveChatForMessage(titleHint)
-      startOrSteerChatTurn(chat, rawText, turnPayload, planMode)
+      startOrSteerChatTurn(chat, rawText, turnPayload, planMode, chosen)
     } else if (fallbackTurn && fallbackTurn.addToWork(rawText, turnPayload ? { ...turnPayload, folderPath: fallbackWorkspacePath } : undefined)) {
       // Steered into live fallback turn.
     } else {
@@ -1300,7 +1336,7 @@ if (form && input && tray && send && field && header && feed && list) {
               fallbackWorkspacePath = path
               syncActiveWorkspace()
             }),
-            history: fallbackHistory,
+            history: chosen ?? fallbackHistory,
             onHistory: messages => {
               fallbackHistory = messages
             },
