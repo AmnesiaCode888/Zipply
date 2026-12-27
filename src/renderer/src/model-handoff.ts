@@ -1,13 +1,21 @@
+import { taskBudgetCents } from './task-budget'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { shortHistory } from '../../shared/contextHandoff'
-
 export function selectedModel(): string {
   return document.querySelector<HTMLElement>('#composer-model')?.dataset.modelId ?? ''
 }
 
-// No network request or model invocation for the preview. The current draft is never in the excerpt.
+import { dollars, modelAdvice } from '../../shared/modelQuote'
+
+// Only the size goes to the pricing endpoint. No model invocation.
+export function historySize(history: readonly AgentHistoryMessage[], draft: string): number {
+  const encoder = new TextEncoder()
+  return encoder.encode(JSON.stringify(history)).length + encoder.encode(draft).length
+}
+
+export const oversized = 'Переписка слишком большая для оценки. Передайте историю кратко или начните новый чат.'
 export function chooseHistory(
-  history: readonly AgentHistoryMessage[], status?: AgentContextStatus, preserveLastRequest = false
+  history: readonly AgentHistoryMessage[], status?: AgentContextStatus, preserveLastRequest = false, draft = ''
 ): Promise<readonly AgentHistoryMessage[] | undefined> {
   const end = preserveLastRequest ? history.findLastIndex(m => m.role === 'user' && !m.name) : history.length
   const shortened = end > 0 ? shortHistory(history.slice(0, end)) : undefined
@@ -38,6 +46,49 @@ export function chooseHistory(
     detail.textContent = 'В краткую версию войдут выдержки из начала и конца диалога без старых вложений и журналов. В чате останется вся переписка.'
     dialog.append(detail)
     action('Передать кратко', 'short')
+  }
+  const model = selectedModel()
+  const quote = window.api?.provider?.quoteHistory
+  if (quote && model) {
+    const preview = document.createElement('p')
+    preview.textContent = 'Проверяю стоимость переноса истории…'
+    dialog.append(preview)
+    const variants: [string, readonly AgentHistoryMessage[]][] = [['Вся история', history]]
+    if (shortened) variants.unshift(['Кратко', [...shortened, ...history.slice(end)]])
+    preview.setAttribute('role', 'status')
+    void Promise.all(variants.map(async ([name, messages]) => {
+      const bytes = historySize(messages, draft)
+      const value = bytes > 4000000 ? null : await quote(model, bytes).catch(() => null)
+      return { name, value, bytes }
+    })).then(rows => {
+      if (!dialog.isConnected) return
+      const cap = taskBudgetCents() * 1e7
+      const full = rows[rows.length - 1]
+      const brief = shortened ? rows[0].value : null
+      const fits = !!brief && brief.minWallet <= brief.cash && brief.minimum <= cap
+      const advice = full.value ? modelAdvice(full.value, cap, true, fits) : full.bytes > 4000000 ? oversized : ''
+      const sample = full.value ?? rows[0].value
+      preview.textContent = rows.map(({ name, value }) => {
+        if (!value) return name + ' — оценка недоступна'
+        const blocked = value.minWallet > value.cash || value.minimum > cap
+        return name + ' — ' + dollars(value.total) +
+          (value.wallet ? ' (из кошелька ' + dollars(value.wallet) + ')' : '') +
+          (blocked ? ' · может не хватить даже на короткий ответ' : '')
+      }).join('\n')
+      if (sample) {
+        preview.textContent += '\n' + (sample.included ? 'Остаток тарифа ' + dollars(sample.available) + '. ' : '') +
+          'Кошелёк ' + dollars(sample.cash) + '. Лимит задачи ' + dollars(cap) + '.'
+        preview.prepend('Примерный резерв на текст и ответ до ' + sample.output + ' токенов\n')
+        preview.append('\nИтог зависит от длины ответа, вложений и инструментов. Для оплаты из кошелька нужно ваше согласие.')
+      }
+      if (advice) {
+        const warning = document.createElement('p')
+        warning.className = 'quote-warning'
+        warning.setAttribute('role', 'alert')
+        warning.textContent = (shortened ? 'Вся история. ' : '') + advice
+        buttons.before(warning)
+      }
+    })
   }
   action('Вся история', 'full')
   action('Отмена', 'cancel')

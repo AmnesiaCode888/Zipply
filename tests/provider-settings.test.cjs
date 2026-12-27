@@ -143,7 +143,7 @@ test('ProviderSettings resolves zipply models from /api/code/models cache and pr
 
   const chatResult = await ChatService.chat({ ...updatedZipply, stream: false }, [{ role: 'user', content: 'hi' }])
   assert.equal(chatResult.content, 'zipply ok')
-  assert.equal(chatCalls[0].url, 'https://zipply.my/api/code/chat/completions')
+  assert.equal(chatCalls[0].url, 'https://zipply.my/api/code/task/chat/completions')
   assert.equal(chatCalls[0].auth, 'Bearer oauth-token-1')
   assert.equal(chatCalls[0].body.reasoning_effort, 'max')
 

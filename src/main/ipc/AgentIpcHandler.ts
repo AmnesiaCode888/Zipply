@@ -227,6 +227,9 @@ export class AgentIpcHandler {
       try {
         const titleConfig = this.provider?.getTitleConfig()
         if (!titleConfig) return null
+        // A title runs outside the agent journal. Use the existing local title
+        // generator instead of starting an unrelated paid task.
+        if (titleConfig.authMode === 'zipply') return null
         let mainModel = ''
         try {
           mainModel = this.provider?.getChatConfig?.()?.model?.trim() || ''

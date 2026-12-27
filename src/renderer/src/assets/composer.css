@@ -1310,3 +1310,13 @@
 .model-handoff button:last-child { background: transparent; }
 .model-handoff button:hover { filter: brightness(1.13); }
 .model-handoff button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+
+.model-handoff #model-handoff-cost ~ p[role="status"] { white-space: pre-line; }
+.model-handoff .quote-warning,
+.model-cost-hint[data-alert]:not(:empty) {
+  padding: 10px 12px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, #ebaa33 14%, transparent);
+  border-inline-start: 3px solid #d69826;
+  border-radius: 10px;
+}

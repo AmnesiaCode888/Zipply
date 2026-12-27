@@ -69,6 +69,7 @@ export interface WindowApi {
     onStateChanged: (callback: (state: ZipplyAuthState) => void) => () => void
   }
   provider: {
+    quoteHistory?: (model: string, bytes: number) => Promise<import('../shared/modelQuote').ModelQuote | null>
     getStatus: () => Promise<ProviderStatus>
     save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>
     setActiveModel?: (model: string, reasoningEffort?: string) => Promise<ProviderStatus>

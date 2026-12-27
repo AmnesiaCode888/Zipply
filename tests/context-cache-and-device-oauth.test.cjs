@@ -177,3 +177,98 @@ test('ZipplyAuthService.startDeviceSignIn polls pending code and stores OAuth to
     await fs.rm(userDataDir, { recursive: true, force: true })
   }
 })
+
+test('paid task asks once, repeats identical operation, and restores a lost reply via GET without another POST', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const seen = []
+  const prompts = []
+  const taskBudget = {id:'test-task',cap:1000000000,scheduled:false}
+  const cfg = {
+    authMode:'zipply',baseUrl:'https://example.test/api/code',model:'test',taskBudget,
+    retryBaseDelayMs:0,maxAttempts:2,
+    askUser:async request => { prompts.push(request);return request.options[1] },
+    requestTransport:async (url,init)=>{
+      const headers = new Headers(init.headers)
+      seen.push({url,method:init.method,headers,body:init.body})
+      if(init.method==='GET') return Response.json({status:'confirmed',answer:'Recovered'})
+      if(!headers.has('x-zipply-wallet'))return Response.json({error:{code:'wallet_approval_required',wallet:123456}}, {status:402})
+      throw new TypeError('fetch failed')
+    }
+  }
+  const chunks=[]
+  const result=await ChatService.chat(cfg,[{role:'user',content:'hi'}],undefined,text=>chunks.push(text))
+  assert.equal(result.content,'Recovered')
+  assert.deepEqual(result.toolCalls,[])
+  assert.deepEqual(chunks,['Recovered'])
+  assert.deepEqual(seen.map(x=>x.method),['POST','POST','GET'])
+  assert.equal(seen[0].url,cfg.baseUrl+'/task/chat/completions')
+  assert.equal(seen[0].body,seen[1].body)
+  assert.equal(seen[1].headers.get('x-zipply-wallet'),'123456')
+  assert.equal(seen[0].headers.get('x-zipply-budget'),'1000000000')
+  assert.equal(seen[2].url,cfg.baseUrl+'/operation')
+  assert.equal(new Set(seen.map(x=>x.headers.get('idempotency-key'))).size,1)
+  assert.equal(prompts.length,1)
+  assert.equal(taskBudget.walletApproved,undefined)
+})
+
+test('no automatic wallet approval for cancelled, scheduled and background calls',async()=>{
+  const {ChatService}=load('src/main/agent/services/ChatService.ts')
+  for(const kind of ['cancel','scheduled','background']){
+    let calls=0,prompts=0
+    const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
+      taskBudget:{id:'test-task',cap:1000000000,scheduled:kind==='scheduled'},
+      backgroundRequest:kind==='background',askUser:async()=>{prompts++;return null},
+      requestTransport:async(url,init)=>{
+        calls++
+        assert.equal(new Headers(init.headers).get('x-zipply-wallet'),null)
+        return Response.json({error:{code:'wallet_approval_required',wallet:100000}}, {status:402})
+      }}
+    await assert.rejects(ChatService.chat(cfg,[{role:'user',content:'hi'}]))
+    assert.equal(calls,1)
+    assert.equal(prompts,kind==='cancel'?1:0)
+  }
+})
+
+test('partial stream recovers only missing visible text and never replays tools',async()=>{
+  const {ChatService}=load('src/main/agent/services/ChatService.ts')
+  const chunks=[]
+  const calls=[]
+  const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
+    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},
+    requestTransport:async(url,init)=>{
+      calls.push(init.method)
+      if(init.method==='GET')return Response.json({status:'confirmed',answer:'Hello there'})
+      const event={choices:[{delta:{content:'Hello'}}]}
+      return new Response('data: '+JSON.stringify(event)+'\n\n',{headers:{'content-type':'text/event-stream'}})
+    }}
+  const result=await ChatService.chat(cfg,[{role:'user',content:'hi'}],undefined,t=>chunks.push(t))
+  assert.equal(result.content,'Hello there')
+  assert.deepEqual(result.toolCalls,[])
+  assert.equal(chunks.join(''),'Hello there')
+  assert.deepEqual(calls,['POST','GET'])
+})
+
+test('model warnings distinguish expensive plans, insufficient funds, task caps and shorter answers', () => {
+  const { modelAdvice } = load('src/shared/modelQuote.ts')
+  const base = { included:true, hasPlan:true, available:100000000, allowance:100000000, cash:0,
+    reference:5000000, minimum:1000000, total:10000000, plan:10000000, wallet:0, minWallet:0 }
+  const advice = (patch, cap=100000000) => modelAdvice({...base,...patch},cap,true)
+  assert.equal(advice({}), '')
+  assert.match(advice({reference:20000000}), /дорогая для вашего тарифа/)
+  assert.match(advice({available:30000000}), /следующие шаги/)
+  assert.match(advice({},500000), /лимит задачи/)
+  const short = advice({available:5000000, plan:5000000, wallet:5000000})
+  assert.match(short, /остановиться раньше/)
+  assert.doesNotMatch(short, /даже на короткий/)
+  const low = {available:0, plan:0, minWallet:1000000, wallet:10000000}
+  assert.match(advice(low), /не хватит даже на короткий.*прочитать переписку.*кратко/)
+  assert.match(advice({...low,cash:10000000}), /доплата.*разрешения/)
+  assert.match(advice({...low,included:false,cash:10000000}), /не входит в тариф/)
+  assert.doesNotMatch(modelAdvice({...base,...low},100000000,false), /переписку|кратко/)
+})
+
+test('handoff pricing counts UTF-8 bytes of the draft without changing history', () => {
+  const { historySize } = load('src/renderer/src/model-handoff.ts')
+  const history = Object.freeze([{role:'user', content:'привет'}])
+  assert.equal(historySize(history, 'Да👍'), Buffer.byteLength(JSON.stringify(history)+'Да👍'))
+})

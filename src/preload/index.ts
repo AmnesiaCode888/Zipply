@@ -112,6 +112,7 @@ const api = {
     }
   },
   provider: {
+    quoteHistory: (model: string, bytes: number) => ipcRenderer.invoke('provider:quoteHistory', model, bytes),
     getStatus: (): Promise<ProviderStatus> => ipcRenderer.invoke('provider:getStatus'),
     save: (settings: ProviderSettingsInput): Promise<ProviderStatus> => ipcRenderer.invoke('provider:save', settings),
     setActiveModel: (model: string, reasoningEffort?: string): Promise<ProviderStatus> =>

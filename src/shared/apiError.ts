@@ -131,6 +131,10 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   const match = trimmed.match(API_HTTP_ERROR_RE)
   const status = match ? Number(match[2]) : undefined
   const reason = (match?.[3] ?? trimmed).toLowerCase().replace(/[_-]+/g, ' ')
+  if (/funds in use/.test(reason)) return 'Средства временно заняты другим запросом. Дождитесь его завершения и повторите.'
+  if (/task budget exceeded/.test(reason)) return 'Для этого запроса не хватает бюджета задачи. Сократите историю или выберите более дешёвую модель.'
+  if (/task budget changed/.test(reason)) return 'У этой задачи уже зафиксирован лимит расходов. Новый лимит применяется со следующей задачи.'
+  if (/wallet approval required/.test(reason)) return 'Нужно разрешение на расход из API-кошелька. Списание не выполнено.'
   if (/request released/.test(reason)) return 'Резерв снят. Запрос можно отправить заново.'
   if (/idempotency conflict/.test(reason)) return 'Содержимое запроса изменилось. Автоматический повтор остановлен.'
   if (/request confirmed/.test(reason)) return 'Этот запрос уже оплачен. Автоматический повтор остановлен.'

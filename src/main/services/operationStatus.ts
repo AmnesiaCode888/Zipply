@@ -7,12 +7,12 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
     if (delay) await sleep(delay, undefined, { signal })
     signal.throwIfAborted()
     const response = await transport(base.replace(/\/+$/, '') + '/operation', {
-      method: 'GET', headers: { 'Idempotency-Key': key },
+      method: 'GET', headers: { 'Idempotency-Key': key, 'X-Zipply-Recover': 'text' },
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
     })
     if (response.status === 404) return undefined
     if (!response.ok) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
-    const result = await response.json() as { status?: string }
+    const result = await response.json() as { status?: string; answer?: string }
     if (result?.status === 'released' || result?.status === 'confirmed') return result
     if (result?.status !== 'reserved' && result?.status !== 'pending') {
       throw new Error('Стоимость прошлого запроса требует сверки. Новый запрос не отправлен. Поддержка — @zipplyhelp.')

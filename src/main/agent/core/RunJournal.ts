@@ -39,6 +39,8 @@ export interface RunJournalSubagentRecord {
 
 export interface RunJournalRecord {
   pendingOperation?: string
+  budgetId?: string
+  budgetCap?: number
   checkpointId?: string
   runId: string
   sessionId: string
@@ -210,6 +212,7 @@ export class RunJournalStore {
   }
 
   async startRun(input: {
+    budgetCap?: number
     runId: string
     sessionId: string
     requestId: string
@@ -245,6 +248,8 @@ export class RunJournalStore {
       }
       const record: RunJournalRecord = {
         runId: input.runId,
+        budgetId: previous?.budgetId ?? previous?.runId ?? input.runId,
+        budgetCap: previous?.budgetCap ?? input.budgetCap,
         sessionId: input.sessionId,
         requestId: input.requestId,
         checkpointId: input.resumeRunId && previous ? previous.checkpointId || previous.requestId : input.requestId,

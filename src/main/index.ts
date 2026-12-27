@@ -222,6 +222,22 @@ app.whenReady().then(async () => {
   new AuthIpcHandler(authService, safeOpenExternal).register()
 
   const provider = new ProviderSettings(secrets, authService)
+  ipcMain.handle('provider:quoteHistory', async (event, model: unknown, bytes: unknown) => {
+    requireMainFrame(event)
+    const cfg = provider.getChatConfig()
+    if (cfg.authMode !== 'zipply' || !cfg.requestTransport || !cfg.baseUrl || typeof model !== 'string' || !model || model.length > 256 ||
+        typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > 4000000) return null
+    // Send only the history size. Do not disclose a draft or an unselected transcript.
+    const response = await cfg.requestTransport(cfg.baseUrl.replace(/\/+$/, '') + '/quote', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({model, historyBytes:bytes, messages:[{role:'user',content:''}]}),
+      signal:AbortSignal.timeout(8000)
+    })
+    if (!response.ok) return null
+    const q = await response.json() as import('../shared/modelQuote').ModelQuote
+    return q.model === model && typeof q.included === 'boolean' && typeof q.hasPlan === 'boolean' &&
+      [q.plan,q.wallet,q.output,q.available,q.cash,q.minWallet,q.minimum,q.total,q.reference,q.allowance].every(n=>Number.isSafeInteger(n) && n>=0) ? q : null
+  })
   ipcMain.handle('provider:getStatus', event => {
     requireMainFrame(event)
     return provider.getStatus()
@@ -494,7 +510,17 @@ app.whenReady().then(async () => {
     dispatchCommand: (cmd) => trayCoordinator.dispatchCodingCommand(cmd)
   })
   const voiceOrchestrator = new VoiceTurnOrchestrator({
-    getChatConfig: () => provider.getChatConfig(),
+    getChatConfig: () => {
+      const cfg = provider.getChatConfig()
+      if (cfg.authMode === 'zipply') cfg.askUser = async request => {
+        if ('questions' in request) return null
+        const result = await dialog.showMessageBox({
+          type: 'question', message: request.question, buttons: request.options, defaultId: 0, cancelId: 0
+        })
+        return request.options[result.response] ?? null
+      }
+      return cfg
+    },
     getFishAudioConfig: () => provider.getFishAudioConfig(),
     fastToolkits: true,
     fastClassifier: new VoiceFastClassifier(),

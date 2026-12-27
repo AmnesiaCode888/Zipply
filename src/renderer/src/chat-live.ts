@@ -1,3 +1,4 @@
+import { taskBudgetCents } from './task-budget'
 import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
@@ -1236,6 +1237,7 @@ export function startLiveTurn({
     unsubscribe = agent.onEvent(handleEvent)
     const chatConfig = {
       ...toChatConfig(loadSettings()),
+      taskBudgetCents: taskBudgetCents(),
       ...(planMode ? { planMode: true } : {}),
       ...(workspacePath ? { workspacePath } : {})
     }

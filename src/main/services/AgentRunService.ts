@@ -109,6 +109,8 @@ export class AgentRunService {
       processOwner: _ignoredProcessOwner,
       userPromptPath: _ignoredUserPromptPath,
       onUserPromptUpdated: _ignoredOnUserPromptUpdated,
+      taskBudget: _ignoredTaskBudget,
+      taskBudgetCents,
       authMode: _ignoredAuthMode,
       baseUrl: _ignoredBaseUrl,
       apiKey: _ignoredApiKey,
@@ -184,6 +186,9 @@ export class AgentRunService {
     const previousSession = sessionKey ? this.activeSessionSteers.get(sessionKey) : undefined
     const controller = new AbortController()
     const runId = `run_${randomUUID()}`
+    const cents = typeof taskBudgetCents === 'number' && Number.isInteger(taskBudgetCents)
+      && taskBudgetCents >= 1 && taskBudgetCents <= 1000 ? taskBudgetCents : 100
+    if (providerConfig?.authMode === 'zipply') runSettings.taskBudget = { id: runId, cap: cents * 10000000, scheduled }
     this.activeControllers.set(requestKey, controller)
     const steerQueue: AgentSteerPayload[] = []
     const steerListeners = new Set<() => void>()
@@ -335,6 +340,7 @@ export class AgentRunService {
         const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
           resume.record.status === 'running' || resume.record.status === 'interrupted')
         const record = await journal.startRun({
+          budgetCap: runSettings.taskBudget?.cap,
           runId,
           sessionId,
           requestId,
@@ -349,6 +355,10 @@ export class AgentRunService {
           continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
+        if (runSettings.taskBudget) {
+          runSettings.taskBudget.id = record.budgetId ?? runId
+          runSettings.taskBudget.cap = record.budgetCap ?? runSettings.taskBudget.cap
+        }
         // Starting a resume preserves the key, even if checking its status fails.
         // This keeps the retry button tied to the current request without losing the previous charge.
         if (record.pendingOperation) {
@@ -356,6 +366,14 @@ export class AgentRunService {
             throw new Error('Войдите в Zipply, чтобы проверить оплату предыдущего запроса.')
           }
           const previous = await checkOperation(runSettings.requestTransport, runSettings.baseUrl, record.pendingOperation, controller.signal)
+          if (previous?.status === 'confirmed' && typeof previous.answer === 'string' && previous.answer.trim()) {
+            const answer: AgentHistoryMessage = { role: 'assistant', content: previous.answer }
+            await journal.updateProgress(sessionId, { history: [...record.history, answer], pendingOperation: null }, runId)
+            send({ type: 'token', content: previous.answer })
+            send({ type: 'history', messages: [answer] })
+            terminalEvent = { type: 'done' }
+            return
+          }
           if (previous?.status !== 'released') {
             const proceed = 'Отправить новый запрос'
             const reason = previous?.status === 'confirmed'

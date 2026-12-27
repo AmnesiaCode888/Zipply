@@ -1,4 +1,6 @@
-import { chooseHistory, selectedModel } from './model-handoff'
+import { modelAdvice } from '../../shared/modelQuote'
+import { taskBudgetCents } from './task-budget'
+import { chooseHistory, selectedModel, historySize, oversized } from './model-handoff'
 import { allowsImages, imageWarning } from '../../shared/modelImages'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { normalizeProjectFolderKey } from '../../shared/chatProject'
@@ -970,8 +972,35 @@ if (form && input && tray && send && field && header && feed && list) {
     const prev = status?.modelId || previousModels.get(draftKey())
     return !!(history.length && prev && selectedModel() && prev !== selectedModel() && !(chat ? chat.activeTurn : fallbackTurn))
   }
+  let hintKey = ''
+  let hintTimer: number | undefined
+  let revision = 0
   syncModelHint = () => {
-    modelHint.textContent = changedModel() ? 'Смена модели может увеличить стоимость запроса. Перед отправкой выберите объём истории.' : ''
+    const chat = sessions?.getActiveChat()
+    const history = chat ? chat.history : fallbackHistory
+    const model = selectedModel()
+    const changed = changedModel()
+    const busy = !!(chat ? chat.activeTurn : fallbackTurn)
+    const key = draftKey()
+    const next = JSON.stringify([key, model, changed, busy, history.length])
+    if (hintKey === next) return
+    hintKey = next
+    const current = ++revision
+    window.clearTimeout(hintTimer)
+    modelHint.removeAttribute('data-alert')
+    modelHint.textContent = changed ? 'Новой модели может потребоваться заново прочитать переписку. Перед отправкой можно выбрать объём истории.' : ''
+    const quote = window.api?.provider?.quoteHistory
+    if (!quote || !model || busy) return
+    hintTimer = window.setTimeout(async () => {
+      const bytes = historySize(history, composerEditor.serialize().plainText)
+      const result = bytes > 4000000 ? null : await quote(model, bytes).catch(() => null)
+      if (current !== revision || key !== draftKey() || model !== selectedModel()) return
+      const advice = result ? modelAdvice(result, taskBudgetCents() * 1e7, changed) : changed && bytes > 4000000 ? oversized : ''
+      if (advice) {
+        modelHint.dataset.alert = 'true'
+        modelHint.textContent = advice
+      }
+    }, 250)
   }
   syncModelHint()
   const warning = document.createElement('div')
@@ -1333,7 +1362,7 @@ if (form && input && tray && send && field && header && feed && list) {
     if (changedModel()) {
       const current = sessions?.getActiveChat()
       const history = current ? current.history : fallbackHistory
-      chosen = await chooseHistory(history, current ? current.contextStatus : fallbackContext)
+      chosen = await chooseHistory(history, current ? current.contextStatus : fallbackContext, false, rawText)
       if (!chosen || key !== draftKey() || model !== selectedModel() || current?.activeTurn ||
         history !== (current ? current.history : fallbackHistory)) return
     }

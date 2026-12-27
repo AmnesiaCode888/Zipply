@@ -1,3 +1,4 @@
+import { checkOperation } from '../../services/operationStatus'
 import { createHash, randomUUID } from 'crypto'
 import { formatHttpApiError } from '../../../shared/apiError'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
@@ -36,7 +37,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.5'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.6'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -276,11 +277,46 @@ export class ChatService {
   ): Promise<ChatResponse> {
     const managed = config.authMode === 'zipply'
     if (managed) config = { ...config, operationId: randomUUID() }
+    let attempted = false
+    const recover = async (prefix = ""): Promise<ChatResponse | undefined> => {
+      if (!managed || !config.taskBudget || !config.requestTransport || !config.operationId) return
+      const prior = await checkOperation(config.requestTransport, config.baseUrl || ZIPPLY_CODE_API_BASE_URL,
+        config.operationId, abortSignal ?? new AbortController().signal)
+      if (!prior) return
+      if (prior.status === 'confirmed' && typeof prior.answer === 'string' && prior.answer.trim()) {
+        if (!prior.answer.startsWith(prefix)) return
+        if (prior.answer.length > prefix.length) onContentChunk?.(prior.answer.slice(prefix.length))
+        return { status:'completed', content:prior.answer, reasoningContent:'', toolCalls:[], finishReason:'stop' }
+      }
+      throw Object.assign(new Error(prior.status === 'released'
+        ? 'Резерв снят. Запрос можно отправить заново.'
+        : 'Запрос уже оплачен. Автоматический повтор остановлен.'), { permanent:true })
+    }
     const execute = () => retryWithBackoff(
       async lastAttempt => {
-        const result = await this._sendRequest(
-          config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal
-        )
+        if (attempted) {
+          const saved = await recover()
+          if (saved) return saved
+        }
+        attempted = true
+        let result: ChatResponse
+        try {
+          result = await this._sendRequest(
+            config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal
+          )
+        } catch (e) {
+          if (managed && config.taskBudget && (e as ApiHttpError)?.status === 409 &&
+              /request[ _](confirmed|pending|reserved)/i.test((e as Error).message)) {
+            const saved = await recover()
+            if (saved) return saved
+          }
+          throw e
+        }
+        if (managed && config.taskBudget && result.status === 'truncated_stream') {
+          // A partial stream is never an instruction to submit a second generation.
+          const saved = await recover(result.content).catch(() => undefined)
+          if (saved) return saved
+        }
         // Only a missing terminal marker is a transport failure. Keep the final
         // partial result for history, but never execute its tool calls.
         if (result.status === 'truncated_stream' && !managed && !lastAttempt) {
@@ -393,6 +429,13 @@ export class ChatService {
 
     if (config.authMode === 'zipply' && config.operationId) {
       headers['Idempotency-Key'] = config.operationId
+      const task = config.taskBudget
+      if (task) {
+        headers['X-Zipply-Task'] = task.id
+        headers['X-Zipply-Budget'] = String(task.cap)
+        if (task.walletApproved) headers['X-Zipply-Wallet'] = String(task.cap)
+        if (!config.backgroundRequest && isStreaming) headers['X-Zipply-Recover'] = 'text'
+      }
     }
     if (config.apiKey && config.apiKey.trim()) {
       if (useAnthropicApi) {
@@ -479,13 +522,37 @@ export class ChatService {
         reasoningEffort: config.reasoningEffort
       }, { sessionId, level: 'debug' })
 
-      const response = await transport(url, {
+      const task = config.authMode === 'zipply' ? config.taskBudget : undefined
+      const target = task && !useResponsesApi && !useAnthropicApi ? baseUrl + '/task/chat/completions' : url
+      const send = () => transport(target, {
         method: 'POST',
         headers,
         body: payloadJson,
         signal
       })
 
+      let response = await send()
+      if (response.status === 402 && task && !task.walletApproved && !task.scheduled && !config.backgroundRequest && config.askUser) {
+        const error = await response.clone().json().then(v => v?.error).catch(() => undefined)
+        if (error?.code === 'wallet_approval_required' && Number.isSafeInteger(error.wallet) &&
+            error.wallet > 0 && error.wallet <= task.cap) {
+          const usd = (nano: number) => '$' + (Math.ceil(nano / 10000) / 100000).toFixed(5)
+          const once = 'Разрешить один запрос'
+          const all = 'Разрешить на всю задачу'
+          const answer = await config.askUser({
+            question: `Модель ${cleanModel}. Для этого запроса потребуется до ${usd(error.wallet)} из API-кошелька. Общий предел задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}. Разрешить расход?`,
+            options:['Остановиться', once, all]
+          })
+          if (answer !== once && answer !== all) {
+            await config.trackOperation?.(null)
+            throw Object.assign(new Error('Оплата из кошелька отменена. Запрос не отправлен провайдеру.'), { permanent:true })
+          }
+          signal.throwIfAborted()
+          if (answer === all) task.walletApproved = true
+          headers['X-Zipply-Wallet'] = String(answer === all ? task.cap : error.wallet)
+          response = await send()
+        }
+      }
       if (!response.ok) {
         const text = await response.text()
         if (response.status === 409 && cacheEnv && !forceFullCache && /cache_miss/i.test(text)) {

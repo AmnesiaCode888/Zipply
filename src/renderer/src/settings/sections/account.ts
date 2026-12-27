@@ -1,3 +1,4 @@
+import { mountTaskBudget } from '../../task-budget'
 import { formatWallet, usageLabels as names } from '../../services/usage'
 import type {
   SubscriptionWindowSnapshot,
@@ -250,6 +251,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
   const metaEl = panel.querySelector<HTMLElement>('#settings-account-meta')
   const modeBadgeEl = panel.querySelector<HTMLElement>('#settings-account-mode-badge')
   const telegramAlertEl = panel.querySelector<HTMLElement>('#settings-account-telegram-alert')
+  mountTaskBudget(panel)
   const limitsCardEl = panel.querySelector<HTMLElement>('#settings-account-limits-card')
   const planEl = panel.querySelector<HTMLElement>('#settings-account-plan')
   const activityWrapEl = panel.querySelector<HTMLElement>('#settings-account-activity-wrap')
