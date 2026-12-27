@@ -9,7 +9,7 @@ import { formatByteSize } from '../../services/workspaceContext'
 import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
 
 const FALLBACK_APP_VERSION =
-  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.6'
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.7'
 
 export interface SystemDataContext {
   root: HTMLElement

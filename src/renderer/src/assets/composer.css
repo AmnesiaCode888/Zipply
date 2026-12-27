@@ -1320,3 +1320,14 @@
   border-inline-start: 3px solid #d69826;
   border-radius: 10px;
 }
+
+.model-handoff,
+.model-handoff button,
+.model-cost-hint,
+.settings-limit-header[for="settings-task-budget"],
+.settings-funding-hint,
+.question-card,
+.question-card button,
+.question-card textarea {
+  font-family: Inter, system-ui, sans-serif;
+}

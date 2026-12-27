@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 
 const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version?: string; releaseVersion?: string }
-const appVersion = pkg.releaseVersion || pkg.version || '0.2.6.6'
+const appVersion = pkg.releaseVersion || pkg.version || '0.2.6.7'
 const versionDefine = { __APP_VERSION__: JSON.stringify(appVersion) }
 
 export default defineConfig({
