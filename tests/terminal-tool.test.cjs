@@ -202,7 +202,7 @@ test('TerminalTool supports one-shot run, auto-background + prefix read/list/sto
   }
 })
 
-test('TerminalTool executes real PTY PowerShell commands immediately without >> hang or wrapper noise', async () => {
+test('TerminalTool executes real PTY shell commands immediately without >> hang or wrapper noise', async () => {
   const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
   const { TerminalTool } = load('src/main/agent/tools/TerminalTool.ts')
 
@@ -213,7 +213,9 @@ test('TerminalTool executes real PTY PowerShell commands immediately without >> 
 
   try {
     const res = await tool.execute(JSON.stringify({
-      command: 'echo "Terminal OK"; $PSVersionTable.PSVersion.ToString(); Get-Location | Select-Object -ExpandProperty Path'
+      command: process.platform === 'win32'
+        ? 'echo "Terminal OK"; $PSVersionTable.PSVersion.ToString(); Get-Location | Select-Object -ExpandProperty Path'
+        : 'echo "Terminal OK"; uname -s; pwd'
     }), board)
     assert.equal(res.success, true)
     assert.equal(res.data.exitCode, 0)

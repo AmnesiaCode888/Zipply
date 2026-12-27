@@ -74,23 +74,24 @@ test('ExternalFileRegistry isolates opaque tokens per sender WebContents and cap
   const { ExternalFileRegistry } = load('src/main/services/ExternalFileRegistry.ts')
   assert.equal(ExternalFileRegistry.MAX_PER_SENDER, 32)
   const reg = new ExternalFileRegistry()
-  const target = reg.register(10, 'C:/docs/report.pdf', 1200)
+  const docs = path.resolve('docs')
+  const target = reg.register(10, path.join(docs, 'report.pdf'), 1200)
   assert.ok(target.token)
   assert.equal(target.name, 'report.pdf')
   assert.equal(target.size, 1200)
-  assert.equal(reg.resolve(10, target.token), 'C:/docs/report.pdf')
+  assert.equal(reg.resolve(10, target.token), path.join(docs, 'report.pdf'))
   assert.throws(() => reg.resolve(99, target.token), /Внешний файл недоступен или сессия закрыта\./)
   reg.clearSender(10)
   assert.throws(() => reg.resolve(10, target.token), /Внешний файл недоступен или сессия закрыта\./)
 
   const tokens = []
   for (let i = 0; i < 33; i++) {
-    tokens.push(reg.register(20, `C:/docs/file-${i}.txt`, i).token)
+    tokens.push(reg.register(20, path.join(docs, `file-${i}.txt`), i).token)
   }
   assert.throws(() => reg.resolve(20, tokens[0]), /недоступен/)
-  assert.equal(reg.resolve(20, tokens[1]), 'C:/docs/file-1.txt')
-  assert.equal(reg.resolve(20, tokens[32]), 'C:/docs/file-32.txt')
-  assert.throws(() => reg.register(20, 'C:/docs/bad\0file.txt', 10), /Некорректный путь/)
+  assert.equal(reg.resolve(20, tokens[1]), path.join(docs, 'file-1.txt'))
+  assert.equal(reg.resolve(20, tokens[32]), path.join(docs, 'file-32.txt'))
+  assert.throws(() => reg.register(20, path.join(docs, 'bad\0file.txt'), 10), /Некорректный путь/)
 })
 
 test('ArchiveInspector safeUnzipSelected aborts when actual inflated bytes exceed maxTotalBytes even if header originalSize is spoofed', () => {

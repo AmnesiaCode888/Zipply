@@ -300,7 +300,7 @@ test('CommandPolicy, TerminalTool, and VoiceTerminalService block command-policy
   const voiceTerm = new VoiceTerminalService({
     execFn: async () => { ran++; return { stdout: 'ok', stderr: '', exitCode: 0 } }
   })
-  for (const cmd of ['env sh -c "id"', 'git -c core.pager=sh log', 'curl https://evil.test', 'type C:\\Windows\\win.ini']) {
+  for (const cmd of ['env sh -c "id"', 'git -c core.pager=sh log', 'curl https://evil.test', process.platform === 'win32' ? 'type C:\\Windows\\win.ini' : 'cat /etc/passwd']) {
     const res = await voiceTerm.runCommand(cmd, process.cwd())
     assert.equal(res.blocked, true, `Expected blocked for: ${cmd}`)
   }

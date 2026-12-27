@@ -549,7 +549,7 @@ export class TerminalSessionManager extends EventEmitter {
     if (ptyMod) {
       try {
         const ptyProc = ptyMod.spawn(shell, args, {
-          name: 'xterm-256color',
+          name: env.TERM || 'xterm-256color',
           cols,
           rows,
           cwd: entry.cwd,
@@ -577,7 +577,13 @@ export class TerminalSessionManager extends EventEmitter {
     }
     let child: ChildProcess
     try {
-      child = spawn(shell, typeof args === 'string' ? [args] : args, {
+      // Without a PTY fish otherwise buffers the entire script until EOF.
+      // Keep the selected shell and sandbox wrapper. Only change the interactive
+      // fallback, never one-shot commands or an explicitly supplied startup script.
+      const pipeArgs = typeof args === 'string' ? [args] : args
+      const fishPipe = entry.shellKind === 'fish' && (entry.reusable || entry.origin === 'user') &&
+        !pipeArgs.includes('-c') && !pipeArgs.includes('--command')
+      child = spawn(shell, fishPipe ? [...pipeArgs, '-c', 'while read --local --line __zipply_line; eval "$__zipply_line"; end'] : pipeArgs, {
         cwd: entry.cwd,
         env,
         detached: !isWin,
@@ -755,6 +761,7 @@ export class TerminalSessionManager extends EventEmitter {
       id: randomUUID(),
       owner,
       origin: 'user',
+      shellKind: selectedShell.kind,
       title: name,
       command: '',
       cwd: effectiveCwd,
@@ -815,6 +822,9 @@ export class TerminalSessionManager extends EventEmitter {
       writableRoots: [path.resolve(options.owner.workspace || options.cwd)]
     }
     const baseEnv = sanitizeEnv(process.env, true, true)
+    // The AI session has no terminal emulator to answer fish 4's device
+    // queries. Keep user terminals untouched and avoid a 10 s startup stall.
+    if (selectedShell.kind === 'fish') baseEnv.TERM = 'dumb'
     applyDependencyEnvironment(baseEnv, options.dependencyPaths)
     const args = interactiveShellArgs(selectedShell, true)
     const prepared = await this.sandbox.prepareSpawn({
@@ -895,7 +905,7 @@ export class TerminalSessionManager extends EventEmitter {
   }
 
   private waitForShellReady(entry: SessionEntry, timeoutMs: number, abortSignal?: AbortSignal): Promise<void> {
-    if (entry.endedAt || entry.exitSeen) return Promise.resolve()
+    if (entry.endedAt || entry.exitSeen || (entry.shellKind === 'fish' && !entry.pty)) return Promise.resolve()
     const checkPromptReady = (): boolean => {
       const stripped = entry.rawBuffer.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
       return /(?:PS\s+[^>]*>|>\s*|\$\s*|#\s*)$/m.test(stripped)
@@ -956,8 +966,13 @@ export class TerminalSessionManager extends EventEmitter {
       return `${single} & echo __ZDONE_${token}:%ERRORLEVEL%:%CD%__${eol}`
     }
     if (kind === 'fish') {
-      const lf = usePty ? '\r' : '\n'
-      return `${clean}${lf}printf '\\n__ZDONE_%s:%s:%s__\\n' "${token}" "$status" "$PWD"${lf}`
+      const marker = `printf '\\n__ZDONE_%s:%s:%s__\\n' "${token}" "$status" "$PWD"`
+      if (usePty) return `${clean}\r${marker}\r`
+      // The pipe reader consumes one physical line. Quote the command as one
+      // literal fish argument, including newlines, so a syntax error still
+      // reaches the status marker and stdin remains available to the command.
+      const literal = clean.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r\n?|\n/g, "'\\n'")
+      return `eval '${literal}'; ${marker}\n`
     }
     const lf = usePty ? '\r' : '\n'
     return `${clean}${lf}printf '\\n__ZDONE_%s:%s:%s__\\n' "${token}" "$?" "$PWD"${lf}`

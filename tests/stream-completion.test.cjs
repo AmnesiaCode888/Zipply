@@ -200,21 +200,28 @@ test('Responses API stream handles response.incomplete and truncated EOF without
   } finally { global.fetch = original }
 })
 
-test('Zipply lost response reuses the operation, new action gets a fresh ID', async () => {
+test('Zipply lost response checks the same operation via GET, a new action gets a fresh ID', async () => {
   const calls = []
   const ChatService = loadChatService()
   const run = () => ChatService.chat({authMode:'zipply',model:'test',retryBaseDelayMs:0,
-    requestTransport: async (_,init) => {
-      calls.push(new Headers(init.headers).get('idempotency-key'))
+    requestTransport: async (url,init) => {
+      const key = new Headers(init.headers).get('idempotency-key')
+      calls.push({key, method:init.method})
       if (calls.length === 1) throw new Error('offline')
-      return Response.json({error:{message:'request confirmed'}},{status:409})
+      if (init.method === 'GET') {
+        assert.match(url, /\/operation$/)
+        return Response.json({status:'confirmed'})
+      }
+      return Response.json({choices:[{message:{content:'fresh'},finish_reason:'stop'}]}, {
+        headers:{'content-type':'application/json'}
+      })
     }},[{role:'user',content:'hi'}])
-  await assert.rejects(run(), /409/)
-  await assert.rejects(run(), /409/)
-  assert.equal(calls.length,3)
-  assert.ok(calls[0])
-  assert.equal(calls[0],calls[1])
-  assert.notEqual(calls[0],calls[2])
+  await assert.rejects(run(), /уже оплачен/)
+  assert.equal((await run()).content,'fresh')
+  assert.deepEqual(calls.map(c=>c.method),['POST','GET','POST'])
+  assert.ok(calls.every(c=>c.key))
+  assert.equal(calls[0].key,calls[1].key)
+  assert.notEqual(calls[0].key,calls[2].key)
 })
 
 test('managed truncated stream is returned once without buying another attempt', async () => {

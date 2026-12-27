@@ -269,9 +269,10 @@ test('detectAvailableShells, custom shell resolution, interactiveShellArgs, and 
   assert.ok(Array.isArray(detected) && detected.length > 0)
   assert.ok(detected.some(s => s.available && s.isDefault))
 
-  const customPs = resolveTerminalShell('custom', 'C:\\Tools\\pwsh.exe')
+  const customPath = process.platform === 'win32' ? 'C:\\Tools\\pwsh.exe' : '/opt/tools/pwsh'
+  const customPs = resolveTerminalShell('custom', customPath)
   assert.equal(customPs.kind, 'powershell')
-  assert.equal(customPs.shell, 'C:\\Tools\\pwsh.exe')
+  assert.equal(customPs.shell, customPath)
 
   const psNoProfile = interactiveShellArgs(customPs, false, { loadProfile: false, extraArgs: ['-WorkingDirectory', 'C:\\Work'] })
   assert.deepEqual(psNoProfile, ['-NoLogo', '-NoProfile', '-WorkingDirectory', 'C:\\Work'])
@@ -292,4 +293,33 @@ test('detectAvailableShells, custom shell resolution, interactiveShellArgs, and 
   assert.equal(normalizeTerminalCursorStyle('invalid'), 'bar')
   assert.equal(normalizeTerminalCwdMode('home'), 'home')
   assert.equal(normalizeTerminalCwdMode('other'), 'workspace')
+})
+
+test('piped fish retains cwd, quotes, multiline input and exit status without closing stdin', async t => {
+  if (process.platform !== 'linux' || require('node:child_process').spawnSync('fish', ['--version']).status !== 0) {
+    return t.skip('requires Linux and fish')
+  }
+  const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
+  const mgr = new TerminalSessionManager({ forceSpawnFallback: true })
+  const owner = { senderId: 7, sessionId: 'fish-pipe', workspace }
+  const folder = path.join(workspace, 'fish-work')
+  require('node:fs').mkdirSync(folder, {recursive:true})
+  try {
+    const first = await mgr.openAiShell({
+      owner, cwd: workspace, shellPreference: 'fish',
+      initialCommand: "cd fish-work\nbegin\n  echo 'one \\ two'\n  echo \"Привет\"\nend\nfalse",
+      yieldTimeMs: 3000,
+      sandbox: { profile:'workspace-write', network:'off', writableRoots:[workspace] }
+    })
+    assert.equal(first.session.sandboxProfile, 'workspace-write')
+    assert.equal(first.commandExitCode, 1)
+    assert.match(first.output, /one \\ two/)
+    assert.match(first.output, /Привет/)
+    const invalid = await mgr.runInSession(owner, first.session.id, 'echo (', {yieldTimeMs:3000})
+    assert.ok(typeof invalid.commandExitCode === 'number' && invalid.commandExitCode !== 0)
+    const next = await mgr.runInSession(owner, first.session.id, 'pwd', {yieldTimeMs:3000})
+    assert.equal(next.commandExitCode, 0)
+    assert.ok(next.output.includes(folder), next.output)
+    assert.doesNotMatch(next.output, /__ZDONE_/)
+  } finally { await mgr.shutdown() }
 })

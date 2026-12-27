@@ -439,7 +439,7 @@ for (const mode of ['foreground', 'background', 'reuse-after-failure']) {
   test('Terminal verification tracks the command itself — ' + mode, async t => {
     const { dir, agent, run, write } = await fixture(t)
     const shouldFail = mode === 'reuse-after-failure'
-    const command = 'node --test example.test.cjs'
+    const command = 'node --test --test-reporter=tap example.test.cjs'
     await write('example.test.cjs',
       "require('node:test')('example', async () => { await new Promise(r=>setTimeout(r,200)); " +
       (shouldFail ? "throw new Error('expected failure')" : '') + ' })')
@@ -580,7 +580,7 @@ test('Only a passing retry in the same directory clears a failed check', () => {
 
 test('verify status sees checks in the same round and becomes stale after an edit', async t => {
   const { dir, agent, run, write } = await fixture(t)
-  const command = 'node --test example.test.cjs'
+  const command = 'node --test --test-reporter=tap example.test.cjs'
   await write('example.test.cjs', "require('node:test')('ok', () => {})")
   const manager = new TerminalSessionManager({ forceSpawnFallback: true })
   const terminal = new TerminalTool(manager)
