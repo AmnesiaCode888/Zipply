@@ -7433,10 +7433,24 @@ rendererTest('model handoff preserves draft on cancel and sends only the chosen 
     window.__emitAgentEvent({ type: 'history', messages: [{ role: 'assistant', content: 'abc'.repeat(2000) }], requestId })
     window.__emitAgentEvent({ type: 'done', requestId })
   })
+  await page.evaluate(() => {
+    window.api.provider = window.api.provider || {}
+    window.api.provider.quoteHistory = async (model, bytes) => {
+      if (typeof bytes !== 'number') throw new Error('Expected only the size')
+      const wallet = bytes > 4000 ? 5000000 : 0
+      return { model, included: true, hasPlan: true, available: 10000000, cash: 0, allowance: 100000000,
+        plan: 10000000, wallet, minWallet: wallet, total: 10000000 + wallet, minimum: 5000000 + wallet,
+        output: 8192, reference: 25000000 }
+    }
+  })
   await setModel('second')
   await page.locator('.model-cost-hint:not(:empty)').waitFor()
+  await page.locator('.model-cost-hint[data-alert]').waitFor()
+  assert.match(await page.locator('.model-cost-hint').innerText(), /дорогая.*не хватит даже на короткий ответ/)
   await sendMessage(page, 'моя правка')
   await page.locator('.model-handoff').waitFor()
+  await page.locator('.model-handoff .quote-warning').waitFor()
+  assert.match(await page.locator('.model-handoff .quote-warning').innerText(), /Передайте историю кратко/)
   await page.keyboard.press('Escape')
   await page.locator('.model-handoff').waitFor({ state: 'detached' })
   assert.equal(await page.locator('.composer-input').innerText(), 'моя правка')
