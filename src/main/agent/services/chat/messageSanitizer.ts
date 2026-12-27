@@ -1,3 +1,4 @@
+import { allowsImages, imageWarning } from '../../../../shared/modelImages'
 import * as path from 'path'
 import { readImage, readWorkspaceImage } from '../../../services/ImageUploads'
 import { extractDocument } from '../../../services/DocumentUploads'
@@ -219,6 +220,22 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
 }
 
 export async function resolveMessageAttachments(messages: OpenAiMessage[], config: ChatConfig): Promise<OpenAiMessage[]> {
+  if (!allowsImages(config.model)) {
+    const current = messages.findLast(m => ContextCompactor.isRealUserMessage(m))
+    // Reject a new attachment even on retry. Older photos and tool screenshots
+    // must not prevent a text follow-up after switching models.
+    messages = messages.map(message => {
+      if (!Array.isArray(message.content)) return message
+      const content = message.content.map(part => {
+        if (!part.image_url) return part
+        if (message === current && !AttachmentResolver.isGeneratedImageRef(part.image_url.url)) {
+          throw new Error(imageWarning)
+        }
+        return { type: 'text', text: '[Изображение недоступно для текстовой модели]' }
+      })
+      return { ...message, content }
+    })
+  }
   const sanitized = sanitizeMessages(messages, config)
   const sanitizedRealSet = sanitizedRealUserIndices.get(sanitized)
 

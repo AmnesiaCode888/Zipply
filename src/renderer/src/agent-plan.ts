@@ -32,6 +32,35 @@ function planIcon(name: keyof typeof paths): SVGSVGElement {
   return svg
 }
 
+function animateDisclosure(details: HTMLDetailsElement, summary: HTMLElement, list: HTMLElement): void {
+  let motion: Animation | undefined
+  let expanded = details.open
+  summary.addEventListener('click', event => {
+    event.preventDefault()
+    const from = details.open ? list.getBoundingClientRect().height : 0
+    motion?.cancel()
+    expanded = !expanded
+    details.toggleAttribute('data-closing', !expanded)
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      details.open = expanded
+      return
+    }
+    details.open = true
+    const full = list.getBoundingClientRect().height
+    const frame = (height: number) => ({
+      height: height + 'px', opacity: height / Math.max(1, full),
+      transform: 'translateY(' + (-6 * (1 - height / Math.max(1, full))) + 'px)'
+    })
+    motion = list.animate([frame(from), frame(expanded ? full : 0)], {
+      duration: 260, easing: 'cubic-bezier(.36,.04,.25,1)'
+    })
+    motion.onfinish = () => {
+      details.open = expanded
+      motion = undefined
+    }
+  })
+}
+
 const snapshots = new WeakMap<HTMLElement, PlanStep[]>()
 
 export function readPlanSnapshot(stage: HTMLElement): PlanStep[] | undefined {
@@ -53,7 +82,12 @@ export function showPlanSnapshot(stage: HTMLElement, steps: unknown): boolean {
     const count = document.createElement('span')
     count.setAttribute('aria-live', 'polite')
     summary.append(planIcon('plan'), 'План работы', count, planIcon('chevron'))
-    details.append(summary, document.createElement('ol'))
+    const list = document.createElement('ol')
+    const panel = document.createElement('div')
+    panel.className = 'agent-plan-panel'
+    panel.append(list)
+    details.append(summary, panel)
+    animateDisclosure(details, summary, panel)
     card.prepend(details)
   }
   // Persist only visible data in the transcript. Tool evidence belongs to the run journal.
@@ -64,16 +98,18 @@ export function showPlanSnapshot(stage: HTMLElement, steps: unknown): boolean {
   if (JSON.stringify(snapshots.get(owner)) === JSON.stringify(display)) return true
   snapshots.set(owner, display)
   details.querySelector('summary span')!.textContent = planProgress(steps)
-  const list = document.createDocumentFragment()
-  for (const step of steps) {
-    const item = document.createElement('li')
+  const list = details.querySelector('ol')!
+  while (list.childElementCount > steps.length) list.lastElementChild!.remove()
+  for (const [index, step] of steps.entries()) {
+    const item = list.children[index] as HTMLLIElement || document.createElement('li')
+    const changed = item.dataset.state !== step.status
     item.dataset.state = step.status
-    const status = document.createElement('span')
+    const status = item.firstElementChild as HTMLElement || document.createElement('span')
     status.className = 'agent-step-mark'
     status.title = labels[step.status]
     status.setAttribute('role', 'img')
     status.setAttribute('aria-label', status.title)
-    status.append(planIcon(step.status))
+    if (changed) status.replaceChildren(planIcon(step.status))
     const text = document.createElement('span')
     text.textContent = step.text
     const note = step.status === 'blocked' ? step.blocker
@@ -85,9 +121,12 @@ export function showPlanSnapshot(stage: HTMLElement, steps: unknown): boolean {
       detail.textContent = note
       text.append(detail)
     }
-    item.append(status, text)
-    list.append(item)
+    if (!item.parentNode) {
+      item.append(status, text)
+      list.append(item)
+    } else {
+      item.lastElementChild!.replaceWith(text)
+    }
   }
-  details.querySelector('ol')!.replaceChildren(list)
   return true
 }

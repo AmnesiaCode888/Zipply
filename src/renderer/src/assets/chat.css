@@ -1786,7 +1786,7 @@ zipply-visual [data-series='3'] { --visual-color: #9f92ad; }
   stroke-width: 2;
 }
 
-.agent-plan[open] summary svg:last-child { transform: rotate(90deg); }
+.agent-plan[open]:not([data-closing]) summary svg:last-child { transform: rotate(90deg); }
 .agent-plan summary:hover svg:last-child { color: #fff; }
 @media (prefers-reduced-motion: no-preference) {
   .agent-plan summary svg:last-child {
@@ -1794,6 +1794,29 @@ zipply-visual [data-series='3'] { --visual-color: #9f92ad; }
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .agent-plan li, .agent-step-mark { transition: color 220ms ease; }
+  .agent-plan li::before { transition: background-color 240ms ease; }
+  .agent-step-mark path {
+    transform-origin: center;
+    animation: plan-mark-in 260ms cubic-bezier(.2,.8,.2,1);
+  }
+  .agent-plan [data-state='completed'] path {
+    stroke-dasharray: 14;
+    animation: plan-check-in 300ms ease-out;
+  }
+}
+@keyframes plan-mark-in {
+  from { transform: scale(.35); opacity: 0; }
+}
+@keyframes plan-check-in {
+  from { stroke-dashoffset: 14; }
+  to { stroke-dashoffset: 0; }
+}
+.agent-plan li[data-state='completed']:not(:last-child)::before {
+  background-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.agent-plan-panel { overflow: clip; }
 .agent-plan ol {
   list-style: none;
   margin: 0 var(--plan-inset);

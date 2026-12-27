@@ -399,6 +399,7 @@ if (
 
   const setActiveModelDisplay = (id: string, displayName: string, brand: string, domCyber = false): void => {
     selectedModelId = id
+    currentModel.dataset.modelId = id
     selectedModelName = displayName
     modelTrigger.dataset.modelBrand = brand
     select.ariaLabel = `Выбрать модель (${displayName})`
@@ -786,6 +787,7 @@ if (
     const initialModelBtn = getSelectedButton()
     if (initialModelBtn) {
       selectedModelId = initialModelBtn.value || initialModelBtn.textContent?.trim() || ''
+      currentModel.dataset.modelId = selectedModelId
       selectedModelName =
         initialModelBtn.querySelector('.model-option-label')?.textContent?.trim() ||
         formatModelDisplayName(selectedModelId, initialModelBtn.textContent?.trim())

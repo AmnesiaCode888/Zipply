@@ -313,3 +313,16 @@ test('isPathInsideRoot and resolveWorkspaceAnalysisTarget tolerate Windows drive
     await fs.rm(rootDir, { recursive: true, force: true })
   }
 })
+
+test('image capability distinguishes GLM 5.3 from Flash and keeps old chats usable', async () => {
+  const { allowsImages } = load('src/shared/modelImages.ts')
+  const { resolveMessageAttachments } = load('src/main/agent/services/chat/messageSanitizer.ts')
+  for (const id of ['glm-5.3','z-ai/glm-5.3','GLM-5-3-uncensored','deepseek/deepseek-chat']) assert.equal(allowsImages(id), false)
+  for (const id of ['glm-5.3-flash','glm-5.4','z-ai-glm-5.3-flash','kimi-k3.1-pro','qwen4-35b','deepseek-v4.1-flash-1214-uncensored']) assert.equal(allowsImages(id), true)
+  const photo = { role:'user', content:[{ type:'image_url', image_url:{ url:'data:image/png;base64,AAAA' } }] }
+  const config = { model:'glm-5.3' }
+  await assert.rejects(resolveMessageAttachments([photo], config), /принимает только текст/)
+  const history = [photo, {role:'assistant',content:'ok'}, {role:'user',content:'continue'}]
+  assert.doesNotMatch(JSON.stringify(await resolveMessageAttachments(history,config)), /image_url|base64/)
+  assert.match(JSON.stringify(await resolveMessageAttachments(history,{model:'glm-5.3-flash'})), /image_url/)
+})

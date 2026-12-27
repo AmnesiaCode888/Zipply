@@ -1,3 +1,4 @@
+import { allowsImages, imageWarning } from '../../shared/modelImages'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { normalizeProjectFolderKey } from '../../shared/chatProject'
 import { openMediaLightbox, type LightboxItem } from './attachment-viewer'
@@ -918,6 +919,24 @@ if (form && input && tray && send && field && header && feed && list) {
     return { sessionId: resolved.sessionId, folderPath: resolved.folderPath, exists: resolved.exists }
   }
 
+  const modelLabel = document.getElementById('composer-model')
+  const warning = document.createElement('div')
+  warning.className = 'composer-image-warning'
+  warning.setAttribute('role', 'status')
+  form.prepend(warning)
+  let warningTimer: number | undefined
+  function blockImage(): boolean {
+    if (allowsImages(modelLabel?.dataset.modelId)) return false
+    warning.textContent = imageWarning
+    window.clearTimeout(warningTimer)
+    warningTimer = window.setTimeout(() => { warning.textContent = '' }, 6000)
+    return true
+  }
+  if (modelLabel) new MutationObserver(() => {
+    warning.textContent = ''
+    if (composerEditor.serialize().attachments.some(a => a.kind === 'image')) blockImage()
+  }).observe(modelLabel, { attributes: true, attributeFilter: ['data-model-id'] })
+
   const attachRawEntries = async (entries: readonly RawAttachmentInput[], insertInline: boolean): Promise<void> => {
     if (!entries.length) return
     const saveApi = window.api?.workspace?.saveAttachment
@@ -935,6 +954,7 @@ if (form && input && tray && send && field && header && feed && list) {
         ? crypto.randomUUID()
         : `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       const kind = inferClientAttachmentKind(entry.name, entry.mime)
+      if (kind === 'image' && blockImage()) continue
       const previewUrl = (kind === 'image' || kind === 'video') && entry.previewBlob ? URL.createObjectURL(entry.previewBlob) : undefined
       const item: ComposerAttachmentItem = {
         id,
@@ -952,6 +972,7 @@ if (form && input && tray && send && field && header && feed && list) {
       staged.push({ item, entry })
     }
 
+    if (!staged.length) return
     if (!saveApi) {
       syncSendButton()
       return
@@ -1190,6 +1211,9 @@ if (form && input && tray && send && field && header && feed && list) {
       const item = composerEditor.getItem(att.id)
       return !item || item.status === 'ready'
     })
+
+    if (readyAttachments.some(a => a.kind === 'image') && blockImage()) return
+    warning.textContent = ''
 
     // Pre-send guard: warn user before sending if any attachment > 10 MB or total attachments > 25 MB.
     const MAX_SINGLE_SEND_BYTES = 10 * 1024 * 1024
