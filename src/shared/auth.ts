@@ -52,6 +52,7 @@ export interface SubscriptionWindowSnapshot {
   window: string
   status: string
   remainingPercent: number | null
+  heldPercent?: number
   usedPercent: number | null
   resetsAt: string | null
 }
@@ -210,6 +211,7 @@ export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot 
               window: windowName,
               status: asNonEmptyString(w?.status) || 'active',
               remainingPercent: rem,
+              ...(typeof w?.heldPercent === 'number' && w.heldPercent>0 ? {heldPercent:w.heldPercent} : {}),
               usedPercent: used,
               resetsAt: asNonEmptyString(w?.resetsAt)
             }

@@ -1,4 +1,4 @@
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { formatHttpApiError } from '../../../shared/apiError'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
 import type { OpenAiMessage } from '../core/ContextCompactor'
@@ -11,6 +11,7 @@ import {
   buildZipplyCacheEnvelope,
   buildZipplySessionKey,
   invalidateZipplySessionCache,
+  invalidateMediaRef,
   recordZipplyCacheResponse,
   replaceInlineImagesWithCacheRefs
 } from './chat/zipplyContextCache'
@@ -35,7 +36,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.2'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.3'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -120,6 +121,16 @@ function createHttpApiError(response: Response, bodyText: string, prefix = 'API 
   const err = new Error(formatHttpApiError(response.status, bodyText, prefix)) as ApiHttpError
   err.status = response.status
   err.retryAfterMs = parseRetryAfterMs(response)
+  // A declined gateway operation has been closed. A replay would mask the
+  // original reason with a duplicate-operation error.
+  if (response.status === 429 || response.status === 503) {
+    try {
+      const code = JSON.parse(bodyText)?.error?.code
+      if (['provider_rate_limit', 'route_busy', 'route_circuit_open', 'provider_budget', 'provider_unavailable'].includes(code)) {
+        err.permanent = true
+      }
+    } catch { /* non-JSON upstream */ }
+  }
   if (response.status === 429) {
     try {
       const code = JSON.parse(bodyText)?.error?.code
@@ -138,7 +149,7 @@ function createHttpApiError(response: Response, bodyText: string, prefix = 'API 
 function isNonTransientApiError(error: ApiHttpError): boolean {
   if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
   if (error.status !== undefined && error.status >= 400 && error.status < 500) {
-    return ![408, 409, 425, 429, 499].includes(error.status)
+    return ![408, 425, 429, 499].includes(error.status)
   }
   if (error instanceof TypeError && /Invalid URL/i.test(error.message)) return true
   if (error.message.startsWith('Некорректный URL')) return true
@@ -249,6 +260,9 @@ async function retryWithBackoff<T>(
 /**
  * ChatService — Streaming OpenAI & OpenRouter API client with reasoning & tool support.
  */
+// Serialize automatic work. Never make an interactive round wait behind it.
+const background = new Map<string,Promise<void>>()
+
 export class ChatService {
   static async chat(
     config: ChatConfig,
@@ -260,19 +274,21 @@ export class ChatService {
     abortSignal?: AbortSignal,
     onRetry?: (retry: ChatRetry) => void
   ): Promise<ChatResponse> {
-    return retryWithBackoff(
+    const managed = config.authMode === 'zipply'
+    if (managed) config = { ...config, operationId: randomUUID() }
+    const execute = () => retryWithBackoff(
       async lastAttempt => {
         const result = await this._sendRequest(
           config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal
         )
         // Only a missing terminal marker is a transport failure. Keep the final
         // partial result for history, but never execute its tool calls.
-        if (result.status === 'truncated_stream' && !lastAttempt) {
+        if (result.status === 'truncated_stream' && !managed && !lastAttempt) {
           throw new Error('Поток ответа модели оборвался до завершения.')
         }
         if (result.status === 'completed' && !result.content.trim() && !result.toolCalls.length &&
             (config.requireVisibleOutput || !result.reasoningContent?.trim())) {
-          throw new Error('Провайдер вернул пустой ответ.')
+          throw Object.assign(new Error('Провайдер вернул пустой ответ.'), { permanent: managed })
         }
         return result
       },
@@ -284,6 +300,20 @@ export class ChatService {
         label: 'Chat'
       }
     )
+    if (!managed) return execute()
+    if (!config.backgroundRequest) {
+      await config.trackOperation?.(config.operationId!)
+      const response = await execute()
+      await config.trackOperation?.(null)
+      return response
+    }
+    const owner = config.cacheAccount || 'default'
+    const result = (background.get(owner) ?? Promise.resolve()).then(execute)
+    const tail = result.then(() => {}, () => {})
+    background.set(owner, tail)
+    try { return await result } finally {
+      if (background.get(owner) === tail) background.delete(owner)
+    }
   }
 
   static async classify(
@@ -302,7 +332,7 @@ export class ChatService {
       : 256
 
     return this.chat(
-      { ...config, model, stream: false, maxTokens, reasoningEffort: 'default' },
+      { ...config, model, stream: false, backgroundRequest: true, sessionId: undefined, maxTokens, reasoningEffort: 'default' },
       messages,
       undefined,
       undefined,
@@ -362,6 +392,9 @@ export class ChatService {
           'User-Agent': `Zipply/${APP_VERSION} (https://zipply.my)`
         }
 
+    if (config.authMode === 'zipply' && config.operationId) {
+      headers['Idempotency-Key'] = config.operationId
+    }
     if (config.apiKey && config.apiKey.trim()) {
       if (useAnthropicApi) {
         headers['x-api-key'] = config.apiKey.trim()
@@ -391,7 +424,7 @@ export class ChatService {
         cacheSessionKey = JSON.stringify([config.cacheAccount, buildZipplySessionKey(baseUrl, sessionId, cleanModel)])
         cacheEnv = buildZipplyCacheEnvelope({
           sessionKey: cacheSessionKey,
-          sessionId,
+          sessionId: createHash('sha256').update(cacheSessionKey).digest('hex'),
           messages: sanitizedMessages,
           tools,
           forceFull: forceFullCache
@@ -456,7 +489,11 @@ export class ChatService {
 
       if (!response.ok) {
         const text = await response.text()
-        if (response.status === 409 && cacheEnv && cacheEnv.mode === 'delta' && /cache_miss/i.test(text)) {
+        if (response.status === 409 && cacheEnv && !forceFullCache && /cache_miss/i.test(text)) {
+          try {
+            const id = JSON.parse(text)?.error?.blobId
+            if (typeof id==='string') invalidateMediaRef(id)
+          } catch { /* Older servers omit missing media details. */ }
           invalidateZipplySessionCache(cacheSessionKey)
           return await this._sendRequest(
             config,
@@ -525,7 +562,8 @@ export class ChatService {
               readStream,
               onContentChunk,
               onReasoningChunk,
-              onToolCallChunk
+              onToolCallChunk,
+              config.authMode === 'zipply'
             )
 
       debugLogger.log('llm', 'response_done', {

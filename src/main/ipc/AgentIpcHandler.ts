@@ -255,6 +255,7 @@ export class AgentIpcHandler {
           const baseConfig: ChatConfig = {
             ...(settings || {}),
             ...titleConfig,
+          backgroundRequest: true,
             ...(model ? { model } : {}),
             maxTokens,
             stream: false,
@@ -332,6 +333,7 @@ export class AgentIpcHandler {
         ]
         const baseConfig: ChatConfig = {
           ...titleConfig,
+          backgroundRequest: true,
           maxTokens: Math.min(2048, Math.max(256, source.length * 2)),
           stream: false,
           reasoningEffort: 'none'

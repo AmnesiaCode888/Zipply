@@ -199,3 +199,47 @@ test('Responses API stream handles response.incomplete and truncated EOF without
     assert.equal(res.status, 'truncated_stream')
   } finally { global.fetch = original }
 })
+
+test('Zipply lost response reuses the operation, new action gets a fresh ID', async () => {
+  const calls = []
+  const ChatService = loadChatService()
+  const run = () => ChatService.chat({authMode:'zipply',model:'test',retryBaseDelayMs:0,
+    requestTransport: async (_,init) => {
+      calls.push(new Headers(init.headers).get('idempotency-key'))
+      if (calls.length === 1) throw new Error('offline')
+      return Response.json({error:{message:'request confirmed'}},{status:409})
+    }},[{role:'user',content:'hi'}])
+  await assert.rejects(run(), /409/)
+  await assert.rejects(run(), /409/)
+  assert.equal(calls.length,3)
+  assert.ok(calls[0])
+  assert.equal(calls[0],calls[1])
+  assert.notEqual(calls[0],calls[2])
+})
+
+test('managed truncated stream is returned once without buying another attempt', async () => {
+  const ChatService = loadChatService()
+  let calls = 0
+  const result = await ChatService.chat({authMode:'zipply',model:'test',retryBaseDelayMs:0,
+    requestTransport:async()=> {
+      calls++
+      return new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',{headers:{'content-type':'text/event-stream'}})
+    }},[{role:'user',content:'hi'}])
+  assert.equal(calls,1)
+  assert.equal(result.status,'truncated_stream')
+})
+
+test('closed provider refusals preserve the original error without replay', async () => {
+  const ChatService = loadChatService()
+  for (const [status, code] of [[429, 'provider_rate_limit'], [503, 'route_busy']]) {
+    let calls = 0
+    await assert.rejects(ChatService.chat({
+      authMode: 'zipply', model: 'test', retryBaseDelayMs: 0,
+      requestTransport: async () => {
+        calls++
+        return Response.json({ error: { code, reason: code } }, { status })
+      }
+    }, [{ role: 'user', content: 'hi' }]), err => err.status === status)
+    assert.equal(calls, 1)
+  }
+})

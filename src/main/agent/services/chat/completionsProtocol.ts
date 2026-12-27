@@ -99,7 +99,8 @@ export async function parseCompletionsResponse(
   isStreaming: boolean,
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void,
-  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void
+  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
+  paidStream = false
 ): Promise<ChatResponse> {
   if (!isStreaming) {
     const json = await response.json()
@@ -154,14 +155,15 @@ export async function parseCompletionsResponse(
     }
   }
 
-  return parseCompletionsStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
+  return parseCompletionsStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, paidStream)
 }
 
 export async function parseCompletionsStream(
   response: Response,
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void,
-  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void
+  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
+  paidStream = false
 ): Promise<ChatResponse> {
   if (!response.body) {
     throw new Error('Response body is empty')
@@ -314,6 +316,7 @@ export async function parseCompletionsStream(
         // never mistaken for a finished response.
         const terminal = finishReason === 'stop' || finishReason === 'tool_calls' ||
           finishReason === 'function_call' || finishReason === 'length' || finishReason === 'content_filter'
+        if (paidStream && !terminal) break
         if (terminal && error instanceof TypeError && error.message === 'terminated') break
         throw error
       }
@@ -360,7 +363,7 @@ export async function parseCompletionsStream(
   return {
     content: contentBuf,
     reasoningContent: reasoningBuf,
-    toolCalls,
+    toolCalls: paidStream && status !== 'completed' ? [] : toolCalls,
     usage,
     status,
     ...(finishReason ? { finishReason } : {}),

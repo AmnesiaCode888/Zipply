@@ -602,6 +602,8 @@ export class AgentRunner {
         const summaryConfig: ChatConfig = {
           ...config,
           model: summaryModel,
+          backgroundRequest: true,
+          sessionId: undefined,
           contextLength: summaryWindow,
           stream: false,
           maxTokens: summaryOutputLimit(summaryLimit, ContextCompactor._estimateTokens(oldMessages)),
@@ -844,6 +846,8 @@ export class AgentRunner {
           return await taskContext.run(task, () => ChatService.chat(
             {
               ...effectiveChatConfig,
+              ...(parentBlackboard && sessionId ? { sessionId: sessionId + ':' + agentRunId } : {}),
+              backgroundRequest: Boolean(parentBlackboard || config.backgroundRequest),
               ...(modelOverride ? { model: modelOverride } : {}),
               requireVisibleOutput: true
             },

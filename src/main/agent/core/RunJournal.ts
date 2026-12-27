@@ -38,6 +38,7 @@ export interface RunJournalSubagentRecord {
 }
 
 export interface RunJournalRecord {
+  pendingOperation?: string
   checkpointId?: string
   runId: string
   sessionId: string
@@ -68,6 +69,7 @@ export interface JournalReconciliation {
 }
 
 export interface RunJournalCheckpoint {
+  pendingOperation?: string | null
   history: AgentHistoryMessage[]
   taskState: AgentTaskState
   appliedSteers?: readonly string[]
@@ -110,6 +112,7 @@ function parseHistory(value: unknown): AgentHistoryMessage[] | null {
 }
 
 function applyProgress(record: RunJournalRecord, progress: JournalProgress): void {
+  if (progress.pendingOperation !== undefined) record.pendingOperation = progress.pendingOperation ?? undefined
   if (progress.history) record.history = [...progress.history]
   if (progress.taskState) record.taskState = progress.taskState
   for (const text of progress.appliedSteers ?? []) {

@@ -20,7 +20,7 @@ const HTTP_STATUS_DESCRIPTIONS: Record<number, string> = {
 export function zipplyFundingFailure(message: string): 'wallet' | 'subscription' | undefined {
   const reason = message.trim().toLowerCase().replace(/_/g, ' ')
   if (reason === 'api error http 402: insufficient balance' || reason === 'api error http 402: context budget exceeded') return 'wallet'
-  if (reason === 'quota exhausted' || reason === 'api error http 429: quota exhausted') return 'subscription'
+  if (reason.startsWith('лимит подписки исчерпан') || reason === 'quota exhausted' || reason === 'api error http 429: quota exhausted') return 'subscription'
   return undefined
 }
 
@@ -93,7 +93,14 @@ export function formatHttpApiError(status: number, rawBody: string, prefix = 'AP
   if (status === 429 && prefix === 'API error HTTP') {
     try {
       const error = JSON.parse(rawBody)?.error
+      if (error?.code === 'quota_exhausted' && typeof error.resetsAt === 'string') {
+        const date = new Date(error.resetsAt)
+        const period = error.window === 'week' ? 'неделя' : error.window === 'cycle' ? 'период' : 'тариф'
+        if (Number.isFinite(date.getTime())) return 'Лимит подписки исчерпан (' + period + '). Обновление ' + date.toLocaleString('ru-RU') + '.'
+      }
       const labels: Record<string, string> = {
+        shared_ip: 'Достигнут общий лимит запросов с этого IP-адреса.',
+        provider_rate_limit: 'Провайдер модели временно ограничил запросы.',
         key_tpm: 'Достигнут минутный лимит токенов ключа.',
         plan_tpm: 'Достигнут минутный лимит токенов подписки.',
         key_rpm: 'Достигнут минутный лимит запросов ключа.',
@@ -124,6 +131,13 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   const match = trimmed.match(API_HTTP_ERROR_RE)
   const status = match ? Number(match[2]) : undefined
   const reason = (match?.[3] ?? trimmed).toLowerCase().replace(/[_-]+/g, ' ')
+  if (/request released/.test(reason)) return 'Резерв снят. Запрос можно отправить заново.'
+  if (/idempotency conflict/.test(reason)) return 'Содержимое запроса изменилось. Автоматический повтор остановлен.'
+  if (/request confirmed/.test(reason)) return 'Этот запрос уже оплачен. Автоматический повтор остановлен.'
+  if (/request (reserved|pending)/.test(reason)) return 'Запрос уже в работе. Дождитесь его завершения.'
+  if (/route busy|route circuit open|provider unavailable/.test(reason)) return 'Маршрут модели временно недоступен. Выберите другую модель или повторите позже.'
+  if (/provider budget/.test(reason)) return 'Бюджет провайдера исчерпан. Выберите другую модель.'
+  if (/images unsupported|too many images/.test(reason)) return 'Маршрут не принимает эти изображения. Уменьшите их количество или смените модель.'
   if (/context (?:length|window)|too many tokens|prompt too long|context exceeded/.test(reason))
     return 'Диалог не помещается в контекст модели. Начните новый чат или сократите вложения.'
   if (/quota exhausted|plan limit|weekly limit|subscription limit/.test(reason))

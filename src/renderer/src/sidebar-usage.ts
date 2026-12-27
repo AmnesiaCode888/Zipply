@@ -71,7 +71,7 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
     else {
       const remaining = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
       lowest = Math.min(lowest, remaining)
-      addRow(label, 'Осталось ' + remaining + '%', remaining)
+      addRow(label, 'Свободно ' + remaining + '%' + (win.heldPercent ? ' · занято ' + win.heldPercent + '%' : ''), remaining)
     }
   }
   ring.setAttribute('stroke-dasharray', lowest + ' 100')
@@ -79,5 +79,9 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
   if (limits?.wallet || (!sub && !plan)) {
     addRow('Баланс', formatWallet(limits?.wallet) || (limits ? 'Недоступен' : 'Нет данных'))
   }
-  topUp.hidden = Boolean(sub || plan || !limits?.wallet)
+  if (limits?.wallet?.reserved) {
+    addRow('Временно занято', '$' + limits.wallet.reserved.toFixed(4))
+    addRow('Свободно', '$' + limits.wallet.available.toFixed(4))
+  }
+  topUp.hidden = !limits?.wallet
 }

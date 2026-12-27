@@ -327,6 +327,20 @@ export class AgentRunService {
             resume = { record: prior, reconciliation: await journal.reconcileDiskState(prior) }
           }
         }
+        const pending = resume?.record.pendingOperation
+        if (pending && runSettings.authMode === 'zipply' && runSettings.requestTransport && runSettings.baseUrl) {
+          const status = await runSettings.requestTransport(runSettings.baseUrl.replace(/\/+$/, '') + '/operation', {
+            headers: { 'Idempotency-Key': pending }, signal: controller.signal
+          })
+          if (!status.ok && status.status !== 404) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
+          if (status.ok) {
+            const previous = await status.json() as { status: string }
+            if (!['confirmed','released'].includes(previous.status)) throw new Error('Прошлый запрос ещё обрабатывается. Дождитесь завершения.')
+            if (previous.status === 'confirmed') {
+              send({ type:'assistant_commentary', roundId:pending, content:'Предыдущий запрос уже учтён. Продолжаю с сохранённого шага.' })
+            }
+          }
+        }
         const record = await journal.startRun({
           runId,
           sessionId,
@@ -346,6 +360,8 @@ export class AgentRunService {
       }
       const liveConfig: ChatConfig = {
         ...runSettings,
+        sessionId,
+        backgroundRequest: scheduled,
         resumeContext: resume
           ? resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>'
           : undefined,
@@ -378,6 +394,9 @@ export class AgentRunService {
           steerListeners.add(listener)
           return () => steerListeners.delete(listener)
         },
+        trackOperation: journal && sessionId
+          ? pendingOperation => journal.updateProgress(sessionId, {pendingOperation}, runId)
+          : undefined,
         onRunCheckpoint: journal && sessionId
           ? checkpoint => journal.updateProgress(sessionId, checkpoint, runId)
           : undefined,

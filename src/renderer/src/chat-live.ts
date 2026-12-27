@@ -519,8 +519,10 @@ export function startLiveTurn({
   }
 
   const appendErrorNotice = (message: string, topUp?: 'wallet' | 'subscription'): void => {
-    const clean = topUp === 'subscription'
-      ? 'Лимита подписки и доступного баланса не хватило на запрос. Можно дождаться обновления лимита или пополнить баланс.'
+    const clean = /context[_ ]budget[_ ]exceeded/i.test(message)
+      ? 'На отправку всей истории не хватает средств. Начните новый чат, сократите историю или пополните баланс.'
+      : topUp === 'subscription'
+      ? message.startsWith('Лимит подписки исчерпан') ? message : 'Лимита подписки и доступного баланса не хватило на запрос. Можно дождаться обновления лимита или пополнить баланс.'
       : topUp === 'wallet'
         ? 'Для этого запроса не хватает доступных средств. Можно пополнить баланс или выбрать более доступную модель.'
         : formatDisplayErrorMessage(message)

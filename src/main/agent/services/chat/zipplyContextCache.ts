@@ -262,3 +262,9 @@ export function recordZipplyCacheResponse(
     expiresAt: Number.isFinite(rawExpires) && rawExpires > Date.now() ? rawExpires : Date.now() + DEFAULT_TTL_MS
   })
 }
+
+export function invalidateMediaRef(id:string): void {
+  for (const [hash,item] of defaultState.mediaBySha) {
+    if (item.ref === 'zipply-cache:' + id) defaultState.mediaBySha.delete(hash)
+  }
+}

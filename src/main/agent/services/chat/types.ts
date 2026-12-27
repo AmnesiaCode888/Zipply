@@ -12,6 +12,9 @@ import type { SandboxPolicyConfigLike } from '../../../../shared/sandbox'
 export interface ChatConfig extends SandboxPolicyConfigLike {
   authMode?: AuthMode
   cacheAccount?: string
+  operationId?: string
+  trackOperation?: (id: string | null) => Promise<void>
+  backgroundRequest?: boolean
   presetId?: ApiPresetId
   baseUrl?: string
   apiKey?: string
