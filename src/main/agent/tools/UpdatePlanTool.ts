@@ -70,16 +70,18 @@ export class UpdatePlanTool extends ToolBase {
     }
     const adjusted = plan.some((s, i) => s.status !== steps[i].status)
     const next = config?.planMode ? undefined : nextPlanStep(plan)
-    if (next && !adjusted) next.status = 'in_progress'
+    if (next) next.status = 'in_progress'
+    if (JSON.stringify(plan) !== JSON.stringify(state.plan)) {
+      state.planRevision = (state.planRevision ?? 0) + 1
+    }
     state.plan = plan
-    state.planRevision = (state.planRevision ?? 0) + 1
     setNext(state)
     board.setTaskState(state, false)
     return {
       success: true, formattedContent: `План обновлён. Выполнено ${planProgress(plan)}.` +
         (adjusted ? ' Статусы скорректированы. Для завершения нужны итог и подтверждение, для начала должны быть выполнены зависимости.' : '') +
         (next?.status === 'in_progress' ? ` В работе: ${next.text}. После выполнения вызови update_plan с result.` : ''),
-      data: { planUpdated: true, plan: board.getTaskState()?.plan, toolIcon: 'plan' }
+      data: { planUpdated: true, plan: board.getTaskState()?.plan, planRevision: state.planRevision, toolIcon: 'plan' }
     }
   }
 }

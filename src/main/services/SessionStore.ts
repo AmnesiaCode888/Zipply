@@ -11,7 +11,8 @@ interface SessionLoadResult { sessions: PersistedChatSession[]; errors: string[]
 
 export class SessionStore {
   private pending = new Map<string, Promise<void>>()
-  private initialization: Promise<unknown> = Promise.resolve()
+  private initialization: Promise<void> = Promise.resolve()
+  private queued = new Map<string, { snapshot: PersistedChatSession; done: Promise<void> }>()
 
   constructor(private userData: string) {}
 
@@ -28,7 +29,8 @@ export class SessionStore {
       const result = await this.loadAll()
       return { sessions: result.sessions, errors: [...errors, ...result.errors] }
     })
-    this.initialization = current.catch(() => {})
+    // Only keep the barrier. Its caller owns the (potentially large) history.
+    this.initialization = current.then(() => undefined, () => undefined)
     return current
   }
 
@@ -127,14 +129,29 @@ export class SessionStore {
   }
 
   save(session: PersistedChatSession): Promise<void> {
-    return this.afterInitialization(session.id, async () => {
-      const existing = await this.read(session.id)
+    const queued = this.queued.get(session.id)
+    if (queued) {
+      queued.snapshot = session
+      return queued.done
+    }
+    const slot = { snapshot: session, done: Promise.resolve() }
+    this.queued.set(session.id, slot)
+    slot.done = this.scheduleSave(session.id, slot)
+    return slot.done
+  }
+
+  private scheduleSave(id: string, slot: { snapshot: PersistedChatSession }): Promise<void> {
+    return this.afterInitialization(id, async () => {
+      if (this.queued.get(id) === slot) this.queued.delete(id)
+      const existing = await this.read(id)
       if (existing && 'deleted' in existing) throw new Error('Чат уже удалён.')
-      await this.write(session)
+      await this.write(slot.snapshot)
     })
   }
 
   remove(id: string): Promise<void> {
+    // A later save must queue behind the tombstone even during initialization.
+    this.queued.delete(id)
     return this.afterInitialization(id, async () => {
       await this.write({ id, deleted: true })
     })

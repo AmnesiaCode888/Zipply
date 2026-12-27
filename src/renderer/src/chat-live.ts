@@ -239,6 +239,13 @@ export function startLiveTurn({
 
   type StageRecord = { view: StageView; queue: Promise<void>; state: 'working' | 'done'; completedLabel?: string }
   const stages = new Map<string, StageRecord>()
+  let latestPlanRevision = -1
+  const showCurrentPlan = (stage: HTMLElement, plan: unknown, revision?: number): boolean => {
+    if ((revision ?? -1) < latestPlanRevision) return true
+    if (!showPlanSnapshot(stage, plan)) return false
+    latestPlanRevision = revision ?? -1
+    return true
+  }
   const subagents = new Map<string, ReturnType<typeof createSubagentView>>()
   let subagentSaveTimer: number | undefined
   const toolRows = new Map<string, { row: TimelineActionRow; label: string; target?: string; toolName: string; stage: StageRecord }>()
@@ -730,6 +737,7 @@ export function startLiveTurn({
         break
       }
       case 'plan_progress': {
+        if ((event.planRevision ?? -1) < latestPlanRevision) break
         let record = [...stages.values()].find(s => s.view.card.querySelector('.agent-plan')) ?? resolveWorkingStageRecord()
         if (!record) {
           const view = createStageView('Ход работы', 'working')
@@ -739,7 +747,7 @@ export function startLiveTurn({
           stages.set('__fallback__', record)
           lastStageId = '__fallback__'
         }
-        showPlanSnapshot(record.view.stageItem, event.plan)
+        showCurrentPlan(record.view.stageItem, event.plan, event.planRevision)
         break
       }
       case 'stage_start': {
@@ -977,9 +985,9 @@ export function startLiveTurn({
           finishLiveFileStream(workspacePath, tracked.target, event.error ? 'error' : 'done')
         }
         const info = event.data as {
-          plan?: unknown; commandId?: string; terminalSessionId?: string; status?: string; exitCode?: number; checkStatus?: string
+          plan?: unknown; planRevision?: number; commandId?: string; terminalSessionId?: string; status?: string; exitCode?: number; checkStatus?: string
         } | undefined
-        if (tracked.toolName === 'update_plan' && !event.error && showPlanSnapshot(tracked.stage.view.stageItem, info?.plan)) {
+        if (tracked.toolName === 'update_plan' && !event.error && showCurrentPlan(tracked.stage.view.stageItem, info?.plan, info?.planRevision)) {
           const { view } = tracked.stage
           view.removeAction(tracked.row)
           toolRows.delete(event.callId)

@@ -60,6 +60,22 @@ jobs:
         if: "!startsWith(github.ref, 'refs/tags/v')"
         run: npx electron-builder ${{ matrix.platform_args }} --publish never
 
+      - name: Publish Windows ZIP for machines where NSIS cannot use TEMP
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $archive = Join-Path $PWD "dist/Zipply-Windows-$env:GITHUB_REF_NAME-x64.zip"
+          Push-Location dist/win-unpacked
+          if (!(Test-Path Zipply.exe)) { throw "Missing Windows executable" }
+          7z a -tzip -mx=5 $archive .\*
+          if ($LASTEXITCODE) { throw "Archive creation failed" }
+          Pop-Location
+          7z t $archive
+          if ($LASTEXITCODE) { throw "Archive verification failed" }
+          gh release upload $env:GITHUB_REF_NAME $archive --clobber
+
       - name: Build Arch Linux package (.pkg.tar.zst)
         if: matrix.build_pacman == true
         run: node scripts/build-pacman.js

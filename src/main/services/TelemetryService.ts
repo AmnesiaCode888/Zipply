@@ -20,6 +20,7 @@ const ERROR_DEDUPE_MS = 5 * 60 * 1000
 /** Redact tokens, keys, emails, and user directory paths before anything leaves the device. */
 export function scrubReportText(input: string, maxLen: number): string {
   return input
+    .replace(/\b(?:an_(?:live|test)_|prl_k\d+_|sk-)[a-zA-Z0-9_-]{12,}/gi, '[token-redacted]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
     .replace(/\b(?:sk-zp|zpa|zpr|zpc|dtx|cck)_[A-Za-z0-9_-]{8,}\b/gi, '[token-redacted]')
     .replace(/\b(?:sk-zp|dtx)-[A-Za-z0-9_-]{8,}\b/gi, '[token-redacted]')
@@ -195,7 +196,18 @@ export class TelemetryService {
     else process.exit(1)
   }
 
-  public persistCrashSync(error: unknown): string | null {
+  private diagnostics() {
+    const memory = process.memoryUsage()
+    return {
+      stage: 'main', electron: process.versions.electron ?? 'unknown', node: process.versions.node,
+      uptimeMs: Math.round(process.uptime() * 1000), rssMiB: Math.round(memory.rss / 1048576),
+      heapMiB: Math.round(memory.heapUsed / 1048576), externalMiB: Math.round(memory.external / 1048576),
+      freeMiB: Math.round(os.freemem() / 1048576), totalMiB: Math.round(os.totalmem() / 1048576),
+      rateLimitHits: this.rateLimitHits
+    }
+  }
+
+  public persistCrashSync(error: unknown, context?: BugReportInput['context']): string | null {
     if (!this.enabled || !this.pendingCrashDir) return null
     try {
       const errObj = error instanceof Error ? error : null
@@ -218,6 +230,8 @@ export class TelemetryService {
         arch: process.arch,
         osVersion: os.release(),
         context: {
+          ...this.diagnostics(),
+          ...context,
           isPackaged: this.deps.isPackaged,
           installIdHash: this.installIdHash,
           fatal: true,
@@ -318,7 +332,8 @@ export class TelemetryService {
     kind: 'auto_crash' | 'auto_error' | 'security_event',
     severity: 'medium' | 'high' | 'critical',
     error: unknown,
-    fallbackTitle: string
+    fallbackTitle: string,
+    context?: BugReportInput['context']
   ): Promise<boolean> {
     if (!this.enabled) return false
     const errObj = error instanceof Error ? error : null
@@ -329,14 +344,17 @@ export class TelemetryService {
     const last = this.recentErrorKeys.get(dedupeKey) ?? 0
     if (now - last < ERROR_DEDUPE_MS) return false
     this.recentErrorKeys.set(dedupeKey, now)
-    return this.sendBugReport({
+    const sent = await this.sendBugReport({
       kind,
       severity,
       title,
       message,
       errorCode: errObj?.name ?? kind.toUpperCase(),
-      stack: errObj?.stack
+      stack: errObj?.stack,
+      context
     })
+    if (!sent && kind === 'auto_crash') this.persistCrashSync(error, context)
+    return sent
   }
 
   public async sendHeartbeat(): Promise<boolean> {
@@ -430,6 +448,7 @@ export class TelemetryService {
       arch: process.arch,
       osVersion: os.release(),
       context: {
+        ...this.diagnostics(),
         isPackaged: this.deps.isPackaged,
         installIdHash: this.installIdHash,
         ...(input.context ?? {})

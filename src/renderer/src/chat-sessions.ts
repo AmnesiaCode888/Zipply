@@ -16,6 +16,7 @@ import {
   serializeContainerToMessages,
   type PersistedChatSession
 } from './services/chatPersistence'
+import { createFeedSaves } from './services/feedSaves'
 import { loadSettings } from './services/settingsService'
 import { registerStartupTask } from './startup-loader'
 import { rollText } from './text-reel'
@@ -315,6 +316,36 @@ export function bindDemoChatSessions({
     onSessionsChange?.()
   }
 
+  // Keep the most recent two idle feeds warm. Never tear down interactive
+  // controls whose closures cannot be recreated from a saved transcript.
+  const detached = new Set<DemoChatSession>()
+  const unsaved = new WeakSet<DemoChatSession>()
+  const trimDetached = (): void => {
+    if (detached.size <= 2) return
+    for (const chat of detached) {
+      if (detached.size <= 2) break
+      if (chat.activeTurn || deleting.has(chat.id) || saves.busy(chat) || unsaved.has(chat)) continue
+      detached.delete(chat)
+      if (chat === activeChat || chat.unopenedMessages || !chat.storage.childElementCount) continue
+      if (chat.storage.querySelector('.chat-restart-row, .zipply-topup, .approval-card')) continue
+      try {
+        const messages = serializeContainerToMessages(chat.storage, chat.history)
+        if (!messages.length) continue
+        chat.unopenedMessages = messages
+        chat.storage.replaceChildren()
+      } catch (error) {
+        console.warn('Не удалось свернуть историю чата.', error)
+      }
+    }
+  }
+
+  const rememberDetached = (chat: DemoChatSession): void => {
+    if (chat === activeChat || chat.isDraft || !chats.includes(chat) || !isSessionPersistenceAvailable()) return
+    detached.delete(chat)
+    detached.add(chat)
+    trimDetached()
+  }
+
   const getMessageContainer = (chat: DemoChatSession): HTMLElement => {
     if (chat === activeChat) return feedList
     if (chat.unopenedMessages) {
@@ -333,6 +364,8 @@ export function bindDemoChatSessions({
 
     const nextContainer = getMessageContainer(next)
     activeChat = next
+    detached.delete(next)
+    rememberDetached(previous)
     feedList.replaceChildren(...nextContainer.childNodes)
     feed.scrollTop = next.scrollTop
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -396,30 +429,44 @@ export function bindDemoChatSessions({
     }
   }
 
+  const saves = createFeedSaves<DemoChatSession>(
+    async chat => {
+      if (deleting.has(chat.id) || !chats.includes(chat)) return
+      await savePersistedSession(toPersistedSession(chat))
+      unsaved.delete(chat)
+    },
+    (chat, error) => {
+      unsaved.add(chat)
+      if (!deleting.has(chat.id) && chats.includes(chat)) showPersistenceError('Не удалось сохранить чат.', error)
+    },
+    chat => rememberDetached(chat)
+  )
+  window.addEventListener('beforeunload', saves.flush)
+
   const persistChat = (chat: DemoChatSession, touchUpdated = false): void => {
     if (!isSessionPersistenceAvailable() || chat.isDraft || !chats.includes(chat) || deleting.has(chat.id)) return
     if (touchUpdated) chat.updatedAt = Date.now()
-    void savePersistedSession(toPersistedSession(chat)).catch(error => {
-      if (!deleting.has(chat.id) && chats.includes(chat)) showPersistenceError('Не удалось сохранить чат.', error)
-    })
+    saves.request(chat)
   }
 
   const removeChat = async (chat: DemoChatSession): Promise<void> => {
     if (!chats.includes(chat) || deleting.has(chat.id)) return
     deleting.add(chat.id)
+    const hadPendingSave = saves.cancelPending(chat)
     const activeTurn = chat.activeTurn
     activeTurn?.cancel?.()
     try {
       if (!chat.isDraft) await deletePersistedSession(chat.id)
     } catch (error) {
       deleting.delete(chat.id)
-      if (activeTurn && !chat.activeTurn) persistChat(chat, true)
+      if (hadPendingSave || unsaved.has(chat) || (activeTurn && !chat.activeTurn)) persistChat(chat, true)
       showPersistenceError('Не удалось удалить чат.', error)
       return
     }
     deleting.delete(chat.id)
     const index = chats.indexOf(chat)
     chats.splice(index, 1)
+    detached.delete(chat)
     clearTitleTimer(chat)
     window.api?.agent?.discardSession?.(chat.id)
     onDeleteChat?.(chat)

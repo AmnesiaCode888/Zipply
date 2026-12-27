@@ -1,6 +1,7 @@
 /// <reference types="electron-vite/node" />
 
 declare const __APP_VERSION__: string | undefined
+declare function zipplyBootFailure(error: unknown, stage: string): void
 
 import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
 import * as fs from 'fs/promises'
@@ -299,12 +300,18 @@ app.whenReady().then(async () => {
   new TelemetryIpcHandler(telemetryService).register()
   telemetryService.installGlobalErrorHooks()
   telemetryService.start()
-  app.on('render-process-gone', (_event, _wc, details) => {
+  let memorySample: { id: number; at: number; current: number; peak: number } | undefined
+  app.on('render-process-gone', (_event, wc, details) => {
+    const sample = memorySample?.id === wc.id ? memorySample : undefined
+    if (sample) memorySample = undefined
+    if (details.reason === 'clean-exit') return
     void telemetryService.reportError(
       'auto_crash',
       'critical',
       new Error(`Renderer process gone: ${details.reason} (exit ${details.exitCode})`),
-      'Renderer process crashed'
+      'Renderer process crashed',
+      { stage: 'renderer', reason: details.reason, exitCode: details.exitCode,
+        ...(sample && { rendererMiB: sample.current, peakRendererMiB: sample.peak, sampleAgeMs: Date.now() - sample.at }) }
     )
   })
   new UpdateIpcHandler(updateService).register()
@@ -542,6 +549,20 @@ app.whenReady().then(async () => {
   })
   const mainWindow = windowManager.createMainWindow({ startHidden: startHiddenInTray && trayManager.isAvailable() })
   const senderId = mainWindow.webContents.id
+  // Keep one numeric sample locally. A dead renderer cannot report its own memory.
+  const sampler = setInterval(() => {
+    if (!telemetryService.getStatus().enabled || mainWindow.isDestroyed() || mainWindow.webContents.isCrashed()) {
+      memorySample = undefined
+      return
+    }
+    const pid = mainWindow.webContents.getOSProcessId()
+    const metrics = app.getAppMetrics().find(item => item.pid === pid)
+    if (!metrics) return
+    const current = Math.round(metrics.memory.workingSetSize / 1024)
+    memorySample = { id: senderId, at: Date.now(), current, peak: Math.max(current, memorySample?.peak ?? 0) }
+  }, 15_000)
+  sampler.unref()
+  mainWindow.once('closed', () => clearInterval(sampler))
   mainWindow.webContents.on('render-process-gone', () => agentIpcHandler.getRunService().cancelSender(senderId))
   mainWindow.on('show', () => trayManager.refresh())
   mainWindow.on('hide', () => trayManager.refresh())
@@ -607,6 +628,7 @@ app.whenReady().then(async () => {
     }
   })
 }).catch(error => {
+  if (typeof zipplyBootFailure === 'function') zipplyBootFailure(error, 'initialize')
   console.error('[Zipply] Ошибка запуска', error)
   dialog.showErrorBox('Не удалось запустить Zipply', error instanceof Error ? error.message : String(error))
   app.quit()

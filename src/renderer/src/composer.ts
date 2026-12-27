@@ -494,6 +494,7 @@ if (form && input && tray && send && field && header && feed && list) {
           scheduleTrayStateSync()
         },
         onActiveChange: () => {
+          queueMicrotask(() => void offerRestoredRun().catch(() => {}))
           syncDraftForActiveSession()
           syncComposer()
           projects.sync()
@@ -550,6 +551,38 @@ if (form && input && tray && send && field && header && feed && list) {
         sessions?.setActiveTurn(chat, undefined)
         requestScheduledTasks()
       })
+  }
+
+  async function offerRestoredRun(): Promise<void> {
+    const chat = sessions?.getActiveChat()
+    const api = window.api?.agent
+    if (!chat || chat.isDraft || chat.activeTurn || !api?.getJournal || !api.resume) return
+    const container = sessions!.getMessageContainer(chat)
+    const turn = container.querySelector<HTMLElement>('.chat-turn:last-child')
+    if (!turn || turn.querySelector('.chat-restart-row')) return
+    let record = await api.getJournal(chat.id)
+    for (let i = 0; record?.active && i < 10 && !chat.activeTurn && turn.isConnected; i++) {
+      await new Promise(resolve => window.setTimeout(resolve, 300))
+      record = await api.getJournal(chat.id)
+    }
+    if (!record?.canResume || !record.runId || chat.activeTurn || sessions?.getActiveChat() !== chat ||
+        !turn.isConnected || turn.nextElementSibling || turn.querySelector('.chat-restart-row')) return
+    const row = document.createElement('div')
+    row.className = 'chat-restart-row'
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = record.pending ? 'Проверить запрос и продолжить' : 'Продолжить'
+    button.onclick = () => {
+      if (chat.activeTurn || sessions?.getActiveChat() !== chat || !turn.isConnected || turn.nextElementSibling) return
+      row.remove()
+      trackChatTurn(chat, startLiveTurn({
+        ...liveTurnOptions(chat, container, chat.folderPath),
+        retryTurn: turn, resumeRunId: record.runId, planMode: record.planMode
+      }))
+      syncComposer()
+    }
+    row.append(button)
+    turn.append(row)
   }
 
   const startOrSteerChatTurn = (

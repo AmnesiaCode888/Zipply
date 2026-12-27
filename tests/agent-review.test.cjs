@@ -49,7 +49,7 @@ async function fixture(t) {
     }, undefined, cache)
     return { ...result, text: messages[0].content }
   }
-  async function run(goal, next, options = {}, observe = () => {}) {
+  async function run(goal, next, options = {}, observe = () => {}, expectedReason = 'completed') {
     const requests = [], results = []
     let summary, history
     ChatService.chat = async (_config, messages, tools) => {
@@ -68,7 +68,7 @@ async function fixture(t) {
       if (event.type === 'run_summary') summary = event.summary
       if (event.type === 'tool_result') results.push(event)
     })
-    assert.equal(summary?.reason, 'completed', summary?.message)
+    assert.equal(summary?.reason, expectedReason, summary?.message)
     return { requests, results, summary, history }
   }
   return { dir, agent, run, tool, write, board }
@@ -87,12 +87,59 @@ test('step ids survive reorder, blocked dependencies are skipped and untrusted e
   await tool('update_plan', { steps: [c, b, a] })
   assert.equal(board.getTaskState().plan[0].id, id)
   await tool('update_plan', { steps: [{ ...c, status: 'completed', result: 'ok', evidence: [{ outcome: 'ok', kind: 'research' }] }] })
-  assert.equal(board.getTaskState().plan[0].status, 'pending')
+  assert.equal(board.getTaskState().plan[0].status, 'in_progress')
+  assert.equal(board.getTaskState().plan[0].evidence, undefined)
   await tool('update_plan', { steps: [a, b] })
   assert.equal(board.getTaskState().nextStep, '')
   assert.ok((await tool('update_plan', { steps: [{ ...a, dependsOn: ['b'] }, b] })).error)
   await tool('update_plan', { steps: [c, c] })
   assert.notEqual(board.getTaskState().plan[0].id, board.getTaskState().plan[1].id)
+})
+
+test('identical plan updates preserve pending evidence but reusing an id for a new goal clears it', async t => {
+  const { tool, board } = await fixture(t)
+  const step = { id: 'read', text: 'Read a', status: 'pending', kind: 'research' }
+  await tool('update_plan', { steps: [step] })
+  const revision = board.getTaskState().planRevision
+  await tool('update_plan', { steps: [step] })
+  const state = board.getTaskState()
+  assert.equal(state.planRevision, revision)
+  const evidence = { callId: 'call', tool: 'read_file', kind: 'research', outcome: 'ok' }
+  assert.ok(mod.exports.recordEvidence(state, 'read', revision, evidence, 'a.ts'))
+  board.setTaskState(state)
+  await tool('update_plan', { steps: [{ ...step, text: 'Read b', status: 'completed', result: 'Read b.ts' }] })
+  const next = board.getTaskState()
+  assert.ok(next.planRevision > revision)
+  assert.equal(next.plan[0].status, 'in_progress')
+  assert.equal(next.plan[0].result, undefined)
+  assert.equal(next.plan[0].evidence, undefined)
+  assert.equal(next.plan[0].files, undefined)
+  assert.equal(mod.exports.recordEvidence(next, 'read', revision, evidence), false)
+})
+
+test('stale verification invalidates dependent work transitively and picks one ready owner', () => {
+  const plan = ['a', 'b', 'c'].map((id, i) => ({
+    id, text: id, status: 'completed', kind: i ? 'research' : 'check', result: 'ok',
+    dependsOn: i ? [i === 1 ? 'a' : 'b'] : [],
+    evidence: [{ callId: id, kind: i ? 'research' : 'check', outcome: 'ok', tool: 'test' }]
+  })).reverse()
+  const state = { plan, planRevision: 4 }
+  assert.ok(mod.exports.syncPlanChecks(state, [], true))
+  assert.equal(state.planRevision, 5)
+  assert.deepEqual(plan.map(s => s.status), ['pending', 'pending', 'in_progress'])
+  assert.equal(state.nextStep, 'a')
+  assert.ok(plan.slice(0, 2).every(s => !s.evidence && !s.result))
+  assert.equal(mod.exports.syncPlanChecks(state, [], true), false)
+})
+
+test('blocked plans preserve the final response and report why they are incomplete', async t => {
+  const { run } = await fixture(t)
+  const steps = [{ id: 'a', text: 'Inspect file', status: 'blocked', blocker: 'Missing file' }]
+  const { summary, requests, history } = await run('Inspect file', n => n === 1 ? { toolName: 'update_plan', steps } : null,
+    {}, undefined, 'incomplete')
+  assert.equal(requests.length, 2)
+  assert.equal(summary.taskOutcome, 'unverified')
+  assert.match(history.at(-1).content, /Ответ.*Missing file/s)
 })
 
 test('pending steps collect evidence in sequence and an early final triggers plan reconciliation', async t => {
@@ -168,7 +215,7 @@ test('parallel reads are bound to their step and only confirmed current reads sh
     { toolName: 'update_plan', steps: [step] },
     ['a.ts','b.ts'].map(path => ({ toolName: 'read_file', path })),
     { toolName: 'stage_message', action: 'start', message: 'Next', previous_result: 'Found the cause in a.ts' },
-    { toolName: 'update_plan', steps: [{ ...step, text: 'Inspect both files', status: 'completed', result: 'Found the cause in a.ts' }] }
+    { toolName: 'update_plan', steps: [{ ...step, status: 'completed', result: 'Found the cause in a.ts' }] }
   ]
   let cp
   await run('Inspect code', n => sequence[n-1], { onRunCheckpoint: async x => { cp = x } })
@@ -199,7 +246,7 @@ test('late and duplicate results do not affect a different plan, old checks cann
   state.plan = mergePlan(state, [{ ...step, status: 'completed', result: 'Passed' }], false)
   assert.equal(state.plan[0].status, 'completed')
   syncPlanChecks(state, [], true)
-  assert.equal(state.plan[0].status, 'pending')
+  assert.equal(state.plan[0].status, 'in_progress')
   assert.equal(state.plan[0].result, undefined)
 })
 
@@ -282,7 +329,7 @@ test('repeating reads despite stage messages switches to independent work and le
     if (n === 1) return { toolName: 'update_plan', steps }
     if (n <= 8) return [{ toolName: 'read_file', path: 'a.ts' }, { toolName: 'stage_message', action: 'start', message: 'Inspect ' + n }]
     return null
-  }, { onRunCheckpoint: async cp => { state = cp.taskState } })
+  }, { onRunCheckpoint: async cp => { state = cp.taskState } }, undefined, 'incomplete')
   assert.deepEqual(state.plan.map(s => s.status), ['blocked', 'pending', 'in_progress'])
   assert.equal(state.nextStep, 'Check config')
 })
@@ -316,7 +363,7 @@ test('a failed tool followed by a success claim cannot complete the step', async
     [{ toolName: 'read_file', path: 'absent.ts' }, { toolName: 'stage_message', action: 'finish', message: 'File is fine' }],
     { toolName: 'update_plan', steps: [{ ...step, status: 'completed', result: 'File is fine' }] }
   ]
-  await run('Read configuration', n => turns[n - 1], { onRunCheckpoint: async cp => { state = cp.taskState } })
+  await run('Read configuration', n => turns[n - 1], { onRunCheckpoint: async cp => { state = cp.taskState } }, undefined, 'incomplete')
   assert.notEqual(state.plan[0].status, 'completed')
   assert.equal(state.plan[0].result, undefined)
   assert.equal(state.plan[0].attempts.length, 1)
@@ -549,7 +596,7 @@ test('verify status sees checks in the same round and becomes stale after an edi
       ]
       if (n === 2) return [{ toolName: 'write_file', path: 'next.ts', content: 'export const answer = 42' }, status]
       return null
-    }, { accessMode: 'unrestricted', processOwner: owner })
+    }, { accessMode: 'unrestricted', processOwner: owner }, undefined, 'incomplete')
     assert.deepEqual(results.filter(r => r.data?.checkStatus).map(r => r.data.checkStatus),
       ['unverified', 'verified', 'unverified'], results.map(r => r.result).join('\n'))
     assert.equal(summary.checks.length, 1)
@@ -608,4 +655,26 @@ test('Desktop run registers five tools and completes cleanly without code contex
     settings: { accessMode: 'unrestricted', workspacePath } })
   assert.ok(events.some(e => e.type === 'done'), JSON.stringify(events.filter(e => e.type === 'error')))
   for (const name of ['verify', 'workspace_diff', 'load_skill', 'code_intel', 'update_plan']) assert.ok(tools.includes(name), name)
+})
+
+test('unsettled first operation survives interruption, failed reconciliation and stale writes', async t => {
+  const { dir } = await fixture(t)
+  const store = new mod.exports.RunJournalStore(dir)
+  const base = { sessionId: 'session', requestId: 'req', agentId: 'zipply', workspacePath: dir,
+    history: [{ role: 'user', content: 'Check tests' }], taskState: { goal: 'Check tests' } }
+  await store.startRun({ ...base, runId: 'one' })
+  await store.updateProgress('session', { pendingOperation: 'payment' }, 'one')
+  let previous = 'one'
+  for (const status of ['interrupted', 'error', 'cancelled']) {
+    await store.finishRun('session', status, undefined, undefined, previous)
+    assert.equal(store.isResumable(await store.load('session')), true)
+    const resumed = await store.startRun({ ...base, runId: status, resumeRunId: previous })
+    assert.equal(resumed.pendingOperation, 'payment')
+    await assert.rejects(store.updateProgress('session', {pendingOperation: null}, previous))
+    previous = status
+  }
+  await store.updateProgress('session', { history: [...base.history, {role:'assistant', content:'OK'}], pendingOperation: null }, previous)
+  const record = await store.load('session')
+  assert.equal(record.pendingOperation, undefined)
+  assert.equal(record.history.at(-1).content, 'OK')
 })

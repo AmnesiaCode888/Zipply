@@ -180,3 +180,38 @@ test('performance samples are batched, account scoped and dropped on opt-out',as
   assert.equal(history.at(-1).samples,undefined)
   service.dispose()
 })
+
+test('boot failure records missing dependency before imports, redacts paths, honors opt-out, uploads next launch', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zipply-boot-'))
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}))
+  const app = {getPath: () => root, isPackaged: true, getVersion: () => '0.2.6.4'}
+  const source = fs.readFileSync('src/main/startup-report.cjs','utf8')
+  const boot = require('node:vm').runInNewContext(source + '\nzipplyBootFailure', {
+    process, __filename: '/private/user/app.asar/out/main/index.js',
+    require: id => id === 'electron' ? { app } : require(id)
+  })
+  const error = Object.assign(new Error("Cannot find module '@electron-toolkit/utils'\nRequire stack:\n/private/project/index.js"), {
+    code:'MODULE_NOT_FOUND', requireStack:['/private/project/index.js']
+  })
+  error.stack += '\n    at /private/project/index.js:28:15'
+  for(let i=0;i<5;i++) boot(error)
+  const { TelemetryService } = load('src/main/services/TelemetryService.ts')
+  let body
+  const reporter = new TelemetryService({
+    appVersion: app.getVersion(), isPackaged:true, storage:makeMemoryStorage(), userDataDir:root,
+    authService:{ hasTokens:()=>true,createAuthorizedFetch:()=>async (_,req)=>{
+      body=JSON.parse(req.body)
+      return Response.json({ok:true})
+    }}
+  })
+  assert.equal(await reporter.flushPendingCrashes(),1)
+  assert.equal(body.errorCode,'MODULE_NOT_FOUND')
+  assert.match(body.message,/@electron-toolkit\/utils/)
+  assert.match(body.stack,/index.js:28:15/)
+  assert.equal(body.context.inAsar,true)
+  assert.doesNotMatch(JSON.stringify(body),/private|project/)
+  fs.mkdirSync(path.join(root,'storage'))
+  fs.writeFileSync(path.join(root,'storage','zipply_telemetry_enabled_v1.json'),JSON.stringify({value:'false'}))
+  boot(error)
+  assert.equal(await reporter.flushPendingCrashes(),0)
+})

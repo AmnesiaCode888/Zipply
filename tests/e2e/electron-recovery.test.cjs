@@ -88,7 +88,7 @@ test('a real socket reset after text and a tool preview retries without duplicat
   assert.doesNotMatch(await page.locator('body').innerText(), /Прерванный черновик|discarded\.txt/)
 })
 
-for (const interruption of ['failed request', 'manual stop']) {
+for (const interruption of ['failed request', 'manual stop', 'renderer crash']) {
 test('Continue uses the saved journal after 27 completed actions and a ' + interruption, { timeout: 40000 }, async t => {
   const calls = []
   const interrupted = Promise.withResolvers()
@@ -103,7 +103,7 @@ test('Continue uses the saved journal after 27 completed actions and a ' + inter
     calls.push(body.messages)
     if (calls.length === 4) {
       interrupted.resolve()
-      if (interruption === 'manual stop') return
+      if (interruption !== 'failed request') return
       res.writeHead(400, { 'Content-Type':'application/json' })
       return res.end(JSON.stringify({ error: { message:'Interrupted test request' } }))
     }
@@ -119,7 +119,7 @@ test('Continue uses the saved journal after 27 completed actions and a ' + inter
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => { server.closeAllConnections(); server.close() })
-  const { page } = await openProfile(t)
+  const { app, page } = await openProfile(t)
   page.setDefaultTimeout(7500)
   await page.locator('#auth-gate-guest').click()
   await page.locator('#auth-guest-base-url').fill('http://127.0.0.1:' + server.address().port + '/v1')
@@ -132,13 +132,43 @@ test('Continue uses the saved journal after 27 completed actions and a ' + inter
     await interrupted.promise
     await page.locator('.composer-send[data-stop="true"]').click()
   }
-  await page.locator('.chat-restart-row button').click()
-  await page.getByText('Продолжение завершено.', {exact:true}).waitFor()
+  if (interruption === 'renderer crash') {
+    await interrupted.promise
+    await app.evaluate(async ({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents
+      await new Promise(resolve => {
+        wc.once('render-process-gone', () => wc.once('did-finish-load', () => resolve(true)))
+        wc.forcefullyCrashRenderer()
+      })
+    })
+    assert.equal(calls.length, 4)
+    // Playwright's original Page stays crashed even when Electron reloads WebContents.
+    const restored = await app.evaluate(async ({ BrowserWindow }) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents
+      return wc.executeJavaScript(`(async () => {
+        const wait = async check => {
+          for(let n=0;n<150;n++) {
+            if (check()) return true
+            await new Promise(resolve=>setTimeout(resolve,60))
+          }
+          return false
+        }
+        if (!await wait(()=>document.querySelector('.chat-restart-row button'))) return 'no button'
+        document.querySelector('.chat-restart-row button').click()
+        if (!await wait(()=>document.body.innerText.includes('Продолжение завершено.'))) return 'no reply'
+        return document.querySelectorAll('.chat-message-user').length
+      })()`)
+    })
+    assert.equal(restored, 1)
+  } else {
+    await page.locator('.chat-restart-row button').click()
+    await page.getByText('Продолжение завершено.', {exact:true}).waitFor()
+    assert.equal(await page.locator('.chat-message-user').count(),1)
+  }
   assert.equal(calls.length, 5)
   const ids = messages => messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)
   assert.equal(new Set(ids(calls[3])).size, 27)
   assert.deepEqual(ids(calls[4]), ids(calls[3]))
   assert.ok(calls[4].some(m => /Продолжи прерванный запуск|Возобновление прерванного запуска/.test(m.content)))
-  assert.equal(await page.locator('.chat-message-user').count(),1)
 })
 }

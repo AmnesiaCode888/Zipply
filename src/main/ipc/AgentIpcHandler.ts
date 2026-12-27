@@ -136,7 +136,12 @@ export class AgentIpcHandler {
       if (!this.journal || typeof sessionId !== 'string' || !sessionId) return null
       const record = await this.journal.load(sessionId)
       const active = this.runs.hasActiveRun(sessionId)
-      return record && { ...record, active, canResume: this.journal.isResumable(record) && !active }
+      // Avoid copying the entire history and tool payloads into the renderer on activation.
+      return record && {
+        runId: record.runId, requestId: record.requestId, checkpointId: record.checkpointId,
+        status: record.status, pending: Boolean(record.pendingOperation), planMode: !!record.taskState.planMode,
+        active, canResume: this.journal.isResumable(record) && !active
+      }
     })
 
     ipcMain.on('agent:resume', async (event, rawPayload: unknown) => {
@@ -155,6 +160,9 @@ export class AgentIpcHandler {
         return resumeError('Журнал запуска изменился. Проверьте последнее сообщение чата.')
       }
       if (!journal?.isResumable(record)) {
+        if (rawPayload.expectedRunId !== undefined || record?.pendingOperation) {
+          return resumeError('Запуск уже завершён или изменился. Новый запрос не отправлен.')
+        }
         if (Array.isArray(fallbackHistory) && fallbackHistory.length) {
           await this.runs.execute(event.sender, {
             history: fallbackHistory as AgentHistoryMessage[],

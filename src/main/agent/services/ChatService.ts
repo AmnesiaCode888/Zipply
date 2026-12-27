@@ -36,7 +36,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.3'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.6.4'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -303,9 +303,8 @@ export class ChatService {
     if (!managed) return execute()
     if (!config.backgroundRequest) {
       await config.trackOperation?.(config.operationId!)
-      const response = await execute()
-      await config.trackOperation?.(null)
-      return response
+      // AgentRunner clears the key in the same journal write as the response.
+      return execute()
     }
     const owner = config.cacheAccount || 'default'
     const result = (background.get(owner) ?? Promise.resolve()).then(execute)

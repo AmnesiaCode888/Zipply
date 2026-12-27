@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 
 const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version?: string; releaseVersion?: string }
-const appVersion = pkg.releaseVersion || pkg.version || '0.2.6.3'
+const appVersion = pkg.releaseVersion || pkg.version || '0.2.6.4'
 const versionDefine = { __APP_VERSION__: JSON.stringify(appVersion) }
 
 export default defineConfig({
@@ -12,7 +12,13 @@ export default defineConfig({
     define: versionDefine,
     build: {
       rollupOptions: {
-        external: ['playwright-core']
+        external: ['playwright-core'],
+        output: {
+          banner: chunk => chunk.isEntry
+            ? readFileSync(resolve(__dirname, 'src/main/startup-report.cjs'), 'utf8') + '\ntry {'
+            : '',
+          footer: chunk => chunk.isEntry ? '} catch (error) { zipplyBootFailure(error); throw error }' : ''
+        }
       }
     }
   },

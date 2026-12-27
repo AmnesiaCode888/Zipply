@@ -341,13 +341,13 @@ export class AgentRunner {
     const recentStepFingerprints: string[] = resumed ? taskState.recentAttempts ?? [] : []
     let renderedPlan = ''
     const publishPlan = (): void => {
-      const plan = blackboard.getTaskState()?.plan
+      const { plan, planRevision } = blackboard.getTaskState() ?? {}
       if (!plan || parentBlackboard) return
       const visible = plan.map(({ id, text, status, result, blocker, nextAction }) => ({ id, text, status, result, blocker, nextAction }))
       const key = JSON.stringify(visible)
       if (key !== renderedPlan) {
         renderedPlan = key
-        safeEmit({ type: 'plan_progress', plan: visible })
+        safeEmit({ type: 'plan_progress', plan: visible, planRevision })
       }
     }
     const taskSnapshot = (): AgentTaskState => {
@@ -355,17 +355,23 @@ export class AgentRunner {
       const checksSummary = verification.describeChecks()
       return checksSummary.length ? { ...current, checksSummary } : current
     }
+    // Compaction can also publish history while a response is still in flight.
+    // Keep its key until there is an answer or a complete tool/result pair.
+    let responseReady = false
     const checkpoint = (appliedSteers?: readonly string[], batchStart?: number): RunJournalCheckpoint => {
       let source = messages.slice(1)
+      let includesResponse = responseReady
       if (batchStart !== undefined) {
         // Preserve only matching tool call/result pairs if the run stops inside a batch.
         const assistant = messages[batchStart]
         const results = messages.slice(batchStart + 1)
         const finished = new Set(results.map(message => message.tool_call_id))
         const calls = assistant.tool_calls?.filter(call => finished.has(call.id))
+        includesResponse = responseReady && Boolean(calls?.length)
         source = [...messages.slice(1, batchStart), ...(calls?.length ? [{ ...assistant, tool_calls: calls }, ...results] : [])]
       }
       return {
+        ...(includesResponse && config.trackOperation ? { pendingOperation: null } : {}),
         history: toSavedHistory(source.filter(message => !isInternalContextMessage(message))),
         taskState: { ...taskSnapshot(), recentAttempts: [...recentStepFingerprints], exploration: exploration.snapshot() },
         appliedSteers
@@ -755,6 +761,7 @@ export class AgentRunner {
         }
       }
       let requestContext: AgentContextStatus | undefined
+      responseReady = false
       let response
       let streamed = false
       let streamedContent = ''
@@ -1004,6 +1011,7 @@ export class AgentRunner {
         return
       }
 
+      responseReady = true
       recordUsage(response.usage, estimateUsage(messages, response, toolDefs.length > 0))
       const usage = response.usage
       if (requestContext && usage && (usage.complete !== false || usage.promptTokens > 0)) {
@@ -1035,7 +1043,9 @@ export class AgentRunner {
           await publishHistory()
         }
         const detail = response.incompleteReason ? ` (${response.incompleteReason})` : ''
-        const reasonMsg = response.status === 'truncated_stream'
+        const reasonMsg = ['length', 'max_tokens', 'max_output_tokens'].includes(response.incompleteReason ?? '')
+          ? 'Достигнут лимит длины ответа. Нажмите «Продолжить», чтобы закончить задачу по частям. Незавершённые команды не запускались.'
+          : response.status === 'truncated_stream'
           ? 'Поток ответа модели оборвался до завершения. Частичный текст сохранён; вызовы инструментов не выполнялись.'
           : `Ответ модели прерван до завершения${detail}. Частичный текст сохранён; вызовы инструментов не выполнялись.`
         await finish('incomplete', reasonMsg)
@@ -1197,7 +1207,13 @@ export class AgentRunner {
           : ''
         const timeNote = finalOverTime ? `\n\nДостигнут лимит времени (${timeLimit} мс); этот итоговый ответ сохранён, дальнейшие действия не выполнялись.` : ''
         const fallback = visibleText ? '' : 'Модель завершила ответ без итогового текста.'
-        const finalNote = `${fallback}${verificationNote}${budgetNote}${timeNote}`
+        const remaining = plan?.filter(step => step.status !== 'completed') ?? []
+        const blocked = remaining.find(step => step.status === 'blocked')
+        const planNote = remaining.length
+          ? `\n\nПлан не завершён. Осталось шагов: ${remaining.length}.` +
+            (blocked ? ` Блокировка «${blocked.text}»: ${blocked.blocker || 'Нужны дополнительные данные'}.` : '')
+          : ''
+        const finalNote = `${fallback}${verificationNote}${budgetNote}${timeNote}${planNote}`
         const finalContent = `${visibleText ? response.content : ''}${finalNote}`
         if (!finalOverBudget && !finalOverTime && iteration < maxRounds && await drainSteers(response) > 0) {
           safeEmit({ type: 'round_end', roundId, hasToolCalls: false })
@@ -1210,12 +1226,12 @@ export class AgentRunner {
         if (response.reasoningContent) finalMsg.reasoning_content = response.reasoningContent
         messages.push(finalMsg)
         await publishHistory()
-        const finalLimitReason = finalOverBudget ? 'limit_tokens' : finalOverTime ? 'limit_time' : 'completed'
+        const finalLimitReason = finalOverBudget ? 'limit_tokens' : finalOverTime ? 'limit_time' : planNote ? 'incomplete' : 'completed'
         const finalLimitMessage = finalOverBudget
           ? `Достигнут мягкий лимит токенов (${tokenLimit}); итоговый ответ сохранён.`
           : finalOverTime ? `Достигнут лимит времени (${timeLimit} мс); итоговый ответ сохранён.` : undefined
-        await finish(finalLimitReason, finalLimitMessage, finalOverBudget || finalOverTime,
-          workUnverified ? 'unverified' : status === 'verified' ? 'verified' : visibleText ? 'answered' : 'unverified')
+        await finish(finalLimitReason, finalLimitMessage ?? (planNote.trim() || undefined), true,
+          workUnverified || planNote ? 'unverified' : status === 'verified' ? 'verified' : visibleText ? 'answered' : 'unverified')
         return
       }
 

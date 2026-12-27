@@ -35,15 +35,23 @@ export function planForModel(plan: PlanStep[]): PlanStep[] {
   })
 }
 
+function clearWork(step: PlanStep): void {
+  delete step.evidence
+  delete step.result
+  delete step.files
+  delete step.attempts
+}
+
 export function enforceDependencies(steps: PlanStep[]): void {
   for (let i = 0; i < steps.length; i++) {
     let changed = false
     for (const step of steps) {
-      if ((step.status === 'completed' || step.status === 'in_progress') &&
-          step.dependsOn?.some(id => !steps.some(s => s.id === id && s.status === 'completed'))) {
-        step.status = 'pending'
-        delete step.result
-        changed = true
+      if (step.dependsOn?.some(id => !steps.some(s => s.id === id && s.status === 'completed'))) {
+        clearWork(step)
+        if (step.status === 'completed' || step.status === 'in_progress') {
+          step.status = 'pending'
+          changed = true
+        }
       }
     }
     if (!changed) break
@@ -60,17 +68,19 @@ export function mergePlan(state: AgentTaskState, requested: PlanStep[], proposed
     const matches = previous.filter(s => input.id ? s.id === input.id : s.text === text && !reserved.has(s.id))
     const old = matches.length === 1 && (input.id || requested.filter(s => s.text.trim() === text).length === 1)
       ? matches[0] : undefined
+    const kind = input.kind ?? (old?.text === text ? old.kind : undefined) ?? kindFor(input)
+    const dependencies = [...new Set(input.dependsOn ?? old?.dependsOn)].sort()
+    const sameGoal = old && old.text === text && old.kind === kind &&
+      [...new Set(old.dependsOn)].sort().join(',') === dependencies.join(',') ? old : undefined
     const step: PlanStep = {
-      ...old, id: input.id ?? old?.id ?? randomUUID(), text, status: input.status,
-      kind: input.kind ?? old?.kind ?? kindFor(input),
-      dependsOn: input.dependsOn ?? old?.dependsOn,
-      blocker: input.status === 'blocked' ? brief(input.blocker || old?.blocker || 'Нужны дополнительные данные') : undefined,
-      nextAction: input.nextAction ? brief(input.nextAction) : old?.nextAction,
-      result: input.result ? brief(input.result) : old?.result
+      ...sameGoal, id: input.id ?? old?.id ?? randomUUID(), text, status: input.status,
+      kind, dependsOn: dependencies.length ? dependencies : undefined,
+      blocker: input.status === 'blocked' ? brief(input.blocker || sameGoal?.blocker || 'Нужны дополнительные данные') : undefined,
+      nextAction: input.nextAction ? brief(input.nextAction) : sameGoal?.nextAction,
+      result: input.result ? brief(input.result) : sameGoal?.result
     }
-    if (old && (old.kind !== step.kind || old.status === 'completed' && step.status !== 'completed')) {
-      delete step.evidence
-      delete step.result
+    if (old && (!sameGoal || old.status === 'completed' && step.status !== 'completed')) {
+      clearWork(step)
     }
     if (step.status === 'completed' && !canComplete(step)) {
       step.status = 'pending'
@@ -125,6 +135,9 @@ export function syncPlanChecks(state: AgentTaskState, checks: Array<{ sourceCall
   }
   if (changed && state.plan) {
     enforceDependencies(state.plan)
+    const next = !state.planMode && nextPlanStep(state.plan)
+    if (next) next.status = 'in_progress'
+    state.planRevision = (state.planRevision ?? 0) + 1
     setNext(state)
   }
   return changed

@@ -1142,7 +1142,7 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   assert.equal(await settingsView.locator('#settings-system-prompt').inputValue(), 'Тестовая инструкция')
 
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
-  assert.equal((await settingsView.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').version}`)
+  assert.equal((await settingsView.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').releaseVersion}`)
   await settingsView.locator('#settings-reset').click()
   await settingsView.locator('#settings-reset').click()
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
@@ -7396,7 +7396,7 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
   await page.evaluate(() => window.__setLimits({ subscription: { planName: 'Pro', windows: [
     { window: 'week', remainingPercent: 65 }, { window: 'cycle', remainingPercent: 75 }
   ] } }))
-  await card.getByText('Осталось 65%').waitFor({ timeout: 2000 })
+  await card.getByText('Свободно 65%').waitFor({ timeout: 2000 })
   assert.equal(await card.locator('progress').count(), 2)
   assert.equal(await page.locator('#usage-topup').isVisible(), false)
   assert.ok((await card.boundingBox()).y + (await card.boundingBox()).height <= (await trigger.boundingBox()).y)

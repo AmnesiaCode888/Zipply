@@ -20,6 +20,7 @@ import { handleMarkdownClick } from './markdown-actions'
 import { splitAbsoluteFile, requestOpenWorkspaceFile, requestOpenWorkspaceTerminal } from './services/workspaceContext'
 import { isUserPromptFilePath, looksLikeUserPromptFilePath } from './services/settingsService'
 import { USER_PROMPT_FILENAME } from '../../shared/userPrompt'
+import { PreviewCache, PreviewReader } from './services/previewCache'
 import { rollText } from './text-reel'
 import {
   clampSingleMediaAspectRatio,
@@ -138,7 +139,8 @@ export interface UserMessageRenderOptions {
 
 export const USER_ENTRY_SELECTOR = '.chat-user-group, .chat-message-user'
 
-const attachmentPreviewCache = new Map<string, string>()
+const attachmentPreviewCache = new PreviewCache()
+const previewReader = new PreviewReader()
 
 function previewCacheKey(relPath: string, folderPath?: string): string {
   return `${folderPath || ''}::${relPath}`
@@ -158,23 +160,15 @@ export function getCachedAttachmentPreviewMap(folderPath?: string): Map<string, 
     const relPath = sep >= 0 ? key.slice(sep + 2) : key
     if (relPath && !result.has(relPath)) result.set(relPath, url)
   }
+  for (const url of result.values()) attachmentPreviewCache.pin(result, url)
   return result
 }
 
 export function revokeFolderPreviewCache(folderPath?: string): void {
   if (!folderPath) return
   const prefix = `${folderPath}::`
-  for (const [key, url] of [...attachmentPreviewCache.entries()]) {
-    if (!key.startsWith(prefix)) continue
-    attachmentPreviewCache.delete(key)
-    const stillReferenced = [...attachmentPreviewCache.values()].includes(url)
-    if (!stillReferenced && url.startsWith('blob:')) {
-      try {
-        URL.revokeObjectURL(url)
-      } catch {
-        /* ignore */
-      }
-    }
+  for (const key of attachmentPreviewCache.keys()) {
+    if (key.startsWith(prefix)) attachmentPreviewCache.delete(key)
   }
 }
 
@@ -209,6 +203,20 @@ async function resolveAttachmentImageUrl(
   if (immediate) return cacheAttachmentPreview(att.path, immediate, folderPath)
   if (!att.path || att.path.startsWith('demo://')) return undefined
 
+  const key = previewCacheKey(att.path, folderPath)
+  return previewReader.read(key, async () => {
+    const loaded = await readAttachmentUrl(att, folderPath)
+    if (!loaded) return undefined
+    const newer = attachmentPreviewCache.get(key)
+    if (newer) {
+      URL.revokeObjectURL(loaded)
+      return newer
+    }
+    return cacheAttachmentPreview(att.path, loaded, folderPath)
+  })
+}
+
+async function readAttachmentUrl(att: ChatAttachment, folderPath?: string): Promise<string | undefined> {
   const workspaceApi = typeof window !== 'undefined' ? window.api?.workspace : undefined
   if (folderPath && workspaceApi?.readAttachmentBytes) {
     try {
@@ -217,7 +225,7 @@ async function resolveAttachmentImageUrl(
         const copy = new Uint8Array(res.bytes.byteLength)
         copy.set(res.bytes)
         const blobUrl = URL.createObjectURL(new Blob([copy], { type: res.mime || att.mime || 'image/png' }))
-        return cacheAttachmentPreview(att.path, blobUrl, folderPath)
+        return blobUrl
       }
     } catch {
       // Fall back to readImage below
@@ -228,7 +236,7 @@ async function resolveAttachmentImageUrl(
       const res = await workspaceApi.readImage(folderPath, att.path)
       if (res.dataUrl) {
         const blobUrl = decodeDataUrlToBlobUrl(res.dataUrl, att.mime)
-        if (blobUrl) return cacheAttachmentPreview(att.path, blobUrl, folderPath)
+        if (blobUrl) return blobUrl
       }
     } catch {
       // Ignore unavailable image
@@ -244,17 +252,19 @@ async function openUserImageGallery(
   previewUrls?: ReadonlyMap<string, string>,
   originEl?: HTMLElement
 ): Promise<void> {
+  const items: LightboxItem[] = []
   const resolved = await Promise.all(
-    images.map(async imgAtt => ({
-      att: imgAtt,
-      src: await resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls)
-    }))
+    images.map(async att => {
+      const src = await resolveAttachmentImageUrl(att, folderPath, previewUrls)
+      if (src) attachmentPreviewCache.pin(items, src)
+      return { att, src }
+    })
   )
   const valid = resolved.filter((entry): entry is { att: ChatAttachment; src: string } => Boolean(entry.src))
   if (!valid.length) return
   const targetId = images[initialIndex]?.id
   const targetIndex = Math.max(0, valid.findIndex(entry => entry.att.id === targetId))
-  const items: LightboxItem[] = valid.map(({ att, src }) => ({
+  for (const { att, src } of valid) items.push({
     id: att.id,
     src,
     name: att.name,
@@ -266,7 +276,7 @@ async function openUserImageGallery(
     ...(folderPath && isSafeUploadRelativePath(att.path)
       ? { onReveal: () => openUserAttachmentFile(att, folderPath) }
       : {})
-  }))
+  })
   openMediaLightbox(items, targetIndex, originEl)
 }
 
@@ -528,12 +538,12 @@ function renderAttachmentMediaGrid(
       }, { once: true })
 
       if (immediate) {
-        video.src = immediate
+        video.src = attachmentPreviewCache.pin(video, immediate)
       } else {
         tile.dataset.loading = 'true'
         void resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls).then(url => {
           delete tile.dataset.loading
-          if (url) video.src = url
+          if (url) video.src = attachmentPreviewCache.pin(video, url)
           else tile.dataset.unavailable = 'true'
         })
       }
@@ -555,12 +565,12 @@ function renderAttachmentMediaGrid(
       }
 
       if (immediate) {
-        img.src = immediate
+        img.src = attachmentPreviewCache.pin(img, immediate)
       } else {
         tile.dataset.loading = 'true'
         void resolveAttachmentImageUrl(imgAtt, folderPath, previewUrls).then(url => {
           delete tile.dataset.loading
-          if (url) img.src = url
+          if (url) img.src = attachmentPreviewCache.pin(img, url)
           else tile.dataset.unavailable = 'true'
         })
       }
@@ -659,7 +669,7 @@ export function createAudioAttachmentCard(
       return false
     }
     delete card.dataset.unavailable
-    audio.src = url
+    audio.src = attachmentPreviewCache.pin(audio, url)
     return true
   }
 
@@ -729,7 +739,7 @@ export function createAudioAttachmentCard(
     ?? attachmentPreviewCache.get(previewCacheKey(audioAtt.path, folderPath))
     ?? attachmentPreviewCache.get(audioAtt.path)
   if (immediate) {
-    audio.src = immediate
+    audio.src = attachmentPreviewCache.pin(audio, immediate)
   } else {
     void ensureAudioSrc()
   }
@@ -928,7 +938,10 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
   const folderPath = options?.folderPath
   for (const att of attachments) {
     const immediate = previewUrls?.get(att.path) ?? previewUrls?.get(att.id)
-    if (immediate) cacheAttachmentPreview(att.path, immediate, folderPath)
+    if (immediate && previewUrls) {
+      attachmentPreviewCache.pin(previewUrls, immediate)
+      cacheAttachmentPreview(att.path, immediate, folderPath)
+    }
   }
 
   const byId = new Map(attachments.map(att => [att.id, att]))
@@ -980,14 +993,14 @@ export function createUserMessageView(text: string, options?: UserMessageRenderO
             ?? attachmentPreviewCache.get(previewCacheKey(att.path, folderPath))
             ?? attachmentPreviewCache.get(att.path)
           if (immediate) {
-            thumb.src = immediate
+            thumb.src = attachmentPreviewCache.pin(thumb, immediate)
             chip.append(thumb)
           } else {
             const fallbackIcon = createAttachmentBadgeNode(att.name, att.kind, 'chat-inline-chip-icon')
             chip.append(fallbackIcon)
             void resolveAttachmentImageUrl(att, folderPath, previewUrls).then(url => {
               if (!url) return
-              thumb.src = url
+              thumb.src = attachmentPreviewCache.pin(thumb, url)
               fallbackIcon.replaceWith(thumb)
             })
           }

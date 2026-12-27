@@ -74,3 +74,84 @@ test('a failed migration preserves healthy data and retries after the source is 
     sessions: [chat('recovered', 2), chat('healthy', 1)], errors: []
   })
 })
+
+test('slow disk retains only the latest waiting snapshot, flush waits and deletion is a barrier', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-backpressure-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const { SessionStore } = load('src/main/services/SessionStore.ts')
+  const store = new SessionStore(root)
+  await store.initialize('desktop')
+  assert.equal(await store.initialization, undefined)
+  const writing = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const writes = []
+  const write = store.write.bind(store)
+  store.write = async session => {
+    writes.push(session.updatedAt)
+    writing.resolve()
+    await gate.promise
+    return write(session)
+  }
+  const first = store.save(chat('busy', 1))
+  await writing.promise
+  const rest = Array.from({length: 100}, (_, i) => store.save(chat('busy', i + 2)))
+  assert.equal(new Set(rest).size, 1)
+  let flushed = false
+  const flush = store.flush().then(() => { flushed = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(flushed, false)
+  gate.resolve()
+  await flush
+  assert.deepEqual(writes, [1, 101])
+  assert.equal((await store.read('busy')).updatedAt, 101)
+  await Promise.all([first, ...rest])
+  await Promise.all([store.save(chat('busy', 102)), store.remove('busy'),
+    assert.rejects(store.save(chat('busy', 103)), /уже удалён/)])
+  assert.equal((await store.read('busy')).deleted, true)
+})
+
+test('coalesced save errors propagate to every waiter and allow a fresh attempt', async () => {
+  const { SessionStore } = load('src/main/services/SessionStore.ts')
+  const store = new SessionStore('unused')
+  store.read = async () => undefined
+  store.write = async () => { throw new Error('disk full') }
+  await Promise.all([1, 2].map(n => assert.rejects(store.save(chat('x', n)), /disk full/)))
+  store.write = async session => assert.equal(session.updatedAt, 3)
+  await store.save(chat('x', 3))
+})
+
+test('renderer backpressure snapshots only the latest dirty state and flushes before close', async () => {
+  const { createFeedSaves } = load('src/renderer/src/services/feedSaves.ts')
+  const seen = []
+  const gate = Promise.withResolvers()
+  const done = Promise.withResolvers()
+  const item = { n: 0 }
+  const queue = createFeedSaves(async x => { seen.push(x.n); await gate.promise }, assert.fail, done.resolve)
+  for (let i=0; i<100; i++) { item.n=i; queue.request(item) }
+  assert.deepEqual(seen,[0])
+  queue.flush()
+  gate.resolve()
+  await done.promise
+  assert.deepEqual(seen,[0,99])
+  assert.equal(queue.busy(item),false)
+})
+
+test('preview reader deduplicates reads and limits parallel buffers, cache evicts oldest', async () => {
+  const { PreviewCache, PreviewReader } = load('src/renderer/src/services/previewCache.ts')
+  const cache = new PreviewCache(2)
+  cache.set('a','1').set('b','2')
+  cache.get('a')
+  cache.set('c','3')
+  assert.deepEqual([...cache.keys()],['a','c'])
+  const reader = new PreviewReader()
+  let calls=0, active=0, peak=0
+  await Promise.all(Array.from({length:60},(_,i)=>reader.read(String(i%20),async()=>{
+    calls++
+    peak=Math.max(peak,++active)
+    await new Promise(resolve=>setImmediate(resolve))
+    active--
+    return 'preview'
+  })))
+  assert.equal(calls,20)
+  assert.equal(peak,3)
+})

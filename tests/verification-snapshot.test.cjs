@@ -34,7 +34,7 @@ test('snapshot preserves hash and detects changed dependencies', async t => {
   assert.equal(check.toRunChecks()[0].staleReason, 'workspace_changed_after_verify')
   const state = { plan: [{ id: 's', status: 'completed', kind: 'check', evidence: [{ kind: 'check', callId: 'call', outcome: 'ok' }] }] }
   syncPlanChecks(state, check.toRunChecks())
-  assert.equal(state.plan[0].status, 'pending')
+  assert.equal(state.plan[0].status, 'in_progress')
 })
 test('unavailable snapshots keep command outcome but cannot confirm it', async t => {
   const d = await dir(t)

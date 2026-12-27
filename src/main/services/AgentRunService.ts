@@ -41,6 +41,8 @@ export interface AgentRunObserver {
   }) => void
 }
 
+const RENDERER_INTERRUPTED = Symbol('renderer-interrupted')
+
 export class AgentRunService {
   constructor(
     private readonly interactions: AgentInteractionBroker,
@@ -191,7 +193,7 @@ export class AgentRunService {
     try { previousSession?.controller.abort() } catch {}
     const isCurrent = (): boolean => this.activeControllers.get(requestKey) === controller &&
       (!sessionKey || this.activeSessionSteers.get(sessionKey)?.runId === runId)
-    const onSenderDestroyed = (): void => controller.abort()
+    const onSenderDestroyed = (): void => controller.abort(RENDERER_INTERRUPTED)
     sender.once('destroyed', onSenderDestroyed)
 
     try { fs.mkdirSync(workspacePath, { recursive: true }) } catch {}
@@ -321,26 +323,16 @@ export class AgentRunService {
           const previousUser = (items: AgentHistoryMessage[]) => this.extractUserText(items.findLast(m => m.role === 'user' && !m.name))
           const last = previousUser((history ?? []).slice(0, -1))
           if (prior && prior.agentId === selectedAgent && prior.workspacePath === workspacePath &&
-            prior.taskState.plan?.some(s => s.status !== 'completed') && last && previousUser(prior.history) === last &&
+            (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted' ||
+              prior.taskState.plan?.some(s => s.status !== 'completed')) && last && previousUser(prior.history) === last &&
             !!prior.taskState.planMode === !!runSettings.planMode) {
+            if (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted') history = prior.history
             runSettings.taskState = prior.taskState
             resume = { record: prior, reconciliation: await journal.reconcileDiskState(prior) }
           }
         }
-        const pending = resume?.record.pendingOperation
-        if (pending && runSettings.authMode === 'zipply' && runSettings.requestTransport && runSettings.baseUrl) {
-          const status = await runSettings.requestTransport(runSettings.baseUrl.replace(/\/+$/, '') + '/operation', {
-            headers: { 'Idempotency-Key': pending }, signal: controller.signal
-          })
-          if (!status.ok && status.status !== 404) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
-          if (status.ok) {
-            const previous = await status.json() as { status: string }
-            if (!['confirmed','released'].includes(previous.status)) throw new Error('Прошлый запрос ещё обрабатывается. Дождитесь завершения.')
-            if (previous.status === 'confirmed') {
-              send({ type:'assistant_commentary', roundId:pending, content:'Предыдущий запрос уже учтён. Продолжаю с сохранённого шага.' })
-            }
-          }
-        }
+        const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
+          resume.record.status === 'running' || resume.record.status === 'interrupted')
         const record = await journal.startRun({
           runId,
           sessionId,
@@ -352,10 +344,36 @@ export class AgentRunService {
             ...(runSettings.planMode ? { planMode: true } : {})
           },
           history: history || [],
-          resumeRunId: params.resume?.record.runId,
-          continuePlanRunId: !params.resume ? resume?.record.runId : undefined,
+          resumeRunId: resumeInterrupted ? resume?.record.runId : params.resume?.record.runId,
+          continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
+        // Starting a resume preserves the key, even if checking its status fails.
+        // This keeps the retry button tied to the current request without losing the previous charge.
+        if (record.pendingOperation) {
+          if (runSettings.authMode !== 'zipply' || !runSettings.requestTransport || !runSettings.baseUrl) {
+            throw new Error('Войдите в Zipply, чтобы проверить оплату предыдущего запроса.')
+          }
+          const status = await runSettings.requestTransport(runSettings.baseUrl.replace(/\/+$/, '') + '/operation', {
+            headers: { 'Idempotency-Key': record.pendingOperation }, signal: controller.signal
+          })
+          if (!status.ok && status.status !== 404) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
+          const previous = status.ok ? await status.json() as { status: string } : undefined
+          if (status.ok && previous?.status !== 'released' && previous?.status !== 'confirmed') {
+            throw new Error('Прошлый запрос ещё обрабатывается. Дождитесь завершения.')
+          }
+          if (previous?.status !== 'released') {
+            const proceed = 'Отправить новый запрос'
+            const reason = previous?.status === 'confirmed'
+              ? 'Прошлый запрос уже учтён, но ответ не сохранился.'
+              : 'На сервере нет сведений об оплате прошлого запроса.'
+            const answer = await this.interactions.createAskUser(interactionCtx)({
+              question: reason + ' Продолжить с последнего сохранённого шага? Новый запрос оплачивается отдельно.',
+              options: ['Остановиться', proceed]
+            })
+            if (answer !== proceed) throw new Error('Новый запрос не отправлен. Сохранённый шаг доступен для продолжения.')
+          }
+        }
         steerQueue.unshift(...record.pendingSteers.map(steer => steer.content))
       }
       const liveConfig: ChatConfig = {
@@ -363,7 +381,10 @@ export class AgentRunService {
         sessionId,
         backgroundRequest: scheduled,
         resumeContext: resume
-          ? resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>'
+          ? (resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>') +
+            (resume.record.summary?.message?.startsWith('Достигнут лимит длины ответа')
+              ? '\n<system_reminder>The last response reached its output limit. Continue from the saved text without repeating it. Split remaining work into smaller complete steps and keep each response short.</system_reminder>'
+              : '')
           : undefined,
         resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
         workspacePath,
@@ -486,7 +507,8 @@ export class AgentRunService {
               ? 'error'
               : 'completed'
       if (journal && sessionId) {
-        await journal.finishRun(sessionId, finalStatus, lastSummary, undefined, runId).catch(() => {
+        const journalStatus = controller.signal.reason === RENDERER_INTERRUPTED ? 'interrupted' : finalStatus
+        await journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId).catch(() => {
           send({ type: 'assistant_commentary', content: 'Не удалось сохранить итог запуска. При возобновлении проверьте состояние файлов.' })
         })
       }
@@ -544,10 +566,10 @@ export class AgentRunService {
     return true
   }
 
-  cancel(senderId: number, requestId: string): void {
+  cancel(senderId: number, requestId: string, reason?: symbol): void {
     const controller = this.activeControllers.get(`${senderId}:${requestId}`)
     if (!controller) return
-    controller.abort()
+    controller.abort(reason)
     void processManager.stopSenderRequest(senderId, requestId)
     void terminalSessionManager.stopRequest(senderId, requestId)
   }
@@ -555,7 +577,7 @@ export class AgentRunService {
   cancelSender(senderId: number): void {
     const prefix = `${senderId}:`
     for (const key of this.activeControllers.keys()) {
-      if (key.startsWith(prefix)) this.cancel(senderId, key.slice(prefix.length))
+      if (key.startsWith(prefix)) this.cancel(senderId, key.slice(prefix.length), RENDERER_INTERRUPTED)
     }
   }
 

@@ -100,7 +100,7 @@ function canResumeJournal(record: RunJournalRecord | null): record is RunJournal
   if (!record) return false
   return record.status === 'running' || record.status === 'interrupted' || record.status === 'incomplete' ||
     ((record.status === 'error' || record.status === 'cancelled') &&
-      (record.pendingSteers.length > 0 || record.history.slice(record.history.findLastIndex(m => m.role === 'user' && !m.name) + 1)
+      (!!record.pendingOperation || record.pendingSteers.length > 0 || record.history.slice(record.history.findLastIndex(m => m.role === 'user' && !m.name) + 1)
         .some(m => m.role === 'tool') || record.tools.some(tool =>
         tool.status === 'started' || tool.status === 'aborted' || (tool.status === 'completed' && Boolean(tool.targetPaths?.length)))))
 }
@@ -255,6 +255,7 @@ export class RunJournalStore {
         updatedAt: now,
         taskState: input.taskState,
         history: [...input.history],
+        pendingOperation: previous?.pendingOperation,
         pendingSteers: previous?.pendingSteers ?? [],
         tools: previous?.tools ?? []
       }
@@ -350,7 +351,10 @@ export class RunJournalStore {
   ): Promise<void> {
     await this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
-      if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) return
+      if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) {
+        if (runId && input.pendingOperation !== undefined) throw new Error('Не удалось сохранить состояние запроса.')
+        return
+      }
       applyProgress(record, input)
       record.updatedAt = Date.now()
       await this.writeUnsafe(record)

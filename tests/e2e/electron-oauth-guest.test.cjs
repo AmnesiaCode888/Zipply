@@ -233,7 +233,7 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await page.locator('#settings-tts-soon-card').getAttribute('aria-disabled'), 'true')
 
     await settingsNav.getByRole('tab', { name: 'Система' }).click()
-    assert.equal((await page.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').version}`)
+    assert.equal((await page.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').releaseVersion}`)
     assert.equal(await page.locator('#settings-update-check').isVisible(), true)
     assert.equal(await page.locator('#settings-update-notes').count(), 1)
     assert.equal(await page.locator('#settings-update-download').count(), 1)
