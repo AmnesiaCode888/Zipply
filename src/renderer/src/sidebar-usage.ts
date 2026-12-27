@@ -1,7 +1,7 @@
 import type { ZipplyAuthState } from '../../shared/auth'
 import { refreshProfileAndLimits } from './services/authService'
 import { bindTopUp } from './services/topUp'
-import { formatWallet, usageLabels } from './services/usage'
+import { formatWallet, limitsFreshness, usageLabels } from './services/usage'
 
 const trigger = document.querySelector<HTMLButtonElement>('#sidebar-usage')!
 const card = document.getElementById('usage-card')!
@@ -63,18 +63,19 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
   const sub = limits?.subscription
   const plan = sub?.planName || limits?.activePlanId || sub?.planId
   title.textContent = plan ? 'Тариф · ' + plan : sub ? 'Подписка Zipply' : 'Кошелёк Zipply'
-  let lowest = 100
+  let lowest: number | null = null
   for (const win of sub?.windows ?? []) {
     const label = Object.hasOwn(usageLabels, win.window) ? usageLabels[win.window] : win.window
     if (win.status === 'unlimited') addRow(label, 'Без лимита')
     else if (win.remainingPercent == null) addRow(label, 'Нет данных')
     else {
       const remaining = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
-      lowest = Math.min(lowest, remaining)
+      lowest = Math.min(lowest ?? remaining, remaining)
       addRow(label, 'Свободно ' + remaining + '%' + (win.heldPercent ? ' · занято ' + win.heldPercent + '%' : ''), remaining)
     }
   }
-  ring.setAttribute('stroke-dasharray', lowest + ' 100')
+  ring.setAttribute('stroke-dasharray', (state.limitsStale ? 0 : lowest ?? 0) + ' 100')
+  trigger.title = state.limitsStale ? 'Лимиты и баланс требуют обновления' : 'Лимиты и баланс'
   if ((sub || plan) && !rows.childElementCount) addRow('Лимиты', 'Нет данных')
   if (limits?.wallet || (!sub && !plan)) {
     addRow('Баланс', formatWallet(limits?.wallet) || (limits ? 'Недоступен' : 'Нет данных'))
@@ -82,6 +83,12 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
   if (limits?.wallet?.reserved) {
     addRow('Временно занято', '$' + limits.wallet.reserved.toFixed(4))
     addRow('Свободно', '$' + limits.wallet.available.toFixed(4))
+  }
+  const freshness = limitsFreshness(state)
+  if (freshness) {
+    const note = document.createElement('small')
+    note.textContent = freshness
+    rows.append(note)
   }
   topUp.hidden = !limits?.wallet
 }

@@ -210,7 +210,7 @@ const api = {
     getJournal: (sessionId: string): Promise<any> =>
       ipcRenderer.invoke('agent:getJournal', { sessionId }),
     discardSession: (sessionId: string): void => ipcRenderer.send('agent:discardSession', { sessionId }),
-    cancel: (requestId: string): void => ipcRenderer.send('agent:cancel', { requestId }),
+    cancel: (requestId: string, source?: 'stop'): void => ipcRenderer.send('agent:cancel', { requestId, source }),
     setAccessMode: (accessMode: 'read-only' | 'confirm' | 'automatic' | 'unrestricted'): void =>
       ipcRenderer.send('agent:setAccessMode', { accessMode }),
     approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string, remember?: boolean): void =>

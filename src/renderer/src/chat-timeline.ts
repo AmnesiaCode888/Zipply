@@ -2706,9 +2706,10 @@ export function createReplyStream(
   turn: HTMLElement,
   initialText = '',
   pending?: PendingPlaceholderController,
-  options?: { attachments?: readonly ChatAttachment[]; folderPath?: string }
+  options?: { attachments?: readonly ChatAttachment[]; folderPath?: string; resumeReply?: HTMLElement }
 ): ReplyStreamController {
-  const message = bubble('', 'assistant')
+  const reply = options?.resumeReply ?? document.createElement('div')
+  const message = reply.querySelector<HTMLElement>('.chat-message-assistant') ?? bubble('', 'assistant')
   message.setAttribute('aria-busy', 'true')
 
   const stream = document.createElement('div')
@@ -2749,17 +2750,17 @@ export function createReplyStream(
     renderReply(true, false)
   }
   stream.append(copy)
-  message.append(stream)
+  message.replaceChildren(stream)
 
-  const reply = document.createElement('div')
   reply.className = 'chat-reply'
-  const stamp = createTime()
-  reply.append(message)
+  const stamp = reply.querySelector<HTMLTimeElement>('time.activity-meta') ?? createTime()
+  if (!message.parentElement) reply.append(message)
   ensureReplyFooter(reply, stamp)
   if (options?.attachments?.length) {
     setReplyAttachments(reply, options.attachments, options.folderPath)
   }
-  const entry = pending ? pending.replaceWith(reply, stamp, message) : appendChatEntry(turn, reply, stamp)
+  const entry = reply.closest<HTMLElement>('.chat-entry')
+    ?? (pending ? pending.replaceWith(reply, stamp, message) : appendChatEntry(turn, reply, stamp))
 
   let resizeFrame = 0
   let renderFrame = 0

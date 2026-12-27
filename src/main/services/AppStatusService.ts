@@ -26,7 +26,7 @@ export interface AppStatusServiceDeps {
 
 export class AppStatusService extends EventEmitter {
   private state: AppStatusSnapshot = createDefaultAppStatus()
-  private inflight: Promise<AppStatusSnapshot> | null = null
+  private inflight: { channel: UpdateChannel; result: Promise<AppStatusSnapshot> } | null = null
   private initialTimer: NodeJS.Timeout | null = null
   private intervalTimer: NodeJS.Timeout | null = null
   private readonly fetchFn: typeof fetch
@@ -79,16 +79,25 @@ export class AppStatusService extends EventEmitter {
   }
 
   public async refresh(): Promise<AppStatusSnapshot> {
-    if (this.inflight) return this.inflight
-    const run = this.performFetch().finally(() => {
-      this.inflight = null
+    const channel = this.deps.getChannel?.() ?? 'stable'
+    if (this.inflight?.channel === channel) return this.inflight.result
+    const result: Promise<AppStatusSnapshot> = this.performFetch(channel).then(({ state, release }) => {
+      // A late response must not overwrite a newer check, even after switching back.
+      if (this.inflight?.result !== result) return this.inflight?.result ?? this.getState()
+      if (channel !== (this.deps.getChannel?.() ?? 'stable')) return this.refresh()
+      if (release) this.deps.onRelease?.(release.latestVersion, release.updatedAtUtc)
+      return this.setState(state)
+    }).finally(() => {
+      if (this.inflight?.result === result) this.inflight = null
     })
-    this.inflight = run
-    return run
+    this.inflight = { channel, result }
+    return result
   }
 
-  private async performFetch(): Promise<AppStatusSnapshot> {
-    const channel = this.deps.getChannel?.() ?? 'stable'
+  private async performFetch(channel: UpdateChannel): Promise<{
+    state: AppStatusSnapshot
+    release?: { latestVersion: string; updatedAtUtc: string }
+  }> {
     let lastError = 'Не удалось получить статус сервиса.'
     for (const base of this.statusUrls) {
       const controller = new AbortController()
@@ -112,12 +121,14 @@ export class AppStatusService extends EventEmitter {
           continue
         }
         const json = await response.json()
-        const release = json?.update
-        if (typeof release?.latestVersion === 'string' && typeof release.updatedAtUtc === 'string' &&
-            channel === (this.deps.getChannel?.() ?? 'stable')) {
-          this.deps.onRelease?.(release.latestVersion, release.updatedAtUtc)
+        const state = normalizeAppStatusDto(json)
+        if (!state.reachable) {
+          lastError = state.error ?? lastError
+          continue
         }
-        return this.setState(normalizeAppStatusDto(json, Date.now()))
+        const release = json?.update
+        return typeof release?.latestVersion === 'string' && typeof release.updatedAtUtc === 'string'
+          ? { state, release } : { state }
       } catch (error) {
         lastError = error instanceof Error && error.name === 'AbortError'
           ? 'Таймаут проверки статуса.'
@@ -126,12 +137,7 @@ export class AppStatusService extends EventEmitter {
         clearTimeout(timeout)
       }
     }
-    return this.setState({
-      ...this.state,
-      checkedAt: Date.now(),
-      reachable: false,
-      error: lastError
-    })
+    return { state: { ...this.state, attemptedAt: Date.now(), reachable: false, error: lastError } }
   }
 
   private setState(next: AppStatusSnapshot): AppStatusSnapshot {

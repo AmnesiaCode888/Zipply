@@ -151,7 +151,7 @@ export interface WindowApi {
     resume?: (sessionId: string, settings: any, requestId: string, agentId?: string, fallbackHistory?: AgentHistoryMessage[], expectedRunId?: string) => void
     getJournal?: (sessionId: string) => Promise<any>
     discardSession: (sessionId: string) => void
-    cancel: (requestId: string) => void
+    cancel: (requestId: string, source?: 'stop') => void
     setAccessMode?: (accessMode: 'read-only' | 'confirm' | 'automatic' | 'unrestricted') => void
     cancelSubagent?: (requestId: string, agentId: string) => void
     approve: (requestId: string, approvalId: string, approved: boolean, trustFolder?: string, remember?: boolean) => void

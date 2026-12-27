@@ -45,7 +45,7 @@ export class AuthIpcHandler {
 
     ipcMain.handle('auth:refreshProfileAndLimits', event => {
       requireMainFrame(event)
-      return this.auth.refreshProfileAndLimits()
+      return this.auth.refreshProfileAndLimits({ force: true })
     })
 
     ipcMain.handle('auth:refreshModels', event => {

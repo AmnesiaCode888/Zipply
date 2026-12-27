@@ -1,5 +1,5 @@
 import { mountTaskBudget } from '../../task-budget'
-import { formatWallet, usageLabels as names } from '../../services/usage'
+import { formatWallet, limitsFreshness, usageLabels as names } from '../../services/usage'
 import type {
   SubscriptionWindowSnapshot,
   UsageHistory,
@@ -254,6 +254,10 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
   mountTaskBudget(panel)
   const limitsCardEl = panel.querySelector<HTMLElement>('#settings-account-limits-card')
   const planEl = panel.querySelector<HTMLElement>('#settings-account-plan')
+  const freshness = document.createElement('small')
+  freshness.setAttribute('role', 'status')
+  freshness.hidden = true
+  planEl?.after(freshness)
   const activityWrapEl = panel.querySelector<HTMLElement>('#settings-account-activity-wrap')
   const activityGridEl = panel.querySelector<HTMLElement>('#settings-account-activity-grid')
   const activityMonthsEl = panel.querySelector<HTMLElement>('#settings-account-activity-months')
@@ -346,6 +350,8 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
       telegramAlertEl.hidden = !(isZipply && state.limits?.requiresTelegramLink)
     }
 
+    freshness.textContent = isAuthed ? limitsFreshness(state) : ''
+    freshness.hidden = !freshness.textContent
     if (isZipply) {
       const sub = state.limits?.subscription
       const windows = sub?.windows.filter(w => Object.hasOwn(names, w.window)) ?? []
@@ -415,6 +421,8 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
       applyState(next)
       if (next.sessionStatus === 'expired') {
         showStatus(next.lastError || 'Сессия Zipply истекла — войдите снова', 'error')
+      } else if (next.limitsStale) {
+        showStatus('Не удалось обновить баланс и лимиты.', 'error')
       } else {
         showStatus('')
       }

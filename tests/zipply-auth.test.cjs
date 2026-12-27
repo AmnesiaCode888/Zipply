@@ -158,6 +158,67 @@ test('ZipplyAuthService performs PKCE S256 loopback login, fetches me/avatar/lim
   }
 })
 
+test('limits stay fresh across late replies, slow history, failures and sign-out', async t => {
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-limits-'))
+  t.after(() => fs.rm(userDataDir, {recursive:true, force:true}))
+  const secrets = createMemorySecrets()
+  secrets.set('zipply_oauth_tokens_v1', JSON.stringify({
+    accessToken:'test', refreshToken:'test', expiresAt:Date.now()+3600000
+  }))
+  const storage = createMemoryStorage()
+  const history = Promise.withResolvers()
+  const pending = []
+  const deps = {userDataDir, storage, secrets, openExternal:async()=>{},
+    fetchFn:async url => {
+      const route = new URL(url).pathname
+      if (route.endsWith('/history')) return history.promise
+      if (route.endsWith('/limits')) {
+        const reply = Promise.withResolvers()
+        pending.push(reply)
+        return reply.promise
+      }
+      return new Response(null, {status:503})
+    }}
+  const service = new ZipplyAuthService(deps)
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const wallet = available => Response.json({wallet:{available,reserved:0}})
+  const old = service.refreshLimits()
+  await flush()
+  const fresh = service.refreshProfileAndLimits({force:true})
+  await flush()
+  assert.equal(pending.length, 2)
+  pending[1].resolve(wallet(2))
+  const state = await fresh
+  assert.equal(state.limits.wallet.available,2)
+  assert.ok(state.limitsFetchedAt)
+  assert.equal(state.limitsStale,false)
+  const cached = new ZipplyAuthService(deps).getState()
+  assert.equal(cached.limitsStale,true)
+  assert.equal(cached.limitsFetchedAt,state.limitsFetchedAt)
+  pending[0].resolve(wallet(1))
+  await old
+  history.resolve(Response.json({days:[]}))
+  await flush()
+  assert.equal(service.getState().limits.wallet.available,2)
+  for (const response of [new Response(null,{status:503}),Response.json({}),Response.json({wallet:{available:'bad'}})]) {
+    const failed = service.refreshLimits()
+    await flush()
+    pending.at(-1).resolve(response)
+    const stale = await failed
+    assert.equal(stale.limitsStale,true)
+    assert.equal(stale.limitsFetchedAt,state.limitsFetchedAt)
+    assert.equal(stale.limits.wallet.available,2)
+  }
+  const last = service.refreshLimits()
+  await flush()
+  await service.signOut()
+  pending.at(-1).resolve(wallet(3))
+  await last
+  assert.equal(service.getState().limits,null)
+  assert.equal(service.getState().limitsFetchedAt,null)
+})
+
 test('ZipplyAuthService single-flight refresh prevents rotating refresh_token races and expires on invalid_grant', async () => {
   const { ZipplyAuthService, ZipplyAuthExpiredError } = load('src/main/services/ZipplyAuthService.ts')
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-refresh-'))

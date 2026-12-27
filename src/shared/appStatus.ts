@@ -32,7 +32,10 @@ export interface AppStatusSnapshot {
   services: AppServiceComponent[]
   announcements: AppAnnouncement[]
   updatedAt: number
+  /** Time of the last successful status check. */
   checkedAt: number | null
+  /** Time of the most recent completed check, including failures. */
+  attemptedAt: number | null
   reachable: boolean
   error: string | null
 }
@@ -65,18 +68,19 @@ export function createDefaultAppStatus(): AppStatusSnapshot {
     announcements: [],
     updatedAt: 0,
     checkedAt: null,
-    reachable: true,
+    attemptedAt: null,
+    reachable: false,
     error: null
   }
 }
 
 export function normalizeAppStatusDto(raw: unknown, checkedAt = Date.now()): AppStatusSnapshot {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ...createDefaultAppStatus(), checkedAt, reachable: false, error: 'Некорректный ответ статуса.' }
+  const dto = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null
+  if (!dto || !MODES.has(dto.mode as AppServiceMode) ||
+      (dto.mode === 'maintenance' && typeof dto.blockRequests !== 'boolean')) {
+    return { ...createDefaultAppStatus(), attemptedAt: checkedAt, error: 'Некорректный ответ статуса.' }
   }
-  const dto = raw as Record<string, unknown>
-  const modeRaw = typeof dto.mode === 'string' ? dto.mode : 'operational'
-  const mode: AppServiceMode = MODES.has(modeRaw as AppServiceMode) ? (modeRaw as AppServiceMode) : 'operational'
+  const mode = dto.mode as AppServiceMode
   const services: AppServiceComponent[] = Array.isArray(dto.services)
     ? dto.services
         .map((item): AppServiceComponent | null => {
@@ -84,11 +88,9 @@ export function normalizeAppStatusDto(raw: unknown, checkedAt = Date.now()): App
           const rec = item as Record<string, unknown>
           const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 32) : ''
           const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim().slice(0, 80) : ''
-          const stRaw = typeof rec.status === 'string' ? rec.status : 'operational'
-          if (!id || !label) return null
-          const status: AppComponentStatus = COMP_STATUSES.has(stRaw as AppComponentStatus)
-            ? (stRaw as AppComponentStatus)
-            : 'operational'
+          const stRaw = rec.status as AppComponentStatus
+          if (!id || !label || !COMP_STATUSES.has(stRaw)) return null
+          const status = stRaw
           const note = typeof rec.note === 'string' && rec.note.trim() ? rec.note.trim().slice(0, 200) : undefined
           return { id, label, status, ...(note ? { note } : {}) }
         })
@@ -134,11 +136,20 @@ export function normalizeAppStatusDto(raw: unknown, checkedAt = Date.now()): App
     etaAt: typeof dto.etaAt === 'number' && Number.isFinite(dto.etaAt) && dto.etaAt > 0 ? dto.etaAt : null,
     services,
     announcements,
-    updatedAt: typeof dto.updatedAt === 'number' && Number.isFinite(dto.updatedAt) ? dto.updatedAt : checkedAt,
+    updatedAt: typeof dto.updatedAt === 'number' && Number.isFinite(dto.updatedAt) ? dto.updatedAt : 0,
     checkedAt,
+    attemptedAt: checkedAt,
     reachable: true,
     error: null
   }
+}
+
+export function statusWarning(state: AppStatusSnapshot): string {
+  if (state.reachable) return ''
+  if (state.attemptedAt === null) return 'Проверяем статус…'
+  if (state.checkedAt === null) return 'Не удалось получить статус'
+  const time = new Date(state.checkedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
+  return `Не удалось обновить статус. Данные на ${time}`
 }
 
 export function formatEtaCountdown(etaAt: number | null | undefined, now = Date.now()): string {

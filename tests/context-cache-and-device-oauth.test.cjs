@@ -212,6 +212,37 @@ test('paid task asks once, repeats identical operation, and restores a lost repl
   assert.equal(taskBudget.walletApproved,undefined)
 })
 
+test('auto mode keeps a separate exact wallet approval for each operation', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const seen = [], prompts = []
+  const cfg = {
+    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code', stream: false,
+    taskBudget: {id:'run_interactive', cap:null, scheduled:false, walletApproved:true},
+    askUser: async request => {
+      prompts.push(request)
+      return prompts.length === 2 ? 'Разрешить на всю задачу' : request.options[1]
+    },
+    requestTransport: async (url, init) => {
+      const headers = new Headers(init.headers)
+      assert.equal(url, cfg.baseUrl + '/task/chat/completions')
+      assert.equal(headers.get('x-zipply-task'), 'auto:run_interactive')
+      assert.equal(headers.get('x-zipply-budget'), 'auto')
+      seen.push(headers)
+      if (!headers.has('x-zipply-wallet')) return Response.json(
+        {error:{code:'wallet_approval_required',wallet:1200000000}}, {status:402})
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }
+  }
+  const send = () => ChatService.chat(cfg, [{role:'user', content:'go'}])
+  assert.equal((await send()).content,'ok')
+  await assert.rejects(send(), {name:'WalletApprovalCancelled'})
+  assert.deepEqual(seen.map(h=>h.get('x-zipply-wallet')), [null, '1200000000', null])
+  assert.equal(seen[0].get('idempotency-key'),seen[1].get('idempotency-key'))
+  assert.notEqual(seen[1].get('idempotency-key'),seen[2].get('idempotency-key'))
+  assert.equal(prompts.length, 2)
+  assert.deepEqual(prompts[0].options, ['Остановиться','Разрешить один запрос'])
+})
+
 test('no automatic wallet approval for cancelled, scheduled and background calls',async()=>{
   const {ChatService}=load('src/main/agent/services/ChatService.ts')
   for(const kind of ['cancel','scheduled','background']){
@@ -564,4 +595,35 @@ test('task outcome uses the actual v1 code, never guesses a budget refusal from 
       return true
     })
   }
+})
+
+test('only an explicit stop marks a manual cancellation and the first abort wins', () => {
+  const { runOutcome, stopByUser, RENDERER_INTERRUPTED } = load('src/main/agent/core/runTelemetry.ts')
+  const outcome = c => runOutcome('cancelled', '', undefined, c.signal)
+  const click = new AbortController()
+  stopByUser(click)
+  assert.equal(click.signal.reason.name, 'AbortError')
+  assert.equal(outcome(click), 9)
+  const closed = new AbortController()
+  closed.abort(RENDERER_INTERRUPTED)
+  stopByUser(closed)
+  assert.equal(outcome(closed), 10)
+  const replaced = new AbortController()
+  replaced.abort()
+  assert.equal(outcome(replaced), 0)
+  assert.equal(runOutcome('cancelled', '', {name:'WalletApprovalCancelled'}), 1)
+  assert.equal(runOutcome('error', '', undefined, click.signal), 0)
+  assert.deepEqual(['limit_rounds','limit_tokens','limit_time','no_progress','incomplete']
+    .map(reason => runOutcome(reason, '')), [11,12,13,14,15])
+})
+
+test('terminal limits require an exact machine code and keep provider failures separate', () => {
+  const { runOutcome } = load('src/main/agent/core/runTelemetry.ts')
+  const outcome = (status,code) => runOutcome('error','', {status,code})
+  assert.equal(outcome(429,'quota_exhausted'),16)
+  assert.equal(outcome(429,'rate_limit_exceeded'),17)
+  assert.equal(outcome(413,'context_length_exceeded'),18)
+  assert.equal(outcome(429,'provider_rate_limit'),19)
+  assert.equal(outcome(429,'unknown'),0)
+  assert.equal(outcome(503,'quota_exhausted'),0)
 })

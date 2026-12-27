@@ -463,7 +463,12 @@ app.whenReady().then(async () => {
     {
       onRunStarted: (params) => trayCoordinator.onAgentRunStarted(params),
       onRunStage: (params) => trayCoordinator.onAgentRunStage(params),
-      onRunFinished: (params) => trayCoordinator.onAgentRunFinished(params),
+      onRunFinished: (params) => {
+        if (authService.getState().authMode === 'zipply') {
+          void authService.refreshLimits({ force: true }).catch(() => {})
+        }
+        trayCoordinator.onAgentRunFinished(params)
+      },
       onApprovalRequested: (params) => trayCoordinator.onApprovalRequested(params),
       onApprovalResolved: (approvalId) => trayCoordinator.onApprovalResolved(approvalId),
       onQuestionRequested: (params) => trayCoordinator.onQuestionRequested(params),

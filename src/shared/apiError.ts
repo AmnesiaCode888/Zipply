@@ -133,6 +133,7 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   const reason = (match?.[3] ?? trimmed).toLowerCase().replace(/[_-]+/g, ' ')
   if (/funds in use/.test(reason)) return 'Средства временно заняты другим запросом. Дождитесь его завершения и повторите.'
   if (/task budget exceeded/.test(reason)) return 'Для этого запроса не хватает бюджета задачи. Сократите историю или выберите более дешёвую модель.'
+  if (/invalid task budget/.test(reason)) return 'Сервер отклонил настройки бюджета. Проверьте версию сервера или задайте лимит в настройках и начните новую задачу.'
   if (/task budget changed/.test(reason)) return 'У этой задачи уже зафиксирован лимит расходов. Новый лимит применяется со следующей задачи.'
   if (/wallet approval required/.test(reason)) return 'Нужно разрешение на расход из API-кошелька. Списание не выполнено.'
   if (/request released/.test(reason)) return 'Резерв снят. Запрос можно отправить заново.'

@@ -1,4 +1,4 @@
-import { taskBudgetCents } from './task-budget'
+import { taskBudgetNano } from './task-budget'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { shortHistory } from '../../shared/contextHandoff'
 export function selectedModel(): string {
@@ -62,22 +62,22 @@ export function chooseHistory(
       return { name, value, bytes }
     })).then(rows => {
       if (!dialog.isConnected) return
-      const cap = taskBudgetCents() * 1e7
+      const cap = taskBudgetNano()
       const full = rows[rows.length - 1]
       const brief = shortened ? rows[0].value : null
-      const fits = !!brief && brief.minWallet <= brief.cash && brief.minimum <= cap
+      const fits = !!brief && brief.minWallet <= brief.cash && (cap === null || brief.minimum <= cap)
       const advice = full.value ? modelAdvice(full.value, cap, true, fits) : full.bytes > 4000000 ? oversized : ''
       const sample = full.value ?? rows[0].value
       preview.textContent = rows.map(({ name, value }) => {
         if (!value) return name + ' — оценка недоступна'
-        const blocked = value.minWallet > value.cash || value.minimum > cap
+        const blocked = value.minWallet > value.cash || (cap !== null && value.minimum > cap)
         return name + ' — ' + dollars(value.total) +
           (value.wallet ? ' (из кошелька ' + dollars(value.wallet) + ')' : '') +
           (blocked ? ' · может не хватить даже на короткий ответ' : '')
       }).join('\n')
       if (sample) {
         preview.textContent += '\n' + (sample.included ? 'Остаток тарифа ' + dollars(sample.available) + '. ' : '') +
-          'Кошелёк ' + dollars(sample.cash) + '. Лимит задачи ' + dollars(cap) + '.'
+          'Кошелёк ' + dollars(sample.cash) + '.' + (cap === null ? '' : ' Лимит задачи ' + dollars(cap) + '.')
         preview.prepend('Примерный резерв на текст и ответ до ' + sample.output + ' токенов\n')
         preview.append('\nИтог зависит от длины ответа, вложений и инструментов. Для оплаты из кошелька нужно ваше согласие.')
       }

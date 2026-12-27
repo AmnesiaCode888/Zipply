@@ -8,6 +8,13 @@ import { buildZipplyClientHeaders, type BugReportInput, type TelemetryStatus } f
 import type { AppStorage } from './AppStorage'
 import type { ZipplyAuthService } from './ZipplyAuthService'
 
+// Preserve task outcomes before ancillary samples when the bounded queue fills.
+function priority(sample: Record<string, number>): number {
+  if (sample.kind === 1) return 3
+  if (sample.kind === 5) return sample.transport || sample.status >= 400 ? 2 : 0
+  return 1
+}
+
 const ENABLED_KEY = 'zipply_telemetry_enabled_v1'
 const INSTALL_ID_KEY = 'zipply_telemetry_install_id_v1'
 const PENDING_CRASH_DIR = 'pending-crashes'
@@ -130,8 +137,9 @@ export class TelemetryService {
     if (!id) return
     if (this.owner !== id) { this.samples = []; this.owner = id }
     if (this.samples.length >= 24) {
-      if (sample.kind === 5 && !sample.transport && sample.status < 400) return
-      this.samples.shift()
+      const lowest = Math.min(...this.samples.map(priority))
+      if (priority(sample) < lowest) return
+      this.samples.splice(this.samples.findIndex(row => priority(row) === lowest), 1)
     }
     this.samples.push({ ...sample, at: Date.now() })
     if (!this.sampleTimer) {
@@ -362,7 +370,7 @@ export class TelemetryService {
     if (this.delivering) return false
     if (this.owner !== this.deps.authService.getState?.().profile?.id) this.samples = []
     this.samples = this.samples.filter(s => Date.now() - s.at < 600000)
-    const batch = this.samples.slice(0,12)
+    const batch = [...this.samples].sort((a, b) => priority(b) - priority(a)).slice(0, 12)
     const cpu = process.cpuUsage(this.lastCpu)
     const cpuPct = Math.round((cpu.user + cpu.system) / Math.max(1,Date.now()-this.cpuTime) / 10)
     this.lastCpu = process.cpuUsage()

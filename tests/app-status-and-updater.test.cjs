@@ -71,6 +71,86 @@ test('AppStatusService falls back across URLs and reports maintenance snapshot',
   assert.equal(state.title, 'Медленные ответы')
 })
 
+test('failed or malformed status checks leave the last confirmed maintenance in place until recovery', async () => {
+  const { AppStatusService } = load('src/main/services/AppStatusService.ts')
+  const { statusWarning } = load('src/shared/appStatus.ts')
+  const responses = [
+    new Response(null, {status:503}),
+    Response.json({mode:'maintenance',blockRequests:true,updatedAt:123,title:'Плановые работы'}),
+    new Response(null, {status:503}),
+    Response.json({mode:'unknown'}),
+    Response.json({mode:'maintenance'}),
+    Response.json({mode:'operational',updatedAt:456})
+  ]
+  const service = new AppStatusService({
+    currentVersion:'1.0.0', statusApiUrls:['https://example.test/status'], fetchFn:async () => responses.shift()
+  })
+  assert.equal(service.getState().reachable,false)
+  assert.equal(service.getState().attemptedAt,null)
+  assert.match(statusWarning(service.getState()), /Проверяем/)
+  const first = await service.refresh()
+  assert.equal(first.checkedAt,null)
+  assert.ok(first.attemptedAt)
+  assert.equal(first.error,'HTTP 503')
+  assert.match(statusWarning(first), /Не удалось получить/)
+  const confirmed = await service.refresh()
+  assert.ok(confirmed.checkedAt)
+  assert.equal(confirmed.attemptedAt,confirmed.checkedAt)
+  for (let i=0; i<3; i++) {
+    const stale = await service.refresh()
+    assert.equal(stale.reachable,false)
+    assert.equal(stale.checkedAt,confirmed.checkedAt)
+    assert.ok(stale.attemptedAt >= stale.checkedAt)
+    assert.equal(stale.updatedAt,123)
+    assert.equal(stale.mode,'maintenance')
+    assert.equal(stale.blockRequests,true)
+    assert.match(statusWarning(stale), /Данные на/)
+  }
+  const recovered = await service.refresh()
+  assert.equal(recovered.reachable,true)
+  assert.equal(recovered.error,null)
+  assert.equal(recovered.blockRequests,false)
+  assert.equal(recovered.updatedAt,456)
+  assert.equal(statusWarning(recovered),'')
+})
+
+test('old channel cannot overwrite new status or announce a release after concurrent refreshes', async () => {
+  const { AppStatusService } = load('src/main/services/AppStatusService.ts')
+  let channel = 'stable'
+  const pending = [], releases = [], changes = []
+  const service = new AppStatusService({
+    currentVersion:'1.0.0', getChannel:() => channel, onRelease:v => releases.push(v),
+    statusApiUrls:['https://example.test/status'],
+    fetchFn:url => new Promise(resolve => pending.push({channel:new URL(url).searchParams.get('channel'),resolve}))
+  })
+  service.on('state-changed', state => changes.push(state.mode))
+  const old = service.refresh()
+  const same = service.refresh()
+  channel = 'beta'
+  const latest = service.refresh()
+  assert.deepEqual(pending.map(x => x.channel),['stable','beta'])
+  pending[1].resolve(Response.json({mode:'degraded',update:{latestVersion:'2.0.0-beta',updatedAtUtc:'today'}}))
+  await latest
+  pending[0].resolve(Response.json({mode:'operational',update:{latestVersion:'1.0.1',updatedAtUtc:'yesterday'}}))
+  for (const state of await Promise.all([old,same])) assert.equal(state.mode,'degraded')
+  assert.deepEqual(changes,['degraded'])
+  assert.deepEqual(releases,['2.0.0-beta'])
+})
+
+test('a channel change during a failed poll starts a fresh check even without a second caller', async () => {
+  const { AppStatusService } = load('src/main/services/AppStatusService.ts')
+  let channel = 'stable'
+  const service = new AppStatusService({
+    currentVersion:'1.0.0', getChannel:() => channel, statusApiUrls:['https://example.test/status'],
+    fetchFn:async url => {
+      if (new URL(url).searchParams.get('channel') === 'beta') return Response.json({mode:'degraded'})
+      channel = 'beta'
+      return new Response(null,{status:503})
+    }
+  })
+  assert.equal((await service.refresh()).mode,'degraded')
+})
+
 test('UpdateService supports beta channel from backend, verifies SHA-256, rejects bad hashes, and installs silently', async () => {
   const { UpdateService } = load('src/main/services/UpdateService.ts')
   const { compareVersions, isUpdateAvailable } = load('src/shared/updates.ts')
@@ -185,7 +265,7 @@ test('status poll reports the release revision and a replacement installer inval
     const seen = []
     const status = new AppStatusService({
       currentVersion: '1.0.0', onRelease: (...args) => seen.push(args),
-      fetchFn: async () => Response.json({update:payload})
+      fetchFn: async () => Response.json({mode:'operational',update:payload})
     })
     await status.refresh()
     assert.deepEqual(seen, [[payload.latestVersion, payload.updatedAtUtc]])

@@ -366,6 +366,18 @@
   -webkit-mask: none;
 }
 
+.composer-stop-extra[data-resume]::before,
+.composer-send[data-resume='true'] .ui-icon {
+  border-radius: 0;
+  width: 15px;
+  height: 17px;
+  margin-left: 3px;
+  background: currentColor;
+  mask: none;
+  -webkit-mask: none;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
 .composer-send:enabled:hover {
   background-color: color-mix(in srgb, var(--accent) 90%, white);
 }
@@ -1324,7 +1336,6 @@
 .model-handoff,
 .model-handoff button,
 .model-cost-hint,
-.settings-limit-header[for="settings-task-budget"],
 .settings-funding-hint,
 .question-card,
 .question-card button,

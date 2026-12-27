@@ -12,7 +12,8 @@ import type { SandboxPolicyConfigLike } from '../../../../shared/sandbox'
 export interface ChatConfig extends SandboxPolicyConfigLike {
   authMode?: AuthMode
   cacheAccount?: string
-  taskBudget?: { id: string; cap: number; scheduled: boolean; walletApproved?: boolean }
+  /** null keeps operation recovery and per-request consent without a task-wide cap. */
+  taskBudget?: { id: string; cap: number | null; scheduled: boolean; walletApproved?: boolean }
   onWalletWait?: (active: boolean) => void
   trackOperation?: (id: string | null) => Promise<void>
   backgroundRequest?: boolean
@@ -63,6 +64,7 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   beforeTeamFinal?: () => Promise<string | undefined>
   onFinalizing?: (finalizing: boolean) => void
   resumeContext?: string
+  resumePartialText?: string
   resumeHasAppliedMutation?: boolean
   onRunCheckpoint?: (checkpoint: RunJournalCheckpoint) => Promise<void>
   onMutationStart?: (call: JournalToolStart, checkpoint?: RunJournalCheckpoint) => Promise<string | undefined>

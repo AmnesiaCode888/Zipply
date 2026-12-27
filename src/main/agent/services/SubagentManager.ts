@@ -419,7 +419,7 @@ export class SubagentManager extends EventEmitter {
       // Capture the original in the parent's turn, without publishing child history into its journal.
       onBeforeMutate: effectiveReadOnly ? undefined : parentConfig.onBeforeMutate,
       userPromptPath: undefined, onUserPromptUpdated: undefined,
-      resumeContext: undefined, resumeHasAppliedMutation: undefined,
+      resumeContext: undefined, resumePartialText: undefined, resumeHasAppliedMutation: undefined,
       runLimits: { ...parentConfig.runLimits, rounds: 20 }
     }
     record.running = (async () => {

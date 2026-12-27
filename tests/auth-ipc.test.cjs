@@ -50,7 +50,10 @@ test('AuthIpcHandler registers all auth channels, enforces mainFrame, and opens 
     startSignIn: async () => ({ authMode: 'zipply', sessionStatus: 'authenticated' }),
     cancelSignIn: () => {},
     signOut: async () => ({ authMode: 'unselected', sessionStatus: 'signed_out' }),
-    refreshProfileAndLimits: async () => ({ authMode: 'zipply', sessionStatus: 'authenticated' }),
+    refreshProfileAndLimits: async options => {
+      assert.deepEqual(options, {force:true})
+      return {authMode:'zipply', sessionStatus:'authenticated'}
+    },
     refreshModels: async () => ({ authMode: 'zipply', sessionStatus: 'authenticated' }),
     enterGuestMode: () => ({ authMode: 'guest', sessionStatus: 'signed_out' })
   })
@@ -77,6 +80,7 @@ test('AuthIpcHandler registers all auth channels, enforces mainFrame, and opens 
 
   const okEvent = { senderFrame: mainFrame, sender: { mainFrame } }
   assert.equal(handlers.get('auth:getState')(okEvent).authMode, 'zipply')
+  await handlers.get('auth:refreshProfileAndLimits')(okEvent)
   await handlers.get('auth:openSessionsWeb')(okEvent)
   assert.throws(() => handlers.get('auth:openTopUp')(badEvent))
   await handlers.get('auth:openTopUp')(okEvent, 'https://other.invalid/')

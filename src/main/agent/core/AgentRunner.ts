@@ -1,5 +1,5 @@
 import { TurnTiming } from '../../../shared/turnTiming'
-import { runOutcome } from './runTelemetry'
+import { runOutcome, wasStoppedByUser } from './runTelemetry'
 import { measure, taskContext } from '../../services/PerformanceSamples'
 import { AgentBase } from './AgentBase'
 import type { ToolBase, ToolExecutionPolicy, ToolResult } from './ToolBase'
@@ -180,12 +180,12 @@ export class AgentRunner {
         ...(taskOutcome ? { taskOutcome } : {}),
         ...(message ? { message } : {})
       }
-      const outcome = runOutcome(reason, message ?? '', detail instanceof Error ? detail : undefined)
+      const outcome = runOutcome(reason, message ?? '', detail instanceof Error ? detail : undefined, abortSignal)
       const { approvalMs } = timing.sample()
       measure({ kind: isChildRun ? 2 : 1, ...perf, approvalMs, outcome, repeatedReads, repeatedTests,
         ms: summary.elapsedMs, steps: iteration, done: Number(reason === 'completed'),
         fail: Number(reason === 'error'), stop: Number(reason === 'cancelled' || Boolean(abortSignal?.aborted)),
-        interrupted: Number(reason === 'error' && outcome !== 4 && outcome !== 5 && perf.firstToken > 0),
+        interrupted: Number(reason === 'error' && ![4,5,16,17,18].includes(outcome) && perf.firstToken > 0),
         files: filesTouched.length, verified: Number(summary.verificationStatus === 'verified'),
         input: rawUsage.promptTokens ?? 0, output: rawUsage.completionTokens ?? 0 })
       debugLogger.log('agent', 'run_finish', {
@@ -364,6 +364,7 @@ export class AgentRunner {
     // Compaction can also publish history while a response is still in flight.
     // Keep its key until there is an answer or a complete tool/result pair.
     let responseReady = false
+    let resumePrefix = resumed ? config.resumePartialText ?? '' : ''
     const checkpoint = (appliedSteers?: readonly string[], batchStart?: number): RunJournalCheckpoint => {
       let source = messages.slice(1)
       let includesResponse = responseReady
@@ -377,6 +378,7 @@ export class AgentRunner {
         source = [...messages.slice(1, batchStart), ...(calls?.length ? [{ ...assistant, tool_calls: calls }, ...results] : [])]
       }
       return {
+        ...(includesResponse && config.resumePartialText ? { partialText: null } : {}),
         ...(includesResponse && config.trackOperation ? { pendingOperation: null } : {}),
         history: toSavedHistory(source.filter(message => !isInternalContextMessage(message))),
         taskState: { ...taskSnapshot(), recentAttempts: [...recentStepFingerprints], exploration: exploration.snapshot() },
@@ -771,9 +773,17 @@ export class AgentRunner {
       let response
       let streamed = false
       let streamedContent = ''
+      // A model can echo its entire prior answer, split across arbitrary chunks.
+      // Delay only the matching prefix. On a mismatch emit all held characters.
+      let matchingPrefix = false
+      let held = ''
+      const suffix = (text: string): string =>
+        resumePrefix && text.startsWith(resumePrefix) ? text.slice(resumePrefix.length) : text
       let abortedBySteer = false
       const sendRequest = async (requestMessages: OpenAiMessage[], modelOverride?: string) => {
         streamedContent = ''
+        matchingPrefix = Boolean(resumePrefix)
+        held = ''
         abortedBySteer = false
         const modelStart = Date.now()
         perf.calls++
@@ -812,6 +822,14 @@ export class AgentRunner {
           }
           const insertAt = lastUserIndex >= 0 ? lastUserIndex + 1 : modelMessages.length
           modelMessages.splice(insertAt, 0, visualMessage)
+        }
+        if (resumePrefix) {
+          // Model-only context. The journal and UI get one joined assistant message.
+          modelMessages.push(
+            { role: 'assistant', content: resumePrefix },
+            { role: 'user', name: ContextCompactor.RESUME_CONTEXT_NAME,
+              content: '<system_reminder>Продолжи ответ точно со следующего символа, сохраняя пробелы, язык и разметку. Уже показанный текст не повторяй. Не упоминай паузу. Не повторяй выполненные действия.</system_reminder>' }
+          )
         }
         requestContext = {
           modelId: modelOverride || effectiveChatConfig.model,
@@ -875,6 +893,14 @@ export class AgentRunner {
                 if (!perf.firstToken && chunk.trim()) perf.firstToken = timing.sample().ms
                 if (previousChunk) perf.gap = Math.max(perf.gap, now - previousChunk)
                 previousChunk = now
+              }
+              if (matchingPrefix) {
+                held += chunk
+                if (held.length < resumePrefix.length && resumePrefix.startsWith(held)) return
+                chunk = suffix(held)
+                held = ''
+                matchingPrefix = false
+                if (!chunk) return
               }
               streamedContent += chunk
               safeEmit({ type: 'token', content: chunk, roundId })
@@ -942,6 +968,8 @@ export class AgentRunner {
               attemptId = retry.attempt
               streamed = false
               streamedContent = ''
+              matchingPrefix = Boolean(resumePrefix)
+              held = ''
               for (const state of streamStates.values()) clearTimeout(state.timer)
               streamStates.clear()
               previews.clear()
@@ -1006,7 +1034,11 @@ export class AgentRunner {
           safeEmit({ type: 'assistant_commentary', content: `Ответ остановлен фильтром провайдера — повторяю раунд на резервной модели ${fallbackModel}.`, roundId })
           response = await sendRequest(messages, fallbackModel)
         }
+        abortSignal?.throwIfAborted()
       } catch (err: unknown) {
+        if (!parentBlackboard && abortSignal && wasStoppedByUser(abortSignal) && streamedContent) {
+          await config.onRunCheckpoint?.({ ...checkpoint(), partialText: resumePrefix + streamedContent })
+        }
         if (abortedBySteer && !abortSignal?.aborted && hasPendingSteers()) {
           safeEmit({ type: 'round_end', roundId, hasToolCalls: false })
           await drainSteers(streamedContent ? { content: streamedContent } : undefined)
@@ -1037,6 +1069,15 @@ export class AgentRunner {
           ...(cacheHitRate !== undefined ? { cacheHitRate } : {})
         })
       }
+      const newContent = suffix(response.content)
+      if (resumePrefix) {
+        if (!streamedContent && newContent) {
+          safeEmit({ type: 'token', content: newContent, roundId })
+          streamed = true
+        }
+        response = { ...response, content: resumePrefix + newContent }
+        resumePrefix = ''
+      }
       const responseIncomplete = Boolean(response.status && response.status !== 'completed')
       const hasToolCalls = !responseIncomplete && Boolean(response.toolCalls?.length)
       if (responseIncomplete || hasToolCalls) {
@@ -1046,8 +1087,8 @@ export class AgentRunner {
       if (responseIncomplete) {
         const outputLimit = response.status === 'incomplete' &&
           ['length', 'max_tokens', 'max_output_tokens'].includes(response.incompleteReason ?? '')
-        if (!streamed && response.content) {
-          safeEmit({ type: 'token', content: response.content, roundId })
+        if (!streamed && newContent) {
+          safeEmit({ type: 'token', content: newContent, roundId })
         }
         if (response.content || (!outputLimit && response.reasoningContent)) {
           const partialMsg: OpenAiMessage = { role: 'assistant', content: response.content || '' }
@@ -1238,7 +1279,7 @@ export class AgentRunner {
           continue
         }
         stages.close(undefined, roundId)
-        if (!streamed && visibleText) safeEmit({ type: 'token', content: response.content, roundId })
+        if (!streamed && visibleText && newContent) safeEmit({ type: 'token', content: newContent, roundId })
         if (finalNote) safeEmit({ type: 'token', content: finalNote, roundId })
         const finalMsg: OpenAiMessage = { role: 'assistant', content: finalContent }
         if (response.reasoningContent) finalMsg.reasoning_content = response.reasoningContent

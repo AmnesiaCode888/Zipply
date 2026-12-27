@@ -5,6 +5,7 @@ import {
   saveSettings,
   type AppSettings
 } from '../../services/settingsService'
+import { statusWarning, type AppStatusSnapshot } from '../../../../shared/appStatus'
 import { formatByteSize } from '../../services/workspaceContext'
 import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
 
@@ -257,11 +258,17 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     void updater.openDownload?.()
   })
 
+  const changeChannel = (channel: 'stable' | 'beta'): void => {
+    void window.api?.updates?.setPreferences?.({ channel }).then(state => {
+      applyUpdateState(state)
+      return window.api?.status?.refresh()
+    }).catch(() => {})
+  }
   channelStableBtn?.addEventListener('click', () => {
-    void window.api?.updates?.setPreferences?.({ channel: 'stable' }).then(applyUpdateState).catch(() => {})
+    changeChannel('stable')
   })
   channelBetaBtn?.addEventListener('click', () => {
-    void window.api?.updates?.setPreferences?.({ channel: 'beta' }).then(applyUpdateState).catch(() => {})
+    changeChannel('beta')
   })
   autoDownloadSwitch?.addEventListener('click', () => {
     const next = autoDownloadSwitch.getAttribute('aria-checked') !== 'true'
@@ -274,19 +281,17 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     void window.api?.updates?.setPreferences?.({ autoInstallOnQuit: next }).then(applyUpdateState).catch(() => {})
   })
 
-  const applyServiceStatus = (st: { mode: string; title?: string; reachable?: boolean }): void => {
+  const applyServiceStatus = (st: AppStatusSnapshot): void => {
     if (serviceStatusDot) {
       serviceStatusDot.dataset.level = st.reachable === false ? 'warning' : st.mode
     }
     if (serviceStatusLabel) {
       serviceStatusLabel.textContent =
-        st.reachable === false
-          ? 'Нет связи со статусом'
-          : st.mode === 'maintenance'
-            ? st.title || 'Технические работы'
-            : st.mode === 'degraded'
-              ? st.title || 'Возможны задержки'
-              : 'Все сервисы работают'
+        statusWarning(st) || (st.mode === 'maintenance'
+          ? st.title || 'Технические работы'
+          : st.mode === 'degraded'
+            ? st.title || 'Возможны задержки'
+            : 'Все сервисы работают')
     }
   }
   if (window.api?.status?.getState) {

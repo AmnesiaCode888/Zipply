@@ -3593,8 +3593,8 @@ rendererTest('Файлы opens images (blob under CSP), videos, and SQLite datab
   await page.waitForFunction(prev => (document.querySelector('.ws-term-sessions')?.scrollLeft ?? 0) > prev, beforeScroll)
 })
 
-async function setupPersistentAgent(page) {
-  await page.addInitScript(() => {
+async function setupPersistentAgent(page, withJournal = false) {
+  await page.addInitScript(withJournal => {
     const readSaved = () => {
       try {
         return JSON.parse(localStorage.getItem('__mock_saved_sessions') || '[]')
@@ -3645,7 +3645,11 @@ async function setupPersistentAgent(page) {
         removeListeners: () => listeners.clear()
       }
     }
-  })
+    if (withJournal) {
+      window.api.agent.getJournal = async () => JSON.parse(localStorage.getItem('__journal'))
+      window.api.agent.resume = () => { window.__continued = true }
+    }
+  }, withJournal)
 
   await page.goto(rendererUrl)
 }
@@ -3976,6 +3980,70 @@ rendererTest('intermediate round narration folds into stage details, final answe
   assert.match(await page.locator('.activity-actions').textContent(), /Промежуточная мысль.*Создаю bot\.py/)
 })
 
+rendererTest('manual stop via Escape restores the continue button after reload', async page => {
+  page.setDefaultTimeout(4000)
+  await setupPersistentAgent(page, true)
+  await sendMessage(page, 'Сохрани ответ')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const requestId = await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    window.__emitAgentEvent({ type: 'token', content: 'Начало', roundId: 'r1', requestId })
+    return requestId
+  })
+  await page.locator('.composer-input').press('Escape')
+  await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('Начало'))
+  await page.evaluate(requestId => {
+    localStorage.setItem('__journal', JSON.stringify({ requestId, checkpointId: requestId, manualStop: true, runId: 'saved', canResume: true, partialText: 'Начало' }))
+  }, requestId)
+  await page.reload()
+  await page.locator('#sidebar-workspace').click()
+  await page.locator('.sidebar-chat-button').first().click()
+  await page.locator('.composer-send[data-resume="true"]').click()
+  await page.waitForFunction(() => window.__continued)
+  assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
+})
+
+rendererTest('manual stop resumes the same reply only for the matching journal', async page => {
+  await setupPersistentAgent(page)
+  await page.evaluate(() => {
+    window.__resumes = []
+    window.api.agent.getJournal = async () => window.__journal
+    window.api.agent.resume = (sessionId, settings, requestId, agent, fallback, expectedRunId) =>
+      window.__resumes.push({ requestId, expectedRunId, fallback })
+  })
+  await sendMessage(page, 'Составь список')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    window.__journal = { requestId: 'stale', runId: 'run-1', manualStop: true, canResume: true, partialText: 'Первый пункт' }
+    window.__emitAgentEvent({ type: 'token', content: 'Первый пункт', roundId: 'r1', requestId })
+  })
+  const reply = page.locator('.chat-reply .chat-message-assistant')
+  await reply.filter({ hasText: 'Первый пункт' }).waitFor()
+  const send = page.locator('.composer-send')
+  await send.click()
+  await page.locator('.composer-send[data-resume="true"]').waitFor()
+  assert.equal(await send.getAttribute('aria-label'), 'Продолжить')
+  assert.equal(await page.locator('.chat-restart-row').count(), 0)
+  await send.click()
+  await page.locator('.resume-warning').waitFor()
+  assert.equal(await page.evaluate(() => window.__resumes.length), 0)
+  await page.evaluate(() => { window.__journal.requestId = window.__chatCalls[0].requestId })
+  await send.click()
+  await page.waitForFunction(() => window.__resumes.length === 1)
+  assert.equal(await send.getAttribute('data-stop'), 'true')
+  assert.equal(await page.evaluate(() => window.__resumes[0].expectedRunId), 'run-1')
+  await page.evaluate(() => {
+    const requestId = window.__resumes[0].requestId
+    window.__emitAgentEvent({ type: 'token', content: ' и второй.', roundId: 'r2', requestId })
+    window.__emitAgentEvent({ type: 'done', requestId })
+  })
+  await reply.filter({ hasText: 'Первый пункт и второй.' }).waitFor()
+  assert.equal(await reply.count(), 1)
+  assert.equal(await page.evaluate(() => window.__chatCalls.length), 1)
+  await page.waitForFunction(() => document.querySelector('.composer-send').disabled)
+})
+
 rendererTest('live turn shows interactive question_request options and temporary "Я всё ещё работаю" status on slow progress', async page => {
   await page.addInitScript(() => {
     const listeners = new Set()
@@ -3990,6 +4058,8 @@ rendererTest('live turn shows interactive question_request options and temporary
         chat: (_h, _s, requestId) => { window.__chatCalls.push({ requestId }) },
         steer: () => {},
         cancel: requestId => { window.__cancelledRequests.push(requestId) },
+        getJournal: async () => ({ requestId: window.__cancelledRequests.at(-1), canResume: true, runId: 'run', manualStop: true }),
+        resume: (_session, _settings, requestId) => window.__chatCalls.push({ requestId }),
         discardSession: () => {},
         approve: () => {},
         answer: (requestId, questionId, answer) => { window.__answers.push({ requestId, questionId, answer }) },
@@ -4126,15 +4196,16 @@ rendererTest('live turn shows interactive question_request options and temporary
   assert.equal(await page.locator('.composer-send').getAttribute('data-stop'), 'true')
   await page.locator('.composer-send').click()
   await page.waitForFunction(id => window.__cancelledRequests.includes(id), secondReqId)
-  await page.locator('.chat-restart-row button').click()
+  await page.locator('.composer-send[data-resume="true"]').click()
   await page.waitForFunction(() => window.__chatCalls.length === 3)
   assert.equal(await page.getByText('Долгая задача', {exact:true}).count(), 1)
   await page.locator('.composer-input').fill('Уточнение')
   await page.locator('.composer-stop-extra').click()
   await page.waitForFunction(() => window.__cancelledRequests.includes(window.__chatCalls[2].requestId))
-  await page.locator('.composer-input').fill('')
-  await page.locator('.chat-restart-row button').click()
+  await page.locator('.composer-stop-extra[aria-label="Продолжить"]').click()
   await page.waitForFunction(() => window.__chatCalls.length === 4)
+  assert.equal(await page.locator('.composer-input').innerText(), 'Уточнение')
+  await page.locator('.composer-input').fill('')
   await page.evaluate(() => {
     window.api.auth = { openTopUp: async () => { window.__topUp = true } }
     window.__emitAgentEvent({ type:'error', topUp:'wallet', message:'API error HTTP 402: insufficient balance', requestId:window.__chatCalls[3].requestId })
@@ -7418,6 +7489,38 @@ rendererTest('text-only model rejects photos before upload and leaves typed text
   assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
   await page.locator('#composer-model').evaluate(el => { el.dataset.modelId = 'glm-5.3-flash' })
   assert.equal(await photoWarning.textContent(), '')
+})
+
+rendererTest('cost hint follows draft bytes and wallet changes and ignores late replies', async page => {
+  page.setDefaultTimeout(4000)
+  await setupPersistentAgent(page)
+  await page.evaluate(() => {
+    window.__quotes = []
+    window.api.provider = {quoteHistory: (model, bytes) => new Promise(resolve => {
+      window.__quotes.push({model, bytes, finish: cash => resolve({
+        model, included:false, hasPlan:false, cash, wallet:100, minWallet:100,
+        minimum:100, total:100, output:128, available:0, reference:0, allowance:0
+      })})
+    })}
+    document.querySelector('#composer-model').dataset.modelId = 'quote-test'
+  })
+  const input = page.locator('.composer-input')
+  const hint = page.locator('.model-cost-hint')
+  await page.waitForFunction(() => window.__quotes.length === 1)
+  await input.fill('я'.repeat(1000))
+  await page.waitForFunction(() => window.__quotes.length === 2)
+  assert.equal(await page.evaluate(() => window.__quotes[1].bytes - window.__quotes[0].bytes), 2000)
+  await page.evaluate(() => window.__quotes[1].finish(0))
+  await hint.filter({hasText:'средств не хватит'}).waitFor()
+  await page.evaluate(() => window.__quotes[0].finish(500))
+  assert.match(await hint.textContent(), /средств не хватит/)
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('zipply:auth-state-changed', {
+    detail:{authMode:'zipply',sessionStatus:'authenticated',limits:{wallet:{available:500}}}
+  })))
+  await page.waitForFunction(() => window.__quotes.length === 3)
+  await page.evaluate(() => window.__quotes[2].finish(500))
+  assert.equal(await hint.textContent(), '')
+  assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
 })
 
 rendererTest('model handoff preserves draft on cancel and sends only the chosen history', async page => {

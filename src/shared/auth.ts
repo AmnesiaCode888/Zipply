@@ -116,6 +116,8 @@ export interface ZipplyAuthState {
   profile: ZipplyUserProfile | null
   avatarVersion: number
   limits: ZipplyLimitsSnapshot | null
+  limitsFetchedAt?: number | null
+  limitsStale?: boolean
   history?: UsageHistory | null
   models: ZipplyCodeModel[]
   modelsFetchedAt: number | null
@@ -187,6 +189,13 @@ export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot 
   const active = asRecord(dto.active)
   const subRaw = asRecord(dto.subscription)
   const walletRaw = asRecord(dto.wallet)
+  // Some older servers return only the legacy windows. An empty object or
+  // a malformed wallet must not turn a previous balance into a fresh zero.
+  if (dto.wallet != null && (!walletRaw || !Number.isFinite(walletRaw.available) ||
+    (walletRaw.balance != null && !Number.isFinite(walletRaw.balance)) ||
+    (walletRaw.reserved != null && !Number.isFinite(walletRaw.reserved)))) return null
+  if (!walletRaw && !Array.isArray(subRaw?.windows) &&
+    ![dto.fiveHours, dto.week, dto.cycle].some(w => Number.isFinite(asRecord(w)?.limit))) return null
   const rawSubWindows = Array.isArray(subRaw?.windows) ? subRaw.windows : []
   const subscription: ZipplySubscriptionSnapshot | null = subRaw
     ? {

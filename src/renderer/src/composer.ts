@@ -1,5 +1,6 @@
+import { subscribeAuthState } from './services/authService'
 import { modelAdvice } from '../../shared/modelQuote'
-import { taskBudgetCents } from './task-budget'
+import { TASK_BUDGET_CHANGED, taskBudgetNano } from './task-budget'
 import { chooseHistory, selectedModel, historySize, oversized } from './model-handoff'
 import { allowsImages, imageWarning } from '../../shared/modelImages'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
@@ -97,11 +98,17 @@ if (form && input && tray && send && field && header && feed && list) {
   const projects = createProjectsController()
 
   let syncSendButton = (): void => {}
+  let syncModelHint = (): void => {}
+  let draftRevision = 0
   let getActiveFolderPath = (): string | undefined => fallbackWorkspacePath
   const composerEditor = createComposerEditor({
     inputEl: input,
     trayEl: tray,
-    onChange: () => { syncSendButton() },
+    onChange: () => {
+      syncSendButton()
+      draftRevision++
+      syncModelHint()
+    },
     onOpenImage: itemId => {
       const media = composerEditor.getItems().filter(item => (item.kind === 'image' || item.kind === 'video') && item.previewUrl)
       if (!media.length) return
@@ -381,6 +388,11 @@ if (form && input && tray && send && field && header && feed && list) {
   planButton?.addEventListener('click', togglePlanning)
   planChip?.addEventListener('click', togglePlanning)
 
+  const unsent = new WeakMap<HTMLElement, () => ChatTurnHandle>()
+  const stoppedTurn = () => {
+    const turn = list.lastElementChild
+    return turn instanceof HTMLElement && turn.dataset.stoppedRequestId ? turn : null
+  }
   syncSendButton = (): void => {
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
     const busy = Boolean(activeTurn)
@@ -390,16 +402,29 @@ if (form && input && tray && send && field && header && feed && list) {
       || composerEditor.getItems().some(item => item.status === 'ready')
     ) && !composerEditor.hasUploading()
     const stopMode = Boolean(busy && activeTurn?.cancel && !hasSendable)
-    if (stopExtra) stopExtra.hidden = !activeTurn?.cancel || stopMode
-    send.disabled = !hasSendable && !stopMode
-    send.type = stopMode ? 'button' : 'submit'
-    if (stopMode) {
+    const paused = !busy && !composerEditor.hasUploading() ? stoppedTurn() : null
+    const resumeMode = Boolean(paused && !hasSendable)
+    if (stopExtra) {
+      stopExtra.hidden = !hasSendable || !(activeTurn?.cancel || paused)
+      stopExtra.disabled = Boolean(paused?.dataset.resuming)
+      stopExtra.ariaLabel = paused ? 'Продолжить' : 'Остановить работу'
+      stopExtra.title = paused ? 'Продолжить' : 'Остановить работу (Esc)'
+      stopExtra.toggleAttribute('data-resume', Boolean(paused))
+    }
+    send.disabled = resumeMode ? Boolean(paused?.dataset.resuming) : !hasSendable && !stopMode
+    send.type = stopMode || resumeMode ? 'button' : 'submit'
+    delete send.dataset.stop
+    delete send.dataset.resume
+    if (resumeMode) {
+      send.dataset.resume = 'true'
+      send.ariaLabel = send.title = 'Продолжить'
+      if (sendIcon) sendIcon.className = 'ui-icon'
+    } else if (stopMode) {
       send.dataset.stop = 'true'
       send.ariaLabel = 'Остановить работу'
       send.title = 'Остановить работу (Esc)'
       if (sendIcon) sendIcon.className = 'ui-icon pack-icon icon-stop'
     } else {
-      delete send.dataset.stop
       send.ariaLabel = busy ? 'Добавить в работу' : idleSendLabel
       if (busy) send.title = 'Добавить в работу (Enter)'
       else send.removeAttribute('title')
@@ -407,7 +432,6 @@ if (form && input && tray && send && field && header && feed && list) {
     }
   }
 
-  let syncModelHint = (): void => {}
   const syncComposer = (): void => {
     syncModelHint()
     const busy = Boolean(sessions ? sessions.getActiveChat().activeTurn : fallbackTurn)
@@ -545,14 +569,69 @@ if (form && input && tray && send && field && header && feed && list) {
   }
 
   const trackChatTurn = (chat: DemoChatSession, turn: ChatTurnHandle): void => {
+    if (turn.turn && turn.requestId) turn.turn.dataset.latestRequestId = turn.requestId
     sessions?.setActiveTurn(chat, turn)
     void turn.finished
       .catch(error => console.error('Ошибка переписки', error))
       .finally(() => {
         if (chat.activeTurn !== turn) return
+        if (turn.turn && turn.startUnsent) unsent.set(turn.turn, turn.startUnsent)
         sessions?.setActiveTurn(chat, undefined)
         requestScheduledTasks()
       })
+  }
+
+  async function continueStopped(): Promise<void> {
+    const chat = sessions?.getActiveChat()
+    const turn = stoppedTurn()
+    const requestId = turn?.dataset.stoppedRequestId
+    if (!chat || chat.activeTurn || !turn || !requestId || turn.dataset.resuming) return
+    const current = () => sessions?.getActiveChat() === chat && !chat.activeTurn &&
+      stoppedTurn() === turn && turn.dataset.stoppedRequestId === requestId
+    turn.dataset.resuming = 'true'
+    turn.querySelector('.resume-warning')?.remove()
+    syncSendButton()
+    try {
+      const start = unsent.get(turn)
+      if (start) {
+        unsent.delete(turn)
+        trackChatTurn(chat, start())
+        return
+      }
+      const api = window.api?.agent
+      if (!api?.getJournal || !api.resume) throw new Error('Resume unavailable')
+      const record = await readJournal(chat, turn)
+      if (!current()) return
+      if (record?.requestId !== requestId || !record.canResume || !record.runId || record.active) {
+        throw new Error('Stopped request unavailable')
+      }
+      trackChatTurn(chat, startLiveTurn({
+        ...liveTurnOptions(chat, turn.parentElement!, chat.folderPath),
+        retryTurn: turn, resumeRunId: record.runId, planMode: record.planMode,
+        continueStopped: true, partialText: record.partialText
+      }))
+    } catch {
+      if (!current()) return
+      const warning = document.createElement('div')
+      warning.className = 'composer-image-warning resume-warning'
+      warning.role = 'status'
+      warning.textContent = 'Не удалось восстановить задачу. Попробуйте продолжить ещё раз.'
+      turn.append(warning)
+    } finally {
+      delete turn.dataset.resuming
+      syncSendButton()
+    }
+  }
+
+  async function readJournal(chat: DemoChatSession, turn: HTMLElement) {
+    const getJournal = window.api?.agent?.getJournal
+    if (!getJournal) return
+    let record = await getJournal(chat.id)
+    for (let i = 0; record?.active && i < 10 && !chat.activeTurn && turn.isConnected; i++) {
+      await new Promise(resolve => window.setTimeout(resolve, 300))
+      record = await getJournal(chat.id)
+    }
+    return record
   }
 
   async function offerRestoredRun(): Promise<void> {
@@ -561,14 +640,18 @@ if (form && input && tray && send && field && header && feed && list) {
     if (!chat || chat.isDraft || chat.activeTurn || !api?.getJournal || !api.resume) return
     const container = sessions!.getMessageContainer(chat)
     const turn = container.querySelector<HTMLElement>('.chat-turn:last-child')
-    if (!turn || turn.querySelector('.chat-restart-row')) return
-    let record = await api.getJournal(chat.id)
-    for (let i = 0; record?.active && i < 10 && !chat.activeTurn && turn.isConnected; i++) {
-      await new Promise(resolve => window.setTimeout(resolve, 300))
-      record = await api.getJournal(chat.id)
-    }
+    if (!turn || turn.dataset.stoppedRequestId || turn.querySelector('.chat-restart-row')) return
+    const record = await readJournal(chat, turn)
     if (!record?.canResume || !record.runId || chat.activeTurn || sessions?.getActiveChat() !== chat ||
         !turn.isConnected || turn.nextElementSibling || turn.querySelector('.chat-restart-row')) return
+    if (turn.dataset.latestRequestId && turn.dataset.latestRequestId !== record.requestId) return
+    if (record.manualStop) {
+      if (record.requestId && (record.checkpointId ?? record.requestId) === turn.dataset.checkpointId) {
+        turn.dataset.stoppedRequestId = record.requestId
+        syncSendButton()
+      }
+      return
+    }
     const row = document.createElement('div')
     row.className = 'chat-restart-row'
     const button = document.createElement('button')
@@ -645,7 +728,7 @@ if (form && input && tray && send && field && header && feed && list) {
       },
       cancelChat: (sessionId) => {
         const target = sessions!.getChats().find(c => c.id === sessionId)
-        target?.activeTurn?.cancel?.()
+        target?.activeTurn?.cancel?.('stop')
         syncComposer()
         scheduleTrayStateSync()
       },
@@ -705,7 +788,7 @@ if (form && input && tray && send && field && header && feed && list) {
               message: 'Сейчас нет работающих кодинг-агентов.'
             }
           }
-          target.activeTurn.cancel?.()
+          target.activeTurn.cancel?.('stop')
           syncComposer()
           scheduleTrayStateSync()
           return {
@@ -973,6 +1056,8 @@ if (form && input && tray && send && field && header && feed && list) {
     return !!(history.length && prev && selectedModel() && prev !== selectedModel() && !(chat ? chat.activeTurn : fallbackTurn))
   }
   let hintKey = ''
+  let fundingKey = ''
+  let nextQuoteAt = 0
   let hintTimer: number | undefined
   let revision = 0
   syncModelHint = () => {
@@ -982,7 +1067,8 @@ if (form && input && tray && send && field && header && feed && list) {
     const changed = changedModel()
     const busy = !!(chat ? chat.activeTurn : fallbackTurn)
     const key = draftKey()
-    const next = JSON.stringify([key, model, changed, busy, history.length])
+    const cap = taskBudgetNano()
+    const next = JSON.stringify([key, model, changed, busy, history.length, cap, draftRevision, fundingKey])
     if (hintKey === next) return
     hintKey = next
     const current = ++revision
@@ -993,15 +1079,25 @@ if (form && input && tray && send && field && header && feed && list) {
     if (!quote || !model || busy) return
     hintTimer = window.setTimeout(async () => {
       const bytes = historySize(history, composerEditor.serialize().plainText)
+      // Leave room under the 60/minute quote limit for model handoff requests.
+      if (bytes <= 4000000) nextQuoteAt = Date.now() + 1250
       const result = bytes > 4000000 ? null : await quote(model, bytes).catch(() => null)
       if (current !== revision || key !== draftKey() || model !== selectedModel()) return
-      const advice = result ? modelAdvice(result, taskBudgetCents() * 1e7, changed) : changed && bytes > 4000000 ? oversized : ''
+      const advice = result ? modelAdvice(result, cap, changed) : changed && bytes > 4000000 ? oversized : ''
       if (advice) {
         modelHint.dataset.alert = 'true'
         modelHint.textContent = advice
       }
-    }, 250)
+    }, Math.max(500, nextQuoteAt - Date.now()))
   }
+  subscribeAuthState(state => {
+    const next = JSON.stringify([state.authMode, state.sessionStatus, state.profile?.id,
+      state.limitsFetchedAt, state.limitsStale, state.limits])
+    if (next === fundingKey) return
+    fundingKey = next
+    syncModelHint()
+  })
+  window.addEventListener(TASK_BUDGET_CHANGED, syncModelHint)
   syncModelHint()
   const warning = document.createElement('div')
   warning.className = 'composer-image-warning'
@@ -1251,11 +1347,19 @@ if (form && input && tray && send && field && header && feed && list) {
 
   const stopActiveTurn = (): void => {
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
-    activeTurn?.cancel?.()
+    activeTurn?.cancel?.('stop')
     syncComposer()
   }
-  stopExtra?.addEventListener('click', stopActiveTurn)
+  stopExtra?.addEventListener('click', () => {
+    if (stoppedTurn()) void continueStopped()
+    else stopActiveTurn()
+  })
   send.addEventListener('click', event => {
+    if (send.dataset.resume === 'true') {
+      event.preventDefault()
+      void continueStopped()
+      return
+    }
     if (send.dataset.stop !== 'true') return
     event.preventDefault()
     stopActiveTurn()
@@ -1281,7 +1385,7 @@ if (form && input && tray && send && field && header && feed && list) {
       const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
       if (activeTurn?.cancel) {
         event.preventDefault()
-        activeTurn.cancel()
+        stopActiveTurn()
       }
       return
     }

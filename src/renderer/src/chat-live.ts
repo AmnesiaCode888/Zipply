@@ -51,8 +51,11 @@ export interface UserTurnPayloadOptions {
 }
 
 export interface ChatTurnHandle {
+  readonly requestId?: string
+  readonly turn?: HTMLElement
+  readonly startUnsent?: () => ChatTurnHandle
   addToWork: (text: string, options?: UserTurnPayloadOptions) => boolean
-  cancel?: () => void
+  cancel?: (source?: 'stop') => void
   finished: Promise<void>
 }
 
@@ -60,6 +63,8 @@ export interface LiveTurnOptions {
   planMode?: boolean
   retryTurn?: HTMLElement
   resumeRunId?: string
+  continueStopped?: boolean
+  partialText?: string
   onRestart?: (start: () => ChatTurnHandle) => void
   list: Element
   text?: string
@@ -196,6 +201,8 @@ export function startLiveTurn({
   onRestart,
   retryTurn,
   resumeRunId,
+  continueStopped,
+  partialText,
   list,
   text,
   attachments,
@@ -215,6 +222,7 @@ export function startLiveTurn({
   if (retryTurn) turn.querySelectorAll('[data-retry-notice]').forEach(entry => entry.remove())
   list.querySelector('.chat-restart-row')?.remove()
   turn.className = 'chat-turn'
+  delete turn.dataset.stoppedRequestId
   const hasUserPayload = Boolean(text) || Boolean(attachments?.length)
   if (hasUserPayload) {
     appendChatEntry(turn, createUserMessageView(text ?? '', {
@@ -283,10 +291,31 @@ export function startLiveTurn({
   const animations: Promise<unknown>[] = []
   let settled = false
   let started = false
+  let prefix = continueStopped ? partialText || '' : ''
+  let resumedRound: string | undefined
   const queuedSteers: AgentSteerPayload[] = []
   let turnModel = selectedModel()
   let turnContext: AgentContextStatus | undefined
   let restartHistory = [...baseHistory]
+  let stoppedReply: HTMLElement | undefined
+  if (prefix) {
+    // IPC may have queued the last tokens just before Stop. Restore the journal's
+    // exact Markdown, including whitespace lost during session serialization.
+    const previous = Array.from(turn.querySelectorAll<HTMLElement>('.chat-reply .chat-message-assistant[data-markdown]')).at(-1)
+    const shown = previous?.dataset.markdown?.trim()
+    const last = restartHistory.at(-1)
+    if (shown && prefix.trimStart().startsWith(shown)) {
+      stoppedReply = previous?.closest<HTMLElement>('.chat-reply') ?? undefined
+      if (last?.role === 'assistant' && typeof last.content === 'string' && last.content.trim() === shown) {
+        restartHistory[restartHistory.length - 1] = { ...last, content: prefix }
+      }
+    }
+    if (!stoppedReply || previous?.dataset.markdown !== prefix) {
+      const restored = createReplyStream(turn, prefix, undefined, { resumeReply: stoppedReply })
+      restored.finish()
+      stoppedReply = restored.reply
+    }
+  }
   let hasProgress = false
   let pending: PendingPlaceholderController | undefined = createPendingPlaceholder(turn)
   let unsubscribe = (): void => {}
@@ -554,14 +583,13 @@ export function startLiveTurn({
     consumePendingInto(reply, stamp, errorBubble).dataset.retryNotice = ''
   }
 
-  const offerRestart = (stopped: boolean): void => {
+  const offerRestart = (): void => {
     if (!onRestart || scheduledTaskId || (!hasUserPayload && !retryTurn)) return
     const row = document.createElement('div')
     row.className = 'chat-restart-row'
-    if (stopped) row.append('Остановлено')
     const button = document.createElement('button')
     button.type = 'button'
-    button.textContent = stopped || hasProgress ? 'Продолжить' : 'Повторить запрос'
+    button.textContent = hasProgress ? 'Продолжить' : 'Повторить запрос'
     button.title = 'Продолжить с последнего сохранённого шага с учётом уточнений.'
     button.addEventListener('click', async () => {
       if (!row.isConnected || turn.nextElementSibling) return
@@ -570,7 +598,6 @@ export function startLiveTurn({
         button.disabled = true
         try {
           let record = await agent.getJournal(sessionId)
-          // A local Stop settles the UI before the main process finishes its journal.
           for (let i = 0; record?.active && i < 20 && row.isConnected; i++) {
             button.textContent = 'Завершается…'
             await new Promise(resolve => window.setTimeout(resolve, 150))
@@ -1138,7 +1165,7 @@ export function startLiveTurn({
           existingCommentary.stream.appendToken(event.content)
           break
         }
-        const workingStage = !streams.has(roundKey) ? resolveWorkingStageRecord(false) : undefined
+        const workingStage = !prefix && !streams.has(roundKey) ? resolveWorkingStageRecord(false) : undefined
         if (workingStage) {
           for (const [key, existing] of streams) {
             if (key !== roundKey) existing.finish()
@@ -1154,12 +1181,12 @@ export function startLiveTurn({
         let stream = streams.get(roundKey)
         if (!stream) {
           streamedAttachments = pendingReplyAttachments.splice(0)
-          stream = createReplyStream(
-            turn,
-            event.content,
-            pending,
-            streamedAttachments.length ? { attachments: streamedAttachments, folderPath: workspacePath } : undefined
-          )
+          const resumeReply = prefix && !resumedRound ? stoppedReply : undefined
+          if (resumeReply) clearPending()
+          if (prefix && !resumedRound) resumedRound = roundKey
+          stream = createReplyStream(turn, (resumedRound === roundKey ? prefix : '') + event.content, pending, {
+            attachments: streamedAttachments, folderPath: workspacePath, resumeReply
+          })
           pending = undefined
           streams.set(roundKey, stream)
           if (livePhaseHint !== 'Отвечает…') {
@@ -1172,7 +1199,12 @@ export function startLiveTurn({
         break
       }
       case 'round_retry': {
-        streams.get(event.roundId)?.discard()
+        const retried = streams.get(event.roundId)
+        if (retried && resumedRound === event.roundId) {
+          retried.finish()
+          createReplyStream(turn, prefix, undefined, { resumeReply: retried.reply }).finish()
+          resumedRound = undefined
+        } else retried?.discard()
         streams.delete(event.roundId)
         commentaryStreams.get(event.roundId)?.stream.discard()
         commentaryStreams.delete(event.roundId)
@@ -1188,6 +1220,8 @@ export function startLiveTurn({
         break
       }
       case 'round_end': {
+        prefix = ''
+        resumedRound = undefined
         previewStage = undefined
         streamedAttachments = []
         const roundKey = event.roundId || '__default__'
@@ -1222,7 +1256,7 @@ export function startLiveTurn({
         finishStreams(new Date())
         appendErrorNotice(event.message, event.topUp)
         settle(true)
-        offerRestart(false)
+        offerRestart()
         break
       }
       case 'done': {
@@ -1242,6 +1276,11 @@ export function startLiveTurn({
 
   const launch = (): void => {
     if (settled) return
+    if (continueStopped && (!resumeRunId || !agent.resume)) {
+      appendErrorNotice('Не удалось продолжить остановленный ответ.')
+      settle(true)
+      return
+    }
     unsubscribe = agent.onEvent(handleEvent)
     const chatConfig = {
       ...toChatConfig(loadSettings()),
@@ -1266,6 +1305,20 @@ export function startLiveTurn({
   }
 
   return {
+    requestId,
+    turn,
+    get startUnsent() {
+      if (started || resumeRunId || scheduledTaskId || turn.dataset.stoppedRequestId !== requestId) return undefined
+      return () => {
+        const next = startLiveTurn({
+          list: turn.parentElement!, retryTurn: turn, sessionId, history: restartHistory,
+          workspacePath, prepareWorkspace: workspacePath ? undefined : prepareWorkspace,
+          planMode, onHistory, onContext, onSubagentChange, onRestart
+        })
+        if (next.requestId) turn.dataset.checkpointId = next.requestId
+        return next
+      }
+    },
     addToWork: (nextText, workOptions) => {
       if (settled) return false
       finishStreams(new Date())
@@ -1289,14 +1342,27 @@ export function startLiveTurn({
       else queuedSteers.push(steerPayload)
       return true
     },
-    cancel: () => {
+    cancel: (source) => {
       if (settled) return
-      if (started) agent.cancel(requestId)
+      if (started) agent.cancel(requestId, source)
       resolvePendingApprovals('cancelled')
+      if (source === 'stop') {
+        turn.dataset.stoppedRequestId = requestId
+        const commentary = [...commentaryStreams.entries()].at(-1)
+        const active = [...streams.values()].findLast(stream => stream.reply.querySelector('[aria-busy="true"]'))
+        const content = commentary?.[1].stream.getText() ?? active?.getText()
+        if (commentary) promoteCommentaryStreamToReply(commentary[0], new Date())
+        if (content?.trim()) {
+          const last = restartHistory.at(-1)
+          if (content !== prefix && prefix && last?.role === 'assistant' && typeof last.content === 'string'
+            && last.content.trim() === prefix.trim()) restartHistory.pop()
+          if (last?.role !== 'assistant' || last.content !== content) restartHistory.push({ role: 'assistant', content })
+        }
+        onHistory?.([...restartHistory])
+      }
       closeWorkingStages()
       finishStreams(new Date())
       settle(true)
-      offerRestart(true)
     },
     finished
   }

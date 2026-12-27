@@ -657,6 +657,142 @@ test('Desktop run registers five tools and completes cleanly without code contex
   for (const name of ['verify', 'workspace_diff', 'load_skill', 'code_intel', 'update_plan']) assert.ok(tools.includes(name), name)
 })
 
+test('manual stop preserves visible text, repeated pauses and one complete assistant reply', async t => {
+  const { dir } = await fixture(t)
+  const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
+  const journal = new RunJournalStore(dir)
+  const events = [], requests = [], checks = []
+  const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) { events.push(event) } }
+  const provider = { getChatConfig: () => ({
+    model: 'test', authMode: 'zipply', baseUrl: 'https://example.test',
+    requestTransport: async (_, options) => {
+      const key = options.headers['Idempotency-Key']
+      checks.push(key)
+      return Response.json(key === 'first' ? { status: 'released' } : { status: 'confirmed', answer: 'вет, мир!' })
+    }
+  }) }
+  const service = new AgentRunService(new AgentInteractionBroker(), provider, journal)
+  const execute = async (requestId, record) => service.execute(sender, {
+    sessionId: 'chat', requestId, settings: { accessMode: 'automatic', workspacePath: dir },
+    history: record?.history ?? [{ role: 'user', content: 'Say hello' }],
+    resume: record && { record, reconciliation: await journal.reconcileDiskState(record) }
+  })
+  ChatService.chat = async (config, messages, _, onContent) => {
+    requests.push(messages)
+    const key = requests.length === 1 ? 'first' : 'second'
+    await config.trackOperation(key)
+    if (key === 'first') onContent('При')
+    else {
+      onContent('Пр')
+      onContent('ивет, ')
+    }
+    service.cancel(sender.id, key, 'stop')
+    throw new Error('Cancelled by user.')
+  }
+  await execute('first')
+  const first = await journal.load('chat')
+  assert.equal(first.manualStop, true, JSON.stringify(events))
+  assert.equal(first.partialText, 'При')
+  assert.equal(first.pendingOperation, 'first')
+  await execute('second', first)
+  const second = await journal.load('chat')
+  assert.equal(requests[1].at(-2).content, 'При')
+  assert.equal(second.partialText, 'Привет, ')
+  assert.equal(second.pendingOperation, 'second')
+  await execute('third', second)
+  const final = await journal.load('chat')
+  assert.deepEqual(checks, ['first', 'second'])
+  assert.equal(requests.length, 2)
+  assert.equal(final.partialText, undefined)
+  assert.equal(final.pendingOperation, undefined)
+  assert.equal(final.budgetId, first.budgetId)
+  assert.equal(journal.isResumable(final), false)
+  assert.deepEqual(final.history, [...first.history, { role: 'assistant', content: 'Привет, мир!' }])
+  assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['При', 'вет, ', 'мир!'])
+})
+
+test('manual stop before setup and during an unmanaged stream remains resumable', async t => {
+  const { dir } = await fixture(t)
+  const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
+  const journal = new RunJournalStore(dir)
+  const events = []
+  const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) { events.push(event) } }
+  const service = new AgentRunService(new AgentInteractionBroker(), { getChatConfig: () => ({ model: 'test' }) }, journal)
+  const base = { sessionId: 'chat', settings: { workspacePath: dir }, history: [{ role: 'user', content: 'Say hello' }] }
+  let calls = 0
+  ChatService.chat = async (_, messages, tools, onContent) => {
+    if (++calls === 1) {
+      onContent('Hello')
+      service.cancel(sender.id, 'second', 'stop')
+      return { content: 'Hello, world!' }
+    }
+    return { content: 'Hello, world!' }
+  }
+  const starting = service.execute(sender, { ...base, requestId: 'first' })
+  service.cancel(sender.id, 'first', 'stop')
+  await starting
+  assert.equal(calls, 0)
+  for (const requestId of ['second', 'third']) {
+    const record = await journal.load('chat')
+    assert.ok(journal.isResumable(record))
+    assert.ok(record.manualStop)
+    await service.execute(sender, { ...base, requestId, resume: { record, reconciliation: await journal.reconcileDiskState(record) } })
+  }
+  const final = await journal.load('chat')
+  assert.equal(calls, 2)
+  assert.equal(final.partialText, undefined)
+  assert.deepEqual(final.history, [...base.history, { role: 'assistant', content: 'Hello, world!' }])
+  assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['Hello', ', world!'])
+})
+
+test('manual stop preserves completed writes and never runs a tool returned after cancellation', async t => {
+  const { dir } = await fixture(t)
+  const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
+  const journal = new RunJournalStore(dir)
+  const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send() {} }
+  const service = new AgentRunService(new AgentInteractionBroker(), { getChatConfig: () => ({ model: 'test' }) }, journal)
+  const base = { sessionId: 'chat', settings: { accessMode: 'unrestricted', workspacePath: dir } }
+  const write = id => ({ content: '', toolCalls: [{ id, name: 'write_file',
+    argumentsJson: JSON.stringify({ path: id + '.txt', content: 'ok' }) }] })
+  const requests = []
+  ChatService.chat = async (_, messages, tools, onContent) => {
+    requests.push(messages)
+    if (requests.length === 1) return write('saved')
+    if (requests.length === 2) {
+      onContent('Гото')
+      service.cancel(sender.id, 'first', 'stop')
+      return write('late')
+    }
+    return { content: 'во!' }
+  }
+  await service.execute(sender, { ...base, requestId: 'first', history: [{ role: 'user', content: 'Создай saved.txt' }] })
+  const record = await journal.load('chat')
+  assert.equal(record.partialText, 'Гото')
+  assert.equal(await fs.readFile(path.join(dir, 'saved.txt'), 'utf8'), 'ok')
+  await service.execute(sender, { ...base, requestId: 'second', history: record.history,
+    resume: { record, reconciliation: await journal.reconcileDiskState(record) } })
+  await assert.rejects(fs.stat(path.join(dir, 'late.txt')), { code: 'ENOENT' })
+  assert.equal(requests[2].filter(m => m.role === 'tool' && m.tool_call_id === 'saved').length, 1)
+  const final = await journal.load('chat')
+  assert.equal(final.tools.length, 1)
+  assert.equal(final.history.at(-1).content, 'Готово!')
+})
+
+test('resuming a task preserves the original automatic or explicit budget', async t => {
+  const { dir } = await fixture(t)
+  const store = new mod.exports.RunJournalStore(dir)
+  for (const budgetCap of [null, 1000000000]) {
+    const sessionId = 'budget-' + budgetCap
+    const base = { sessionId, requestId:'req', agentId:'zipply', workspacePath:dir,
+      history:[{role:'user',content:'go'}], taskState:{goal:'go'} }
+    await store.startRun({...base,runId:'one',budgetCap})
+    await store.finishRun(sessionId,'interrupted',undefined,undefined,'one')
+    const record = await store.startRun({...base,runId:'two',resumeRunId:'one',budgetCap:budgetCap === null ? 1e9 : null})
+    assert.equal(record.budgetCap,budgetCap)
+    assert.equal(record.budgetId,'one')
+  }
+})
+
 test('unsettled first operation survives interruption, failed reconciliation and stale writes', async t => {
   const { dir } = await fixture(t)
   const store = new mod.exports.RunJournalStore(dir)

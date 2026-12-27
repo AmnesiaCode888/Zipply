@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
+import { stopByUser } from '../agent/core/runTelemetry'
 import { ChatService } from '../agent/services/ChatService'
 import { cleanGeneratedTitle } from '../../shared/chatTitle'
 import type { ProviderSettings } from '../services/ProviderSettings'
@@ -25,6 +26,8 @@ export interface AgentLifecycleObserver extends AgentRunObserver, InteractionObs
 export class AgentIpcHandler {
   private readonly interactions: AgentInteractionBroker
   private readonly runs: AgentRunService
+  // Cancellation can arrive while a resume is still reading the journal.
+  private readonly pendingResumes = new Map<string, { sessionId: unknown; controller: AbortController }>()
   private readonly visibleSessions = new WeakMap<Electron.WebContents, string>()
 
   constructor(
@@ -135,9 +138,12 @@ export class AgentIpcHandler {
       const { sessionId } = rawPayload
       if (!this.journal || typeof sessionId !== 'string' || !sessionId) return null
       const record = await this.journal.load(sessionId)
-      const active = this.runs.hasActiveRun(sessionId)
+      const active = this.runs.hasActiveRun(sessionId) ||
+        [...this.pendingResumes.values()].some(pending => pending.sessionId === sessionId)
       // Avoid copying the entire history and tool payloads into the renderer on activation.
-      return record && {
+      if (!record) return active ? { active, canResume: false } : null
+      return {
+        manualStop: record.manualStop, partialText: record.partialText,
         runId: record.runId, requestId: record.requestId, checkpointId: record.checkpointId,
         status: record.status, pending: Boolean(record.pendingOperation), planMode: !!record.taskState.planMode,
         active, canResume: this.journal.isResumable(record) && !active
@@ -149,48 +155,62 @@ export class AgentIpcHandler {
       const { sessionId, settings, requestId, agentId, fallbackHistory } = rawPayload
       if (typeof requestId !== 'string' || !requestId) return
       const journal = typeof sessionId === 'string' && sessionId ? this.journal : undefined
-      const record = typeof sessionId === 'string' && sessionId ? await journal?.load(sessionId) ?? null : null
-      const resumeError = (message: string): void => {
-        if (!event.sender.isDestroyed()) event.sender.send('agent:event', { type: 'error', message, requestId })
-      }
-      if (typeof sessionId === 'string' && sessionId && this.runs.hasActiveRun(sessionId)) {
-        return resumeError('Запуск этого чата ещё выполняется.')
-      }
-      if (rawPayload.expectedRunId !== undefined && rawPayload.expectedRunId !== record?.runId) {
-        return resumeError('Журнал запуска изменился. Проверьте последнее сообщение чата.')
-      }
-      if (!journal?.isResumable(record)) {
-        if (rawPayload.expectedRunId !== undefined || record?.pendingOperation) {
-          return resumeError('Запуск уже завершён или изменился. Новый запрос не отправлен.')
+      const key = `${event.sender.id}:${requestId}`
+      if (this.pendingResumes.has(key)) return
+      const controller = new AbortController()
+      this.pendingResumes.set(key, { sessionId, controller })
+      try {
+        const record = typeof sessionId === 'string' && sessionId ? await journal?.load(sessionId) ?? null : null
+        const resumeError = (message: string): void => {
+          if (!event.sender.isDestroyed()) event.sender.send('agent:event', { type: 'error', message, requestId })
         }
-        if (Array.isArray(fallbackHistory) && fallbackHistory.length) {
-          await this.runs.execute(event.sender, {
-            history: fallbackHistory as AgentHistoryMessage[],
-            settings: isPlainObject(settings) ? settings : {},
-            requestId,
-            agentId: typeof agentId === 'string' ? agentId : undefined,
-            sessionId: typeof sessionId === 'string' ? sessionId : undefined
-          })
-        } else {
-          resumeError('Журнал прерванного запуска недоступен.')
+        if (typeof sessionId === 'string' && sessionId && this.runs.hasActiveRun(sessionId)) {
+          return resumeError('Запуск этого чата ещё выполняется.')
         }
-        return
+        if (rawPayload.expectedRunId !== undefined && rawPayload.expectedRunId !== record?.runId) {
+          return resumeError('Журнал запуска изменился. Проверьте последнее сообщение чата.')
+        }
+        if (!journal?.isResumable(record)) {
+          if (rawPayload.expectedRunId !== undefined || record?.pendingOperation) {
+            return resumeError('Запуск уже завершён или изменился. Новый запрос не отправлен.')
+          }
+          if (controller.signal.aborted) return
+          if (Array.isArray(fallbackHistory) && fallbackHistory.length) {
+            await this.runs.execute(event.sender, {
+              history: fallbackHistory as AgentHistoryMessage[],
+              settings: isPlainObject(settings) ? settings : {},
+              requestId,
+              agentId: typeof agentId === 'string' ? agentId : undefined,
+              sessionId: typeof sessionId === 'string' ? sessionId : undefined
+            })
+          } else {
+            resumeError('Журнал прерванного запуска недоступен.')
+          }
+          return
+        }
+        const reconciliation = await journal.reconcileDiskState(record)
+        if (typeof sessionId === 'string' && this.runs.hasActiveRun(sessionId)) return resumeError('Запуск этого чата ещё выполняется.')
+        await this.runs.execute(event.sender, {
+          history: record.history,
+          settings: { ...(isPlainObject(settings) ? settings : {}), taskState: record.taskState },
+          requestId,
+          agentId: record.agentId,
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+          resume: { record, reconciliation }
+        }, controller)
+      } finally {
+        this.pendingResumes.delete(key)
       }
-      const reconciliation = await journal.reconcileDiskState(record)
-      if (typeof sessionId === 'string' && this.runs.hasActiveRun(sessionId)) return resumeError('Запуск этого чата ещё выполняется.')
-      await this.runs.execute(event.sender, {
-        history: record.history,
-        settings: { ...(isPlainObject(settings) ? settings : {}), taskState: record.taskState },
-        requestId,
-        agentId: record.agentId,
-        sessionId: typeof sessionId === 'string' ? sessionId : undefined,
-        resume: { record, reconciliation }
-      })
     })
 
     ipcMain.on('agent:cancel', (event, rawPayload: unknown) => {
       if (!isMainFrame(event) || !isPlainObject(rawPayload) || typeof rawPayload.requestId !== 'string') return
-      this.runs.cancel(event.sender.id, rawPayload.requestId)
+      const pending = this.pendingResumes.get(`${event.sender.id}:${rawPayload.requestId}`)
+      if (pending && !pending.controller.signal.aborted) {
+        if (rawPayload.source === 'stop') stopByUser(pending.controller)
+        else pending.controller.abort()
+      }
+      this.runs.cancel(event.sender.id, rawPayload.requestId, rawPayload.source === 'stop' ? 'stop' : undefined)
     })
 
     ipcMain.on('agent:setAccessMode', (event, rawPayload: unknown) => {

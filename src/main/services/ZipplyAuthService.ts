@@ -51,6 +51,7 @@ interface AuthCachePayload {
   profile?: ZipplyUserProfile | null
   avatarVersion?: number
   limits?: ZipplyLimitsSnapshot | null
+  limitsFetchedAt?: number | null
   history?: UsageHistory | null
   models?: ZipplyCodeModel[]
   modelsFetchedAt?: number | null
@@ -140,7 +141,9 @@ export class ZipplyAuthService extends EventEmitter {
   // Invalidate all pending responses when the account changes, including rotating tokens.
   private sessionEpoch = 0
   private signInAttempt = 0
-  private profileRefreshPromise: Promise<ZipplyAuthState> | null = null
+  private profileRefreshPromise: Promise<void> | null = null
+  private historyRefreshPromise: Promise<void> | null = null
+  private limitsRefreshPromise: Promise<ZipplyLimitsSnapshot | null> | null = null
   private avatarWrites = Promise.resolve()
   private refreshPromise: Promise<string> | null = null
   private modelsRefreshPromise: Promise<ZipplyAuthState> | null = null
@@ -175,6 +178,8 @@ export class ZipplyAuthService extends EventEmitter {
       profile: cache.profile ?? null,
       avatarVersion: typeof cache.avatarVersion === 'number' ? cache.avatarVersion : 0,
       limits: cache.limits ?? null,
+      limitsFetchedAt: cache.limits && Number.isSafeInteger(cache.limitsFetchedAt) ? cache.limitsFetchedAt : null,
+      limitsStale: !!cache.limits,
       history: cache.history ?? null,
       models: Array.isArray(cache.models) ? normalizeCodeModelsResponse({ data: cache.models }) : [],
       modelsFetchedAt: typeof cache.modelsFetchedAt === 'number' ? cache.modelsFetchedAt : null,
@@ -525,6 +530,8 @@ export class ZipplyAuthService extends EventEmitter {
     this.refreshPromise = null
     this.modelsRefreshPromise = null
     this.profileRefreshPromise = null
+    this.historyRefreshPromise = null
+    this.limitsRefreshPromise = null
     this.clearTokens()
   }
 
@@ -532,7 +539,7 @@ export class ZipplyAuthService extends EventEmitter {
     this.invalidateSession()
     const epoch = this.sessionEpoch
     this.updateState({
-      profile: null, limits: null, history: null, models: [], modelsFetchedAt: null,
+      profile: null, limits: null, limitsFetchedAt: null, limitsStale: false, history: null, models: [], modelsFetchedAt: null,
       avatarVersion: this.cachedState.avatarVersion + 1
     })
     await this.clearAvatarCache()
@@ -550,6 +557,8 @@ export class ZipplyAuthService extends EventEmitter {
       profile: null,
       avatarVersion: this.cachedState.avatarVersion + 1,
       limits: null,
+      limitsFetchedAt: null,
+      limitsStale: false,
       history: null,
       models: [],
       modelsFetchedAt: null,
@@ -735,67 +744,75 @@ export class ZipplyAuthService extends EventEmitter {
     }
   }
 
-  public async refreshProfileAndLimits(): Promise<ZipplyAuthState> {
+  // A payment or completed run can invalidate an older request already in flight.
+  // Only the latest request for this session may publish a balance.
+  public async refreshLimits(options: { force?: boolean } = {}): Promise<ZipplyAuthState> {
     if (!this.hasTokens()) return this.getState()
-    if (this.profileRefreshPromise) return this.profileRefreshPromise
-    const run = this.fetchProfileAndLimits(this.sessionEpoch)
-    this.profileRefreshPromise = run
-    try {
-      return await run
-    } finally {
-      if (this.profileRefreshPromise === run) this.profileRefreshPromise = null
+    const epoch = this.sessionEpoch
+    const run = !options.force && this.limitsRefreshPromise
+      ? this.limitsRefreshPromise
+      : this.fetchLimits().catch(() => null)
+    this.limitsRefreshPromise = run
+    const limits = await run
+    if (this.limitsRefreshPromise === run && epoch === this.sessionEpoch) {
+      this.limitsRefreshPromise = null
+      this.updateState(limits
+        ? { limits, limitsFetchedAt: Date.now(), limitsStale: false }
+        : { limitsStale: true })
     }
+    return this.getState()
   }
 
-  private async fetchProfileAndLimits(epoch: number): Promise<ZipplyAuthState> {
-    const authedFetch = this.createAuthorizedFetch()
+  private async fetchLimits(): Promise<ZipplyLimitsSnapshot | null> {
+    const res = await this.createAuthorizedFetch()(`${this.apiBaseUrl}/api/auth/me/limits`, {
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS), cache: 'no-store'
+    })
+    return res.ok ? mapUsageLimitsDtoToSnapshot(await res.json()) : null
+  }
+
+  public async refreshProfileAndLimits(options: { force?: boolean } = {}): Promise<ZipplyAuthState> {
+    if (!this.hasTokens()) return this.getState()
+    const epoch = this.sessionEpoch
+    // History has its own update event. Waiting for all 196 days here delays
+    // wallet refreshes and sign-in on slow connections.
+    if (!this.historyRefreshPromise) {
+      this.historyRefreshPromise = this.fetchHistory(epoch).catch(() => {}).finally(() => {
+        if (epoch === this.sessionEpoch) this.historyRefreshPromise = null
+      })
+    }
+    if (!this.profileRefreshPromise) {
+      this.profileRefreshPromise = this.fetchProfile(epoch).finally(() => {
+        if (epoch === this.sessionEpoch) this.profileRefreshPromise = null
+      })
+    }
+    await Promise.all([this.profileRefreshPromise, this.refreshLimits(options)])
+    return this.getState()
+  }
+
+  private async fetchHistory(epoch: number): Promise<void> {
     const timeZoneId = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
     const historyUrl = `${this.apiBaseUrl}/api/auth/me/limits/history?days=196&timeZoneId=${encodeURIComponent(timeZoneId)}`
-    const [meRes, limitsRes, historyRes] = await Promise.allSettled([
-      authedFetch(`${this.apiBaseUrl}/api/auth/me`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) }),
-      authedFetch(`${this.apiBaseUrl}/api/auth/me/limits`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) }),
-      authedFetch(historyUrl, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
-    ])
+    const res = await this.createAuthorizedFetch()(historyUrl, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) })
+    if (!res.ok) return
+    const history = await this.readJsonSafely<UsageHistory>(res, 'limits-history')
+    if (epoch === this.sessionEpoch && Array.isArray(history?.days)) this.updateState({ history })
+  }
 
-    if (epoch !== this.sessionEpoch) return this.getState()
-    let nextProfile = this.cachedState.profile
-    let nextAvatarVersion = this.cachedState.avatarVersion
-    if (meRes.status === 'fulfilled' && meRes.value.ok) {
-      const mePayload = await this.readJsonSafely<unknown>(meRes.value, 'profile')
-      const parsed = mePayload ? mapUserDtoToProfile(mePayload) : null
-      if (parsed && epoch === this.sessionEpoch) {
-        const previous = nextProfile
-        nextProfile = parsed
-        const changed = previous && (previous.id !== parsed.id || previous.avatarUrl !== parsed.avatarUrl)
-        if (changed) await this.clearAvatarCache()
-        const updated = parsed.avatarUrl && await this.fetchAndCacheAvatar(authedFetch, parsed.avatarUrl, parsed.id, epoch)
-        if (changed || updated) nextAvatarVersion++
-      }
-    }
-
-    let nextLimits = this.cachedState.limits
-    if (limitsRes.status === 'fulfilled' && limitsRes.value.ok) {
-      const limitsPayload = await this.readJsonSafely<unknown>(limitsRes.value, 'limits')
-      const parsedLimits = limitsPayload ? mapUsageLimitsDtoToSnapshot(limitsPayload) : null
-      if (parsedLimits) nextLimits = parsedLimits
-    }
-
-    let nextHistory = this.cachedState.history ?? null
-    if (historyRes.status === 'fulfilled' && historyRes.value.ok) {
-      const parsedHistory = await this.readJsonSafely<UsageHistory>(historyRes.value, 'limits-history')
-      if (parsedHistory && Array.isArray(parsedHistory.days)) {
-        nextHistory = parsedHistory
-      }
-    }
-
-    if (epoch !== this.sessionEpoch) return this.getState()
-    this.updateState({
-      profile: nextProfile,
-      avatarVersion: nextAvatarVersion,
-      limits: nextLimits,
-      history: nextHistory
-    })
-    return this.getState()
+  private async fetchProfile(epoch: number): Promise<void> {
+    const authedFetch = this.createAuthorizedFetch()
+    const res = await authedFetch(`${this.apiBaseUrl}/api/auth/me`, {
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS)
+    }).catch(() => null)
+    if (!res?.ok || epoch !== this.sessionEpoch) return
+    const profile = mapUserDtoToProfile(await this.readJsonSafely<unknown>(res, 'profile'))
+    if (!profile || epoch !== this.sessionEpoch) return
+    const previous = this.cachedState.profile
+    const changed = previous && (previous.id !== profile.id || previous.avatarUrl !== profile.avatarUrl)
+    if (changed) await this.clearAvatarCache()
+    if (epoch !== this.sessionEpoch) return
+    const updated = profile.avatarUrl && await this.fetchAndCacheAvatar(authedFetch, profile.avatarUrl, profile.id, epoch)
+    if (epoch !== this.sessionEpoch) return
+    this.updateState({ profile, avatarVersion: this.cachedState.avatarVersion + (changed || updated ? 1 : 0) })
   }
 
   public invalidateModelsCache(): void {
@@ -1080,7 +1097,7 @@ export class ZipplyAuthService extends EventEmitter {
     this.invalidateSession()
     void this.clearAvatarCache()
     this.updateState({
-      profile: null, limits: null, history: null, models: [], modelsFetchedAt: null,
+      profile: null, limits: null, limitsFetchedAt: null, limitsStale: false, history: null, models: [], modelsFetchedAt: null,
       avatarVersion: this.cachedState.avatarVersion + 1,
       sessionStatus: 'expired',
       lastError: 'Сессия Zipply истекла — войдите снова или переключитесь на свой API.'
@@ -1129,6 +1146,7 @@ export class ZipplyAuthService extends EventEmitter {
       profile: state.profile,
       avatarVersion: state.avatarVersion,
       limits: state.limits,
+      limitsFetchedAt: state.limitsFetchedAt,
       history: state.history ?? null,
       models: state.models,
       modelsFetchedAt: state.modelsFetchedAt

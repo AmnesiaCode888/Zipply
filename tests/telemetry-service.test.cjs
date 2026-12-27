@@ -236,3 +236,27 @@ test('queue rollover during a heartbeat does not report the same request twice',
     assert.deepEqual(history.flat().filter(x=>x.kind===1).map(x=>x.task),Array.from({length:25},(_,i)=>i+1))
   } finally { service.dispose() }
 })
+
+test('task outcomes survive a burst of ancillary samples and go in the first heartbeat',async()=>{
+  const {TelemetryService}=load('src/main/services/TelemetryService.ts')
+  const history=[]
+  const service=new TelemetryService({
+    appVersion:'test',isPackaged:true,storage:makeMemoryStorage(),
+    authService:{
+      hasTokens:()=>true,getState:()=>({profile:{id:'test'}}),
+      createAuthorizedFetch:()=>async(_,init)=>{
+        history.push(JSON.parse(init.body).samples)
+        return Response.json({ok:true})
+      }
+    }
+  })
+  try {
+    service.recordSample({kind:1,task:11,done:1})
+    for(let i=1;i<=35;i++)service.recordSample({kind:5,task:22,status:200,request:i})
+    service.recordSample({kind:5,task:22,status:502})
+    service.recordSample({kind:1,task:22,fail:1})
+    for(let i=0;i<30;i++)service.recordSample({kind:3,ms:555})
+    await service.sendHeartbeat()
+    assert.deepEqual(history[0].slice(0,3).map(x=>[x.kind,x.task]),[[1,11],[1,22],[5,22]])
+  } finally { service.dispose() }
+})

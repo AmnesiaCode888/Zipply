@@ -18,9 +18,9 @@ export class ManagedOperation {
     headers['Idempotency-Key'] = this.key
     const task = this.config.taskBudget
     if (!task) return
-    headers['X-Zipply-Task'] = task.id
-    headers['X-Zipply-Budget'] = String(task.cap)
-    if (task.walletApproved) headers['X-Zipply-Wallet'] = String(task.cap)
+    headers['X-Zipply-Task'] = task.cap === null ? 'auto:' + task.id : task.id
+    headers['X-Zipply-Budget'] = task.cap === null ? 'auto' : String(task.cap)
+    if (task.cap !== null && task.walletApproved) headers['X-Zipply-Wallet'] = String(task.cap)
     if (!this.config.backgroundRequest && streaming) headers['X-Zipply-Recover'] = 'text'
   }
 
@@ -83,10 +83,10 @@ export async function requestWalletApproval(args: {
   const { config, task, model, headers, deadline, send } = args
   const { signal } = deadline
   const response = await send()
-  if (response.status !== 402 || !task || task.walletApproved || task.scheduled || config.backgroundRequest || !config.askUser) return response
+  if (response.status !== 402 || !task || (task.cap !== null && task.walletApproved) || task.scheduled || config.backgroundRequest || !config.askUser) return response
   const error = await response.clone().json().then(v => v?.error).catch(() => undefined)
   if (error?.code !== 'wallet_approval_required' || !Number.isSafeInteger(error.wallet) ||
-      error.wallet <= 0 || error.wallet > task.cap) return response
+      error.wallet <= 0 || (task.cap !== null && error.wallet > task.cap)) return response
   const usd = (nano: number) => '$' + (Math.ceil(nano / 10000) / 100000).toFixed(5)
   const once = 'Разрешить один запрос'
   const all = 'Разрешить на всю задачу'
@@ -96,8 +96,10 @@ export async function requestWalletApproval(args: {
   config.onWalletWait?.(true)
   try {
     answer = await config.askUser({
-      question: `Модель ${model}. Для этого запроса потребуется до ${usd(error.wallet)} из API-кошелька. Общий предел задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}. Если модель вызовет инструмент, ей может понадобиться ещё один запрос. При разовом разрешении я спрошу снова. Разрешить расход?`,
-      options:['Остановиться', once, all]
+      question: `Разрешить модели ${model} потратить до ${usd(error.wallet)} из API-кошелька на этот запрос? ` +
+        (task.cap === null ? 'Следующая доплата потребует отдельного разрешения.'
+          : `Бюджет всей задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}.`),
+      options: task.cap === null ? ['Остановиться', once] : ['Остановиться', once, all]
     })
   } catch (cause) {
     // The operation has been declined. A broken dialog must not trigger
@@ -107,7 +109,7 @@ export async function requestWalletApproval(args: {
     config.onWalletWait?.(false)
     deadline.restart()
   }
-  if (answer !== once && answer !== all) {
+  if (answer !== once && !(answer === all && task.cap !== null)) {
     throw Object.assign(new Error('Оплата из кошелька отменена. Этот запрос не отправлен. Предыдущие ответы оплачиваются отдельно.'), { permanent:true, name:'WalletApprovalCancelled' })
   }
   signal.throwIfAborted()

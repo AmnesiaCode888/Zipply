@@ -1,4 +1,5 @@
 import { zipplyFundingFailure } from '../../shared/apiError'
+import { RENDERER_INTERRUPTED, stopByUser, wasStoppedByUser } from '../agent/core/runTelemetry'
 import { checkOperation } from './operationStatus'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -41,8 +42,6 @@ export interface AgentRunObserver {
     errorMessage?: string
   }) => void
 }
-
-const RENDERER_INTERRUPTED = Symbol('renderer-interrupted')
 
 export class AgentRunService {
   constructor(
@@ -95,7 +94,8 @@ export class AgentRunService {
       sessionId?: string
       scheduledTaskId?: string
       resume?: { record: RunJournalRecord; reconciliation: JournalReconciliation }
-    }
+    },
+    controller = new AbortController()
   ): Promise<void> {
     if (sender.isDestroyed()) return
     const { settings, requestId, agentId, sessionId, scheduledTaskId } = params
@@ -184,11 +184,14 @@ export class AgentRunService {
     const sessionKey = typeof sessionId === 'string' && sessionId ? `${sender.id}:${sessionId}` : undefined
     const previous = this.activeControllers.get(requestKey)
     const previousSession = sessionKey ? this.activeSessionSteers.get(sessionKey) : undefined
-    const controller = new AbortController()
     const runId = `run_${randomUUID()}`
     const cents = typeof taskBudgetCents === 'number' && Number.isInteger(taskBudgetCents)
       && taskBudgetCents >= 1 && taskBudgetCents <= 1000 ? taskBudgetCents : 100
-    if (providerConfig?.authMode === 'zipply') runSettings.taskBudget = { id: runId, cap: cents * 10000000, scheduled }
+    if (providerConfig?.authMode === 'zipply') {
+      // Only a deliberate null from the interactive composer selects automatic mode.
+      const cap = taskBudgetCents === null && !scheduled ? null : cents * 1e7
+      runSettings.taskBudget = { id: runId, cap, scheduled }
+    }
     this.activeControllers.set(requestKey, controller)
     const steerQueue: AgentSteerPayload[] = []
     const steerListeners = new Set<() => void>()
@@ -277,6 +280,48 @@ export class AgentRunService {
     this.teams.set(requestKey, team)
 
     try {
+      if (controller.signal.aborted && !wasStoppedByUser(controller.signal)) return
+      // Even an immediate Stop needs a resumable request before any async setup.
+      let record: RunJournalRecord | undefined
+      if (journal && sessionId) {
+        const latestUser = (history || []).findLast(message => message?.role === 'user')
+        const goal = this.extractUserText(latestUser) || settings?.taskState?.goal || ''
+        if (!resume && /^(?:продолжай|продолжи|продолжить|дальше|continue|resume)[.!\s]*$/iu.test(goal.trim())) {
+          const prior = await journal.load(sessionId)
+          const previousUser = (items: AgentHistoryMessage[]) => this.extractUserText(items.findLast(m => m.role === 'user' && !m.name))
+          const last = previousUser((history ?? []).slice(0, -1))
+          if (prior && prior.agentId === selectedAgent && prior.workspacePath === workspacePath &&
+            (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted' ||
+              prior.taskState.plan?.some(s => s.status !== 'completed')) && last && previousUser(prior.history) === last &&
+            !!prior.taskState.planMode === !!runSettings.planMode) {
+            if (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted') history = prior.history
+            runSettings.taskState = prior.taskState
+            resume = { record: prior, reconciliation: await journal.reconcileDiskState(prior) }
+          }
+        }
+        const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
+          resume.record.status === 'running' || resume.record.status === 'interrupted')
+        record = await journal.startRun({
+          budgetCap: runSettings.taskBudget?.cap,
+          runId,
+          sessionId,
+          requestId,
+          agentId: selectedAgent,
+          workspacePath,
+          taskState: {
+            ...(runSettings.taskState ?? { goal, constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' }),
+            ...(runSettings.planMode ? { planMode: true } : {})
+          },
+          history: history || [],
+          resumeRunId: resumeInterrupted ? resume?.record.runId : params.resume?.record.runId,
+          continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
+          recoveredWrites: resume?.reconciliation.recoveredWrites
+        })
+        if (runSettings.taskBudget) {
+          runSettings.taskBudget.id = record.budgetId ?? runId
+          if (record.budgetCap !== undefined) runSettings.taskBudget.cap = record.budgetCap
+        }
+      }
       if (controller.signal.aborted) return
       if (this.userPrompt) {
         const promptState = await this.userPrompt.readForAgent().catch(() => undefined)
@@ -321,44 +366,7 @@ export class AgentRunService {
         }))
       }
       if (controller.signal.aborted) return
-      if (journal && sessionId) {
-        const latestUser = (history || []).findLast(message => message?.role === 'user')
-        const goal = this.extractUserText(latestUser) || settings?.taskState?.goal || ''
-        if (!resume && /^(?:продолжай|продолжи|продолжить|дальше|continue|resume)[.!\s]*$/iu.test(goal.trim())) {
-          const prior = await journal.load(sessionId)
-          const previousUser = (items: AgentHistoryMessage[]) => this.extractUserText(items.findLast(m => m.role === 'user' && !m.name))
-          const last = previousUser((history ?? []).slice(0, -1))
-          if (prior && prior.agentId === selectedAgent && prior.workspacePath === workspacePath &&
-            (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted' ||
-              prior.taskState.plan?.some(s => s.status !== 'completed')) && last && previousUser(prior.history) === last &&
-            !!prior.taskState.planMode === !!runSettings.planMode) {
-            if (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted') history = prior.history
-            runSettings.taskState = prior.taskState
-            resume = { record: prior, reconciliation: await journal.reconcileDiskState(prior) }
-          }
-        }
-        const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
-          resume.record.status === 'running' || resume.record.status === 'interrupted')
-        const record = await journal.startRun({
-          budgetCap: runSettings.taskBudget?.cap,
-          runId,
-          sessionId,
-          requestId,
-          agentId: selectedAgent,
-          workspacePath,
-          taskState: {
-            ...(runSettings.taskState ?? { goal, constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' }),
-            ...(runSettings.planMode ? { planMode: true } : {})
-          },
-          history: history || [],
-          resumeRunId: resumeInterrupted ? resume?.record.runId : params.resume?.record.runId,
-          continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
-          recoveredWrites: resume?.reconciliation.recoveredWrites
-        })
-        if (runSettings.taskBudget) {
-          runSettings.taskBudget.id = record.budgetId ?? runId
-          runSettings.taskBudget.cap = record.budgetCap ?? runSettings.taskBudget.cap
-        }
+      if (journal && sessionId && record) {
         // Starting a resume preserves the key, even if checking its status fails.
         // This keeps the retry button tied to the current request without losing the previous charge.
         if (record.pendingOperation) {
@@ -367,10 +375,19 @@ export class AgentRunService {
           }
           const previous = await checkOperation(runSettings.requestTransport, runSettings.baseUrl, record.pendingOperation, controller.signal)
           if (previous?.status === 'confirmed' && typeof previous.answer === 'string' && previous.answer.trim()) {
-            const answer: AgentHistoryMessage = { role: 'assistant', content: previous.answer }
-            await journal.updateProgress(sessionId, { history: [...record.history, answer], pendingOperation: null }, runId)
-            send({ type: 'token', content: previous.answer })
-            send({ type: 'history', messages: [answer] })
+            controller.signal.throwIfAborted()
+            const partial = record.partialText ?? ''
+            const streamed = previous.answer.startsWith(partial) ? partial : partial.slice(record.operationOffset ?? 0)
+            if (!previous.answer.startsWith(streamed)) {
+              throw new Error('Сохранённый ответ отличается от показанного текста. Новый запрос не отправлен.')
+            }
+            const suffix = previous.answer.slice(streamed.length)
+            const answer: AgentHistoryMessage = { role: 'assistant', content: partial + suffix }
+            await journal.updateProgress(sessionId, { history: [...record.history, answer], pendingOperation: null, partialText: null }, runId)
+            if (suffix) send({ type: 'token', content: suffix })
+            send({ type: 'history', messages: [
+              { role: 'assistant', name: 'zipply_context_snapshot', content: JSON.stringify(record.history) }, answer
+            ] })
             terminalEvent = { type: 'done' }
             return
           }
@@ -392,6 +409,7 @@ export class AgentRunService {
         ...runSettings,
         sessionId,
         backgroundRequest: scheduled,
+        resumePartialText: record?.partialText,
         resumeContext: resume
           ? (resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>') +
             (/Достигнут лимит длины ответа|\((length|max_tokens|max_output_tokens)\)/.test(resume.record.summary?.message ?? '')
@@ -520,7 +538,8 @@ export class AgentRunService {
               : 'completed'
       if (journal && sessionId) {
         const journalStatus = controller.signal.reason === RENDERER_INTERRUPTED ? 'interrupted' : finalStatus
-        await journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId).catch(() => {
+        const manualStop = wasStoppedByUser(controller.signal) && lastSummary?.reason !== 'completed'
+        await journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId, manualStop).catch(() => {
           send({ type: 'assistant_commentary', content: 'Не удалось сохранить итог запуска. При возобновлении проверьте состояние файлов.' })
         })
       }
@@ -578,10 +597,11 @@ export class AgentRunService {
     return true
   }
 
-  cancel(senderId: number, requestId: string, reason?: symbol): void {
+  cancel(senderId: number, requestId: string, reason?: typeof RENDERER_INTERRUPTED | 'stop'): void {
     const controller = this.activeControllers.get(`${senderId}:${requestId}`)
     if (!controller) return
-    controller.abort(reason)
+    if (reason === 'stop') stopByUser(controller)
+    else controller.abort(reason)
     void processManager.stopSenderRequest(senderId, requestId)
     void terminalSessionManager.stopRequest(senderId, requestId)
   }

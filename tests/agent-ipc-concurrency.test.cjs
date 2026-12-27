@@ -7,6 +7,7 @@ const Module = require('node:module')
 const { EventEmitter } = require('node:events')
 
 function harness(options = {}) {
+  let runOutcome, telemetryModule
   const handlers = {}
   const runs = []
   const stopCalls = []
@@ -25,6 +26,15 @@ function harness(options = {}) {
         local.paths = module.paths
         local._compile(transformSync(fs.readFileSync(ipcFile, 'utf8'), { loader: 'ts', format: 'cjs' }).code, ipcFile)
         return local.exports
+      }
+      if (id === '../agent/core/runTelemetry') {
+        if (telemetryModule) return telemetryModule
+        const file = path.resolve('src/main/agent/core/runTelemetry.ts')
+        const telemetry = new Module(file, module)
+        telemetry._compile(transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code, file)
+        runOutcome = telemetry.exports.runOutcome
+        telemetryModule = telemetry.exports
+        return telemetryModule
       }
       if (id === './PlatformPaths' || id === './operationStatus' || id === '../services/AgentRunService') {
         const svcFile = path.resolve('src/main/services', `${path.basename(id)}.ts`)
@@ -96,7 +106,7 @@ function harness(options = {}) {
     mod.filename = file
     mod.paths = module.paths
     mod._compile(transformSync(fs.readFileSync(file, 'utf8'), { loader: 'ts', format: 'cjs' }).code, file)
-    new mod.exports.AgentIpcHandler(options.provider).register()
+    new mod.exports.AgentIpcHandler(options.provider, options.journal).register()
   } finally {
     Module._load = original
   }
@@ -109,8 +119,50 @@ function harness(options = {}) {
     return s
   }
   const mainEvent = s => ({ sender: s, senderFrame: s.mainFrame })
-  return { handlers, runs, sender, mainEvent, stopCalls, titleRequests }
+  return { handlers, runs, sender, mainEvent, stopCalls, titleRequests, runOutcome }
 }
+
+test('interactive null removes the task cap, explicit and legacy budgets remain bounded', async () => {
+  const { handlers, runs, sender, mainEvent } = harness({
+    provider: { getChatConfig: () => ({ authMode: 'zipply', model: 'test' }) }
+  })
+  const event = mainEvent(sender(5))
+  for (const [taskBudgetCents, expected] of [[null, null], [100, 1e9], [3, 3e7], [undefined, 1e9], [-1, 1e9]]) {
+    const run = handlers['agent:chat'](event, {
+      requestId: 'budget-' + runs.length,
+      settings: { taskBudgetCents, taskBudget: {walletApproved:true} }
+    })
+    const active = runs.at(-1)
+    assert.equal(active.config.taskBudget.cap, expected)
+    assert.equal(active.config.taskBudget.walletApproved, undefined)
+    active.resolve()
+    await run
+  }
+})
+
+test('stop while loading resume preserves request identity and never starts another model call', async () => {
+  const started = [], finished = []
+  const journal = {
+    load: async () => ({ runId: 'old', history: [], taskState: { goal: 'example' } }),
+    isResumable: () => true,
+    reconcileDiskState: async () => ({}),
+    startRun: async record => { started.push(record); return record },
+    finishRun: async (...args) => { finished.push(args) }
+  }
+  const { handlers, runs, sender, mainEvent } = harness({ journal })
+  const event = mainEvent(sender(7))
+  const payload = { sessionId: 's', requestId: 'new', expectedRunId: 'old', settings: { workspacePath: process.cwd() } }
+  await handlers['agent:resume'](event, { ...payload, expectedRunId: 'stale' })
+  assert.equal(started.length, 0)
+  const pending = handlers['agent:resume'](event, payload)
+  handlers['agent:cancel'](event, { requestId: 'new', source: 'stop' })
+  await pending
+  assert.equal(runs.length, 0)
+  assert.equal(started[0].requestId, 'new')
+  assert.equal(started[0].resumeRunId, 'old')
+  assert.equal(finished[0][1], 'cancelled')
+  assert.equal(finished[0][5], true)
+})
 
 test('replacing an id retains the new controller after the old request finishes', async () => {
   const { handlers, runs, sender, mainEvent } = harness()
@@ -365,4 +417,19 @@ test('agent:setAccessMode updates active non-scheduled run accessMode and ignore
 
   runs[0].resolve()
   await pending
+})
+
+test('the IPC stop source reaches only the matching run, and generic cancellation stays unknown', async () => {
+  const { handlers, runs, sender, mainEvent, runOutcome } = harness()
+  const event = mainEvent(sender(1))
+  const other = mainEvent(sender(2))
+  const first = handlers['agent:chat'](event, { requestId: 'task' })
+  const second = handlers['agent:chat'](other, { requestId: 'task' })
+  handlers['agent:cancel'](event, { requestId: 'task', source: 'stop' })
+  assert.equal(runOutcome('cancelled', '', undefined, runs[0].signal), 9)
+  assert.equal(runs[1].signal.aborted, false)
+  handlers['agent:cancel'](other, { requestId: 'task' })
+  assert.equal(runOutcome('cancelled', '', undefined, runs[1].signal), 0)
+  runs.forEach(run => run.resolve())
+  await Promise.all([first, second])
 })

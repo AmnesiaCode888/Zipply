@@ -1,4 +1,4 @@
-import { formatEtaCountdown, type AppAnnouncement, type AppComponentStatus, type AppStatusSnapshot } from '../../shared/appStatus'
+import { formatEtaCountdown, statusWarning, type AppAnnouncement, type AppComponentStatus, type AppStatusSnapshot } from '../../shared/appStatus'
 
 const DISMISSED_KEY = 'zipply_dismissed_announcements'
 
@@ -73,6 +73,8 @@ function initAppStatusUi(): void {
   const renderComponents = (container: HTMLElement | null, state: AppStatusSnapshot): void => {
     if (!container) return
     container.replaceChildren()
+    container.hidden = !state.reachable || state.services.length === 0
+    if (container.hidden) return
     for (const svc of state.services) {
       const row = document.createElement('div')
       row.className = 'app-status-item'
@@ -99,7 +101,6 @@ function initAppStatusUi(): void {
       row.append(main, right)
       container.append(row)
     }
-    container.hidden = state.services.length === 0
   }
 
   const render = (state: AppStatusSnapshot): void => {
@@ -108,7 +109,10 @@ function initAppStatusUi(): void {
       bypassedMaintenance = false
     }
 
-    const visibleAnnouncements = state.announcements.filter((a) => !dismissed.has(a.id))
+    const warning = statusWarning(state)
+    const eta = state.reachable ? formatEtaCountdown(state.etaAt) : ''
+    const notices = state.reachable ? state.announcements : []
+    const visibleAnnouncements = notices.filter((a) => !dismissed.has(a.id))
     activeAnnouncement = visibleAnnouncements[0] ?? null
 
     const isBlocking = state.mode === 'maintenance' && state.blockRequests && !bypassedMaintenance
@@ -120,27 +124,26 @@ function initAppStatusUi(): void {
           overlayMessage.textContent = state.message || 'Обновляем серверы Zipply. Ваши локальные файлы и проекты в безопасности.'
         }
         if (overlayEta) {
-          const eta = formatEtaCountdown(state.etaAt)
-          overlayEta.textContent = eta ? `Ожидаемое завершение: ${eta}` : ''
-          overlayEta.hidden = !eta
+          overlayEta.textContent = warning || (eta ? `Ожидаемое завершение: ${eta}` : '')
+          overlayEta.hidden = !overlayEta.textContent
         }
         renderComponents(overlayList, state)
       }
     }
 
-    const showBar = !isBlocking && (state.mode !== 'operational' || Boolean(activeAnnouncement))
+    const failed = !state.reachable && state.attemptedAt !== null
+    const showBar = !isBlocking && (failed || state.mode !== 'operational' || Boolean(activeAnnouncement))
     bar.hidden = !showBar
     if (showBar) {
       const level = state.mode !== 'operational' ? state.mode : (activeAnnouncement?.severity ?? 'info')
-      barDot.dataset.level = level
-      barCopy.textContent =
-        state.mode !== 'operational'
-          ? state.title || MODE_TITLES[state.mode]
-          : activeAnnouncement?.title || ''
-      const eta = state.mode !== 'operational' ? formatEtaCountdown(state.etaAt) : ''
+      barDot.dataset.level = failed ? 'warning' : level
+      barCopy.textContent = warning || (state.mode !== 'operational'
+        ? state.title || MODE_TITLES[state.mode]
+        : activeAnnouncement?.title || '')
       if (barMeta) {
-        barMeta.textContent = eta
-        barMeta.hidden = !eta
+        const meta = state.mode !== 'operational' ? eta : ''
+        barMeta.textContent = meta
+        barMeta.hidden = !meta
       }
       if (barCta) {
         const hasCta = state.mode === 'operational' && Boolean(activeAnnouncement?.ctaLabel && activeAnnouncement?.ctaUrl)
@@ -152,18 +155,20 @@ function initAppStatusUi(): void {
       }
     }
 
-    if (dialogDot) dialogDot.dataset.level = state.mode
-    if (dialogTitle) dialogTitle.textContent = state.title || MODE_TITLES[state.mode]
+    if (dialogDot) dialogDot.dataset.level = state.reachable ? state.mode : 'warning'
+    if (dialogTitle) dialogTitle.textContent = warning || state.title || MODE_TITLES[state.mode]
     if (dialogDesc) {
-      const eta = formatEtaCountdown(state.etaAt)
       const base = state.message || (state.mode === 'operational' ? 'Все системы работают в штатном режиме.' : '')
-      dialogDesc.textContent = [base, eta ? `Ожидаемое завершение: ${eta}` : ''].filter(Boolean).join(' · ')
+      const previous = state.checkedAt !== null ? 'Последний известный статус — ' + MODE_TITLES[state.mode].toLowerCase() : ''
+      dialogDesc.textContent = state.reachable
+        ? [base, eta ? `Ожидаемое завершение: ${eta}` : ''].filter(Boolean).join(' · ')
+        : [previous, state.error].filter(Boolean).join(' · ')
       dialogDesc.hidden = !dialogDesc.textContent
     }
     renderComponents(dialogList, state)
     if (dialogNotices) {
       dialogNotices.replaceChildren()
-      for (const a of state.announcements) {
+      for (const a of notices) {
         const card = document.createElement('div')
         card.className = 'app-status-notice'
         const h = document.createElement('strong')
@@ -176,7 +181,7 @@ function initAppStatusUi(): void {
         }
         dialogNotices.append(card)
       }
-      dialogNotices.hidden = state.announcements.length === 0
+      dialogNotices.hidden = notices.length === 0
     }
   }
 

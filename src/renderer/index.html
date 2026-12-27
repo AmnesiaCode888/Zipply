@@ -886,11 +886,12 @@
                   </div>
                   <span class="settings-value-tag settings-account-plan" id="settings-account-plan">Тариф не загружен</span>
                   <small class="settings-funding-hint" hidden>Сначала расходуется лимит подписки. Для доплаты из API-кошелька потребуется подтверждение.</small>
-                  <label class="settings-limit-header" for="settings-task-budget">
-                    <span>Бюджет одной задачи, USD</span>
-                    <input type="number" id="settings-task-budget" class="settings-input" min="0.01" max="10" step="0.01" value="1.00" required style="width: 92px">
-                  </label>
-                  <small class="settings-funding-hint">От $0,01 до $10 на все раунды новой задачи, включая сжатие истории и субагентов. Текущая задача сохраняет исходный лимит.</small>
+                  <div class="settings-limit-header settings-task-budget">
+                    <label class="settings-limit-label" for="settings-task-budget">Лимит на задачу, USD</label>
+                    <input type="number" id="settings-task-budget" class="settings-input" min="0.01" max="10" step="0.01" placeholder="Без лимита" aria-describedby="settings-task-budget-help">
+                    <button type="button" class="settings-action-btn" id="settings-task-budget-reset" hidden>Снять лимит</button>
+                  </div>
+                  <small class="settings-funding-hint" id="settings-task-budget-help">Можно задать от $0,01 до $10 на все шаги новой задачи, включая сжатие истории и работу субагентов. Без лимита в чате каждую оплату из кошелька нужно подтвердить отдельно. Для задач по расписанию по умолчанию действует лимит $1.</small>
                   <div class="settings-limit-item" hidden>
                     <div class="settings-limit-header">
                       <span class="settings-limit-label" id="settings-limit-5h-text">—</span>
@@ -1575,8 +1576,8 @@
                       <div class="settings-row-info">
                         <span class="settings-row-label">Сервисы Zipply</span>
                         <p class="settings-row-desc" style="display:flex;align-items:center;gap:6px;">
-                          <span class="app-status-dot" id="settings-service-status-dot" data-level="operational" aria-hidden="true"></span>
-                          <span id="settings-service-status-label">Все сервисы работают</span>
+                          <span class="app-status-dot" id="settings-service-status-dot" data-level="warning" aria-hidden="true"></span>
+                          <span id="settings-service-status-label">Проверяем статус…</span>
                         </p>
                       </div>
                       <button class="settings-action-btn" id="settings-service-status-open" type="button">Подробнее</button>
