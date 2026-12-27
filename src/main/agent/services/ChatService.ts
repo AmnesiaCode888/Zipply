@@ -1,4 +1,6 @@
-import { checkOperation } from '../../services/operationStatus'
+import { prepareManagedCache } from './chat/prepareManagedCache'
+import { retryWithBackoff } from './chat/retry'
+import { recoverManagedOperation, requestWalletApproval } from './chat/managedOperation'
 import { createHash, randomUUID } from 'crypto'
 import { formatHttpApiError } from '../../../shared/apiError'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
@@ -9,12 +11,9 @@ import { buildResponsesBody, parseResponsesJson, parseResponsesStream } from './
 import { buildCompletionsBody, parseCompletionsResponse } from './chat/completionsProtocol'
 import { buildAnthropicBody, parseAnthropicJson, parseAnthropicStream } from './chat/anthropicProtocol'
 import {
-  buildZipplyCacheEnvelope,
-  buildZipplySessionKey,
   invalidateZipplySessionCache,
   invalidateMediaRef,
-  recordZipplyCacheResponse,
-  replaceInlineImagesWithCacheRefs
+  recordZipplyCacheResponse
 } from './chat/zipplyContextCache'
 import {
   usesAnthropicApi,
@@ -147,117 +146,6 @@ function createHttpApiError(response: Response, bodyText: string, prefix = 'API 
   return err
 }
 
-function isNonTransientApiError(error: ApiHttpError): boolean {
-  if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
-  if (error.status !== undefined && error.status >= 400 && error.status < 500) {
-    return ![408, 425, 429, 499].includes(error.status)
-  }
-  if (error instanceof TypeError && /Invalid URL/i.test(error.message)) return true
-  if (error.message.startsWith('Некорректный URL')) return true
-  if (error.message.startsWith('Не удалось открыть прикреплённ')) return true
-  if (error.message.startsWith('Размер запроса')) return true
-  if (/^API error HTTP (?:400|401|402|403|404|413|422):/.test(error.message)) return true
-  if (/(context.{0,30}(length|window|limit|exceed|large)|too many tokens|maximum context)/i.test(error.message)) return true
-  return false
-}
-
-function isGatewayOrRateLimitError(error: ApiHttpError): boolean {
-  if (error.status !== undefined && [408, 429, 502, 503, 504, 520, 521, 522, 523, 524].includes(error.status)) {
-    return true
-  }
-  return (
-    /\b(?:408|429|502|503|504|520|521|522|523|524)\b/.test(error.message) ||
-    error.message.includes('concurrency') ||
-    error.message.includes('Дождитесь')
-  )
-}
-
-async function sleepWithAbort(delayMs: number, abortSignal?: AbortSignal): Promise<void> {
-  if (delayMs <= 0) {
-    if (abortSignal?.aborted) throw new Error('Cancelled by user.')
-    return
-  }
-  await new Promise<void>((resolve, reject) => {
-    let t: NodeJS.Timeout
-    const onAbort = (): void => {
-      clearTimeout(t)
-      reject(new Error('Cancelled by user.'))
-    }
-    t = setTimeout(() => {
-      if (abortSignal) abortSignal.removeEventListener('abort', onAbort)
-      resolve()
-    }, delayMs)
-    if (abortSignal) {
-      if (abortSignal.aborted) {
-        clearTimeout(t)
-        reject(new Error('Cancelled by user.'))
-        return
-      }
-      abortSignal.addEventListener('abort', onAbort, { once: true })
-    }
-  })
-}
-
-async function retryWithBackoff<T>(
-  fn: (lastAttempt: boolean) => Promise<T>,
-  options: {
-    maxAttempts?: number
-    baseDelayMs?: number
-    abortSignal?: AbortSignal
-    onRetry?: (retry: ChatRetry) => void
-    label: string
-  }
-): Promise<T> {
-  const maxAttempts = typeof options.maxAttempts === 'number' && Number.isFinite(options.maxAttempts) && options.maxAttempts >= 1
-    ? Math.floor(options.maxAttempts)
-    : 5
-  const baseDelayMs = typeof options.baseDelayMs === 'number' && Number.isFinite(options.baseDelayMs) && options.baseDelayMs >= 0
-    ? options.baseDelayMs
-    : 1500
-  let lastError: Error | null = null
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
-
-    try {
-      const result = await fn(attempt === maxAttempts)
-      if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
-      return result
-    } catch (err: unknown) {
-      const error = (err instanceof Error ? err : new Error(String(err))) as ApiHttpError
-      if (options.abortSignal?.aborted || error.message === 'Cancelled by user.') {
-        throw new Error('Cancelled by user.')
-      }
-      lastError = error
-      if (isNonTransientApiError(error) || (error.status === 429 && attempt >= 2)) {
-        throw error
-      }
-      console.warn(`[ChatService] ${options.label} attempt ${attempt}/${maxAttempts} failed:`, error.message)
-
-      if (attempt < maxAttempts) {
-        let delayMs = 0
-        if (typeof error.retryAfterMs === 'number' && error.retryAfterMs >= 0) {
-          delayMs = error.retryAfterMs + (baseDelayMs > 0 ? Math.random() * 250 : 0)
-        } else if (baseDelayMs > 0) {
-          delayMs = isGatewayOrRateLimitError(error)
-            ? Math.min(12_000, baseDelayMs * 2 ** (attempt - 1)) + Math.random() * 400
-            : Math.min(8_000, Math.round(baseDelayMs * 0.7) * attempt) + Math.random() * 300
-        }
-        const retry = {
-          attempt: attempt + 1,
-          maxAttempts: error.status === 429 ? Math.min(maxAttempts, 2) : maxAttempts,
-          ...(error.status === 429 ? { rateLimited: true } : {}),
-          delayMs: Math.ceil(delayMs)
-        }
-        options.onRetry?.(retry)
-        await sleepWithAbort(retry.delayMs, options.abortSignal)
-      }
-    }
-  }
-
-  throw lastError || new Error('Request failed after max retries.')
-}
-
 /**
  * ChatService — Streaming OpenAI & OpenRouter API client with reasoning & tool support.
  */
@@ -277,34 +165,25 @@ export class ChatService {
   ): Promise<ChatResponse> {
     const managed = config.authMode === 'zipply'
     if (managed) config = { ...config, operationId: randomUUID() }
-    let attempted = false
-    const recover = async (prefix = ""): Promise<ChatResponse | undefined> => {
-      if (!managed || !config.taskBudget || !config.requestTransport || !config.operationId) return
-      const prior = await checkOperation(config.requestTransport, config.baseUrl || ZIPPLY_CODE_API_BASE_URL,
-        config.operationId, abortSignal ?? new AbortController().signal)
-      if (!prior) return
-      if (prior.status === 'confirmed' && typeof prior.answer === 'string' && prior.answer.trim()) {
-        if (!prior.answer.startsWith(prefix)) return
-        if (prior.answer.length > prefix.length) onContentChunk?.(prior.answer.slice(prefix.length))
-        return { status:'completed', content:prior.answer, reasoningContent:'', toolCalls:[], finishReason:'stop' }
-      }
-      throw Object.assign(new Error(prior.status === 'released'
-        ? 'Резерв снят. Запрос можно отправить заново.'
-        : 'Запрос уже оплачен. Автоматический повтор остановлен.'), { permanent:true })
-    }
+    let needsRecovery = false
+    const dispatch = { sent: false }
+    const recover = (prefix = "") => recoverManagedOperation(config, abortSignal, onContentChunk, prefix)
     const execute = () => retryWithBackoff(
       async lastAttempt => {
-        if (attempted) {
+        if (needsRecovery) {
           const saved = await recover()
           if (saved) return saved
         }
-        attempted = true
+        dispatch.sent = false
         let result: ChatResponse
         try {
           result = await this._sendRequest(
-            config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal
+            config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal, false, dispatch
           )
         } catch (e) {
+          // Media upload and preparation occur before the generation POST.
+          // An explicit HTTP 429 from the gateway rejects admission.
+          needsRecovery = dispatch.sent && (e as ApiHttpError)?.status !== 429
           if (managed && config.taskBudget && (e as ApiHttpError)?.status === 409 &&
               /request[ _](confirmed|pending|reserved)/i.test((e as Error).message)) {
             const saved = await recover()
@@ -389,7 +268,8 @@ export class ChatService {
     onReasoningChunk?: (reasoningChunk: string) => void,
     onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
     abortSignal?: AbortSignal,
-    forceFullCache = false
+    forceFullCache = false,
+    dispatch?: { sent: boolean }
   ): Promise<ChatResponse> {
     const defaultBaseUrl = config.authMode === 'zipply' ? ZIPPLY_CODE_API_BASE_URL : 'https://openrouter.ai/api/v1'
     const baseUrl = (config.baseUrl || defaultBaseUrl).replace(/\/+$/, '')
@@ -451,27 +331,13 @@ export class ChatService {
     const { signal, cleanup } = combineAbortSignals(abortSignal, timeoutMs)
 
     try {
-      let cacheEnv: ReturnType<typeof buildZipplyCacheEnvelope> | null = null
-      let cacheSessionKey = ''
-      if (useZipplyCache && sessionId) {
-        sanitizedMessages = await replaceInlineImagesWithCacheRefs(
-          sanitizedMessages,
-          baseUrl,
-          transport,
-          headers,
-          signal,
-          undefined,
-          config.cacheAccount
-        )
-        cacheSessionKey = JSON.stringify([config.cacheAccount, buildZipplySessionKey(baseUrl, sessionId, cleanModel)])
-        cacheEnv = buildZipplyCacheEnvelope({
-          sessionKey: cacheSessionKey,
-          sessionId: createHash('sha256').update(cacheSessionKey).digest('hex'),
-          messages: sanitizedMessages,
-          tools,
-          forceFull: forceFullCache
-        })
-      }
+      const prepared = useZipplyCache && sessionId
+        ? await prepareManagedCache({messages:sanitizedMessages,baseUrl,transport,headers,signal,account:config.cacheAccount,
+          sessionId,model:cleanModel,tools,forceFull:forceFullCache})
+        : null
+      if (prepared) sanitizedMessages = prepared.messages
+      const cacheEnv = prepared?.envelope ?? null
+      const cacheSessionKey = prepared?.sessionKey ?? ''
 
       const endpointKey = `${baseUrl}::${cleanModel}::${config.authMode || 'api'}`
       const omittedFields = !useAnthropicApi && !useResponsesApi
@@ -524,35 +390,14 @@ export class ChatService {
 
       const task = config.authMode === 'zipply' ? config.taskBudget : undefined
       const target = task && !useResponsesApi && !useAnthropicApi ? baseUrl + '/task/chat/completions' : url
-      const send = () => transport(target, {
+      const send = () => { if (dispatch) dispatch.sent = true; return transport(target, {
         method: 'POST',
         headers,
         body: payloadJson,
         signal
-      })
+      }) }
 
-      let response = await send()
-      if (response.status === 402 && task && !task.walletApproved && !task.scheduled && !config.backgroundRequest && config.askUser) {
-        const error = await response.clone().json().then(v => v?.error).catch(() => undefined)
-        if (error?.code === 'wallet_approval_required' && Number.isSafeInteger(error.wallet) &&
-            error.wallet > 0 && error.wallet <= task.cap) {
-          const usd = (nano: number) => '$' + (Math.ceil(nano / 10000) / 100000).toFixed(5)
-          const once = 'Разрешить один запрос'
-          const all = 'Разрешить на всю задачу'
-          const answer = await config.askUser({
-            question: `Модель ${cleanModel}. Для этого запроса потребуется до ${usd(error.wallet)} из API-кошелька. Общий предел задачи с учётом подписки и фоновых вызовов — ${usd(task.cap)}. Если модель вызовет инструмент, ей может понадобиться ещё один запрос. При разовом разрешении я спрошу снова. Разрешить расход?`,
-            options:['Остановиться', once, all]
-          })
-          if (answer !== once && answer !== all) {
-            await config.trackOperation?.(null)
-            throw Object.assign(new Error('Оплата из кошелька отменена. Этот запрос не отправлен. Предыдущие ответы оплачиваются отдельно.'), { permanent:true, name:'WalletApprovalCancelled' })
-          }
-          signal.throwIfAborted()
-          if (answer === all) task.walletApproved = true
-          headers['X-Zipply-Wallet'] = String(answer === all ? task.cap : error.wallet)
-          response = await send()
-        }
-      }
+      const response = await requestWalletApproval({ config, task, model: cleanModel, headers, signal, send })
       if (!response.ok) {
         const text = await response.text()
         if (response.status === 409 && cacheEnv && !forceFullCache && /cache_miss/i.test(text)) {
@@ -569,7 +414,8 @@ export class ChatService {
             onReasoningChunk,
             onToolCallChunk,
             abortSignal,
-            true
+            true,
+            dispatch
           )
         }
         if ((response.status === 400 || response.status === 422) && !useAnthropicApi && !useResponsesApi) {
@@ -586,7 +432,8 @@ export class ChatService {
               onReasoningChunk,
               onToolCallChunk,
               abortSignal,
-              forceFullCache
+              forceFullCache,
+              dispatch
             )
           }
         }

@@ -307,3 +307,66 @@ test('502 after a cached round with released hold never retransmits the paid POS
   await assert.rejects(ChatService.chat(cfg,[...first,{role:'assistant',content:'ok'},{role:'user',content:'more'}]),/Резерв снят/)
   assert.deepEqual(calls,['POST','POST','GET'])
 })
+
+test('missing operation after lost paid reply never starts a second POST', async () => {
+  const {ChatService}=load('src/main/agent/services/ChatService.ts')
+  const seen=[]
+  const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
+    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},retryBaseDelayMs:0,maxAttempts:3,
+    requestTransport:async(_url,init)=>{
+      seen.push(init.method)
+      if(init.method==='GET') return Response.json({error:{code:'operation_not_found'}},{status:404})
+      throw new TypeError('fetch failed')
+    }}
+  await assert.rejects(ChatService.chat(cfg,[{role:'user',content:'hi'}]),/состояние прошлого запроса/)
+  assert.deepEqual(seen,['POST','GET'])
+})
+
+test('gateway 429 retries after admission refusal without checking a nonexistent operation',async()=>{
+  const {ChatService}=load('src/main/agent/services/ChatService.ts')
+  const seen=[]
+  const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
+    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},retryBaseDelayMs:0,maxAttempts:2,stream:false,
+    requestTransport:async(_url,init)=>{
+      seen.push(init.method)
+      if(seen.length===1)return Response.json({error:{code:'rate_limit'}},{status:429,headers:{'retry-after':'0'}})
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }}
+  const result=await ChatService.chat(cfg,[{role:'user',content:'hi'}])
+  assert.equal(result.content,'ok')
+  assert.deepEqual(seen,['POST','POST'])
+})
+
+test('background calls without a task cap also check status before any replay', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const seen = []
+  await assert.rejects(ChatService.chat({
+    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code',
+    backgroundRequest: true, retryBaseDelayMs: 0, maxAttempts: 2,
+    requestTransport: async (_, init) => {
+      seen.push(init.method)
+      if (init.method === 'GET') return Response.json({status:'confirmed'})
+      throw new TypeError('fetch failed')
+    }
+  }, [{role:'user', content:'hi'}]), /уже оплачен/)
+  assert.deepEqual(seen, ['POST','GET'])
+})
+
+test('failed media upload falls back to one generation with inline data', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const seen = []
+  const image = 'data:image/png;base64,' + 'b'.repeat(8192)
+  const result = await ChatService.chat({
+    authMode: 'zipply', model:'test', baseUrl:'https://example.test/api/code', stream:false,
+    sessionId:'media-fallback', retryBaseDelayMs:0, maxAttempts:2,
+    taskBudget:{id:'media-task',cap:1000000000,scheduled:false},
+    requestTransport: async (url, init) => {
+      seen.push(new URL(url).pathname)
+      if (url.endsWith('/cache/media')) throw new TypeError('fetch failed')
+      assert.ok(init.body.includes(image))
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }
+  }, [{role:'user', content:[{type:'image_url',image_url:{url:image}}]}])
+  assert.equal(result.content, 'ok')
+  assert.deepEqual(seen, ['/api/code/cache/media','/api/code/task/chat/completions'])
+})

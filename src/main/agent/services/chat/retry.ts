@@ -1,0 +1,114 @@
+import type { ChatRetry } from '../ChatService'
+
+interface ApiHttpError extends Error { status?: number; retryAfterMs?: number; permanent?: boolean }
+
+function isNonTransientApiError(error: ApiHttpError): boolean {
+  if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
+  if (error.status !== undefined && error.status >= 400 && error.status < 500) {
+    return ![408, 425, 429, 499].includes(error.status)
+  }
+  if (error instanceof TypeError && /Invalid URL/i.test(error.message)) return true
+  if (error.message.startsWith('Некорректный URL')) return true
+  if (error.message.startsWith('Не удалось открыть прикреплённ')) return true
+  if (error.message.startsWith('Размер запроса')) return true
+  if (/^API error HTTP (?:400|401|402|403|404|413|422):/.test(error.message)) return true
+  if (/(context.{0,30}(length|window|limit|exceed|large)|too many tokens|maximum context)/i.test(error.message)) return true
+  return false
+}
+
+function isGatewayOrRateLimitError(error: ApiHttpError): boolean {
+  if (error.status !== undefined && [408, 429, 502, 503, 504, 520, 521, 522, 523, 524].includes(error.status)) {
+    return true
+  }
+  return (
+    /\b(?:408|429|502|503|504|520|521|522|523|524)\b/.test(error.message) ||
+    error.message.includes('concurrency') ||
+    error.message.includes('Дождитесь')
+  )
+}
+
+async function sleepWithAbort(delayMs: number, abortSignal?: AbortSignal): Promise<void> {
+  if (delayMs <= 0) {
+    if (abortSignal?.aborted) throw new Error('Cancelled by user.')
+    return
+  }
+  await new Promise<void>((resolve, reject) => {
+    let t: NodeJS.Timeout
+    const onAbort = (): void => {
+      clearTimeout(t)
+      reject(new Error('Cancelled by user.'))
+    }
+    t = setTimeout(() => {
+      if (abortSignal) abortSignal.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        clearTimeout(t)
+        reject(new Error('Cancelled by user.'))
+        return
+      }
+      abortSignal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+}
+
+export async function retryWithBackoff<T>(
+  fn: (lastAttempt: boolean) => Promise<T>,
+  options: {
+    maxAttempts?: number
+    baseDelayMs?: number
+    abortSignal?: AbortSignal
+    onRetry?: (retry: ChatRetry) => void
+    label: string
+  }
+): Promise<T> {
+  const maxAttempts = typeof options.maxAttempts === 'number' && Number.isFinite(options.maxAttempts) && options.maxAttempts >= 1
+    ? Math.floor(options.maxAttempts)
+    : 5
+  const baseDelayMs = typeof options.baseDelayMs === 'number' && Number.isFinite(options.baseDelayMs) && options.baseDelayMs >= 0
+    ? options.baseDelayMs
+    : 1500
+  let lastError: Error | null = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
+
+    try {
+      const result = await fn(attempt === maxAttempts)
+      if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
+      return result
+    } catch (err: unknown) {
+      const error = (err instanceof Error ? err : new Error(String(err))) as ApiHttpError
+      if (options.abortSignal?.aborted || error.message === 'Cancelled by user.') {
+        throw new Error('Cancelled by user.')
+      }
+      lastError = error
+      if (isNonTransientApiError(error) || (error.status === 429 && attempt >= 2)) {
+        throw error
+      }
+      console.warn(`[ChatService] ${options.label} attempt ${attempt}/${maxAttempts} failed:`, error.message)
+
+      if (attempt < maxAttempts) {
+        let delayMs = 0
+        if (typeof error.retryAfterMs === 'number' && error.retryAfterMs >= 0) {
+          delayMs = error.retryAfterMs + (baseDelayMs > 0 ? Math.random() * 250 : 0)
+        } else if (baseDelayMs > 0) {
+          delayMs = isGatewayOrRateLimitError(error)
+            ? Math.min(12_000, baseDelayMs * 2 ** (attempt - 1)) + Math.random() * 400
+            : Math.min(8_000, Math.round(baseDelayMs * 0.7) * attempt) + Math.random() * 300
+        }
+        const retry = {
+          attempt: attempt + 1,
+          maxAttempts: error.status === 429 ? Math.min(maxAttempts, 2) : maxAttempts,
+          ...(error.status === 429 ? { rateLimited: true } : {}),
+          delayMs: Math.ceil(delayMs)
+        }
+        options.onRetry?.(retry)
+        await sleepWithAbort(retry.delayMs, options.abortSignal)
+      }
+    }
+  }
+
+  throw lastError || new Error('Request failed after max retries.')
+}
