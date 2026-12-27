@@ -370,3 +370,107 @@ test('failed media upload falls back to one generation with inline data', async 
   assert.equal(result.content, 'ok')
   assert.deepEqual(seen, ['/api/code/cache/media','/api/code/task/chat/completions'])
 })
+
+test('only an unresolved generation stays in the journal for recovery after restart', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  for (const [status, code] of [[402, 'task_budget_exceeded'], [404, 'model_not_found'],
+    [429, 'rate_limit'], [409, 'funds_in_use'], [503, 'provider_unavailable']]) {
+    const journal = [], methods = []
+    const cfg = {
+      authMode:'zipply', model:'test', baseUrl:'https://example.test/api/code',
+      taskBudget:{id:'journal-test', cap:1000000000}, maxAttempts:1, retryBaseDelayMs:0,
+      trackOperation:async key => journal.push(key),
+      requestTransport:async (_, init) => {
+        methods.push(init.method)
+        assert.equal(journal.at(-1), new Headers(init.headers).get('idempotency-key'))
+        return Response.json({error:{code}}, {status})
+      }
+    }
+    await assert.rejects(ChatService.chat(cfg, [{role:'user', content:'hi'}]))
+    assert.deepEqual(methods, ['POST'], code)
+    assert.equal(journal.length, 2, code)
+    assert.equal(journal.at(-1), null, code)
+  }
+})
+
+test('gateway status errors do not restart polling or count as generation retries', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const seen = [], journal = [], retries = []
+  const cfg = {
+    authMode:'zipply', model:'test', baseUrl:'https://example.test/api/code',
+    taskBudget:{id:'journal-test', cap:1000000000}, maxAttempts:5, retryBaseDelayMs:0,
+    trackOperation:async key => journal.push(key),
+    requestTransport:async (_, init) => {
+      seen.push(init.method)
+      if (init.method === 'GET') return Response.json({status:'disputed'})
+      throw new TypeError('fetch failed')
+    }
+  }
+  await assert.rejects(ChatService.chat(cfg, [{role:'user', content:'hi'}],
+    undefined, undefined, undefined, undefined, undefined, retry => retries.push(retry)), /сверки/)
+  assert.deepEqual(seen, ['POST', 'GET'])
+  assert.deepEqual(retries, [])
+  assert.equal(journal.length, 1)
+  assert.ok(journal[0])
+})
+
+test('journal covers only the generation, excluding media uploads and wallet prompts', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const journal = [], events = []
+  const cfg = {
+    authMode:'zipply', model:'test', baseUrl:'https://example.test/api/code',
+    taskBudget:{id:'journal-test', cap:1000000000}, sessionId:'journal-test', stream:false,
+    trackOperation:async key => journal.push(key),
+    askUser:async prompt => {
+      events.push('ask')
+      assert.equal(journal.at(-1), null)
+      return prompt.options[1]
+    },
+    requestTransport:async (url, init) => {
+      if (url.endsWith('/cache/media')) {
+        events.push('media')
+        assert.equal(journal.length, 0)
+        return Response.json({ref:'zipply-cache:media'})
+      }
+      events.push('post')
+      const headers = new Headers(init.headers)
+      assert.equal(journal.at(-1), headers.get('idempotency-key'))
+      if (!headers.has('x-zipply-wallet')) return Response.json({error:{code:'wallet_approval_required',wallet:100}}, {status:402})
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }
+  }
+  const image = 'data:image/png;base64,' + 'g'.repeat(8192)
+  const result = await ChatService.chat(cfg, [{role:'user', content:[{type:'image_url', image_url:{url:image}}]}])
+  assert.equal(result.content, 'ok')
+  assert.deepEqual(events, ['media', 'post', 'ask', 'post'])
+  assert.deepEqual(journal, [journal[0], null, journal[0]])
+  assert.ok(journal[0])
+})
+
+test('failed journal writes prevent the generation from reaching the transport', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  let writes = 0, calls = 0
+  await assert.rejects(ChatService.chat({
+    authMode:'zipply', model:'test', retryBaseDelayMs:0, maxAttempts:3,
+    trackOperation:async () => { writes++; throw new Error('disk full') },
+    requestTransport:async () => { calls++; throw new Error('unexpected network') }
+  }, [{role:'user', content:'hi'}]), /сохранить состояние/)
+  assert.equal(writes, 1)
+  assert.equal(calls, 0)
+})
+
+test('ambiguous long 503 keeps its key even though Retry-After prevents automatic retry', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const journal = [], seen = []
+  await assert.rejects(ChatService.chat({
+    authMode:'zipply', model:'test', retryBaseDelayMs:0, maxAttempts:3,
+    trackOperation:async key => journal.push(key),
+    requestTransport:async (_,init) => {
+      seen.push(init.method)
+      return new Response('unavailable',{status:503,headers:{'retry-after':'300'}})
+    }
+  }, [{role:'user', content:'hi'}]), /503/)
+  assert.equal(journal.length, 1)
+  assert.ok(journal[0])
+  assert.deepEqual(seen, ['POST'])
+})

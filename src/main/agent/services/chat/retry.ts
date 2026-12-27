@@ -2,7 +2,7 @@ import type { ChatRetry } from '../ChatService'
 
 interface ApiHttpError extends Error { status?: number; retryAfterMs?: number; permanent?: boolean }
 
-function isNonTransientApiError(error: ApiHttpError): boolean {
+export function isNonTransientApiError(error: ApiHttpError): boolean {
   if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
   if (error.status !== undefined && error.status >= 400 && error.status < 500) {
     return ![408, 425, 429, 499].includes(error.status)
@@ -61,6 +61,7 @@ export async function retryWithBackoff<T>(
     abortSignal?: AbortSignal
     onRetry?: (retry: ChatRetry) => void
     label: string
+    canRetry?: () => boolean
   }
 ): Promise<T> {
   const maxAttempts = typeof options.maxAttempts === 'number' && Number.isFinite(options.maxAttempts) && options.maxAttempts >= 1
@@ -84,7 +85,7 @@ export async function retryWithBackoff<T>(
         throw new Error('Cancelled by user.')
       }
       lastError = error
-      if (isNonTransientApiError(error) || (error.status === 429 && attempt >= 2)) {
+      if (options.canRetry?.() === false || isNonTransientApiError(error) || (error.status === 429 && attempt >= 2)) {
         throw error
       }
       console.warn(`[ChatService] ${options.label} attempt ${attempt}/${maxAttempts} failed:`, error.message)

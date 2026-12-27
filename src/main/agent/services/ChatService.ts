@@ -1,7 +1,7 @@
 import { prepareManagedCache } from './chat/prepareManagedCache'
-import { retryWithBackoff } from './chat/retry'
-import { recoverManagedOperation, requestWalletApproval } from './chat/managedOperation'
-import { createHash, randomUUID } from 'crypto'
+import { isNonTransientApiError, retryWithBackoff } from './chat/retry'
+import { ManagedOperation, requestWalletApproval } from './chat/managedOperation'
+import { createHash } from 'crypto'
 import { formatHttpApiError } from '../../../shared/apiError'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
 import type { OpenAiMessage } from '../core/ContextCompactor'
@@ -91,6 +91,7 @@ function combineAbortSignals(abortSignal: AbortSignal | undefined, timeoutMs: nu
 }
 
 interface ApiHttpError extends Error {
+  code?: string
   status?: number
   retryAfterMs?: number
   permanent?: boolean
@@ -117,29 +118,27 @@ function parseRetryAfterMs(response: Response): number | undefined {
   return undefined
 }
 
+const closedRoutes = new Set(['provider_rate_limit', 'route_busy', 'route_circuit_open', 'provider_budget', 'provider_unavailable'])
+
 function createHttpApiError(response: Response, bodyText: string, prefix = 'API error HTTP'): ApiHttpError {
   const err = new Error(formatHttpApiError(response.status, bodyText, prefix)) as ApiHttpError
   err.status = response.status
+  try {
+    const code = JSON.parse(bodyText)?.error?.code
+    if (typeof code === 'string') err.code = code
+  } catch { /* non-JSON upstream */ }
   err.retryAfterMs = parseRetryAfterMs(response)
   // A declined gateway operation has been closed. A replay would mask the
   // original reason with a duplicate-operation error.
-  if (response.status === 429 || response.status === 503) {
-    try {
-      const code = JSON.parse(bodyText)?.error?.code
-      if (['provider_rate_limit', 'route_busy', 'route_circuit_open', 'provider_budget', 'provider_unavailable'].includes(code)) {
-        err.permanent = true
-      }
-    } catch { /* non-JSON upstream */ }
+  if ((response.status === 429 || response.status === 503) && closedRoutes.has(err.code ?? '')) {
+    err.permanent = true
   }
   if (response.status === 429) {
-    try {
-      const code = JSON.parse(bodyText)?.error?.code
-      // Gateway RPM and TPM use a rolling minute. Wait for it to clear once.
-      if (code === 'rate_limit' || code === 'rate_limit_exceeded' || code === 'rate_limited') {
-        err.retryAfterMs ??= 60_000
-      }
-      if (code === 'quota_exhausted' || code === 'billing_limit_exceeded') err.permanent = true
-    } catch { /* plain-text rate limit */ }
+    // Gateway RPM and TPM use a rolling minute. Wait for it to clear once.
+    if (err.code === 'rate_limit' || err.code === 'rate_limit_exceeded' || err.code === 'rate_limited') {
+      err.retryAfterMs ??= 60_000
+    }
+    if (err.code === 'quota_exhausted' || err.code === 'billing_limit_exceeded') err.permanent = true
   }
   // Never retry earlier than requested, or keep a chat waiting indefinitely.
   if ((err.retryAfterMs ?? 0) > 120_000) err.permanent = true
@@ -164,36 +163,15 @@ export class ChatService {
     onRetry?: (retry: ChatRetry) => void
   ): Promise<ChatResponse> {
     const managed = config.authMode === 'zipply'
-    if (managed) config = { ...config, operationId: randomUUID() }
-    let needsRecovery = false
-    const dispatch = { sent: false }
-    const recover = (prefix = "") => recoverManagedOperation(config, abortSignal, onContentChunk, prefix)
-    const execute = () => retryWithBackoff(
+    const dispatch = managed ? new ManagedOperation(config) : undefined
+    const attempt = () => retryWithBackoff(
       async lastAttempt => {
-        if (needsRecovery) {
-          const saved = await recover()
-          if (saved) return saved
-        }
-        dispatch.sent = false
-        let result: ChatResponse
-        try {
-          result = await this._sendRequest(
-            config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal, false, dispatch
-          )
-        } catch (e) {
-          // Media upload and preparation occur before the generation POST.
-          // An explicit HTTP 429 from the gateway rejects admission.
-          needsRecovery = dispatch.sent && (e as ApiHttpError)?.status !== 429
-          if (managed && config.taskBudget && (e as ApiHttpError)?.status === 409 &&
-              /request[ _](confirmed|pending|reserved)/i.test((e as Error).message)) {
-            const saved = await recover()
-            if (saved) return saved
-          }
-          throw e
-        }
-        if (managed && config.taskBudget && result.status === 'truncated_stream') {
+        const result = await this._sendRequest(
+          config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal, false, dispatch
+        )
+        if (dispatch && config.taskBudget && result.status === 'truncated_stream') {
           // A partial stream is never an instruction to submit a second generation.
-          const saved = await recover(result.content).catch(() => undefined)
+          const saved = await dispatch.recover(abortSignal, onContentChunk, result.content).catch(() => undefined)
           if (saved) return saved
         }
         // Only a missing terminal marker is a transport failure. Keep the final
@@ -212,15 +190,26 @@ export class ChatService {
         baseDelayMs: config.retryBaseDelayMs,
         abortSignal,
         onRetry,
-        label: 'Chat'
+        label: 'Chat',
+        canRetry: () => !dispatch?.pending
       }
     )
-    if (!managed) return execute()
-    if (!config.backgroundRequest) {
-      await config.trackOperation?.(config.operationId!)
-      // AgentRunner clears the key in the same journal write as the response.
-      return execute()
+    // Status polling owns its own backoff. Never nest it in generation retries
+    // or emit a round_retry that would reset already displayed text.
+    const execute = async (): Promise<ChatResponse> => {
+      try {
+        return await attempt()
+      } catch (error) {
+        if (!dispatch?.pending || abortSignal?.aborted) throw error
+        const failure = (error instanceof Error ? error : new Error(String(error))) as ApiHttpError
+        const duplicate = failure.status === 409 && /^request_(confirmed|pending|reserved)$/.test(failure.code ?? '')
+        if (!duplicate && isNonTransientApiError(failure)) throw error
+        const saved = await dispatch.recover(abortSignal, onContentChunk)
+        if (saved) return saved
+        throw error
+      }
     }
+    if (!managed || !config.backgroundRequest) return execute()
     const owner = config.cacheAccount || 'default'
     const result = (background.get(owner) ?? Promise.resolve()).then(execute)
     const tail = result.then(() => {}, () => {})
@@ -269,7 +258,7 @@ export class ChatService {
     onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
     abortSignal?: AbortSignal,
     forceFullCache = false,
-    dispatch?: { sent: boolean }
+    dispatch?: ManagedOperation
   ): Promise<ChatResponse> {
     const defaultBaseUrl = config.authMode === 'zipply' ? ZIPPLY_CODE_API_BASE_URL : 'https://openrouter.ai/api/v1'
     const baseUrl = (config.baseUrl || defaultBaseUrl).replace(/\/+$/, '')
@@ -307,16 +296,7 @@ export class ChatService {
           'User-Agent': `Zipply/${APP_VERSION} (https://zipply.my)`
         }
 
-    if (config.authMode === 'zipply' && config.operationId) {
-      headers['Idempotency-Key'] = config.operationId
-      const task = config.taskBudget
-      if (task) {
-        headers['X-Zipply-Task'] = task.id
-        headers['X-Zipply-Budget'] = String(task.cap)
-        if (task.walletApproved) headers['X-Zipply-Wallet'] = String(task.cap)
-        if (!config.backgroundRequest && isStreaming) headers['X-Zipply-Recover'] = 'text'
-      }
-    }
+    dispatch?.applyHeaders(headers, isStreaming)
     if (config.apiKey && config.apiKey.trim()) {
       if (useAnthropicApi) {
         headers['x-api-key'] = config.apiKey.trim()
@@ -390,17 +370,22 @@ export class ChatService {
 
       const task = config.authMode === 'zipply' ? config.taskBudget : undefined
       const target = task && !useResponsesApi && !useAnthropicApi ? baseUrl + '/task/chat/completions' : url
-      const send = () => { if (dispatch) dispatch.sent = true; return transport(target, {
+      const post = () => transport(target, {
         method: 'POST',
         headers,
         body: payloadJson,
         signal
-      }) }
+      })
+      const send = () => dispatch ? dispatch.post(post) : post()
 
       const response = await requestWalletApproval({ config, task, model: cleanModel, headers, signal, send })
       if (!response.ok) {
         const text = await response.text()
-        if (response.status === 409 && cacheEnv && !forceFullCache && /cache_miss/i.test(text)) {
+        const failure = createHttpApiError(response, text)
+        const cacheMiss = response.status === 409 && failure.code === 'cache_miss'
+        if (cacheMiss || (response.status === 409 && failure.code === 'funds_in_use') ||
+            (response.status === 503 && closedRoutes.has(failure.code ?? ''))) await dispatch?.declined()
+        if (cacheMiss && cacheEnv && !forceFullCache) {
           try {
             const id = JSON.parse(text)?.error?.blobId
             if (typeof id==='string') invalidateMediaRef(id)
@@ -447,7 +432,7 @@ export class ChatService {
           status: response.status,
           body: text.slice(0, 2000)
         }, { sessionId, level: 'error' })
-        throw createHttpApiError(response, text, 'API error HTTP')
+        throw failure
       }
 
       if (cacheEnv && sessionId) {
