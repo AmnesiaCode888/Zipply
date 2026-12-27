@@ -7412,11 +7412,12 @@ rendererTest('text-only model rejects photos before upload and leaves typed text
   await page.locator('#composer-file-input').setInputFiles({
     name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from('unused')
   })
-  await page.locator('.composer-image-warning:not(:empty)').waitFor({timeout:3000})
+  const photoWarning = page.locator('.composer-image-warning:not(.model-cost-hint)')
+  await photoWarning.filter({ hasText: 'Эта модель принимает только текст.' }).waitFor({timeout:3000})
   assert.match(await input.innerText(), /Сохрани этот черновик/)
   assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
   await page.locator('#composer-model').evaluate(el => { el.dataset.modelId = 'glm-5.3-flash' })
-  assert.equal(await page.locator('.composer-image-warning').textContent(), '')
+  assert.equal(await photoWarning.textContent(), '')
 })
 
 rendererTest('model handoff preserves draft on cancel and sends only the chosen history', async page => {
@@ -7448,4 +7449,23 @@ rendererTest('model handoff preserves draft on cancel and sends only the chosen 
   assert.match(history[0].content, /первый запрос/)
   assert.equal(history.at(-1).content, 'моя правка')
   assert.ok(JSON.stringify(history).length < 3000)
+})
+
+rendererTest('model handoff works on restart and keeps the full history if requested', async page => {
+  page.setDefaultTimeout(4500)
+  await setupPersistentAgent(page)
+  const setModel = id => page.evaluate(model => { document.querySelector('#composer-model').dataset.modelId = model }, id)
+  await setModel('first')
+  await sendMessage(page, 'Сохрани это сообщение')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const { requestId } = window.__chatCalls[0]
+    window.__emitAgentEvent({ type: 'error', message: 'Network error', requestId })
+  })
+  await setModel('second')
+  await page.locator('.chat-restart-row button').click()
+  await page.locator('.model-handoff button[value="full"]').click()
+  await page.waitForFunction(() => window.__chatCalls.length === 2)
+  const calls = await page.evaluate(() => window.__chatCalls)
+  assert.deepEqual(calls[0].history, calls[1].history)
 })
