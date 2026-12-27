@@ -31,10 +31,10 @@ extraResources:
   - from: scripts/local-stt-server.py
     to: scripts/local-stt-server.py
 
-buildNumber: "7"
-buildVersion: "0.2.6.7"
+buildNumber: "8"
+buildVersion: "0.2.6.8"
 extraMetadata:
-  version: 0.2.6.7
+  version: 0.2.6.8
   homepage: https://zipply.my
 
 publish:
