@@ -1,38 +1,35 @@
+[![Zipply — Uncensored AI coding agent and API](docs/github/zipply-en.jpg)](https://zipply.my?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
+
 <div align="center">
 
-  <p>
-    <strong>English</strong> &nbsp;|&nbsp; <a href="README.ru.md">Русский</a>
-  </p>
+[English](README.md) · [Русский](README.ru.md)　 [![Version](https://img.shields.io/github/v/release/AmnesiaCode888/Zipply?color=1E293B&style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
 
-  <img src="resources/icon.png" width="108" height="108" alt="Zipply Logo" />
-
-  # Zipply
-
-  **Desktop AI coding agent for Windows and Linux**
-
-  [![Website](https://img.shields.io/badge/Website-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
-  [![Version](https://img.shields.io/github/v/release/AmnesiaCode888/Zipply?color=1E293B&style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
-  [![Telegram](https://img.shields.io/badge/Telegram-@zipplyai-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/zipplyai)
-  [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-  [![Electron](https://img.shields.io/badge/Electron-33-1E293B?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
-
-  <p>
-    Open a project folder, ask the agent to edit a file and review the diff line by line.<br/>Run tests in the terminal, connect OpenRouter and manage tasks from Telegram.
-  </p>
-
-  <p>
-    <a href="https://zipply.my?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">
-      <img src="https://img.shields.io/badge/Download_at-zipply.my-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Download at zipply.my" />
-    </a>
-    &nbsp;
-    <a href="https://github.com/AmnesiaCode888/Zipply/releases">
-      <img src="https://img.shields.io/badge/GitHub-Releases-1E293B?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Releases" />
-    </a>
-  </p>
+**[Download](https://zipply.my?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Models & pricing](https://zipply.my/pricing?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Cost calculator](https://zipply.my/tools/api-cost?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [API docs](https://zipply.my/docs?utm_source=github&utm_medium=referral&utm_campaign=readme_en)**
 
 </div>
 
----
+# Zipply — Uncensored AI coding agent and API
+
+Use uncensored models through **Zipply Cloud**. The desktop agent edits project files, runs tests and shows the diff. Connect the same models to your own app through the OpenAI-compatible **Zipply API**. No third-party provider key is needed.
+
+| Goal | Start here |
+| --- | --- |
+| Work on a local project | Install Desktop for [Windows](https://zipply.my/downloads/latest/windows) or [Linux](https://zipply.my/downloads/latest/linux). In Provider and models, select Zipply account. |
+| Build with uncensored models | Create a Zipply API key and run the [Python](examples/zipply-api/chat.py) or [Node.js](examples/zipply-api/chat.mjs) example. |
+| Keep your existing provider | Choose the custom API option for OpenRouter, Anthropic or an OpenAI-compatible server. |
+
+## Your first Zipply API request
+
+Open the API dashboard, select **Overview and keys → Create key**, and set the `ZIPPLY_API_KEY` environment variable. Keep the key out of your repository. Run **one** command from the project root. Each call uses API balance.
+
+```bash
+python examples/zipply-api/chat.py "Write a test for an empty name"
+node examples/zipply-api/chat.mjs "Write a test for an empty name"
+```
+
+Both examples use standard libraries and default to `glm-5.3-flash`. Set `ZIPPLY_MODEL` to choose another ID. Look for the `uncensored` tag in the [live catalog](https://zipply.my/models). For an existing client, set the base URL to `https://zipply.my/v1`.
+
+[Zipply Cloud](https://zipply.my/guides/zipply-api?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Voice](https://zipply.my/guides/voice-coding?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Subagents](https://zipply.my/guides/subagents?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
 
 ## Your first edit
 
@@ -100,7 +97,7 @@ On macOS, the installed app and its update ZIP must be signed with a compatible 
 ## Development & Build
 
 ### Prerequisites
-* **Node.js** >= 18.0.0
+* **Node.js** 22.x
 * **npm** >= 9.0.0
 * **Git**
 
@@ -111,7 +108,7 @@ git clone https://github.com/AmnesiaCode888/Zipply.git
 cd Zipply
 
 # Install dependencies and start in development mode
-npm install
+npm ci
 npm run dev
 ```
 

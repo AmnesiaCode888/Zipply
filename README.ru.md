@@ -1,38 +1,35 @@
+[![Zipply — ИИ-агент для кода и API без цензуры](docs/github/zipply-ru.jpg)](https://zipply.my/ru?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)
+
 <div align="center">
 
-  <p>
-    <a href="README.md">English</a> &nbsp;|&nbsp; <strong>Русский</strong>
-  </p>
+[English](README.md) · [Русский](README.ru.md)　 [![Version](https://img.shields.io/github/v/release/AmnesiaCode888/Zipply?color=1E293B&style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
 
-  <img src="resources/icon.png" width="108" height="108" alt="Логотип Zipply" />
-
-  # Zipply
-
-  **ИИ-агент для программирования на Windows и Linux**
-
-  [![Website](https://img.shields.io/badge/Сайт-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my/ru?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)
-  [![Version](https://img.shields.io/github/v/release/AmnesiaCode888/Zipply?color=1E293B&style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
-  [![Telegram](https://img.shields.io/badge/Telegram-@zipplyai-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/zipplyai)
-  [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-  [![Electron](https://img.shields.io/badge/Electron-33-1E293B?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
-
-  <p>
-    Откройте папку проекта, поручите агенту правку и проверьте изменения по строкам.<br/>Запускайте тесты в терминале, подключайте OpenRouter и управляйте задачами через Telegram.
-  </p>
-
-  <p>
-    <a href="https://zipply.my/ru?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_ru">
-      <img src="https://img.shields.io/badge/Скачать_на-zipply.my-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Скачать на zipply.my" />
-    </a>
-    &nbsp;
-    <a href="https://github.com/AmnesiaCode888/Zipply/releases">
-      <img src="https://img.shields.io/badge/GitHub-Релизы-1E293B?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Релизы" />
-    </a>
-  </p>
+**[Скачать](https://zipply.my/ru?utm_source=github&utm_medium=referral&utm_campaign=readme_ru) · [Модели и цены](https://zipply.my/ru/pricing?utm_source=github&utm_medium=referral&utm_campaign=readme_ru) · [Калькулятор](https://zipply.my/ru/tools/api-cost?utm_source=github&utm_medium=referral&utm_campaign=readme_ru) · [Документация API](https://zipply.my/ru/docs?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)**
 
 </div>
 
----
+# Zipply — ИИ-агент для кода и API без цензуры
+
+Работайте с моделями без цензуры через **Zipply Cloud**. В Desktop агент редактирует файлы, запускает тесты и показывает изменения. В своём приложении подключите те же модели через **Zipply API**, совместимый с OpenAI. Ключ стороннего провайдера для этого не нужен.
+
+| Задача | С чего начать |
+| --- | --- |
+| Открыть локальный проект | Установите Desktop для [Windows](https://zipply.my/downloads/latest/windows) или [Linux](https://zipply.my/downloads/latest/linux). В настройках «Провайдер и модели» выберите «Аккаунт Zipply». |
+| Подключить модели к своему приложению | Создайте ключ в кабинете Zipply и запустите [пример на Python](examples/zipply-api/chat.py) или [Node.js](examples/zipply-api/chat.mjs). |
+| Остаться со своим провайдером | Выберите «Свой API» и подключите OpenRouter, Anthropic или совместимый с OpenAI сервер. |
+
+## Zipply API за один запрос
+
+В кабинете API откройте «Обзор и ключи» → «Создать ключ». Сохраните ключ в переменной окружения `ZIPPLY_API_KEY`. Не добавляйте его в файлы проекта. Запустите **одну** команду из корня репозитория. Каждый запрос расходует баланс API.
+
+```bash
+python examples/zipply-api/chat.py "Придумай тест для пустого имени"
+node examples/zipply-api/chat.mjs "Придумай тест для пустого имени"
+```
+
+Примеры работают без дополнительных библиотек. По умолчанию используется `glm-5.3-flash`. Чтобы сменить модель, задайте `ZIPPLY_MODEL`. В [актуальном каталоге](https://zipply.my/models) у моделей без цензуры есть метка `uncensored`. Для готового клиента используйте базовый адрес `https://zipply.my/v1`.
+
+[Zipply Cloud](https://zipply.my/ru/guides/zipply-api?utm_source=github&utm_medium=referral&utm_campaign=readme_ru) · [Голос](https://zipply.my/ru/guides/voice-coding?utm_source=github&utm_medium=referral&utm_campaign=readme_ru) · [Субагенты](https://zipply.my/ru/guides/subagents?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)
 
 ## Первая правка с Zipply
 
@@ -94,7 +91,7 @@
 ## Разработка и сборка
 
 ### Требования
-* **Node.js** >= 18.0.0
+* **Node.js** 22.x
 * **npm** >= 9.0.0
 * **Git**
 
@@ -105,7 +102,7 @@ git clone https://github.com/AmnesiaCode888/Zipply.git
 cd Zipply
 
 # Установка зависимостей и запуск в режиме разработки
-npm install
+npm ci
 npm run dev
 ```
 
