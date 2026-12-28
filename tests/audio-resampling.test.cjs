@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 
-const processorSource = fs.readFileSync(path.join(__dirname, '../src/renderer/public/audio/wakeword-processor.js'), 'utf8')
+const processorSource = fs.readFileSync(path.join(__dirname, '../src/renderer/public/audio/dictation-processor.js'), 'utf8')
 
 function runWorklet(inputRate, channels, blockSizes, outputRate = 16000) {
   let Processor

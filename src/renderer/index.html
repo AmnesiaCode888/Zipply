@@ -16,7 +16,7 @@
     <link rel="stylesheet" href="./src/assets/appearance-picker.css" />
     <link rel="stylesheet" href="./src/assets/settings-view.css" />
     <link rel="stylesheet" href="./src/assets/chat.css" />
-    <link rel="stylesheet" href="./src/assets/voice-workspace.css" />
+    <link rel="stylesheet" href="./src/assets/dictation.css" />
     <link rel="stylesheet" href="./src/assets/plugins-workspace.css" />
     <link rel="stylesheet" href="./src/assets/icons.css" />
     <link rel="stylesheet" href="./src/assets/auth-gate.css" />
@@ -92,17 +92,6 @@
             aria-expanded="false"
           >
             <span class="ui-icon pack-icon icon-folder" aria-hidden="true"></span>
-          </button>
-          <button
-            class="sidebar-section"
-            id="sidebar-voice"
-            type="button"
-            aria-label="Голосовой агент"
-            title="Голосовой агент"
-            aria-controls="voice-workspace"
-            aria-pressed="false"
-          >
-            <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
           </button>
           <button
             class="sidebar-section"
@@ -830,14 +819,11 @@
             <span class="model-cyber-badge" id="model-hover-cyber" hidden>Cybersec</span>
           </div>
           <p class="model-hover-meta" id="model-hover-meta" hidden></p>
+          <p class="model-hover-meta" id="model-hover-performance" hidden></p>
           <p class="model-hover-lock" id="model-hover-lock" hidden></p>
           <p class="model-hover-desc" id="model-hover-desc" hidden></p>
         </aside>
       </main>
-      <section class="voice-workspace" id="voice-workspace" aria-label="Голосовой агент" hidden inert></section>
-      <section class="voice-soon" id="voice-soon" aria-label="Голосовой помощник" hidden inert>
-        <p class="voice-soon-title">Голосовой помощник скоро</p>
-      </section>
       <section class="plugins-workspace" id="plugins-workspace" aria-label="Плагины и MCP" hidden inert></section>
       <section class="settings-workspace" id="settings-workspace" aria-labelledby="settings-title" data-active-panel="account" hidden inert>
         <div class="settings-topbar-wrap">
@@ -960,7 +946,7 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Сворачивать в трей при закрытии</span>
-                      <p class="settings-row-desc">Окно скрывается в трей, агенты и Джарвис продолжают работу</p>
+                      <p class="settings-row-desc">Окно скрывается в трей, задачи агентов продолжают выполняться</p>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Сворачивать в трей при закрытии" data-setting="closeToTray"></button>
                   </div>
@@ -969,12 +955,6 @@
                       <span class="settings-row-label">Скрывать в трей при сворачивании</span>
                     </div>
                     <button class="settings-switch" type="button" role="switch" aria-checked="false" aria-label="Скрывать в трей при сворачивании" data-setting="minimizeToTray"></button>
-                  </div>
-                  <div class="settings-row">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Фоновый Джарвис</span>
-                    </div>
-                    <button class="settings-switch" type="button" role="switch" aria-checked="true" aria-label="Фоновый Джарвис" data-setting="backgroundVoiceEnabled"></button>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
@@ -1207,25 +1187,9 @@
               <section class="settings-panel" id="settings-panel-voice" role="tabpanel" aria-labelledby="settings-tab-voice" data-panel-label="Голос" hidden>
                 <p class="settings-panel-section-label" hidden>Голос</p>
                 <div class="settings-card">
-                  <h4 class="settings-card-title">Распознавание речи (локально)</h4>
+                  <h4 class="settings-card-title">Голосовой ввод</h4>
                   <div class="settings-row settings-row-stacked" id="settings-local-stt-row">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Локальные модели на диске</span>
-                      <p class="settings-row-desc">Рекомендуемая модель GigaAM v4 подходит для большинства задач; речь распознаётся локально на диске</p>
-                    </div>
                     <div class="settings-local-stt-picker" id="settings-local-stt-picker"></div>
-                  </div>
-                </div>
-                <div class="settings-card settings-card-soon" id="settings-tts-soon-card" aria-disabled="true" inert>
-                  <div class="settings-card-header-row">
-                    <h4 class="settings-card-title">Озвучка ответов</h4>
-                    <span class="settings-value-tag">Скоро</span>
-                  </div>
-                  <div class="settings-row">
-                    <div class="settings-row-info">
-                      <span class="settings-row-label">Голосовая озвучка появится в будущих обновлениях</span>
-                      <p class="settings-row-desc">Сейчас доступна только локальная диктовка и распознавание речи</p>
-                    </div>
                   </div>
                 </div>
               </section>

@@ -323,6 +323,71 @@ test('a late operation row recovers the paid response without a second POST', as
   assert.deepEqual(seen,['POST','GET','GET','GET'])
 })
 
+test('a known operation survives the old polling limit, replica lag and a dropped connection', async t => {
+  const waits = []
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { waits.push(ms) })
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const calls = []
+  const result = await ChatService.chat({
+    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code',
+    billing: { id: 'test', source: 'balance' },
+    requestTransport: async (_, init) => {
+      calls.push([init.method, new Headers(init.headers).get('idempotency-key')])
+      if (init.method === 'POST') return new Response('Bad gateway', { status: 502 })
+      if (calls.length === 7) return new Response(null, { status: 404 })
+      if (calls.length === 8) throw new TypeError('fetch failed')
+      if (calls.length === 9) return Response.json({ status: 'confirmed', answer: 'Recovered' })
+      return Response.json({ status: 'reserved' })
+    }
+  }, [{ role: 'user', content: 'hello' }])
+  assert.equal(result.content, 'Recovered')
+  assert.ok(waits.reduce((sum, ms) => sum + ms, 0) > 27000)
+  assert.ok(calls[0][1])
+  assert.deepEqual(calls, ['POST', ...Array(8).fill('GET')].map(method => [method, calls[0][1]]))
+})
+
+test('a final 404 cannot erase pending status or the original transport failure', async t => {
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {})
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const original = new TypeError('fetch failed')
+  let polls = 0
+  await assert.rejects(ChatService.chat({
+    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code',
+    requestTransport: async (_, init) => {
+      if (init.method === 'POST') throw original
+      return ++polls === 1 ? Response.json({ status: 'pending' }) : new Response(null, { status: 404 })
+    }
+  }, [{ role: 'user', content: 'hello' }]), error =>
+    error.cause === original && /Проверка статуса остановлена/.test(error.message))
+  assert.ok(polls > 6 && polls <= 14)
+})
+
+test('cancellation interrupts recovery backoff before the next lookup', async () => {
+  const { checkOperation } = load('src/main/services/operationStatus.ts')
+  const controller = new AbortController()
+  let calls = 0
+  const pending = checkOperation(async () => {
+    calls++
+    setImmediate(() => controller.abort())
+    return Response.json({ status: 'pending' })
+  }, 'https://example.test', 'key', controller.signal, [0, 1000])
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(calls, 1)
+})
+
+test('unresolved operations report a stopped status check without replaying the request', async () => {
+  const { checkOperation } = load('src/main/services/operationStatus.ts')
+  for (const status of ['pending', 'reserved']) {
+    const calls = []
+    await assert.rejects(checkOperation(async (_, init) => {
+      calls.push([init.method, init.headers['Idempotency-Key']])
+      return Response.json({ status })
+    }, 'https://example.test/api/code', 'original', new AbortController().signal, [0, 0]),
+    /Проверка статуса остановлена\. Повторный запрос не отправлен/)
+    assert.deepEqual(calls, [['GET', 'original'], ['GET', 'original']])
+  }
+})
+
 test('missing operation lookup stays read-only and can be cancelled', async () => {
   const {checkOperation}=load('src/main/services/operationStatus.ts')
   const methods=[]

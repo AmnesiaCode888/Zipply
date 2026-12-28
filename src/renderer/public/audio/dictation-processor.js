@@ -1,4 +1,4 @@
-class WakeWordResamplerProcessor extends AudioWorkletProcessor {
+class DictationResamplerProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super()
     const processorOptions = (options && options.processorOptions) || {}
@@ -135,4 +135,4 @@ class WakeWordResamplerProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor('wakeword-resampler', WakeWordResamplerProcessor)
+registerProcessor('dictation-resampler', DictationResamplerProcessor)

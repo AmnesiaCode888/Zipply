@@ -251,7 +251,7 @@ body[data-section='settings'] .window-header::before {
   display: none;
 }
 
-body:is([data-section='voice'], [data-section='plugins'], [data-section='settings']) .workspace-toolbar {
+body:is([data-section='plugins'], [data-section='settings']) .workspace-toolbar {
   -webkit-app-region: no-drag;
 }
 
@@ -648,7 +648,7 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
     gap: 6px;
   }
 
-  body:is([data-section='voice'], [data-section='plugins'], [data-section='settings']) .window-header {
+  body:is([data-section='plugins'], [data-section='settings']) .window-header {
     --controls-width: 100px;
   }
 
@@ -733,7 +733,7 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
 }
 
 .window-controls button:first-child,
-body:is([data-section='voice'], [data-section='plugins'], [data-section='settings'], [data-auth-gate='true']) .window-controls #window-minimize {
+body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='true']) .window-controls #window-minimize {
   border-start-start-radius: calc(var(--window-panel-radius) - var(--window-control-inset));
   border-end-start-radius: calc(var(--window-panel-radius) - var(--window-control-inset));
 }
@@ -769,27 +769,27 @@ body:is([data-section='voice'], [data-section='plugins'], [data-section='setting
   color: #757575;
 }
 
-body:is([data-section='voice'], [data-section='plugins'], [data-section='settings']) .window-header {
+body:is([data-section='plugins'], [data-section='settings']) .window-header {
   --controls-width: 126px;
 }
 
-body:is([data-section='voice'], [data-section='plugins'], [data-section='settings']) .window-controls {
+body:is([data-section='plugins'], [data-section='settings']) .window-controls {
   grid-template-columns: repeat(3, 1fr);
   width: var(--controls-width);
 }
 
-body:is([data-section='voice'], [data-section='plugins'], [data-section='settings']) #window-workspace {
+body:is([data-section='plugins'], [data-section='settings']) #window-workspace {
   display: none;
 }
 
 @media (max-width: 480px) {
-  body:is([data-section='voice'], [data-section='plugins'], [data-section='settings']) .window-header {
+  body:is([data-section='plugins'], [data-section='settings']) .window-header {
     --controls-width: 100px;
   }
 }
 
 @media (max-width: 360px) {
-  body:is([data-section='voice'], [data-section='plugins'], [data-section='settings']) .window-header {
+  body:is([data-section='plugins'], [data-section='settings']) .window-header {
     --controls-width: 90px;
   }
 }
@@ -880,7 +880,7 @@ body:has(#sidebar-workspace[aria-expanded='true']) .update-banner {
   display: none;
 }
 
-body:is([data-section='voice'], [data-section='plugins'], [data-section='settings'], [data-auth-gate='true']) .update-banner {
+body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='true']) .update-banner {
   display: none;
 }
 

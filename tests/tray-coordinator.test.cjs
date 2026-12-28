@@ -49,12 +49,11 @@ test('tray settings normalize defaults and sync between renderer and main', () =
   const custom = parseTraySettingsFromJson(JSON.stringify({ closeToTray: false, launchAtStartup: true }))
   assert.equal(custom.closeToTray, false)
   assert.equal(custom.minimizeToTray, false)
-  assert.equal(custom.backgroundVoiceEnabled, true)
   assert.equal(custom.agentTrayNotifications, true)
   assert.equal(custom.launchAtStartup, true)
 })
 
-test('TrayCoordinator tracks agent runs, approvals, questions, notifications, and command roundtrips', async () => {
+test('TrayCoordinator tracks agent runs, approvals, questions, notifications,', async () => {
   const { TrayCoordinator } = load('src/main/services/TrayCoordinator.ts')
   const storage = createMemoryStorage()
   const commands = []
@@ -100,13 +99,6 @@ test('TrayCoordinator tracks agent runs, approvals, questions, notifications, an
 
   // Renderer syncs chat titles and projects
   coord.syncRendererState({
-    voice: {
-      status: 'listening',
-      micMuted: false,
-      speakerMuted: false,
-      backgroundEnabled: true,
-      wakePhrase: 'Jarvis'
-    },
     chats: [{ sessionId: 's1', title: 'Фикс трея', folderPath: 'C:/repo/Zipply', active: false }],
     projects: [{ name: 'Zipply', folderPath: 'C:/repo/Zipply' }],
     activeSessionId: 's1',
@@ -142,13 +134,6 @@ test('TrayCoordinator tracks agent runs, approvals, questions, notifications, an
   // Question notification when session is not active (even if window is foreground)
   backgrounded = false
   coord.syncRendererState({
-    voice: {
-      status: 'listening',
-      micMuted: false,
-      speakerMuted: false,
-      backgroundEnabled: true,
-      wakePhrase: 'Jarvis'
-    },
     chats: [
       { sessionId: 's1', title: 'Фикс трея', active: true },
       { sessionId: 's2', title: 'Другой чат', active: true }
@@ -168,28 +153,10 @@ test('TrayCoordinator tracks agent runs, approvals, questions, notifications, an
   assert.match(notifications[3].title, /завершил задачу/i)
 
   // Main settings toggle persists to storage and updates login item + renderer
-  const updated = coord.updateSettingsFromMain({ launchAtStartup: true, backgroundVoiceEnabled: false })
+  const updated = coord.updateSettingsFromMain({ launchAtStartup: true })
   assert.equal(updated.launchAtStartup, true)
-  assert.equal(updated.backgroundVoiceEnabled, false)
   assert.equal(loginItems.at(-1), true)
   assert.equal(rendererSettings.length, 1)
-  assert.ok(commands.some((c) => c.type === 'toggle_background_voice' && c.enabled === false))
-
-  // Command dispatch roundtrip
-  const dispatchPromise = coord.dispatchCodingCommand({ op: 'dispatch', prompt: 'Почини билд' })
-  const sentCmd = commands.find((c) => c.type === 'dispatch_coding_task')
-  assert.ok(sentCmd)
-  coord.handleCommandResult({
-    correlationId: sentCmd.correlationId,
-    ok: true,
-    op: 'dispatch',
-    sessionId: 's1',
-    chatTitle: 'Фикс трея',
-    message: 'Запущено'
-  })
-  const res = await dispatchPromise
-  assert.equal(res.ok, true)
-  assert.equal(res.chatTitle, 'Фикс трея')
 
   coord.requestQuit()
   assert.equal(quitCount, 1)
@@ -229,7 +196,7 @@ test('tray failures keep the main window reachable and release the subscription'
   assert.equal(destroyed, true)
 })
 
-test('TrayManager menu, tooltip, badge priority, and VoiceOverlayWindow non-voice exposure work cleanly', () => {
+test('TrayManager menu, tooltip, badge priority work cleanly', () => {
   const electronStub = {
     Menu: { buildFromTemplate: (t) => t },
     Tray: class {},
@@ -242,18 +209,11 @@ test('TrayManager menu, tooltip, badge priority, and VoiceOverlayWindow non-voic
   } = load('src/main/services/TrayManager.ts', { electron: electronStub })
 
   const baseSnap = {
-    voice: {
-      status: 'listening',
-      micMuted: false,
-      speakerMuted: false,
-      backgroundEnabled: true,
-      wakePhrase: 'Jarvis'
-    },
     agents: [],
     projects: []
   }
-  assert.equal(resolveTrayBadgeKind(baseSnap), 'listening')
-  assert.match(formatTrayTooltip(baseSnap), /Слушает «Jarvis»/)
+  assert.equal(resolveTrayBadgeKind(baseSnap), 'none')
+  assert.doesNotMatch(formatTrayTooltip(baseSnap), /Jarvis|Джарвис/)
 
   const workingSnap = {
     ...baseSnap,
@@ -277,16 +237,12 @@ test('TrayManager menu, tooltip, badge priority, and VoiceOverlayWindow non-voic
     settings: {
       closeToTray: true,
       minimizeToTray: false,
-      backgroundVoiceEnabled: true,
       agentTrayNotifications: true,
       launchAtStartup: false
     },
     isMainWindowVisible: false,
     isPackaged: true,
     onShowOrHide: () => {},
-    onToggleMic: () => {},
-    onToggleBackgroundVoice: () => {},
-    onOpenVoice: () => {},
     onOpenChat: () => {},
     onCancelChat: () => {},
     onToggleCloseToTray: () => {},
@@ -298,17 +254,4 @@ test('TrayManager menu, tooltip, badge priority, and VoiceOverlayWindow non-voic
   assert.ok(menu.some((item) => item.label === 'Остановить активного агента'))
   assert.ok(menu.some((item) => item.label === 'Выход из Zipply'))
 
-  // VoiceOverlayWindow non-voice exposure check
-  const { shouldExposeVoiceOverlay } = load('src/main/services/VoiceOverlayWindow.ts', {
-    electron: { app: {}, BrowserWindow: class {}, screen: {} }
-  })
-  const visibleFocusedWindow = {
-    isDestroyed: () => false,
-    isVisible: () => true,
-    isMinimized: () => false,
-    isFocused: () => true
-  }
-  assert.equal(shouldExposeVoiceOverlay(visibleFocusedWindow, 'voice'), false)
-  assert.equal(shouldExposeVoiceOverlay(visibleFocusedWindow, 'workspace'), true)
-  assert.equal(shouldExposeVoiceOverlay(visibleFocusedWindow, 'settings'), true)
 })

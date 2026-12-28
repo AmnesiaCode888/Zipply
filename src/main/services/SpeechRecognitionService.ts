@@ -1,4 +1,4 @@
-import type { VoiceRecognitionLanguage, VoiceTranscribeResult } from '../../shared/wakeWord'
+import { supportsLanguage, type VoiceRecognitionLanguage, type VoiceTranscribeResult } from '../../shared/wakeWord'
 import type { LocalSttService } from './LocalSttService'
 
 export interface SpeechRecognitionConfig {
@@ -14,10 +14,10 @@ export class SpeechRecognitionService {
     private readonly localStt?: LocalSttService
   ) {}
 
-  private resolveInstalledLocalModel(requestedModel: string): string | null {
+  private resolveInstalledLocalModel(requestedModel: string, language?: VoiceRecognitionLanguage): string | null {
     if (!this.localStt) return null
-    if (this.localStt.isModelInstalled(requestedModel)) return requestedModel
-    return this.localStt.listModels().find(m => m.installed)?.id ?? null
+    if (supportsLanguage(requestedModel, language) && this.localStt.isModelInstalled(requestedModel)) return requestedModel
+    return this.localStt.listModels().find(m => m.installed && supportsLanguage(m.id, language))?.id ?? null
   }
 
   async warmup(): Promise<{ ready: boolean; mode: 'local'; installed: boolean }> {
@@ -39,7 +39,7 @@ export class SpeechRecognitionService {
     if (!this.localStt) {
       throw new Error('Локальный сервис распознавания речи не подключён.')
     }
-    const localModel = this.resolveInstalledLocalModel(this.getConfig().voiceModel)
+    const localModel = this.resolveInstalledLocalModel(this.getConfig().voiceModel, opts?.language)
     if (!localModel) {
       throw new Error('Нет установленной локальной модели распознавания речи.')
     }

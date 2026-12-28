@@ -53,7 +53,7 @@ export const ToolStrategyProvider: PromptSectionProvider = {
   id: 'tool_strategy',
   isStatic: true,
   tier: 'global_static',
-  render(context: AgentContext): string {
+  render(context: AgentContext, config?: ChatConfig): string {
     const has = (name: string) => context.availableTools?.has(name) ?? true
     if (context.isSubagent) {
       return `<rules>
@@ -66,7 +66,7 @@ Use read_file and search tools. Batch independent reads. Cite verified paths, sy
       has('code_intel') && 'Use code_intel for precise symbol references and diagnostics.',
       has('workspace_diff') && 'Inspect workspace_diff for existing changes and review.',
       has('load_skill') && 'Use load_skill for named or specialized workflows. Apply compatible guidance only.',
-      has('update_plan') && 'Call update_plan before multi-step work only. During execution keep one step in_progress. Only it collects evidence. Keep ids and kinds (research, edit, check, other) for unchanged steps. Use new ids for replacements. After each step resend the full plan with confirmed results and next step active. Reconcile before the final reply. Explain blocks and continue independent work. Reuse evidence and failed attempts. Check uncertain side effects before retrying.',
+      has('update_plan') && !config?.planMode && 'Call update_plan before multi-step work only. Only one in_progress step collects evidence. Keep step ids, text and kinds (research/edit/check/other) stable. Use new ids for replacements. After each step resend the full plan with confirmed results and next step active. Reconcile before final reply. Explain blocks and continue independent work. Reuse evidence and failed attempts. Check uncertain side effects before retrying.',
       has('manage_agents') && 'Use manage_agents only for independent work that saves time. Do not duplicate searches.',
       has('web_search') && 'For external facts use web_search then web_fetch. Link sources inline.',
       has('ask_user') && 'Use ask_user only for material choices.'
@@ -126,8 +126,8 @@ Reply to parent ultra-concisely: cite exact file paths, symbols, verified facts,
     }
     return `<output_style>
 - Match detail to the request. Lead with the result. Use Markdown and avoid filler.${context.availableTools && !context.availableTools.has('stage_message') ? '' : `
-- For mid-task questions or status requests, first reply briefly with confirmed facts via stage_message with action="message". Then resume the current step unless the user pauses, stops or redirects the task.
-- Use stage_message for milestones or attachments. In 1–3 sentences share a confirmed finding, impact and next action. Use previous_result for completed phases. Before tools state intent only. Omit repeats, secrets and logs.`}
+- Answer mid-task questions or status requests first with brief facts via stage_message with action="message". Resume unless paused, stopped or redirected.
+- For multi-phase work, even with a plan, lead each major phase's tool batch with stage_message with action="start". Group related calls. One short title in the user's language per phase, e.g. “Ищу причину сбоя входа” → “Упрощаю обновление сессии” → “Проверяю вход”. On transition use previous_result to replace the prior title with a confirmed finding. Omit repeats, secrets and logs.`}
 - Use zipply-visual only for requested visuals or meaningful numeric comparisons. Do not infer metrics from versions or IDs.
 </output_style>`
   }

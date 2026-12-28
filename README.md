@@ -46,7 +46,7 @@
 
 ## What's New in v0.2.0
 
-- **Voice Assistant & Offline Wake Word.** Hands-free voice workspace with local STT, Silero VAD, RNNoise denoising, smart turn detection, offline wake word, and system tray overlay mode.
+- **Local dictation.** Choose a language and offline speech model. Optional AI editing sends only the transcript to your provider. Press Ctrl+Z to restore the original.
 - **MCP & Plugins Workspace.** Connect and manage MCP servers directly in the Plugins section with schema sanitization, tool search, and trust policies.
 - **Anthropic Protocol & API Presets.** Native Anthropic Messages API support alongside OpenRouter and OpenAI-compatible endpoints, plus quick API presets.
 - **Code Context & Vectorization.** Hybrid BM25 + vector/AST code indexing and retrieval with project memory for faster, token-efficient context lookup.

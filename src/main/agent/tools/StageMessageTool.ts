@@ -132,7 +132,7 @@ export class StageMessageTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Start closes prior phase. Finish optional.'
+    return 'start/message close prior phase. finish optional.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -144,7 +144,7 @@ export class StageMessageTool extends ToolBase {
       },
       message: {
         type: 'string',
-        description: 'Phase (<=500) or message (<=4000).',
+        description: 'Title/outcome <=500, message <=4000.',
         maxLength: MAX_MESSAGE_TEXT_LENGTH
       },
       previous_result: {

@@ -43,11 +43,6 @@ function rendererTest(name, run) {
   })
 }
 
-// The voice assistant is temporarily locked behind a "coming soon" placeholder.
-// Keep the full voice scenarios here (skipped) so they can be re-enabled together with the feature.
-rendererTest.voice = (name, _run) => {
-  test(name, { skip: 'Voice assistant is temporarily locked ("coming soon")' }, () => {})
-}
 
 async function sendMessage(page, text) {
   const input = page.locator('.composer-input')
@@ -4978,224 +4973,6 @@ rendererTest('replacing the waiting card grows the entry from its previous heigh
   assert.ok(heights.start < heights.middle && heights.middle < heights.end, JSON.stringify(heights))
 })
 
-rendererTest.voice('voice section loads lazily, hides workspace panels, toggles mic/popover stubs, and restores workspace state', async page => {
-  await page.goto(rendererUrl)
-
-  const workspaceBtn = page.locator('#sidebar-workspace')
-  const voiceBtn = page.locator('#sidebar-voice')
-  const voiceHost = page.locator('#voice-workspace')
-
-  assert.equal(await voiceHost.evaluate(node => node.childElementCount), 0)
-  assert.equal(await voiceHost.isHidden(), true)
-
-  // Verify switching directly to voice while chats sidebar is collapsed.
-  assert.equal(await workspaceBtn.getAttribute('aria-expanded'), 'false')
-  await voiceBtn.click()
-  await page.locator('#voice-mic-toggle').waitFor({ state: 'visible' })
-  await workspaceBtn.click()
-  assert.equal(await voiceHost.isHidden(), true)
-  assert.equal(await workspaceBtn.getAttribute('aria-expanded'), 'false')
-
-  await workspaceBtn.click()
-  assert.equal(await workspaceBtn.getAttribute('aria-expanded'), 'true')
-
-  await voiceBtn.click()
-  await page.locator('#voice-mic-toggle').waitFor({ state: 'visible' })
-  assert.equal(await voiceBtn.getAttribute('aria-pressed'), 'true')
-  assert.equal(await voiceBtn.getAttribute('aria-current'), 'page')
-  assert.equal(await page.locator('#sidebar-chats').isHidden(), true)
-  assert.equal(await page.locator('#window-workspace').isHidden(), true)
-  assert.equal(await page.locator('.composer').isHidden(), true)
-  assert.equal(await page.locator('#sidebar-profile').isVisible(), true)
-  assert.equal(await page.locator('#voice-headline').textContent(), 'Привет, я zipply')
-
-  const micBtn = page.locator('#voice-mic-toggle')
-  assert.equal(await micBtn.getAttribute('aria-pressed'), 'false')
-  await micBtn.click()
-  assert.equal(await micBtn.getAttribute('aria-pressed'), 'true')
-  assert.equal(await page.locator('#voice-headline').textContent(), 'Микрофон выключен')
-  await micBtn.click()
-  assert.equal(await micBtn.getAttribute('aria-pressed'), 'false')
-
-  await page.locator('#voice-speaker-toggle').click()
-  assert.equal(await page.locator('#voice-headline').textContent(), 'Без звука')
-
-  await page.locator('#voice-captions-toggle').click()
-  assert.equal(await page.locator('.voice-captions').isVisible(), true)
-  assert.equal(await page.locator('#voice-transcript').count(), 0)
-  const captionsHeader = await page.locator('.voice-captions-header').textContent()
-  assert.equal(captionsHeader?.includes('макет'), false)
-  assert.equal(await page.locator('.voice-orb-ring').count(), 0)
-  assert.equal(await page.locator('.voice-ambient-glow').count(), 0)
-  assert.equal(await page.locator('.voice-emblem-btn .voice-emblem-svg').isVisible(), true)
-  assert.equal(await page.locator('.voice-eq-ribbon .voice-eq-bar').count(), 9)
-  const wakeStatusStyle = await page.locator('#voice-wake-status').evaluate(el => {
-    const s = getComputedStyle(el)
-    return { bg: s.backgroundColor, shadow: s.boxShadow }
-  })
-  assert.equal(wakeStatusStyle.bg, 'rgba(0, 0, 0, 0)')
-  assert.equal(wakeStatusStyle.shadow, 'none')
-  assert.equal(await page.locator('#voice-captions-clear').count(), 1)
-  const resetBtn = page.locator('#voice-reset-context')
-  assert.equal(await resetBtn.isVisible(), true)
-  await resetBtn.click()
-  assert.equal(await page.locator('#voice-wake-status').textContent(), 'Контекст чист')
-
-  await page.locator('#voice-mode-toggle').click()
-  assert.equal(await page.locator('#voice-headline').textContent(), 'Режим рации')
-
-  // Verify compact/short viewport adaptation (390x520) fits pill and captions cleanly without horizontal overflow
-  await page.setViewportSize({ width: 390, height: 520 })
-  const compactBoxes = await Promise.all([
-    page.locator('.voice-pill').boundingBox(),
-    page.locator('.voice-captions').boundingBox()
-  ])
-  assert.ok(compactBoxes[0] && compactBoxes[0].x >= 0 && compactBoxes[0].x + compactBoxes[0].width <= 390)
-  assert.ok(compactBoxes[1] && compactBoxes[1].x >= 0 && compactBoxes[1].x + compactBoxes[1].width <= 390)
-  await page.setViewportSize({ width: 1280, height: 800 })
-
-  await workspaceBtn.click()
-  assert.equal(await voiceHost.isHidden(), true)
-  assert.equal(await workspaceBtn.getAttribute('aria-current'), 'page')
-  assert.equal(await workspaceBtn.getAttribute('aria-expanded'), 'true')
-  assert.equal(await page.locator('#sidebar-chats').isVisible(), true)
-  assert.equal(await page.locator('.composer').isVisible(), true)
-})
-
-rendererTest.voice('voice settings popover docks inside capsule, anchors above it, expands smoothly, and closes with Escape', async page => {
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.goto(rendererUrl)
-  await page.locator('#sidebar-voice').click()
-  const trigger = page.locator('#voice-models-toggle')
-  await trigger.waitFor({ state: 'visible' })
-
-  const insidePill = await trigger.evaluate(btn => Boolean(btn.closest('.voice-pill')))
-  assert.equal(insidePill, true)
-  assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
-
-  await trigger.click()
-  const popover = page.locator('#voice-mini-settings')
-  await popover.waitFor({ state: 'visible' })
-  await popover.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)))
-  assert.equal(await trigger.getAttribute('aria-expanded'), 'true')
-  assert.equal(await popover.evaluate(el => el.matches(':popover-open')), true)
-
-  const [pillBox, popBox] = await Promise.all([
-    page.locator('.voice-pill').boundingBox(),
-    popover.boundingBox()
-  ])
-  assert.ok(pillBox && popBox)
-  assert.ok(popBox.y + popBox.height <= pillBox.y, `popover bottom ${popBox.y + popBox.height} should sit above pill top ${pillBox.y}`)
-
-  const languageGroup = popover.getByRole('radiogroup', { name: 'Язык распознавания речи' })
-  const russian = languageGroup.getByRole('radio', { name: 'Русский' })
-  await russian.click()
-  assert.equal(await russian.getAttribute('aria-checked'), 'true')
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('zipply.voice.preferences.v1')).language), 'ru')
-
-  await popover.locator('.voice-mini-more-btn').click()
-  assert.equal(await popover.locator('.voice-mini-models-collapse').getAttribute('data-expanded'), 'true')
-
-  await popover.locator('#voice-mini-tab-words').click()
-  assert.equal(await popover.locator('#voice-mini-pane-words').isVisible(), true)
-  assert.equal(await popover.locator('#voice-mini-calib-card').isVisible(), true)
-  assert.equal(await popover.locator('#voice-mini-calib-btn').isVisible(), true)
-  await popover.locator('#voice-mini-word-input').fill('Джарвис')
-  await popover.locator('#voice-mini-word-add').click()
-  assert.equal(await popover.locator('.voice-mini-chip', { hasText: 'Джарвис' }).isVisible(), true)
-
-  const wordsPopBox = await popover.boundingBox()
-  assert.ok(wordsPopBox && wordsPopBox.y + wordsPopBox.height <= pillBox.y)
-
-  await page.keyboard.press('Escape')
-  await popover.waitFor({ state: 'hidden' })
-  assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
-})
-
-rendererTest.voice('dedicated 5-step voice calibration modal prompts on uncalibrated entry until v2 profile is saved', async page => {
-  await page.addInitScript(() => {
-    window.api = {
-      ...(window.api || {}),
-      voice: {
-        listSttModels: async () => [{
-          id: 'gigaam-v4',
-          runtimeId: 'gigaam-v4',
-          repoId: 'onnx-community/gigaam-v4',
-          name: 'GigaAM v4',
-          engine: 'onnx-asr',
-          sizeLabel: '240 МБ',
-          languages: 'RU/EN',
-          summary: 'Локальная модель',
-          installed: true
-        }]
-      }
-    }
-  })
-
-  await page.goto(rendererUrl)
-  await page.locator('#sidebar-voice').click()
-
-  const modal = page.locator('#voice-calibration-modal')
-  await modal.waitFor({ state: 'visible' })
-  assert.equal(await page.locator('.voice-calib-welcome-ring').count(), 0)
-  assert.equal(await page.locator('#voice-calib-welcome').isVisible(), true)
-  assert.equal(await page.locator('#voice-calib-welcome .voice-emblem-svg').isVisible(), true)
-  assert.equal(await page.locator('#voice-calib-start').isVisible(), true)
-  await page.locator('#voice-calib-later').click()
-  await modal.waitFor({ state: 'hidden' })
-
-  // Re-entering while still uncalibrated should offer calibration again
-  await page.locator('#sidebar-workspace').click()
-  await page.locator('#sidebar-voice').click()
-  await modal.waitFor({ state: 'visible' })
-  await page.keyboard.press('Escape')
-  await modal.waitFor({ state: 'hidden' })
-
-  // Clicking "Настроить" in mini settings opens the dedicated modal directly
-  await page.locator('#voice-models-toggle').click()
-  await page.locator('#voice-mini-tab-words').click()
-  await page.locator('#voice-mini-calib-btn').click()
-  await modal.waitFor({ state: 'visible' })
-  assert.equal(await page.locator('#voice-calib-stage').isVisible(), true)
-  assert.equal(await page.locator('#voice-calib-replay').count(), 1)
-  assert.equal(await page.locator('#voice-calib-retry').count(), 1)
-  assert.equal(await page.locator('#voice-calib-confirm').count(), 1)
-  assert.equal(await page.locator('#voice-calib-replay').isVisible(), false)
-  assert.equal(await page.locator('#voice-calib-confirm').isVisible(), false)
-  await page.keyboard.press('Escape')
-  await modal.waitFor({ state: 'hidden' })
-
-  // Save a completed v2 calibration profile -> next entry must NOT auto-open welcome modal
-  await page.evaluate(() => {
-    localStorage.setItem('zipply.voice.calibration.v1', JSON.stringify({
-      version: 2,
-      createdAt: Date.now(),
-      takesCount: 5,
-      avgPeakScore: 0.9,
-      avgSpeechRms: 0.03,
-      noiseFloorRms: 0.001,
-      calibratedThreshold: 0.68,
-      calibratedBorderline: 0.54,
-      calibratedMinRms: 0.002,
-      quality: 'strong',
-      learnedAliases: [],
-      whisperEnabled: true,
-      whisperThreshold: 0.44,
-      whisperMinHighBandRms: 0.0008,
-      highBandNoiseFloorRms: 0.0005,
-      farFieldAdapted: true,
-      roomNoiseDb: -56,
-      stepSummaries: [],
-      prototypes: []
-    }))
-  })
-  await page.locator('#sidebar-workspace').click()
-  await page.locator('#sidebar-voice').click()
-  await page.locator('#voice-mic-toggle').waitFor({ state: 'visible' })
-  await page.waitForTimeout(200)
-  assert.equal(await modal.isVisible(), false)
-})
-
 rendererTest('subagent card displays timeline actions, mailbox, collapsed preview, incremental updates, and scroll preservation', async page => {
   await page.addInitScript(() => {
     let listener
@@ -5867,7 +5644,7 @@ rendererTest('startup loader waits for session loading, rotates funny phrases, a
   await loader.waitFor({ state: 'detached' })
 })
 
-rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 across shell, panels, popovers, settings, and voice', async page => {
+rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 across shell, panels, popovers, and settings', async page => {
   await page.setViewportSize({ width: 320, height: 568 })
   await page.goto(rendererUrl)
   await page.evaluate(() => document.fonts.ready)
@@ -5964,19 +5741,6 @@ rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 acros
   await page.locator('#settings-back').click()
   await settingsView.waitFor({ state: 'hidden' })
 
-  // 5. Locked voice section shows the "coming soon" placeholder inside 320x568 without overflow
-  await page.locator('#sidebar-voice').click()
-  await page.locator('#voice-soon').waitFor({ state: 'visible' })
-  const voiceMetrics = await page.evaluate(() => {
-    const title = document.querySelector('.voice-soon-title')?.getBoundingClientRect()
-    return {
-      overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      titleLeft: title?.left ?? -1,
-      titleRight: title?.right ?? 9999
-    }
-  })
-  assert.equal(voiceMetrics.overflowX, false)
-  assert.ok(voiceMetrics.titleLeft >= 0 && voiceMetrics.titleRight <= 320)
   await page.locator('#sidebar-workspace').click()
 
   // 6. Minimum Electron size 320x300 keeps composer, actions popover, and model catalog inside viewport bounds

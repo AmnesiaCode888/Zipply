@@ -149,23 +149,3 @@ test('TavilySearchTool (web_search) routes Zipply OAuth mode to /api/code/tools/
   assert.match(res.formattedContent, /https:\/\/web\.zipply\.my\/docs/)
   assert.deepEqual(res.data, { toolIcon: 'search', query: 'zipply oauth', resultCount: 1 })
 })
-
-test('VoiceQaPipeline.searchWeb reuses WebSearchClient in Zipply OAuth mode', async () => {
-  const { VoiceQaPipeline } = load('src/main/services/voice/VoiceQaPipeline.ts')
-  const captured = []
-  const pipeline = new VoiceQaPipeline({
-    fetchImpl: async (url, init) => {
-      captured.push({ url: String(url), body: JSON.parse(init.body) })
-      return Response.json({
-        query: 'погода в Москве',
-        sources: [{ title: 'Погода', url: 'https://weather.example', domain: 'weather.example' }],
-        snippets: 'Ясно, +15°C.'
-      })
-    }
-  })
-
-  const controller = new AbortController()
-  const out = await pipeline.searchWeb('погода в Москве', { authMode: 'zipply' }, undefined, controller.signal)
-  assert.equal(captured[0].url, 'https://zipply.my/api/code/tools/search')
-  assert.match(out.context || '', /Ясно, \+15°C/)
-})

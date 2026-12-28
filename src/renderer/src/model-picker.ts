@@ -1,5 +1,6 @@
 import {
   formatModelLockMessage,
+  formatModelPerformance,
   isModelLocked,
   type AuthMode,
   type ZipplyAuthState,
@@ -83,6 +84,7 @@ const hoverCard = document.querySelector<HTMLElement>('#model-hover-card')
 const hoverTitle = hoverCard?.querySelector<HTMLElement>('#model-hover-title')
 const hoverCyber = hoverCard?.querySelector<HTMLElement>('#model-hover-cyber')
 const hoverMeta = hoverCard?.querySelector<HTMLElement>('#model-hover-meta')
+const hoverPerformance = hoverCard?.querySelector<HTMLElement>('#model-hover-performance')
 const hoverLock = hoverCard?.querySelector<HTMLElement>('#model-hover-lock')
 const hoverDesc = hoverCard?.querySelector<HTMLElement>('#model-hover-desc')
 const track = picker?.querySelector<HTMLElement>('.model-slider')
@@ -253,6 +255,10 @@ if (
 
     hoverMeta.textContent = metaParts.join(' · ')
     hoverMeta.hidden = metaParts.length === 0
+    if (hoverPerformance) {
+      hoverPerformance.textContent = formatModelPerformance(meta)
+      hoverPerformance.hidden = !hoverPerformance.textContent
+    }
 
     if (hoverLock) {
       const lockMsg = formatModelLockMessage(meta)

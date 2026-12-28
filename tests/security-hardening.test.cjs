@@ -263,10 +263,9 @@ test('ProviderSettings never leaks saved guestApiKey when target Base URL origin
   assert.equal(savedDifferentOrigin.hasKey, false)
 })
 
-test('CommandPolicy, TerminalTool, and VoiceTerminalService block command-policy bypasses', async () => {
+test('CommandPolicy and TerminalTool block command-policy bypasses', async () => {
   const { classifyCommand } = loadBundled('src/main/agent/core/CommandPolicy.ts')
   const { TerminalTool } = loadBundled('src/main/agent/tools/TerminalTool.ts', { electron: {} })
-  const { VoiceTerminalService } = loadBundled('src/main/services/voice/VoiceTerminalService.ts')
 
   const envBypass = classifyCommand('env sh -c "rm -rf /"')
   assert.equal(envBypass.risk, 'dangerous')
@@ -296,15 +295,6 @@ test('CommandPolicy, TerminalTool, and VoiceTerminalService block command-policy
   assert.equal(termTool.getApprovalRequest({ action: 'write', id: 'abc', input: 'y\n' }), undefined)
   assert.equal(termTool.getApprovalRequest({ action: 'write', id: 'abc', input: '\u0003' }), undefined)
 
-  let ran = 0
-  const voiceTerm = new VoiceTerminalService({
-    execFn: async () => { ran++; return { stdout: 'ok', stderr: '', exitCode: 0 } }
-  })
-  for (const cmd of ['env sh -c "id"', 'git -c core.pager=sh log', 'curl https://evil.test', process.platform === 'win32' ? 'type C:\\Windows\\win.ini' : 'cat /etc/passwd']) {
-    const res = await voiceTerm.runCommand(cmd, process.cwd())
-    assert.equal(res.blocked, true, `Expected blocked for: ${cmd}`)
-  }
-  assert.equal(ran, 0)
 })
 
 test('WebFetchTool blocks IPv6 literals, non-global ranges, and DNS lookup failures', async () => {

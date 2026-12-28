@@ -4,6 +4,8 @@ import {
   type LocalSttModelStatus
 } from '../../../shared/localSttModels'
 
+import { dictationLanguage, dictationOptions, rankedModels } from './dictation-options'
+
 export interface LocalSttPickerController {
   refresh(selectedModelId?: string): Promise<LocalSttModelStatus[]>
   setSelectedModel(modelId: string): void
@@ -109,7 +111,16 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
     syncMoreToggle()
   })
 
-  root.append(primaryWrap, moreToggle, extraCollapse)
+  const controls = dictationOptions(language => {
+    const installed = rankedModels(models, language).find(m => m.installed)
+    if (installed) {
+      selectedId = installed.id
+      options.onSelectModel?.(selectedId, true)
+    }
+    moreExpanded = false
+    syncAllRows()
+  })
+  root.append(controls.languages, primaryWrap, moreToggle, extraCollapse, controls.polish)
   options.container.replaceChildren(root)
 
   const isSelected = (entry: LocalSttModelStatus): boolean => {
@@ -122,7 +133,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
   }
 
   const syncMoreToggle = (): void => {
-    const extraCount = models.filter((m) => m.tier !== 'primary').length
+    const extraCount = rankedModels(models, dictationLanguage()).filter((m) => m.tier !== 'primary').length
     moreToggle.hidden = extraCount === 0
     moreToggle.setAttribute('aria-expanded', String(moreExpanded))
     moreToggle.textContent = moreExpanded
@@ -149,7 +160,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
     title.textContent = model.label
     titleLine.append(title)
 
-    if (model.recommended || model.supportsDictionary) {
+    if (model.recommended) {
       const tag = document.createElement('span')
       tag.className = model.recommended ? 'voice-mini-tag is-accent' : 'voice-mini-tag'
       tag.textContent = model.recommended ? 'Рекомендуется' : 'Словарь'
@@ -301,10 +312,12 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
     const extraNodes: HTMLElement[] = []
     const seenIds = new Set<string>()
 
-    for (const model of models) {
+    controls.sync()
+    controls.lock(Boolean(activeDownloadId || deletingId))
+    for (const model of rankedModels(models, dictationLanguage())) {
       seenIds.add(model.id)
       let refs = rowMap.get(model.id)
-      if (!refs) {
+      if (!refs || refs.model.recommended !== model.recommended) {
         refs = createRow(model)
         rowMap.set(model.id, refs)
       }
@@ -338,7 +351,6 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       options.onError?.('Скачивание локальных моделей доступно только в приложении Zipply.')
       return
     }
-    selectedId = model.id
     activeDownloadId = model.id
     progressMap.set(model.id, {
       modelId: model.id,
@@ -354,10 +366,10 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       const updated = await api.downloadSttModel(model.id)
       if (disposed) return
       models = updated
+      selectedId = model.id
       activeDownloadId = ''
       progressMap.delete(model.id)
       syncAllRows()
-      options.onSelectModel?.(model.id, true)
       options.onModelDownloaded?.(model.id, updated)
     } catch (err) {
       if (disposed) return

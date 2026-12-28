@@ -35,9 +35,6 @@ export interface ProviderStatus extends RouterModelRoles {
   reasoningByModel: Record<string, string>
   hasKey: boolean
   hasTavilyKey: boolean
-  hasFishAudioKey: boolean
-  fishAudioVoiceId: string
-  fishAudioEnabled: boolean
   models?: ZipplyCodeModel[]
   customApi?: CustomApiSnapshot
 }
@@ -53,7 +50,4 @@ export interface ProviderSettingsInput {
   voiceModel?: string
   apiKey?: string
   tavilyApiKey?: string
-  fishAudioApiKey?: string
-  fishAudioVoiceId?: string
-  fishAudioEnabled?: boolean
 }

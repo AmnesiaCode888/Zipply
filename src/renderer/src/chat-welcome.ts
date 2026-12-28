@@ -45,7 +45,7 @@ if (greeting) {
   let activeRewrite: { previous: HTMLSpanElement; animations: Animation[] } | undefined
 
   const isEmptyChat = (): boolean => !messages || messages.childElementCount === 0
-  const isWorkspaceSectionActive = (): boolean => document.body.dataset.section !== 'voice'
+  const isWorkspaceSectionActive = (): boolean => (document.body.dataset.section ?? 'workspace') === 'workspace'
   const isActiveVisible = (): boolean => isEmptyChat() && !document.hidden && isWorkspaceSectionActive()
 
   const clearTimer = (): void => {
@@ -224,7 +224,7 @@ if (greeting) {
   })
   window.addEventListener('zipply:section-change', event => {
     const section = (event as CustomEvent<{ section?: string }>).detail?.section
-    if (section === 'voice') {
+    if (section !== 'workspace') {
       pauseWelcome()
       return
     }

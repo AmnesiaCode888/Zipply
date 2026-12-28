@@ -369,6 +369,12 @@ test('SystemPromptPipeline keeps master and subagent prefixes compact and omits 
   assert.ok(master.systemPromptPrefix.length < 4400, `Master prefix too large: ${master.systemPromptPrefix.length}`)
   assert.equal(master.dynamicSuffix, '')
 
+  const planning = SystemPromptPipeline.compile('zipply', {
+    agentId: 'zipply', isSubagent: false, availableTools: new Set(['update_plan'])
+  }, { planMode: true })
+  assert.match(planning.dynamicSuffix, /update_plan with pending steps/)
+  assert.doesNotMatch(planning.systemPromptPrefix, /in_progress|stage_message/)
+
   const sub = SystemPromptPipeline.compile('subagent_explorer', {
     agentId: 'subagent_explorer',
     isSubagent: true,

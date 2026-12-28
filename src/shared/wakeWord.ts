@@ -1,39 +1,38 @@
-export const WAKE_WORD_CHANNEL = 'wake-word'
 export const VOICE_TRANSCRIBE_CHANNEL = 'voice:transcribe'
 export const VOICE_WARMUP_CHANNEL = 'voice:warmup'
 export const VOICE_STT_MODELS_CHANNEL = 'voice:sttModels'
 export const VOICE_STT_DOWNLOAD_CHANNEL = 'voice:downloadSttModel'
 export const VOICE_STT_DELETE_CHANNEL = 'voice:deleteSttModel'
 export const VOICE_STT_PROGRESS_CHANNEL = 'voice:sttDownloadProgress'
-export const VOICE_SPEAKER_STATUS_CHANNEL = 'voice:speakerStatus'
-export const VOICE_SPEAKER_DOWNLOAD_CHANNEL = 'voice:speakerDownload'
-export const VOICE_SPEAKER_PROGRESS_CHANNEL = 'voice:speakerDownloadProgress'
-export const VOICE_SPEAKER_MODEL_BYTES_CHANNEL = 'voice:speakerModelBytes'
-
-export interface SpeakerModelStatus {
-  installed: boolean
-  downloading: boolean
-  progressPercent: number
-  modelName: string
-  sizeMb: number
-}
-
-export interface SpeakerModelDownloadProgress {
-  status: 'downloading' | 'ready' | 'error'
-  percent: number
-  error?: string
-}
-
-export interface WakeWordDetectionEvent {
-  phrase: string
-  score: number
-  threshold: number
-  timestamp: number
-}
-
 export type VoiceRecognitionProtocol = 'local_whisper'
 
-export type VoiceRecognitionLanguage = 'ru' | 'en'
+export const DICTATION_LANGUAGES = {
+  ru: 'Русский', en: 'Английский', auto: 'Автоопределение',
+  az: 'Азербайджанский', ar: 'Арабский', hy: 'Армянский', be: 'Белорусский',
+  bg: 'Болгарский', hu: 'Венгерский', vi: 'Вьетнамский', el: 'Греческий',
+  da: 'Датский', he: 'Иврит', id: 'Индонезийский', es: 'Испанский',
+  it: 'Итальянский', kk: 'Казахский', zh: 'Китайский', ko: 'Корейский',
+  lv: 'Латышский', lt: 'Литовский', de: 'Немецкий', nl: 'Нидерландский',
+  no: 'Норвежский', pl: 'Польский', pt: 'Португальский', ro: 'Румынский',
+  sr: 'Сербский', sk: 'Словацкий', sl: 'Словенский', th: 'Тайский',
+  tr: 'Турецкий', uk: 'Украинский', fi: 'Финский', fr: 'Французский',
+  hi: 'Хинди', hr: 'Хорватский', cs: 'Чешский', sv: 'Шведский',
+  et: 'Эстонский', ja: 'Японский'
+} as const
+
+export type DictationLanguage = keyof typeof DICTATION_LANGUAGES
+export type VoiceRecognitionLanguage = Exclude<DictationLanguage, 'auto'>
+
+export function isRecognitionLanguage(value: unknown): value is VoiceRecognitionLanguage {
+  return typeof value === 'string' && value !== 'auto' &&
+    Object.prototype.hasOwnProperty.call(DICTATION_LANGUAGES, value)
+}
+
+export function supportsLanguage(id: string, language?: DictationLanguage): boolean {
+  if (!language || language === 'auto' || language === 'ru') return true
+  if (language === 'en') return id !== 'gigaam-v3'
+  return id.startsWith('faster-whisper-')
+}
 
 export interface VoiceTranscribeRequest {
   audioBase64: string

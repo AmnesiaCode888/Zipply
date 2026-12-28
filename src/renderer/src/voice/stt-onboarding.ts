@@ -3,6 +3,7 @@ import {
   type LocalSttModelCatalogEntry,
   type LocalSttModelStatus
 } from '../../../shared/localSttModels'
+import { dictationLanguage, dictationOptions, rankedModels } from './dictation-options'
 import { saveVoiceModel } from '../services/settingsService'
 
 export const STT_ONBOARDING_DONE_KEY = 'zipply:stt-onboarding-done'
@@ -25,7 +26,7 @@ export interface SttOnboardingHandle {
   destroy(): void
 }
 
-export function initSttOnboarding(): SttOnboardingHandle {
+export function initSttOnboarding(force = false): SttOnboardingHandle {
   const voiceApi = typeof window !== 'undefined' ? window.api?.voice : undefined
   if (!voiceApi?.listSttModels || !voiceApi?.downloadSttModel) {
     return { destroy: () => {} }
@@ -34,7 +35,7 @@ export function initSttOnboarding(): SttOnboardingHandle {
     return { destroy: () => {} }
   }
   try {
-    if (localStorage.getItem(STT_ONBOARDING_DONE_KEY) === '1') {
+    if (!force && localStorage.getItem(STT_ONBOARDING_DONE_KEY) === '1') {
       return { destroy: () => {} }
     }
   } catch {
@@ -53,7 +54,7 @@ export function initSttOnboarding(): SttOnboardingHandle {
   }
 
   const openModal = (models: readonly LocalSttModelStatus[]): void => {
-    if (disposed || dialogEl) return
+    if (disposed || dialogEl || document.querySelector('#stt-onboarding-dialog')) return
 
     let selectedId = getRecommendedModelId()
     let showExtra = false
@@ -76,7 +77,7 @@ export function initSttOnboarding(): SttOnboardingHandle {
     const desc = document.createElement('p')
     desc.className = 'stt-onboarding-desc'
     desc.textContent =
-      'Выберите локальную модель для голосового ввода. Она скачается один раз на диск и будет работать офлайн.'
+      'Выберите язык диктовки. После загрузки модели речь распознаётся на устройстве.'
     header.append(title, desc)
 
     const listWrap = document.createElement('div')
@@ -130,18 +131,26 @@ export function initSttOnboarding(): SttOnboardingHandle {
     confirmBtn.className = 'settings-action-btn settings-action-primary'
 
     footer.append(laterBtn, confirmBtn)
-    dialog.append(header, listWrap, extraToggle, progressWrap, errorBox, footer)
+    const controls = dictationOptions(() => {
+      selectedId = available()[0]?.id ?? ''
+      showExtra = false
+      syncControls()
+    })
+    dialog.append(header, controls.languages, listWrap, extraToggle, controls.polish, progressWrap, errorBox, footer)
 
     const catalogList: readonly LocalSttModelCatalogEntry[] =
       models.length > 0 ? models : LOCAL_STT_MODEL_CATALOG
 
+    const available = () => rankedModels(catalogList, dictationLanguage())
+    selectedId = available()[0]?.id ?? selectedId
     const getSelectedEntry = (): LocalSttModelCatalogEntry =>
       catalogList.find(m => m.id === selectedId) ?? catalogList[0]
 
     const syncControls = (): void => {
       const selected = getSelectedEntry()
-      const primary = catalogList.filter(m => m.tier === 'primary')
-      const extra = catalogList.filter(m => m.tier !== 'primary')
+      controls.lock(downloading)
+      const primary = available().filter(m => m.tier === 'primary')
+      const extra = available().filter(m => m.tier !== 'primary')
       const visible = showExtra ? [...primary, ...extra] : primary
 
       extraToggle.hidden = extra.length === 0 || downloading
@@ -171,16 +180,11 @@ export function initSttOnboarding(): SttOnboardingHandle {
             tag.className = 'voice-mini-tag is-accent'
             tag.textContent = 'Рекомендуется'
             top.append(tag)
-          } else if (entry.supportsDictionary) {
-            const tag = document.createElement('span')
-            tag.className = 'voice-mini-tag'
-            tag.textContent = 'Словарь'
-            top.append(tag)
           }
 
           const meta = document.createElement('span')
           meta.className = 'voice-mini-model-meta'
-          meta.textContent = `${entry.languagesLabel} · ${entry.latencyLabel} · ${formatSizeMb(entry.sizeMb)}`
+          meta.textContent = `${/^\d+$/.test(entry.languagesLabel) ? entry.languagesLabel + ' языков' : entry.languagesLabel.replace('Russian', 'Русский')} · ${entry.latencyLabel} · ${formatSizeMb(entry.sizeMb)}`
 
           btn.append(top, meta)
           btn.addEventListener('click', () => {
@@ -227,7 +231,6 @@ export function initSttOnboarding(): SttOnboardingHandle {
     })
 
     laterBtn.addEventListener('click', () => {
-      void saveVoiceModel(selectedId).catch(() => {})
       closeModal(true)
     })
 
@@ -274,7 +277,6 @@ export function initSttOnboarding(): SttOnboardingHandle {
 
     dialog.addEventListener('cancel', event => {
       event.preventDefault()
-      void saveVoiceModel(selectedId).catch(() => {})
       closeModal(true)
     })
 
@@ -294,7 +296,7 @@ export function initSttOnboarding(): SttOnboardingHandle {
     try {
       const models = await voiceApi.listSttModels!()
       if (disposed || !Array.isArray(models) || models.length === 0) return
-      if (models.some(m => m.installed)) {
+      if (!force && models.some(m => m.installed)) {
         try {
           localStorage.setItem(STT_ONBOARDING_DONE_KEY, '1')
         } catch {
@@ -317,6 +319,10 @@ export function initSttOnboarding(): SttOnboardingHandle {
     }
   }
 
+  if (force) {
+    void maybeRun()
+    return { destroy: cleanup }
+  }
   window.addEventListener('zipply:auth-gate-changed', onGateChange)
 
   // If auth API isn't present or auth already resolved unlocked, check right after auth state settles.

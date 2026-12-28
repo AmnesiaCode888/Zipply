@@ -1,0 +1,281 @@
+.voice-mini-models-list,
+.voice-mini-models-group,
+.voice-mini-models-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-mini-models-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 210ms cubic-bezier(0.36, 0.04, 0.25, 1),
+    opacity 160ms ease;
+}
+
+.voice-mini-models-collapse[data-expanded='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.voice-mini-models-collapse-inner {
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.voice-mini-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: rgb(255 255 255 / 4%);
+  transition: background-color 140ms ease;
+}
+
+.voice-mini-model:hover {
+  background: var(--hover-fill);
+}
+
+.voice-mini-model[data-selected='true'] {
+  background: color-mix(in srgb, var(--accent) 16%, rgb(255 255 255 / 4%));
+}
+
+.voice-mini-model-main {
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.voice-mini-model-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.voice-mini-model-name {
+  color: #f3f3f3;
+  font: 500 13px/18px Inter, system-ui, sans-serif;
+}
+
+.voice-mini-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 7%);
+  color: var(--text-secondary);
+  font: 500 10.5px/14px Inter, system-ui, sans-serif;
+}
+
+.voice-mini-tag.is-accent {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: color-mix(in srgb, var(--accent) 34%, white);
+}
+
+.voice-mini-model-meta {
+  color: var(--text-muted);
+  font: 400 11.5px/15px Inter, system-ui, sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-mini-model-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.voice-mini-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 28px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.voice-mini-delete-btn .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.voice-mini-delete-btn:hover:not(:disabled),
+.voice-mini-delete-btn[data-confirm='true'] {
+  background: rgb(255 69 58 / 16%);
+  color: #ff453a;
+}
+
+.voice-mini-btn {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 9%);
+  color: #efefef;
+  font: 500 11.5px/15px Inter, system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.voice-mini-btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 15%);
+}
+
+.voice-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.voice-mini-btn.is-primary {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.voice-mini-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.voice-mini-btn.is-ghost {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.voice-mini-btn.is-ghost:hover:not(:disabled) {
+  background: rgb(255 255 255 / 8%);
+  color: #efefef;
+}
+
+.voice-mini-active {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: color-mix(in srgb, var(--accent) 26%, white);
+  font: 500 11.5px/15px Inter, system-ui, sans-serif;
+}
+
+.voice-mini-progress {
+  display: inline-block;
+  min-inline-size: 62px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: color-mix(in srgb, var(--accent) 32%, white);
+  font: 500 11px/15px Inter, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.voice-mini-more-btn {
+  align-self: flex-start;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 11.5px/16px Inter, system-ui, sans-serif;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.voice-mini-more-btn:hover {
+  background: var(--hover-fill);
+  color: #e4e4e4;
+}
+
+.dictation-languages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 4px;
+  border-radius: 12px;
+  gap: 3px;
+  background: #101010;
+  margin-bottom: 4px;
+}
+
+.dictation-languages :is(button, select) {
+  min-width: 0;
+  padding: 8px 3px;
+  font: 500 13px/18px Inter, system-ui, sans-serif;
+  background: transparent;
+  color: #bcbcbc;
+  color-scheme: dark;
+  text-align: center;
+  border: none;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.dictation-languages option { background: #242424; }
+.dictation-languages :is(button, select):hover { background: #222; }
+.dictation-languages :is([aria-pressed='true'], [data-active='true']) {
+  color: white;
+  background: #303030;
+  box-shadow: inset 0 0 0 0.4px var(--control-outline);
+}
+
+.dictation-polish {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 4px 4px;
+  border-top: 1px solid rgb(255 255 255 / 6%);
+  color: #efefef;
+  font: 500 13px/19px Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.dictation-polish small {
+  display: block;
+  margin-top: 4px;
+  font: 400 12px/17px Inter, system-ui, sans-serif;
+  color: #ababab;
+}
+
+.dictation-polish input {
+  appearance: none;
+  flex: 0 0 34px;
+  height: 20px;
+  border-radius: 20px;
+  background: #484848;
+  padding: 3px;
+  cursor: pointer;
+}
+
+.dictation-polish input:checked { background: var(--accent); }
+.dictation-polish input::before {
+  content: '';
+  display: block;
+  background: white;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  transition: transform 160ms ease;
+}
+.dictation-polish input:checked::before { transform: translateX(14px); }
+@media (max-width: 420px) {
+  .dictation-languages :is(button, select) { font-size: 11px; }
+  .voice-mini-model-meta { max-width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-mini-models-collapse, .dictation-languages :is(button, select), .dictation-polish input::before { transition: none; }
+}

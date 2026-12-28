@@ -200,7 +200,6 @@ export function saveSettings(settings: AppSettings): boolean {
       window.api?.tray?.syncSettings?.({
         closeToTray: cleanSettings.closeToTray,
         minimizeToTray: cleanSettings.minimizeToTray,
-        backgroundVoiceEnabled: cleanSettings.backgroundVoiceEnabled,
         agentTrayNotifications: cleanSettings.agentTrayNotifications,
         launchAtStartup: cleanSettings.launchAtStartup
       })
@@ -311,9 +310,6 @@ function defaultRouterStatus(): ProviderStatus {
     voiceModel: DEFAULT_GUEST_MODELS.voiceModel,
     hasKey: false,
     hasTavilyKey: false,
-    hasFishAudioKey: false,
-    fishAudioVoiceId: '',
-    fishAudioEnabled: true,
     customApi: {
       presetId: 'custom',
       baseUrl: '',
@@ -374,7 +370,6 @@ export function loadLocalRouterStatus(): ProviderStatus {
     const preset = getApiPreset(presetId)
     const hasStoredSecret = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}${presetId}`) || (presetId === 'custom' && appStorage.getItem(`${LOCAL_SECRET_PREFIX}guest`)))
     const hasTavily = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`))
-    const hasFishAudio = Boolean(appStorage.getItem(`${LOCAL_SECRET_PREFIX}fish_audio`))
     const model = normalizeModelField(parsed.model, preset.defaultModels.model)
     const reasoningByModel = parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {}
     const presetProfiles: Partial<Record<ApiPresetId, CustomPresetProfile>> =
@@ -406,9 +401,6 @@ export function loadLocalRouterStatus(): ProviderStatus {
       voiceModel: normalizeModelField(parsed.voiceModel, defaults.voiceModel),
       hasKey,
       hasTavilyKey: hasTavily || Boolean(parsed.hasTavilyKey),
-      hasFishAudioKey: hasFishAudio || Boolean(parsed.hasFishAudioKey),
-      fishAudioVoiceId: typeof parsed.fishAudioVoiceId === 'string' ? parsed.fishAudioVoiceId.trim() : '',
-      fishAudioEnabled: parsed.fishAudioEnabled !== false,
       customApi: {
         presetId,
         baseUrl: baseUrl || preset.baseUrl,
@@ -475,8 +467,6 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
   if (trimmedKey) appStorage.setItem(`${LOCAL_SECRET_PREFIX}${presetId}`, 'configured')
   const trimmedTavily = typeof input.tavilyApiKey === 'string' ? input.tavilyApiKey.trim() : ''
   if (trimmedTavily) appStorage.setItem(`${LOCAL_SECRET_PREFIX}tavily`, 'configured')
-  const trimmedFishAudio = typeof input.fishAudioApiKey === 'string' ? input.fishAudioApiKey.trim() : ''
-  if (trimmedFishAudio) appStorage.setItem(`${LOCAL_SECRET_PREFIX}fish_audio`, 'configured')
 
   const reasoningByModel = { ...prevLocal.reasoningByModel }
   const nextEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
@@ -513,9 +503,6 @@ export async function saveRouterSettings(input: ProviderSettingsInput): Promise<
     voiceModel,
     hasKey,
     hasTavilyKey: Boolean(trimmedTavily || appStorage.getItem(`${LOCAL_SECRET_PREFIX}tavily`)),
-    hasFishAudioKey: Boolean(trimmedFishAudio || appStorage.getItem(`${LOCAL_SECRET_PREFIX}fish_audio`)),
-    fishAudioVoiceId: typeof input.fishAudioVoiceId === 'string' ? input.fishAudioVoiceId.trim() : (prevLocal.fishAudioVoiceId ?? ''),
-    fishAudioEnabled: typeof input.fishAudioEnabled === 'boolean' ? input.fishAudioEnabled : (prevLocal.fishAudioEnabled !== false),
     customApi: {
       presetId,
       baseUrl,

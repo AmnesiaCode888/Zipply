@@ -1942,7 +1942,7 @@ export function createQuestionCard(
   }
 }
 
-export function createPendingPlaceholder(turn: HTMLElement): PendingPlaceholderController {
+export function createPendingPlaceholder(turn: HTMLElement, performanceLabel = ''): PendingPlaceholderController {
   const card = document.createElement('div')
   card.className = 'chat-message chat-message-assistant chat-pending-card'
   card.setAttribute('role', 'status')
@@ -1957,12 +1957,18 @@ export function createPendingPlaceholder(turn: HTMLElement): PendingPlaceholderC
   elapsed.hidden = true
 
   card.append(copy, elapsed)
+  if (performanceLabel) {
+    const stats = document.createElement('span')
+    stats.className = 'chat-pending-elapsed'
+    stats.textContent = performanceLabel
+    card.append(stats)
+  }
   const entry = appendChatEntry(turn, card)
 
   return {
     entry,
     setElapsed: seconds => {
-      if (typeof seconds === 'number' && seconds >= 3) {
+      if (typeof seconds === 'number' && seconds >= 1) {
         elapsed.hidden = false
         elapsed.textContent = `· ${seconds} с`
       } else {

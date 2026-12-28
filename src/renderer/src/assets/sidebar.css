@@ -1325,7 +1325,7 @@
   display: none;
 }
 
-body:is([data-section='voice'], [data-section='plugins']) .sidebar-collapsed-actions {
+body:is([data-section='plugins']) .sidebar-collapsed-actions {
   display: none;
 }
 

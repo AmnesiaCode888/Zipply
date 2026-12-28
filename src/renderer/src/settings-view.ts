@@ -203,14 +203,13 @@ if (workspace && trigger) {
   })
 
   const GENERAL_SWITCHES: ReadonlyArray<{
-    key: 'autoTitle' | 'closeToTray' | 'minimizeToTray' | 'backgroundVoiceEnabled' | 'agentTrayNotifications' | 'launchAtStartup'
+    key: 'autoTitle' | 'closeToTray' | 'minimizeToTray' | 'agentTrayNotifications' | 'launchAtStartup'
     onMessage: string
     offMessage: string
   }> = [
     { key: 'autoTitle', onMessage: 'Автоназвания чатов включены', offMessage: 'Автоназвания чатов отключены' },
     { key: 'closeToTray', onMessage: 'Сворачивание в трей при закрытии включено', offMessage: 'Закрытие окна будет завершать приложение' },
     { key: 'minimizeToTray', onMessage: 'Скрытие в трей при сворачивании включено', offMessage: 'Сворачивание оставляет окно на панели задач' },
-    { key: 'backgroundVoiceEnabled', onMessage: 'Фоновый Джарвис включён', offMessage: 'Фоновый Джарвис отключён' },
     { key: 'agentTrayNotifications', onMessage: 'Уведомления о задачах агентов включены', offMessage: 'Уведомления о задачах агентов отключены' },
     { key: 'launchAtStartup', onMessage: 'Автозапуск Zipply в трее включён', offMessage: 'Автозапуск Zipply отключён' }
   ]

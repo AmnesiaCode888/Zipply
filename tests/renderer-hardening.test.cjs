@@ -490,18 +490,15 @@ test('workspace-changes-view clears stale selectedDiff immediately when selectin
   }
 })
 
-test('composer-voice opens voice settings panel and message-actions dialog ignores backdrop drag clicks', async () => {
+test('composer-voice opens model picker and message-actions dialog ignores backdrop drag clicks', async () => {
   const dom = createMinimalDomEnv()
   try {
-    const openedPanels = []
-    dom.windowMock.addEventListener('zipply:open-settings', (e) => {
-      openedPanels.push(e.detail?.panel)
-    })
     dom.windowMock.api = {
       voice: {
         transcribe: async () => ({ text: '' }),
         warmup: async () => ({ installed: false, ready: false }),
-        listSttModels: async () => [{ id: 'faster-whisper-large-v3-turbo', installed: false }]
+        downloadSttModel: async () => [],
+        listSttModels: async () => [{ id: 'gigaam-v4', installed: false, tier: 'primary', languagesLabel: 'RU + EN', sizeMb: 250 }]
       }
     }
 
@@ -518,10 +515,7 @@ test('composer-voice opens voice settings panel and message-actions dialog ignor
     micButton.dispatchEvent({ type: 'click' })
     await new Promise((r) => setTimeout(r, 10))
 
-    const bannerSettingsBtn = composer.querySelectorAll('.composer-voice-banner-btn').find(b => b.textContent === 'Настройки')
-    assert.ok(bannerSettingsBtn, 'missing model banner must render Settings button')
-    bannerSettingsBtn.dispatchEvent({ type: 'click' })
-    assert.equal(openedPanels[0], 'voice')
+    assert.ok(dom.body.querySelector('dialog.stt-onboarding-dialog'))
 
     // Message actions dialog drag guard
     const { initMessageActions } = load('src/renderer/src/message-actions.ts')

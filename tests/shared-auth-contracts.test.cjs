@@ -107,6 +107,8 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
         id: 'glm-5-3-flash-uncensored',
         display_name: 'Zipply Lite',
         description: 'Fast model',
+        avg_ttft_ms: 1200,
+        avg_tokens_per_second: 84.5,
         category: 'chat',
         context_length: 65536,
         is_cybersecurity: false,
@@ -134,6 +136,8 @@ test('auth DTO mappers normalize /api/auth/me, /api/auth/me/limits, and /api/cod
   })
   assert.equal(models.length, 1)
   assert.equal(models[0].display_name, 'Zipply Lite')
+  assert.equal(models[0].avg_ttft_ms, 1200)
+  assert.equal(models[0].avg_tokens_per_second, 84.5)
   assert.equal(models[0].is_default, true)
   assert.deepEqual(models[0].reasoning_levels, ['off', 'low', 'high'])
   assert.equal(models[0].category, 'chat')

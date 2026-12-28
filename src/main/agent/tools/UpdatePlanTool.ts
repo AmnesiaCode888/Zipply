@@ -1,5 +1,5 @@
 import { PLAN_KINDS, PLAN_STATUSES, isAgentPlan, nextPlanStep, planProgress, type PlanStep } from '../../../shared/agentPlan'
-import { mergePlan, setNext } from '../core/PlanProgress'
+import { activeStep, cleanProgress, mergePlan, setNext } from '../core/PlanProgress'
 import type { Blackboard } from '../core/Blackboard'
 import { ToolBase, type ToolExecutionPolicy, type ToolParameterDef, type ToolResult } from '../core/ToolBase'
 import { isVerificationCommand } from '../core/VerificationEvidence'
@@ -7,7 +7,7 @@ import { parseToolArgs } from './fs/fsShared'
 
 export class UpdatePlanTool extends ToolBase {
   get name() { return 'update_plan' }
-  get description() { return 'Full plan before work and after each step. Keep ids. Evidence tracks active step only. checks: exact verify commands.' }
+  get description() { return 'Full plan. result: finding/change/check with exact path or command (<=320). checks: verify commands.' }
   getReadOnlyDefinition() {
     const { steps } = this.parameters
     return { description: 'Replace the proposed checklist for this task.', parameters: { steps } }
@@ -62,13 +62,36 @@ export class UpdatePlanTool extends ToolBase {
     const state = board.getTaskState()
     if (!state) return { error: true, formattedContent: 'Состояние задачи недоступно.' }
     const config = board.getArtifact<{ planMode?: boolean; accessMode?: string }>('config')
+    // A rewritten title can be a different task. Keep the original evidence intact
+    // and ask for an explicit replacement instead of silently reusing or losing it.
+    if (!config?.planMode) {
+      const conflicts = steps.flatMap(input => {
+        const old = input.id && state.plan?.find(s => s.id === input.id)
+        if (!old || !old.evidence?.length || old.text === cleanProgress(input.text).replace(/\s+/g, ' ').trim()) return []
+        return [{ id: old.id, text: old.text }]
+      })
+      if (conflicts.length) return {
+        error: true,
+        formattedContent: 'План сохранён без изменений. Повтори update_plan с исходным текстом шагов ' +
+          JSON.stringify(conflicts) + '. Уточнения пиши в result. Для другой цели используй новый id. Выполненные действия не повторяй.'
+      }
+    }
+    const owner = activeStep(state)
     const plan = mergePlan(state, steps, !!config?.planMode)
     if (!isAgentPlan(plan) || !this.acyclic(plan)) return { error: true, formattedContent: 'Проверьте зависимости и идентификаторы шагов.' }
     if (checks && !config?.planMode && config?.accessMode !== 'read-only') {
       state.acceptanceCriteria = [...new Set<string>([...state.acceptanceCriteria, ...checks.map((c: string) => c.trim())])]
       board.setArtifact('planUpdatedCriteriaInRun', true, false)
     }
-    const adjusted = plan.some((s, i) => s.status !== steps[i].status)
+    const adjusted = plan.filter((s, i) => s.status !== steps[i].status)
+    const feedback = adjusted.length && !config?.planMode ? adjusted.map(s => {
+      const last = s.evidence?.findLast(e => e.kind === s.kind)
+      const unmet = s.dependsOn?.filter(id => !plan.some(p => p.id === id && p.status === 'completed'))
+      if (unmet?.length) return `${s.id}: сначала заверши ${unmet.join(', ')}.`
+      if (!last) return `${s.id}: нет действия типа ${s.kind} на этом шаге.`
+      if (last.outcome !== 'ok') return `${s.id}: ${last.tool} — ${last.outcome}.`
+      return `${s.id}: проверь последнее действие и передай result.`
+    }).join(' ') : ''
     const next = config?.planMode ? undefined : nextPlanStep(plan)
     if (next) next.status = 'in_progress'
     if (JSON.stringify(plan) !== JSON.stringify(state.plan)) {
@@ -79,8 +102,10 @@ export class UpdatePlanTool extends ToolBase {
     board.setTaskState(state, false)
     return {
       success: true, formattedContent: `План обновлён. Выполнено ${planProgress(plan)}.` +
-        (adjusted ? ' Статусы скорректированы. Для завершения нужны итог и подтверждение, для начала должны быть выполнены зависимости.' : '') +
-        (next?.status === 'in_progress' ? ` В работе: ${next.text}. После выполнения вызови update_plan с result.` : ''),
+        (feedback ? ' Статусы скорректированы. ' + feedback +
+          (owner ? ` До обновления активен ${owner.id}.` : '') +
+          ' Не повторяй правки. Если два шага выполнены вместе, укажи общий итог на шаге с подтверждениями и убери только дублирующий пункт.' : '') +
+        (next?.status === 'in_progress' ? ` В работе: ${next.id} — ${next.text}. До следующего шага вызови update_plan с result.` : ''),
       data: { planUpdated: true, plan: board.getTaskState()?.plan, planRevision: state.planRevision, toolIcon: 'plan' }
     }
   }

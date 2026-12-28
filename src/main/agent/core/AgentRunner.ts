@@ -28,7 +28,7 @@ import {
 import { RunBudget } from './RunBudget'
 import type { AgentContentPart, AgentContextStatus, AgentEvent, AgentHistoryMessage, AgentRunReason, AgentRunSummary, AgentSteerPayload } from '../../../shared/agentEvents'
 import { RunStages } from './RunStages'
-import { activeStep, cleanProgress, fingerprint as digest, recordEvidence, setNext, syncPlanChecks } from './PlanProgress'
+import { activeStep, cleanProgress, fingerprint as digest, progressHint, recordEvidence, setNext, syncPlanChecks } from './PlanProgress'
 import { nextPlanStep } from '../../../shared/agentPlan'
 import type { StageControlPayload } from '../tools/StageMessageTool'
 import { canonicalPath } from '../../services/pathUtils'
@@ -490,6 +490,8 @@ export class AgentRunner {
     let attemptedDeliveryRecovery = false
     let attemptedVerificationRecovery = false
     let wasCompacted = false
+    let lastProgressHint: string | undefined
+    let stageStepId: string | undefined
     const bgState: {
       summary: { splitIndex: number; summary: string; sliceSignature: string } | null
       promise: Promise<void> | null
@@ -551,6 +553,7 @@ export class AgentRunner {
         messages.push(interimMsg)
       }
       stages.endTurn()
+      stageStepId = undefined
       resetExploration()
       invalidateBgSummary()
       const steerTexts = cleaned.map(entry => entry.text)
@@ -596,6 +599,7 @@ export class AgentRunner {
       refreshToolDefs()
       iteration++
       const roundId = `${agentRunId}:${iteration}`
+      let restoredThisRound = resumed && iteration === 1
       const previews = new Map<string, Promise<void>>()
       const uiCallId = (callId: string): string => `${agentRunId}:${iteration}:${callId}`
 
@@ -666,6 +670,7 @@ export class AgentRunner {
       const applyCompaction = async (result: OpenAiMessage[]): Promise<void> => {
         perf.compact++
         wasCompacted = true
+        restoredThisRound = true
         invalidateBgSummary()
         lastEmittedTaskState = structuredClone(compactOptions.taskState)
         messages.splice(0, messages.length, ...result)
@@ -822,6 +827,16 @@ export class AgentRunner {
           }
           const insertAt = lastUserIndex >= 0 ? lastUserIndex + 1 : modelMessages.length
           modelMessages.splice(insertAt, 0, visualMessage)
+        }
+        if (!resumePrefix && !parentBlackboard && !config.planMode &&
+            toolDefs.some(t => t.function.name === 'update_plan') && toolDefs.some(t => t.function.name === 'stage_message')) {
+          const current = blackboard.getTaskState()
+          const hint = current && progressHint(current, iteration, restoredThisRound || requestMessages !== messages)
+          if (hint && (restoredThisRound || hint !== lastProgressHint)) {
+            modelMessages.push({ role: 'user', name: ContextCompactor.SYSTEM_REMINDER_NAME,
+              content: `<system_reminder>\n${hint}\n</system_reminder>` })
+          }
+          lastProgressHint = hint
         }
         if (resumePrefix) {
           // Model-only context. The journal and UI get one joined assistant message.
@@ -1443,6 +1458,7 @@ export class AgentRunner {
           const stageControl = (preResult.data as { stageControl?: StageControlPayload } | undefined)?.stageControl
           if (stageControl) {
             stages.apply(stageControl, roundId)
+            stageStepId = undefined
             preAppliedStageCalls.add(call.id)
           }
         }
@@ -1478,7 +1494,24 @@ export class AgentRunner {
         else if (!targets.length) verification.invalidateAll('file_modified')
       }
       const emitToolEvent = (event: AgentEvent): void => {
-        if (event.type === 'tool_start') captureOwner(event.callId)
+        if (event.type === 'tool_start') {
+          captureOwner(event.callId)
+          const owner = owners.get(event.callId)
+          const plan = blackboard.getTaskState()?.plan
+          if (owner && plan && plan.length > 1 && !parentBlackboard && !config.planMode &&
+              callPolicies.get(event.callId)?.domain !== 'meta' && stageHandler) {
+            const step = plan.find(s => s.id === owner.id)
+            const previous = plan.find(s => s.id === stageStepId)
+            if (stageStepId && stageStepId !== owner.id) {
+              stages.close(previous?.status === 'completed' ? previous.result : undefined, roundId)
+            }
+            // A model-provided title takes priority. Fill gaps only when work actually starts.
+            if (step && !stages.activeId && !response.toolCalls?.some(c => c.name === 'stage_message')) {
+              stages.apply({ action: 'start', message: step.text }, roundId)
+            }
+            stageStepId = owner.id
+          }
+        }
         if (event.type === 'tool_result') {
           if (toolResults.has(event.callId)) return
           failures.set(event.callId, Boolean(event.error))
@@ -1495,7 +1528,7 @@ export class AgentRunner {
           const state = blackboard.getTaskState()
           const owner = owners.get(event.callId)
           if (call && state?.plan && !abortSignal?.aborted) {
-            const data = event.data as { range?: import('./ExplorationProgress').ReadRange; changed?: boolean; supersededBySteer?: boolean; status?: string; exitCode?: number } | undefined
+            const data = event.data as { range?: import('./ExplorationProgress').ReadRange; ranges?: import('./ExplorationProgress').ReadRange[]; changed?: boolean; supersededBySteer?: boolean; status?: string; exitCode?: number } | undefined
             const domain = callPolicies.get(call.id)?.domain
             const sourceId = streamIds.get(call.id) ?? call.id
             const checks = verification.toRunChecks()
@@ -1504,7 +1537,8 @@ export class AgentRunner {
             const failed = event.error || check?.passed === false || (typeof data?.exitCode === 'number' && data.exitCode !== 0)
             if (owner && domain !== 'meta' && domain !== 'agent' && !data?.supersededBySteer && data?.changed !== false) {
               const range = data?.range
-              const file = range?.path ?? extractToolTargetPaths(call.name, call.argumentsJson, agent)[0]?.path
+              const batch = call.name === 'read_file' && Array.isArray(data?.ranges) ? data.ranges.map(r => r.path) : undefined
+              const file = batch ? batch.join(', ') : range?.path ?? extractToolTargetPaths(call.name, call.argumentsJson, agent)[0]?.path
               const kind = check || startedChecks.has(call.id) && domain === 'shell' && isVerificationCommand(startedChecks.get(call.id)!.command)
                 ? 'check' : domain === 'edit' ? 'edit' : domain === 'read' || domain === 'web' ? 'research' : 'other'
               const source = range ? `${range.path}:${range.start}-${range.end} @${range.version}`
@@ -1514,7 +1548,7 @@ export class AgentRunner {
                 ...(range && call.name === 'read_file' && !failed && {
                   read: { path: range.path, version: range.version, digest: digest(call.id + ':' + event.result) }
                 })
-              }, file)
+              }, batch ?? file)
             }
             syncPlanChecks(state, checks)
             blackboard.setTaskState(state, false)
@@ -1530,6 +1564,7 @@ export class AgentRunner {
             const failed = [...toolResults.values()].some(e => e.error || (e.data as { exitCode?: number })?.exitCode)
             if (!failed || stageControl.attachments?.length) {
               stages.apply(failed ? { ...stageControl, message: 'Этап требует проверки', previousResult: undefined } : stageControl, roundId)
+              if (stageControl.action === 'start' || !stages.activeId) stageStepId = undefined
             } else {
               stages.close('Не удалось завершить действие', roundId)
             }

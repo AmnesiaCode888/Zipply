@@ -23,20 +23,9 @@ import type { ScheduledTask, ScheduledTaskCheck } from '../shared/scheduledTasks
 import type { NotificationSound } from '../shared/notificationSounds'
 import type { LocalSttDownloadProgress, LocalSttModelStatus } from '../shared/localSttModels'
 import type {
-  SpeakerModelDownloadProgress,
-  SpeakerModelStatus,
   VoiceTranscribeRequest,
   VoiceTranscribeResult,
-  WakeWordDetectionEvent
 } from '../shared/wakeWord'
-import type {
-  VoiceContextGateRequest,
-  VoiceContextGateResult,
-  VoiceOverlayStatePayload,
-  VoiceTtsChunkEvent,
-  VoiceTurnEvent,
-  VoiceTurnStartRequest
-} from '../shared/voiceAssistant'
 import type {
   McpImportResult,
   McpServerPublicView,
@@ -45,7 +34,6 @@ import type {
 } from '../shared/mcp'
 import type {
   TrayBehaviorSettings,
-  TrayCodingCommandResult,
   TrayCommand,
   TrayRendererStatePayload,
   TrayStateSnapshot
@@ -325,30 +313,18 @@ export interface WindowApi {
     onUpdated: (callback: (payload: { folderPath: string }) => void) => () => void
   }
   voice?: {
-    sendWakeWord: (payload: WakeWordDetectionEvent) => void
     warmup?: () => Promise<{ ready: boolean; installed?: boolean }>
     listSttModels?: () => Promise<LocalSttModelStatus[]>
     downloadSttModel?: (modelId: string) => Promise<LocalSttModelStatus[]>
     deleteSttModel?: (modelId: string) => Promise<LocalSttModelStatus[]>
     onSttDownloadProgress?: (callback: (progress: LocalSttDownloadProgress) => void) => () => void
     transcribe?: (payload: VoiceTranscribeRequest) => Promise<VoiceTranscribeResult>
-    startTurn?: (payload: VoiceTurnStartRequest) => Promise<{ ok: true; turnId: string }>
-    cancelTurn?: (turnId: string) => void
-    onTurnEvent?: (callback: (event: VoiceTurnEvent) => void) => () => void
-    onTtsChunk?: (callback: (chunk: VoiceTtsChunkEvent) => void) => () => void
-    sendOverlayState?: (payload: VoiceOverlayStatePayload) => void
-    getSpeakerModelStatus?: () => Promise<SpeakerModelStatus>
-    downloadSpeakerModel?: () => Promise<SpeakerModelStatus>
-    onSpeakerDownloadProgress?: (callback: (progress: SpeakerModelDownloadProgress) => void) => () => void
-    readSpeakerModelBytes?: () => Promise<Uint8Array | null>
-    checkContextGate?: (payload: VoiceContextGateRequest) => Promise<VoiceContextGateResult>
   }
   tray?: {
     getSettings: () => Promise<TrayBehaviorSettings>
     syncSettings: (settings: TrayBehaviorSettings) => void
     getState: () => Promise<TrayStateSnapshot>
     syncState: (payload: TrayRendererStatePayload) => void
-    sendCommandResult: (result: TrayCodingCommandResult) => void
     showWindow: () => void
     hideWindow: () => void
     quitApp: () => void

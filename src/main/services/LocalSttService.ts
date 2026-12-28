@@ -8,7 +8,7 @@ import {
   type LocalSttDownloadProgress,
   type LocalSttModelStatus
 } from '../../shared/localSttModels'
-import type { VoiceTranscribeResult } from '../../shared/wakeWord'
+import { isRecognitionLanguage, type VoiceRecognitionLanguage, type VoiceTranscribeResult } from '../../shared/wakeWord'
 
 const DEFAULT_LOCAL_STT_MODEL = 'gigaam-v4-e2e-rnnt'
 const WHISPER_TURBO_MODEL = 'deepdml/faster-whisper-large-v3-turbo-ct2'
@@ -725,7 +725,7 @@ export class LocalSttService {
     wavBuffer: Buffer,
     requestedModel?: string,
     prompt?: string,
-    language?: 'ru' | 'en'
+    language?: VoiceRecognitionLanguage
   ): Promise<VoiceTranscribeResult> {
     if (!wavBuffer || wavBuffer.length <= 44) {
       throw new Error('Запись слишком короткая для распознавания.')
@@ -738,7 +738,7 @@ export class LocalSttService {
     if (prompt?.trim()) {
       form.append('prompt', prompt.trim())
     }
-    if (language === 'ru' || language === 'en') {
+    if (isRecognitionLanguage(language)) {
       form.append('language', language)
     }
 

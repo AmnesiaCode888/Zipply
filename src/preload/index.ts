@@ -35,37 +35,15 @@ import type { ScheduledTask, ScheduledTaskCheck } from '../shared/scheduledTasks
 import type { NotificationSound } from '../shared/notificationSounds'
 import type { LocalSttDownloadProgress, LocalSttModelStatus } from '../shared/localSttModels'
 import {
-  VOICE_SPEAKER_DOWNLOAD_CHANNEL,
-  VOICE_SPEAKER_MODEL_BYTES_CHANNEL,
-  VOICE_SPEAKER_PROGRESS_CHANNEL,
-  VOICE_SPEAKER_STATUS_CHANNEL,
   VOICE_STT_DELETE_CHANNEL,
   VOICE_STT_DOWNLOAD_CHANNEL,
   VOICE_STT_MODELS_CHANNEL,
   VOICE_STT_PROGRESS_CHANNEL,
   VOICE_TRANSCRIBE_CHANNEL,
   VOICE_WARMUP_CHANNEL,
-  WAKE_WORD_CHANNEL,
-  type SpeakerModelDownloadProgress,
-  type SpeakerModelStatus,
   type VoiceTranscribeRequest,
   type VoiceTranscribeResult,
-  type WakeWordDetectionEvent
 } from '../shared/wakeWord'
-import {
-  VOICE_CONTEXT_GATE_CHANNEL,
-  VOICE_OVERLAY_STATE_CHANNEL,
-  VOICE_TTS_CHUNK_CHANNEL,
-  VOICE_TURN_CANCEL_CHANNEL,
-  VOICE_TURN_EVENT_CHANNEL,
-  VOICE_TURN_START_CHANNEL,
-  type VoiceContextGateRequest,
-  type VoiceContextGateResult,
-  type VoiceOverlayStatePayload,
-  type VoiceTtsChunkEvent,
-  type VoiceTurnEvent,
-  type VoiceTurnStartRequest
-} from '../shared/voiceAssistant'
 import type {
   McpImportResult,
   McpServerPublicView,
@@ -75,7 +53,6 @@ import type {
 import {
   POWER_RESUME_CHANNEL,
   TRAY_COMMAND_CHANNEL,
-  TRAY_COMMAND_RESULT_CHANNEL,
   TRAY_GET_SETTINGS_CHANNEL,
   TRAY_GET_STATE_CHANNEL,
   TRAY_HIDE_WINDOW_CHANNEL,
@@ -84,7 +61,6 @@ import {
   TRAY_SHOW_WINDOW_CHANNEL,
   TRAY_STATE_SYNC_CHANNEL,
   type TrayBehaviorSettings,
-  type TrayCodingCommandResult,
   type TrayCommand,
   type TrayRendererStatePayload,
   type TrayStateSnapshot
@@ -424,7 +400,6 @@ const api = {
     }
   },
   voice: {
-    sendWakeWord: (payload: WakeWordDetectionEvent): void => ipcRenderer.send(WAKE_WORD_CHANNEL, payload),
     warmup: (): Promise<{ ready: boolean; installed?: boolean }> => ipcRenderer.invoke(VOICE_WARMUP_CHANNEL),
     listSttModels: (): Promise<LocalSttModelStatus[]> => ipcRenderer.invoke(VOICE_STT_MODELS_CHANNEL),
     downloadSttModel: (modelId: string): Promise<LocalSttModelStatus[]> =>
@@ -438,42 +413,12 @@ const api = {
     },
     transcribe: (payload: VoiceTranscribeRequest): Promise<VoiceTranscribeResult> =>
       ipcRenderer.invoke(VOICE_TRANSCRIBE_CHANNEL, payload),
-    startTurn: (payload: VoiceTurnStartRequest): Promise<{ ok: true; turnId: string }> =>
-      ipcRenderer.invoke(VOICE_TURN_START_CHANNEL, payload),
-    cancelTurn: (turnId: string): void => ipcRenderer.send(VOICE_TURN_CANCEL_CHANNEL, turnId),
-    onTurnEvent: (callback: (event: VoiceTurnEvent) => void): (() => void) => {
-      const listener = (_: unknown, payload: VoiceTurnEvent) => callback(payload)
-      ipcRenderer.on(VOICE_TURN_EVENT_CHANNEL, listener)
-      return () => ipcRenderer.removeListener(VOICE_TURN_EVENT_CHANNEL, listener)
-    },
-    onTtsChunk: (callback: (chunk: VoiceTtsChunkEvent) => void): (() => void) => {
-      const listener = (_: unknown, payload: VoiceTtsChunkEvent) => callback(payload)
-      ipcRenderer.on(VOICE_TTS_CHUNK_CHANNEL, listener)
-      return () => ipcRenderer.removeListener(VOICE_TTS_CHUNK_CHANNEL, listener)
-    },
-    sendOverlayState: (payload: VoiceOverlayStatePayload): void => {
-      ipcRenderer.send(VOICE_OVERLAY_STATE_CHANNEL, payload)
-    },
-    getSpeakerModelStatus: (): Promise<SpeakerModelStatus> =>
-      ipcRenderer.invoke(VOICE_SPEAKER_STATUS_CHANNEL),
-    downloadSpeakerModel: (): Promise<SpeakerModelStatus> =>
-      ipcRenderer.invoke(VOICE_SPEAKER_DOWNLOAD_CHANNEL),
-    onSpeakerDownloadProgress: (callback: (progress: SpeakerModelDownloadProgress) => void): (() => void) => {
-      const listener = (_: unknown, payload: SpeakerModelDownloadProgress) => callback(payload)
-      ipcRenderer.on(VOICE_SPEAKER_PROGRESS_CHANNEL, listener)
-      return () => ipcRenderer.removeListener(VOICE_SPEAKER_PROGRESS_CHANNEL, listener)
-    },
-    readSpeakerModelBytes: (): Promise<Uint8Array | null> =>
-      ipcRenderer.invoke(VOICE_SPEAKER_MODEL_BYTES_CHANNEL),
-    checkContextGate: (payload: VoiceContextGateRequest): Promise<VoiceContextGateResult> =>
-      ipcRenderer.invoke(VOICE_CONTEXT_GATE_CHANNEL, payload)
   },
   tray: {
     getSettings: (): Promise<TrayBehaviorSettings> => ipcRenderer.invoke(TRAY_GET_SETTINGS_CHANNEL),
     syncSettings: (settings: TrayBehaviorSettings): void => ipcRenderer.send(TRAY_SETTINGS_SYNC_CHANNEL, settings),
     getState: (): Promise<TrayStateSnapshot> => ipcRenderer.invoke(TRAY_GET_STATE_CHANNEL),
     syncState: (payload: TrayRendererStatePayload): void => ipcRenderer.send(TRAY_STATE_SYNC_CHANNEL, payload),
-    sendCommandResult: (result: TrayCodingCommandResult): void => ipcRenderer.send(TRAY_COMMAND_RESULT_CHANNEL, result),
     showWindow: (): void => ipcRenderer.send(TRAY_SHOW_WINDOW_CHANNEL),
     hideWindow: (): void => ipcRenderer.send(TRAY_HIDE_WINDOW_CHANNEL),
     quitApp: (): void => ipcRenderer.send(TRAY_QUIT_APP_CHANNEL),

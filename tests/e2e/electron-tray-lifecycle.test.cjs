@@ -93,7 +93,6 @@ test('window close hides to tray, background coding agent finishes while hidden,
   // Verify default tray settings
   const initialTraySettings = await page.evaluate(() => window.api.tray.getSettings())
   assert.equal(initialTraySettings.closeToTray, true)
-  assert.equal(initialTraySettings.backgroundVoiceEnabled, true)
   assert.equal(initialTraySettings.agentTrayNotifications, true)
 
   // Start coding agent turn that stays in-flight while we close the window to tray

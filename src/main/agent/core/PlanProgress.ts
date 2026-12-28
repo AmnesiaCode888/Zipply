@@ -102,17 +102,47 @@ export function activeStep(state?: AgentTaskState): PlanStep | undefined {
   return state?.plan?.find(step => step.status === 'in_progress')
 }
 
-export function recordEvidence(state: AgentTaskState, stepId: string, revision: number, entry: StepEvidence, file?: string): boolean {
+export function recordEvidence(state: AgentTaskState, stepId: string, revision: number, entry: StepEvidence, file?: string | string[]): boolean {
   const step = state.plan?.find(s => s.id === stepId)
   if (!step || state.planRevision !== revision || step.evidence?.some(e => e.callId === entry.callId)) return false
   if (entry.source) entry.source = brief(entry.source)
-  step.evidence = [...(step.evidence ?? []), entry].slice(-8)
-  if (file) step.files = [...new Set([...(step.files ?? []), brief(file)])].slice(-8)
+  // Keep the latest matching outcome (including failures) across long runs of
+  // unrelated observations. Preserve chronological order and the journal bound.
+  const history = [...(step.evidence ?? []), entry]
+  const kind = kindFor(step)
+  const relevant = history.findLast(e => e.kind === kind)
+  step.evidence = history.slice(-8)
+  if (relevant && !step.evidence.includes(relevant)) step.evidence[0] = relevant
+  const files = Array.isArray(file) ? file : file ? [file] : []
+  if (files.length) step.files = [...new Set([...(step.files ?? []), ...files.map(brief)])].slice(-12)
   if (entry.outcome === 'failed') {
     step.attempts = [...new Set([...(step.attempts ?? []), entry.source || entry.tool])].slice(-4)
     delete step.result
   }
   return true
+}
+
+// Model-only guidance. Keep the actual evidence and the authoritative task state separate.
+export function progressHint(state: AgentTaskState, round: number, restored: boolean): string | undefined {
+  if (state.planMode) return
+  const step = activeStep(state)
+  const phase = 'Start each phase with stage_message(action="start", short action + target). Give previous_result on transition.'
+  const advance = 'Before doing the next step, call update_plan with the current result and activate the next step. Only the active step gets evidence. Keep ids and text unchanged.'
+  if (!state.plan?.length) {
+    if (state.goal.length < 120) return
+    if (restored) return `Resume from the summary. Plan only remaining work via update_plan. Do not restart discovery. ${phase} ${advance}`
+    if (round === 1) return `For multi-step work call update_plan FIRST before any reads, then stage_message(start), then tools. Use short ids. Group edits made together (including tests/docs) in one edit step. Separate research and check steps. ${phase} ${advance}`
+    if (round === 2) return `If multiple steps remain, call update_plan now for remaining work. Activate the step BEFORE its tools. Do not repeat earlier work.`
+    return
+  }
+  if (!step || !step.id) return
+  const last = step.evidence?.at(-1)
+  if (restored || round === 1) {
+    return `Resume from the latest task state and user corrections. Active id: ${step.id}. If done, update_plan NOW. Follow Next Move. Skip directory scans and re-reading the project. Read only a specific missing range needed for the next action. ${advance} ${phase}`
+  }
+  if (last?.outcome === 'ok' && last.kind === step.kind) {
+    return `Evidence recorded for ${step.id} only. If done, update_plan NOW with result before other work. Keep step text exact. Open the next phase with stage_message(start).`
+  }
 }
 
 export function syncPlanChecks(state: AgentTaskState, checks: Array<{ sourceCallId?: string; passed: boolean; stale?: boolean }>, restoring = false): boolean {
@@ -163,6 +193,7 @@ export async function summaryTranscript(
     if (m.role === 'tool' && m.tool_call_id) results.set(m.tool_call_id, results.has(m.tool_call_id) ? null : m.content)
   }
   const omitted = new Set<string>()
+  const planResults = new Set(state?.plan?.map(step => step.result).filter(Boolean))
   let lastNote = ''
   for (const m of input) {
     if (m.role === 'assistant' && m.tool_calls?.length) {
@@ -174,11 +205,17 @@ export async function summaryTranscript(
           let args
           try { args = JSON.parse(call.function.arguments) } catch { return true }
           if (!args || args.attachments?.length) return true
-          for (const text of [args.previous_result, args.message]) {
-            if (typeof text !== 'string' || text.trim() === lastNote) continue
-            lastNote = text.trim()
-            notes.push(cleanProgress(lastNote))
+          if (!['start', 'finish', 'message'].includes(args.action)) return true
+          const addNote = (label: string, value: unknown): void => {
+            if (typeof value !== 'string' || !value.trim()) return
+            const text = cleanProgress(value.trim())
+            if (label === 'Reported outcome' && planResults.has(text)) return
+            const note = `${label}: ${text}`
+            if (note !== lastNote) notes.push(note)
+            lastNote = note
           }
+          if (args.action !== 'finish') addNote('Reported outcome', args.previous_result)
+          addNote(args.action === 'start' ? 'Intent' : args.action === 'finish' ? 'Reported outcome' : 'Message', args.message)
         } else if (!(state?.plan?.length && call.function.name === 'update_plan' && reply.startsWith('План обновлён'))) return true
         omitted.add(call.id)
         return false

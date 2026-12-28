@@ -96,7 +96,7 @@ test('step ids survive reorder, blocked dependencies are skipped and untrusted e
   assert.notEqual(board.getTaskState().plan[0].id, board.getTaskState().plan[1].id)
 })
 
-test('identical plan updates preserve pending evidence but reusing an id for a new goal clears it', async t => {
+test('a renamed step cannot lose evidence or transfer it to a new goal', async t => {
   const { tool, board } = await fixture(t)
   const step = { id: 'read', text: 'Read a', status: 'pending', kind: 'research' }
   await tool('update_plan', { steps: [step] })
@@ -107,7 +107,14 @@ test('identical plan updates preserve pending evidence but reusing an id for a n
   const evidence = { callId: 'call', tool: 'read_file', kind: 'research', outcome: 'ok' }
   assert.ok(mod.exports.recordEvidence(state, 'read', revision, evidence, 'a.ts'))
   board.setTaskState(state)
-  await tool('update_plan', { steps: [{ ...step, text: 'Read b', status: 'completed', result: 'Read b.ts' }] })
+  const replacement = { ...step, text: 'Read b', status: 'completed', result: 'Read b.ts' }
+  const rejected = await tool('update_plan', { steps: [replacement] })
+  assert.ok(rejected.error)
+  assert.match(rejected.text, /Read a/)
+  assert.deepEqual(board.getTaskState(), state)
+  await tool('update_plan', { steps: [{ ...step, status: 'completed', result: 'Read a.ts' }] })
+  assert.equal(board.getTaskState().plan[0].status, 'completed')
+  await tool('update_plan', { steps: [{ ...replacement, id: 'new-goal' }] })
   const next = board.getTaskState()
   assert.ok(next.planRevision > revision)
   assert.equal(next.plan[0].status, 'in_progress')
@@ -115,6 +122,31 @@ test('identical plan updates preserve pending evidence but reusing an id for a n
   assert.equal(next.plan[0].evidence, undefined)
   assert.equal(next.plan[0].files, undefined)
   assert.equal(mod.exports.recordEvidence(next, 'read', revision, evidence), false)
+})
+
+test('phase fallback follows actual work, preserves explicit titles and records every batched read', async t => {
+  const { run, write } = await fixture(t)
+  for (const name of ['a.ts','b.ts','c.ts']) await write(name, 'const a = 1')
+  const first = { id: 'a', text: 'Inspect pair', status: 'in_progress', kind: 'research' }
+  const second = { id: 'b', text: 'Inspect third', status: 'pending', kind: 'research' }
+  const done = { ...first, status: 'completed', result: 'Read a.ts and b.ts' }
+  const seq = [
+    { toolName: 'update_plan', steps: [first, second] },
+    [{ toolName: 'stage_message', action: 'start', message: 'Reading two files' },
+     { toolName: 'read_file', paths: ['a.ts', 'b.ts'] }],
+    { toolName: 'update_plan', steps: [done, second] },
+    { toolName: 'read_file', path: 'c.ts' },
+    { toolName: 'update_plan', steps: [done, { ...second, status: 'completed', result: 'Read c.ts' }] }
+  ]
+  const titles = []
+  let state
+  const { requests } = await run('Study these modules. '.repeat(7), n => seq[n-1],
+    { onRunCheckpoint: async cp => { state = cp.taskState } },
+    e => { if (e.type === 'stage_start') titles.push(e.message) })
+  assert.deepEqual(titles, ['Reading two files', 'Inspect third'])
+  assert.deepEqual(state.plan.map(s => s.files), [['a.ts','b.ts'],['c.ts']])
+  assert.match(requests[0].messages.at(-1).content, /before any reads/)
+  assert.match(requests[2].messages.at(-1).content, /Evidence recorded for a only/)
 })
 
 test('stale verification invalidates dependent work transitively and picks one ready owner', () => {
@@ -198,12 +230,25 @@ test('a mid-task question keeps the active step and its evidence through a visib
     if (event.type === 'assistant_message') events.push(event.message)
   })
   assert.match(requests[0].messages[0].content, /stage_message with action="message"/)
+  assert.match(requests[0].messages[0].content, /stage_message with action="start"/)
   assert.ok(requests[2].messages.some(m => m.role === 'user' && m.content === question))
   assert.equal(applied.planRevision, revision)
   assert.equal(applied.plan[0].status, 'in_progress')
   assert.deepEqual(applied.plan[0].files, ['a.ts'])
   assert.deepEqual(events, ['read', reply, 'read'])
   assert.deepEqual(latest.plan[0].files.sort(), ['a.ts', 'b.ts'])
+})
+
+test('summary separates phase intent, reported outcome and standalone messages', async () => {
+  const history = ['start', 'finish', 'message'].flatMap(action => [
+    { role: 'assistant', content: '', tool_calls: [{ id: action, type: 'function',
+      function: { name: 'stage_message', arguments: JSON.stringify({ action, message: 'Session check' }) } }] },
+    { role: 'tool', name: 'stage_message', tool_call_id: action, content: 'ok' }
+  ])
+  const summary = await mod.exports.summaryTranscript(history)
+  assert.deepEqual(summary.map(m => m.content), [
+    'Intent: Session check', 'Reported outcome: Session check', 'Message: Session check'
+  ])
 })
 
 test('parallel reads are bound to their step and only confirmed current reads shrink during compaction', async t => {
@@ -227,12 +272,29 @@ test('parallel reads are bound to their step and only confirmed current reads sh
   const compact = await project(async p => p === 'a.ts')
   const text = JSON.stringify(compact)
   assert.match(JSON.stringify(full), /const found/)
+  assert.match(JSON.stringify(full), /Intent: Next/)
+  assert.equal(JSON.stringify(full).split('Found the cause in a.ts').length - 1, 1)
   assert.doesNotMatch(text, /const found/)
   assert.match(text, /const other/)
   assert.match(text, /Found the cause/)
   assert.match(JSON.stringify(cp.history), /const found/)
   assert.ok(text.length < JSON.stringify(full).length)
   t.diagnostic('Transcript characters: raw ' + JSON.stringify(cp.history).length + ', notes ' + JSON.stringify(full).length + ', notes + one verified read ' + text.length)
+})
+
+test('a later scan cannot evict the last edit outcome or turn a failed edit into success', () => {
+  const { recordEvidence, canComplete } = mod.exports
+  const step = { id: 'fix', text: 'Fix', kind: 'edit', status: 'in_progress' }
+  const state = { plan: [step], planRevision: 1 }
+  for (const outcome of ['ok', 'failed']) {
+    const log = entry => recordEvidence(state, 'fix', 1, entry)
+    log({ callId: outcome, tool: 'edit_file', kind: 'edit', outcome })
+    for (let i=0; i<12; ++i) log({ callId: outcome+i, tool: 'read_file', kind: 'research', outcome: 'ok' })
+    step.result = 'Fixed'
+    assert.equal(step.evidence.length, 8)
+    assert.equal(step.evidence[0].outcome, outcome)
+    assert.equal(canComplete(step), outcome === 'ok')
+  }
 })
 
 test('late and duplicate results do not affect a different plan, old checks cannot certify the next run', () => {
@@ -294,7 +356,7 @@ test('continue restores the unfinished plan only in the same workspace and a new
 })
 
 test('three 512K compactions retain the goal, latest correction, active step and error', async () => {
-  const { ContextCompactor: C } = mod.exports
+  const { ContextCompactor: C, progressHint } = mod.exports
   const taskState = { goal: 'Repair export', constraints: ['No API changes'], confirmedFacts: [], acceptanceCriteria: [],
     plan: [{ id: 'check', text: 'Verify export', status: 'in_progress', attempts: ['E42 invalid CSV'] }],
     nextStep: 'Check delimiter', userCorrections: [] }
@@ -314,6 +376,9 @@ test('three 512K compactions retain the goal, latest correction, active step and
       assert.ok(state.includes(text), text)
     }
     assert.equal(history.at(-1).content, correction)
+    const restored = JSON.parse(state.split('<agent_task_state_json>')[1].split('</agent_task_state_json>')[0])
+    assert.match(progressHint(restored, calls + 1, true), /Active id: check.*update_plan.*stage_message/)
+    assert.equal(progressHint({ ...restored, planMode: true }, calls + 1, true), undefined)
   }
   assert.equal(calls, 3)
 })
@@ -352,6 +417,20 @@ test('interruption after writing but before publication prevents duplicate write
   assert.match(await store.recordToolStart('session', write, 'second'), /уже содержит/)
   assert.match(await store.recordToolStart('session', external, 'second'), /результат неизвестен/)
   assert.equal((await store.load('session')).tools.length, 2)
+})
+
+test('a premature multi-step completion names both the owner and the step without evidence', async t => {
+  const { tool, board } = await fixture(t)
+  const steps = ['code', 'tests'].map((id,i) => ({ id, text: id, kind: 'edit', status: i ? 'pending' : 'in_progress' }))
+  await tool('update_plan', { steps })
+  const state = board.getTaskState()
+  mod.exports.recordEvidence(state, 'code', state.planRevision,
+    { callId:'edit', kind:'edit', tool:'edit_file', outcome:'ok' }, 'a.ts')
+  board.setTaskState(state)
+  const result = await tool('update_plan', { steps: steps.map(s => ({ ...s, status:'completed', result:'Done' })) })
+  assert.match(result.text, /tests: нет действия типа edit/)
+  assert.match(result.text, /активен code/)
+  assert.deepEqual(board.getTaskState().plan.map(s => s.status), ['completed','in_progress'])
 })
 
 test('a failed tool followed by a success claim cannot complete the step', async t => {
@@ -826,7 +905,7 @@ test('operation polling only reads the same key and stops on settlement or cance
   assert.equal((await poll(transport)).status,'confirmed')
   assert.equal((await poll(async()=>Response.json({status:'released'}))).status,'released')
   assert.equal(await poll(async()=>new Response(null,{status:404})),undefined)
-  await assert.rejects(poll(async()=>Response.json({status:'reserved'})),/через минуту/)
+  await assert.rejects(poll(async()=>Response.json({status:'reserved'})),/Проверка статуса остановлена/)
   await assert.rejects(poll(async()=>Response.json({status:'disputed'})),/сверки/)
   controller.abort()
   await assert.rejects(poll(transport),{name:'AbortError'})

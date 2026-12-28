@@ -28,14 +28,6 @@ export default defineConfig({
   },
   renderer: {
     define: versionDefine,
-    resolve: {
-      alias: {
-        'onnxruntime-web': resolve(__dirname, 'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs')
-      }
-    },
-    optimizeDeps: {
-      exclude: ['onnxruntime-web']
-    },
     build: {
       assetsInlineLimit: 0
     }

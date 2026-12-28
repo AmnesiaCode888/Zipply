@@ -1,4 +1,6 @@
 import { TurnTiming } from '../../shared/turnTiming'
+import { formatModelPerformance } from '../../shared/auth'
+import { getCachedAuthState } from './services/authService'
 import { appStorage } from './services/appStorage'
 import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
@@ -317,7 +319,12 @@ export function startLiveTurn({
     }
   }
   let hasProgress = false
-  let pending: PendingPlaceholderController | undefined = createPendingPlaceholder(turn)
+  const createWaitingCard = (): PendingPlaceholderController => {
+    const state = getCachedAuthState()
+    const model = state.authMode === 'zipply' ? state.models.find(m => m.id === turnModel) : undefined
+    return createPendingPlaceholder(turn, formatModelPerformance(model))
+  }
+  let pending: PendingPlaceholderController | undefined = createWaitingCard()
   let unsubscribe = (): void => {}
   let resolveFinished = (): void => {}
 
@@ -396,6 +403,7 @@ export function startLiveTurn({
     const now = performance.now()
     const elapsed = Math.max(now - phaseStartedAt, progressClock ? progressClock.elapsed + now - progressClock.at : 0)
     const secs = Math.floor(elapsed / 1000)
+    pending?.setElapsed(secs)
     if (secs < 4 || secs <= lastSlowElapsed) return
     lastSlowElapsed = secs
     const bucket = Math.floor((secs - 4) / 5)
@@ -405,7 +413,6 @@ export function startLiveTurn({
         ? WORKING_STATUS_PHRASES[0]
         : pickNextWorkingPhrase(activeSlowPhrase, recentSlowPhrases)
     }
-    pending?.setElapsed(secs)
     for (const rec of stages.values()) {
       if (rec.state === 'working') {
         rec.view.setStatusText(activeSlowPhrase, secs)
@@ -1211,7 +1218,7 @@ export function startLiveTurn({
         pendingReplyAttachments.unshift(...streamedAttachments)
         streamedAttachments = []
         clearInterruptedStreamingTools(true)
-        if (!pending && !resolveWorkingStageRecord()) pending = createPendingPlaceholder(turn)
+        if (!pending && !resolveWorkingStageRecord()) pending = createWaitingCard()
         resetStageWorkingStatus()
         livePhaseHint = event.waitingForFunds
           ? 'Средства заняты другим запросом · повтор через ' + Math.ceil(event.delayMs / 1000) + ' с'
@@ -1332,7 +1339,7 @@ export function startLiveTurn({
         previewUrls: workOptions?.previewUrls
       }))
       if (pending) turn.append(pending.entry)
-      else pending = createPendingPlaceholder(turn)
+      else pending = createWaitingCard()
       resolvePendingApprovals('cancelled')
       livePhaseHint = 'Учитываю поправку…'
       syncHeaderStatus()

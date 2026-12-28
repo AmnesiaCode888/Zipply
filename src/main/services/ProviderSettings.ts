@@ -22,7 +22,6 @@ import type { SecretStore } from './SecretStore'
 const STORAGE_KEY_V2 = 'provider_settings_v2'
 const LEGACY_STORAGE_KEY_V1 = 'openrouter_settings_v1'
 const TAVILY_SECRET_KEY = 'tavilyApiKey'
-const FISH_AUDIO_SECRET_KEY = 'fishAudioApiKey'
 const MODEL_ID = /^[!-~]{1,256}$/
 export const ZIPPLY_CODE_BASE_URL = ZIPPLY_CODE_API_BASE_URL
 
@@ -66,8 +65,6 @@ interface StoredProviderSettingsV2 {
   guestModels?: ZipplyCodeModel[]
   reasoningByModel: Record<string, string>
   voiceModel: string
-  fishAudioVoiceId: string
-  fishAudioEnabled: boolean
 }
 
 function normalizeModelId(raw: unknown, label: string, required: boolean, fallback: string): string {
@@ -201,8 +198,6 @@ function defaultState(): StoredProviderSettingsV2 {
     guestApiKey: '',
     reasoningByModel: {},
     voiceModel: DEFAULT_GUEST_MODELS.voiceModel,
-    fishAudioVoiceId: '',
-    fishAudioEnabled: true
   }
 }
 
@@ -287,8 +282,6 @@ export class ProviderSettings {
           reasoningByModel: parsed.reasoningByModel && typeof parsed.reasoningByModel === 'object' ? parsed.reasoningByModel : {},
           voiceModel: typeof parsed.voiceModel === 'string' && parsed.voiceModel.trim()
             ? parsed.voiceModel.trim() : DEFAULT_GUEST_MODELS.voiceModel,
-          fishAudioVoiceId: typeof parsed.fishAudioVoiceId === 'string' ? parsed.fishAudioVoiceId.trim() : '',
-          fishAudioEnabled: parsed.fishAudioEnabled !== false
         }
       }
     }
@@ -325,8 +318,6 @@ export class ProviderSettings {
           guestApiKey: legacyProfile.apiKey,
           guestModels: [],
           voiceModel: typeof legacy.voiceModel === 'string' && legacy.voiceModel.trim() ? legacy.voiceModel.trim() : base.voiceModel,
-          fishAudioVoiceId: typeof legacy.fishAudioVoiceId === 'string' ? legacy.fishAudioVoiceId.trim() : '',
-          fishAudioEnabled: legacy.fishAudioEnabled !== false
         }
         this.secrets.set(STORAGE_KEY_V2, JSON.stringify(migrated))
         return migrated
@@ -400,7 +391,6 @@ export class ProviderSettings {
     const saved = this.load()
     const authMode: AuthMode = this.auth ? this.auth.getState().authMode : saved.authMode
     const tavilyKey = (this.secrets.get(TAVILY_SECRET_KEY) || '').trim()
-    const fishKey = (this.secrets.get(FISH_AUDIO_SECRET_KEY) || '').trim()
     const customApi = this.buildCustomApiSnapshot(saved)
 
     if (authMode === 'zipply') {
@@ -417,9 +407,6 @@ export class ProviderSettings {
         voiceModel: saved.voiceModel,
         hasKey: Boolean(this.auth?.hasTokens()),
         hasTavilyKey: Boolean(tavilyKey),
-        hasFishAudioKey: Boolean(fishKey),
-        fishAudioVoiceId: saved.fishAudioVoiceId,
-        fishAudioEnabled: saved.fishAudioEnabled,
         models: zipplyCatalog,
         customApi
       }
@@ -441,9 +428,6 @@ export class ProviderSettings {
       voiceModel: saved.voiceModel,
       hasKey: customApi.hasKey,
       hasTavilyKey: Boolean(tavilyKey),
-      hasFishAudioKey: Boolean(fishKey),
-      fishAudioVoiceId: saved.fishAudioVoiceId,
-      fishAudioEnabled: saved.fishAudioEnabled,
       models: guestCatalog,
       customApi
     }
@@ -496,8 +480,6 @@ export class ProviderSettings {
         : (this.auth ? this.auth.getState().authMode : previous.authMode)
 
     const voiceModel = normalizeModelId(raw.voiceModel, 'распознавание речи', false, previous.voiceModel || DEFAULT_GUEST_MODELS.voiceModel)
-    const fishAudioVoiceId = typeof raw.fishAudioVoiceId === 'string' ? raw.fishAudioVoiceId.trim() : previous.fishAudioVoiceId
-    const fishAudioEnabled = typeof raw.fishAudioEnabled === 'boolean' ? raw.fishAudioEnabled : previous.fishAudioEnabled
     const nextReasoning = { ...previous.reasoningByModel }
 
     let next: StoredProviderSettingsV2
@@ -517,8 +499,6 @@ export class ProviderSettings {
         zipplyFastModel: fastModel,
         reasoningByModel: nextReasoning,
         voiceModel,
-        fishAudioVoiceId,
-        fishAudioEnabled
       }
     } else {
       const candidatePreset: ApiPresetId = isApiPresetId(raw.presetId)
@@ -582,18 +562,12 @@ export class ProviderSettings {
         guestModels: nextModels,
         reasoningByModel: nextReasoning,
         voiceModel,
-        fishAudioVoiceId,
-        fishAudioEnabled
       }
     }
 
     const incomingTavily = typeof raw.tavilyApiKey === 'string' ? raw.tavilyApiKey.trim() : ''
     if (incomingTavily && (incomingTavily.length > 1024 || /[^!-~]/.test(incomingTavily))) {
       throw new Error('Tavily API-ключ содержит недопустимые символы.')
-    }
-    const incomingFish = typeof raw.fishAudioApiKey === 'string' ? raw.fishAudioApiKey.trim() : ''
-    if (incomingFish && (incomingFish.length > 1024 || /[^!-~]/.test(incomingFish))) {
-      throw new Error('Fish Audio API-ключ содержит недопустимые символы.')
     }
 
     this.secrets.set(STORAGE_KEY_V2, JSON.stringify(next))
@@ -602,23 +576,10 @@ export class ProviderSettings {
     if (incomingTavily) {
       this.secrets.set(TAVILY_SECRET_KEY, incomingTavily)
     }
-    if (incomingFish) {
-      this.secrets.set(FISH_AUDIO_SECRET_KEY, incomingFish)
-    }
 
     return this.getStatus()
   }
 
-  public getFishAudioConfig(): { apiKey: string; voiceId: string; enabled: boolean } {
-    const saved = this.load()
-    const envKey = typeof process.env.FISH_AUDIO_API_KEY === 'string' ? process.env.FISH_AUDIO_API_KEY.trim() : ''
-    const apiKey = (this.secrets.get(FISH_AUDIO_SECRET_KEY) || '').trim() || envKey
-    return {
-      apiKey,
-      voiceId: saved.fishAudioVoiceId.trim(),
-      enabled: saved.fishAudioEnabled
-    }
-  }
 
   public getChatConfig(): ChatConfig {
     const saved = this.load()

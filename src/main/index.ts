@@ -16,19 +16,9 @@ import { UpdateIpcHandler } from './ipc/UpdateIpcHandler'
 import { WorkspaceIpcHandler } from './ipc/WorkspaceIpcHandler'
 import { TerminalIpcHandler } from './ipc/TerminalIpcHandler'
 import { WakeWordIpcHandler } from './ipc/WakeWordIpcHandler'
-import { VoiceAssistantIpcHandler } from './ipc/VoiceAssistantIpcHandler'
 import { TrayIpcHandler } from './ipc/TrayIpcHandler'
 import { LocalSttService } from './services/LocalSttService'
-import { SpeakerModelService } from './services/SpeakerModelService'
 import { SpeechRecognitionService } from './services/SpeechRecognitionService'
-import { VoiceQaPipeline } from './services/voice/VoiceQaPipeline'
-import { VoiceAgent } from './services/voice/VoiceAgent'
-import { VoiceCodingBridge } from './services/voice/VoiceCodingBridge'
-import { VoiceFastClassifier } from './services/voice/VoiceFastClassifier'
-import { VoiceScreenService } from './services/voice/VoiceScreenService'
-import { VoiceTerminalService } from './services/voice/VoiceTerminalService'
-import { VoiceTurnOrchestrator } from './services/voice/VoiceTurnOrchestrator'
-import { isMainWindowBackgrounded, VoiceOverlayWindow } from './services/VoiceOverlayWindow'
 import { TrayCoordinator } from './services/TrayCoordinator'
 import { TrayManager } from './services/TrayManager'
 import { ProviderSettings } from './services/ProviderSettings'
@@ -374,7 +364,10 @@ app.whenReady().then(async () => {
 
   const trayCoordinator = new TrayCoordinator({
     storage,
-    isWindowBackgrounded: () => isMainWindowBackgrounded(windowManager.getMainWindow()),
+    isWindowBackgrounded: () => {
+      const win = windowManager.getMainWindow()
+      return !!win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized() || !win.isFocused())
+    },
     showMainWindow: () => {
       windowManager.showMainWindow()
     },
@@ -520,48 +513,8 @@ app.whenReady().then(async () => {
   terminalSessionManager.setLogDirectory(path.join(app.getPath('userData'), 'terminal-logs'))
   new TerminalIpcHandler().register()
   const localStt = new LocalSttService({ userDataDir: app.getPath('userData') })
-  const speakerModel = new SpeakerModelService({ userDataDir: app.getPath('userData') })
   const speechRecognition = new SpeechRecognitionService(() => provider.getSpeechConfig(), localStt)
-  new WakeWordIpcHandler(speechRecognition, localStt, speakerModel).register(payload => {
-    console.info(`[wake-word] "${payload.phrase}" score=${payload.score.toFixed(3)}`)
-  })
-  const voiceCodingBridge = new VoiceCodingBridge({
-    getSnapshot: () => trayCoordinator.getSnapshot(),
-    dispatchCommand: (cmd) => trayCoordinator.dispatchCodingCommand(cmd)
-  })
-  const voiceOrchestrator = new VoiceTurnOrchestrator({
-    getChatConfig: () => {
-      const cfg = provider.getChatConfig()
-      if (cfg.authMode === 'zipply') cfg.askUser = async request => {
-        if ('questions' in request) return null
-        const result = await dialog.showMessageBox({
-          type: 'question', message: request.question, buttons: request.options, defaultId: 0, cancelId: 0
-        })
-        return request.options[result.response] ?? null
-      }
-      return cfg
-    },
-    getFishAudioConfig: () => provider.getFishAudioConfig(),
-    fastToolkits: true,
-    fastClassifier: new VoiceFastClassifier(),
-    screenService: new VoiceScreenService(),
-    terminalService: new VoiceTerminalService(),
-    voiceAgent: new VoiceAgent(),
-    qaPipeline: new VoiceQaPipeline(),
-    codingBridge: voiceCodingBridge
-  })
-  const voiceOverlay = new VoiceOverlayWindow(() => windowManager.getMainWindow(), {
-    getMainSection: () => trayCoordinator.getActiveSection(),
-    onOpenApp: (wasBackgrounded) => {
-      if (!wasBackgrounded) {
-        trayCoordinator.openVoiceSection()
-      }
-    }
-  })
-  trayCoordinator.subscribe(() => {
-    voiceOverlay.syncSectionVisibility()
-  })
-  new VoiceAssistantIpcHandler(voiceOrchestrator, (payload) => voiceOverlay.update(payload)).register()
+  new WakeWordIpcHandler(speechRecognition, localStt).register()
   const allowedPermissions = new Set(['media', 'clipboard-sanitized-write', 'clipboard-read'])
   const isTrustedPermissionTarget = (
     webContents: Electron.WebContents | null,
@@ -634,7 +587,6 @@ app.whenReady().then(async () => {
       mainWindow.webContents.toggleDevTools()
     }
   })
-  voiceOverlay.attachMainWindow(mainWindow)
   const onSystemResume = () => {
     syncAccount(true)
     void appStatusService.refresh()
@@ -653,7 +605,6 @@ app.whenReady().then(async () => {
     updateService.dispose()
     localStt.dispose()
     telemetryService.dispose()
-    voiceOverlay.dispose()
     trayManager.dispose()
     trayCoordinator.dispose()
     scheduledTasks.stop()

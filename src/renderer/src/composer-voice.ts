@@ -1,15 +1,17 @@
 import type { UserMessageSegment } from '../../shared/attachments'
-import { LOCAL_STT_MODEL_CATALOG, type LocalSttModelStatus } from '../../shared/localSttModels'
+import { initSttOnboarding } from './voice/stt-onboarding'
+import { dictationLanguage, polishEnabled, rankedModels } from './voice/dictation-options'
+import type { VoiceRecognitionLanguage } from '../../shared/wakeWord'
+import type { LocalSttModelStatus } from '../../shared/localSttModels'
 import { createComposerDune } from './composer-dune'
 import { arrayBufferToBase64, encodePcm16Wav } from './voice/wav-encoder'
 
-const DISMISSED_STORAGE_KEY = 'zipply:stt-onboarding-dismissed'
-const RECOMMENDED_MODEL_ID = 'gigaam-v4'
 const TARGET_SAMPLE_RATE = 16000
 const STREAM_INTERVAL_MS = 1200
 const MINI_BARS = 3
 
 export interface ComposerVoiceAdapter {
+  draftKey: () => string
   getDisplayText: () => string
   captureSelection: () => { prefix: UserMessageSegment[]; suffix: UserMessageSegment[] }
   applyDictation: (prefix: readonly UserMessageSegment[], suffix: readonly UserMessageSegment[], text: string) => void
@@ -54,7 +56,7 @@ function mergeChunks(chunks: readonly Float32Array[]): Float32Array {
 }
 
 export function initComposerVoice(options: ComposerVoiceOptions): void {
-  const { composer, field, input, micButton, adapter } = options
+  const { field, input, micButton, adapter } = options
   const voiceApi = typeof window !== 'undefined' ? window.api?.voice : undefined
   const agentApi = typeof window !== 'undefined' ? window.api?.agent : undefined
   const dune = createComposerDune({ field })
@@ -88,9 +90,17 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
   }
   micButton.append(miniEq)
 
+  let language: VoiceRecognitionLanguage | undefined
+  let recordingId = 0
+  let draft = ''
+  let revision = 0
+  let capturedRevision = 0
+  input.addEventListener('input', () => { revision++ })
+  const unchanged = () => draft === (adapter?.draftKey() ?? '') &&
+    revision === capturedRevision && readInputValue() === lastAppliedValue
+
   let recording = false
   let finalizing = false
-  let downloading = false
   let activeStream: MediaStream | null = null
   let activeCtx: AudioContext | null = null
   let activeSampleRate = TARGET_SAMPLE_RATE
@@ -109,17 +119,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
   let suffixSegments: UserMessageSegment[] = []
   let lastAppliedValue = ''
 
-  let bannerEl: HTMLElement | null = null
-  let bannerTextEl: HTMLElement | null = null
-  let bannerDownloadBtn: HTMLButtonElement | null = null
   let errorTimer: number | undefined
-
-  const recommendedModel =
-    LOCAL_STT_MODEL_CATALOG.find(m => m.id === RECOMMENDED_MODEL_ID) ?? LOCAL_STT_MODEL_CATALOG[0]
-
-  const isLocalVoiceProvider = async (): Promise<boolean> => {
-    return true
-  }
 
   const getInstalledLocalModels = async (): Promise<{ supported: boolean; models: LocalSttModelStatus[] }> => {
     if (!voiceApi?.listSttModels) return { supported: false, models: [] }
@@ -179,119 +179,27 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     lastAppliedValue = restored
   }
 
-  const removeBanner = (): void => {
-    bannerEl?.remove()
-    bannerEl = null
-    bannerTextEl = null
-    bannerDownloadBtn = null
-  }
-
-  const startRecommendedDownload = async (): Promise<void> => {
-    if (!voiceApi?.downloadSttModel || downloading) return
-    downloading = true
-    if (bannerDownloadBtn) {
-      bannerDownloadBtn.disabled = true
-      bannerDownloadBtn.textContent = '1%'
-    }
-
-    const unsubscribe = voiceApi.onSttDownloadProgress?.(progress => {
-      if (progress.modelId !== recommendedModel.id) return
-      if (progress.status === 'downloading') {
-        const pct = Math.max(1, Math.min(99, progress.percent || 1))
-        if (bannerDownloadBtn) bannerDownloadBtn.textContent = `${pct}%`
+  // One native Chromium edit keeps Ctrl+Z and redo scoped to the dictated text.
+  const replaceTranscript = (raw: string, polished: string): void => {
+    let offset = prefixSegments.reduce((sum, seg) => sum + (seg.type === 'text' ? seg.text.length : 0), 0)
+    for (const node of Array.from(input.childNodes)) {
+      if (!(node instanceof Text)) continue
+      if (offset >= node.length) {
+        offset -= node.length
+        continue
       }
-    })
-
-    try {
-      await voiceApi.downloadSttModel(recommendedModel.id)
-      localStorage.removeItem(DISMISSED_STORAGE_KEY)
-      window.dispatchEvent(new CustomEvent('zipply:stt-models-changed'))
-      removeBanner()
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Не удалось скачать модель'
-      if (bannerTextEl) {
-        bannerTextEl.textContent = msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, '')
-      }
-      if (bannerDownloadBtn) {
-        bannerDownloadBtn.disabled = false
-        bannerDownloadBtn.textContent = `Скачать · ${recommendedModel.sizeMb} МБ`
-      }
-    } finally {
-      downloading = false
-      unsubscribe?.()
-    }
-  }
-
-  const showMissingModelBanner = (reasonText?: string): void => {
-    if (bannerEl) {
-      if (reasonText && bannerTextEl) bannerTextEl.textContent = reasonText
-      bannerDownloadBtn?.focus()
+      const start = node.data.indexOf(raw, offset)
+      if (start < offset || start > offset + 1) return
+      const range = document.createRange()
+      range.setStart(node, start)
+      range.setEnd(node, start + raw.length)
+      const selection = window.getSelection()
+      if (!selection) return
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.execCommand('insertText', false, polished)
       return
     }
-
-    const banner = document.createElement('div')
-    banner.className = 'composer-voice-banner'
-    banner.setAttribute('role', 'status')
-
-    const text = document.createElement('span')
-    text.className = 'composer-voice-banner-text'
-    text.textContent =
-      reasonText || `Для голосового ввода нужна модель ${recommendedModel.label}`
-
-    const actions = document.createElement('div')
-    actions.className = 'composer-voice-banner-actions'
-
-    const dlBtn = document.createElement('button')
-    dlBtn.type = 'button'
-    dlBtn.className = 'composer-voice-banner-btn is-primary'
-    dlBtn.textContent = `Скачать · ${recommendedModel.sizeMb} МБ`
-    dlBtn.addEventListener('click', () => {
-      void startRecommendedDownload()
-    })
-
-    const settingsBtn = document.createElement('button')
-    settingsBtn.type = 'button'
-    settingsBtn.className = 'composer-voice-banner-btn'
-    settingsBtn.textContent = 'Настройки'
-    settingsBtn.addEventListener('click', () => {
-      window.dispatchEvent(new CustomEvent('zipply:open-settings', { detail: { panel: 'voice' } }))
-    })
-
-    const laterBtn = document.createElement('button')
-    laterBtn.type = 'button'
-    laterBtn.className = 'composer-voice-banner-btn is-ghost'
-    laterBtn.textContent = 'Позже'
-    laterBtn.addEventListener('click', () => {
-      if (downloading) return
-      localStorage.setItem(DISMISSED_STORAGE_KEY, '1')
-      removeBanner()
-    })
-
-    actions.append(dlBtn, settingsBtn, laterBtn)
-    banner.append(text, actions)
-
-    composer.prepend(banner)
-    bannerEl = banner
-    bannerTextEl = text
-    bannerDownloadBtn = dlBtn
-  }
-
-  const checkStartupPrompt = async (): Promise<void> => {
-    const isLocal = await isLocalVoiceProvider()
-    if (!isLocal) {
-      removeBanner()
-      return
-    }
-    const { supported, models } = await getInstalledLocalModels()
-    if (!supported || models.length === 0) return
-
-    if (models.some(m => m.installed)) {
-      removeBanner()
-      return
-    }
-
-    if (localStorage.getItem(DISMISSED_STORAGE_KEY) === '1') return
-    showMissingModelBanner()
   }
 
   const startVisualizerLoop = (): void => {
@@ -389,10 +297,11 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     }
   }
 
-  const runStreamPass = async (sampleRate: number, preferLocal: boolean): Promise<void> => {
+  const runStreamPass = async (sampleRate: number): Promise<void> => {
     if (!recording || streamInFlight || !voiceApi?.transcribe) return
     if (totalRecordedSamples - lastStreamedSamples < sampleRate * 0.45) return
 
+    const id = recordingId
     const snapshot = recordedChunks.slice()
     lastStreamedSamples = totalRecordedSamples
     streamInFlight = true
@@ -404,9 +313,10 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       const res = await voiceApi.transcribe({
         audioBase64,
         mimeType: 'audio/wav',
-        preferLocal
+        language,
+        preferLocal: true
       })
-      if (recording && res?.text?.trim()) {
+      if (recording && id === recordingId && unchanged() && res?.text?.trim()) {
         updateDictatedSegment(res.text)
       }
     } catch {
@@ -423,7 +333,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     totalRecordedSamples = 0
     lastStreamedSamples = 0
     cleanupAudio()
-    restoreOriginalInput()
+    if (unchanged()) restoreOriginalInput()
     syncMicState()
     input.focus()
   }
@@ -457,26 +367,28 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       const resampled = resampleTo16k(merged, sampleRate)
       const wavBuffer = encodePcm16Wav([resampled], TARGET_SAMPLE_RATE)
       const audioBase64 = arrayBufferToBase64(wavBuffer)
-      const preferLocal = await isLocalVoiceProvider()
       const res = await voiceApi.transcribe({
         audioBase64,
         mimeType: 'audio/wav',
-        preferLocal
+        language,
+        preferLocal: true
       })
 
       const finalRaw = res?.text?.trim() || ''
+      if (!unchanged()) return
+      input.focus({ preventScroll: true })
       if (finalRaw) {
         updateDictatedSegment(finalRaw)
-        if (agentApi?.polishVoiceText && finalRaw.length >= 4) {
-          const snapshotBeforePolish = readInputValue()
+        if (polishEnabled() && agentApi?.polishVoiceText && finalRaw.length <= 8000) {
+          const snapshotBeforePolish = input.innerHTML
           const polished = await agentApi.polishVoiceText(finalRaw).catch(() => null)
-          if (polished?.trim() && readInputValue() === snapshotBeforePolish) {
-            updateDictatedSegment(polished)
+          if (polished?.trim() && polished.trim() !== finalRaw && unchanged() && polishEnabled() &&
+              input.innerHTML === snapshotBeforePolish && document.activeElement === input) {
+            replaceTranscript(finalRaw, polished.trim())
           }
         }
       }
-      if (adapter) adapter.focus()
-      else input.focus()
+
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Не удалось распознать речь'
       showTransientError(msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, ''))
@@ -493,13 +405,13 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       return
     }
 
-    const isLocal = await isLocalVoiceProvider()
-    if (isLocal) {
-      const { supported, models } = await getInstalledLocalModels()
-      if (supported && models.length > 0 && !models.some(m => m.installed)) {
-        showMissingModelBanner(`Сначала скачайте модель ${recommendedModel.label} для голосового ввода`)
-        return
-      }
+
+    const lang = dictationLanguage()
+    language = lang === 'auto' ? undefined : lang
+    const { supported, models } = await getInstalledLocalModels()
+    if (supported && !rankedModels(models, lang).some(m => m.installed)) {
+      initSttOnboarding(true)
+      return
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -524,6 +436,9 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       const silentGain = ctx.createGain()
       silentGain.gain.value = 0
 
+      recordingId++
+      draft = adapter?.draftKey() ?? ''
+      capturedRevision = revision
       if (adapter) {
         const captured = adapter.captureSelection()
         prefixSegments = captured.prefix
@@ -549,10 +464,10 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
         try {
           const workletUrl =
             typeof window !== 'undefined' && window.location?.href
-              ? new URL('./audio/wakeword-processor.js', window.location.href).href
-              : './audio/wakeword-processor.js'
+              ? new URL('./audio/dictation-processor.js', window.location.href).href
+              : './audio/dictation-processor.js'
           await ctx.audioWorklet.addModule(workletUrl)
-          const worklet = new AudioWorkletNode(ctx, 'wakeword-resampler', {
+          const worklet = new AudioWorkletNode(ctx, 'dictation-resampler', {
             numberOfInputs: 1,
             numberOfOutputs: 1,
             channelCount: 1,
@@ -619,13 +534,12 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       recording = true
       delete micButton.dataset.error
 
-      removeBanner()
       syncMicState()
       dune.setText(readInputValue())
       startVisualizerLoop()
 
       streamTimer = window.setInterval(() => {
-        void runStreamPass(activeSampleRate, isLocal)
+        void runStreamPass(activeSampleRate)
       }, STREAM_INTERVAL_MS)
     } catch (err) {
       cleanupAudio()
@@ -649,12 +563,6 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     }
   })
 
-  input.addEventListener('input', () => {
-    const current = readInputValue()
-    if (recording && current !== lastAppliedValue) {
-      lastAppliedValue = current
-    }
-  })
 
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && recording) {
@@ -664,10 +572,5 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     }
   })
 
-  window.addEventListener('zipply:stt-models-changed', () => {
-    void checkStartupPrompt()
-  })
-
   syncMicState()
-  void checkStartupPrompt()
 }

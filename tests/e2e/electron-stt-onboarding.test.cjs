@@ -8,7 +8,7 @@ const { _electron: electron } = require('playwright-core')
 function launchElectron(profile, emptySttDir) {
   return electron.launch({
     executablePath: require('electron'),
-    args: [path.resolve(__dirname, '../..'), `--user-data-dir=${profile}`],
+    args: [path.resolve(__dirname, '../..'), '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--user-data-dir=${profile}`],
     env: {
       ...process.env,
       ZIPPLY_E2E_ROOT: profile,
@@ -47,6 +47,11 @@ test('first-run STT onboarding prompts after unlock with GigaAM v4 recommended a
     assert.match(await recommendedOpt.textContent(), /Рекомендуется/)
     assert.match(await dialog.locator('#stt-onboarding-confirm').textContent(), /Скачать/)
 
+    await dialog.getByRole('button', { name: 'Английский' }).click()
+    assert.equal(await dialog.locator('[aria-checked="true"]').getAttribute('data-model-id'), 'faster-whisper-large-v3-turbo')
+    await dialog.locator('select').selectOption('fr')
+    assert.equal(await dialog.locator('[data-model-id="gigaam-v4"]').count(), 0)
+    await dialog.getByRole('button', { name: 'Русский' }).click()
     await dialog.locator('.stt-onboarding-more').click()
     assert.equal(await dialog.locator('[role="radio"][data-model-id="faster-whisper-large-v3-turbo"]').isVisible(), true)
 
@@ -54,6 +59,31 @@ test('first-run STT onboarding prompts after unlock with GigaAM v4 recommended a
     await dialog.waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => localStorage.getItem('zipply:stt-onboarding-done')), '1')
 
+    const catalog = await page.evaluate(() => window.api.voice.listSttModels())
+    await app.evaluate(({ ipcMain }, models) => {
+      for (const [channel, reply] of [
+        ['voice:sttModels', models.map(model => ({ ...model, installed: model.id === 'gigaam-v4' }))],
+        ['voice:transcribe', {text: 'ну ну привет мир'}],
+        ['agent:polishVoiceText', 'Привет, мир!']
+      ]) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, () => reply)
+      }
+    }, catalog)
+    const editor = page.locator('.composer-input')
+    const mic = page.locator('.composer-mic')
+    await editor.fill('До после')
+    await editor.press('Home')
+    await editor.press('ArrowRight')
+    await editor.press('ArrowRight')
+    await mic.click()
+    await page.locator('.composer-mic[aria-pressed=true]').waitFor()
+    await page.waitForTimeout(750)
+    await mic.click()
+    await page.waitForFunction(() => document.querySelector('.composer-input').innerText.includes('Привет, мир!'))
+    assert.equal(await editor.innerText(), 'До Привет, мир! после')
+    await page.keyboard.press('Control+z')
+    assert.equal(await editor.innerText(), 'До ну ну привет мир после')
     await page.locator('#sidebar-profile').click()
     await page.locator('#settings-workspace').waitFor({ state: 'visible' })
     await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Голос' }).click()
@@ -61,7 +91,7 @@ test('first-run STT onboarding prompts after unlock with GigaAM v4 recommended a
     assert.equal(await gigaamRow.isVisible(), true)
     assert.match(await gigaamRow.textContent(), /Рекомендуется/)
     assert.equal(await page.evaluate(async () => (await window.api.provider.getStatus()).voiceModel), 'gigaam-v4')
-    assert.equal(await page.locator('#settings-tts-soon-card').getAttribute('aria-disabled'), 'true')
+    assert.equal(await page.locator('#sidebar-voice, #settings-tts-soon-card').count(), 0)
   } finally {
     await app.close()
   }

@@ -18,6 +18,8 @@ export interface ZipplyCodeModel {
   description?: string | null
   category: ZipplyModelCategory
   context_length: number
+  avg_ttft_ms?: number
+  avg_tokens_per_second?: number
   icon_key?: string | null
   icon_url?: string | null
   is_default?: boolean
@@ -269,6 +271,15 @@ export function formatModelLockMessage(
   return planName ? `Доступно на тарифе ${planName} и выше` : 'Недоступно на текущем тарифе'
 }
 
+export function formatModelPerformance(model?: ZipplyCodeModel): string {
+  const rate = model?.avg_tokens_per_second
+  const delay = model?.avg_ttft_ms
+  const parts: string[] = []
+  if (rate) parts.push(rate.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' ток/с')
+  if (delay) parts.push(delay < 1000 ? Math.round(delay) + ' мс' : (delay / 1000).toFixed(1).replace('.', ',') + ' с')
+  return parts.length ? 'В среднем ' + parts.join(' · ') : ''
+}
+
 export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
   const obj = asRecord(raw)
   const list = Array.isArray(raw) ? raw : Array.isArray(obj?.data) ? obj.data : []
@@ -319,6 +330,10 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
       description: asNonEmptyString(rec?.description),
       category: normalizeModelCategory(rec?.category),
       context_length: contextLen,
+      ...(typeof rec?.avg_ttft_ms === 'number' && Number.isFinite(rec.avg_ttft_ms) && rec.avg_ttft_ms > 0
+        ? { avg_ttft_ms: rec.avg_ttft_ms } : {}),
+      ...(typeof rec?.avg_tokens_per_second === 'number' && Number.isFinite(rec.avg_tokens_per_second) && rec.avg_tokens_per_second > 0
+        ? { avg_tokens_per_second: rec.avg_tokens_per_second } : {}),
       icon_key: asNonEmptyString(rec?.icon_key),
       icon_url: asNonEmptyString(rec?.icon_url),
       is_default: rec?.is_default === true,

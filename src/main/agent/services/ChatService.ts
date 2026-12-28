@@ -152,7 +152,10 @@ export class ChatService {
         )
         if (dispatch && config.billing && result.status === 'truncated_stream') {
           // A partial stream is never an instruction to submit a second generation.
-          const saved = await dispatch.recover(abortSignal, onContentChunk, result.content).catch(() => undefined)
+          const saved = await dispatch.recover(abortSignal, onContentChunk, result.content).catch(() => {
+            abortSignal?.throwIfAborted()
+            return undefined
+          })
           if (saved) return saved
         }
         // Only a missing terminal marker is a transport failure. Keep the final
@@ -185,7 +188,16 @@ export class ChatService {
         const failure = (error instanceof Error ? error : new Error(String(error))) as ApiHttpError
         const duplicate = failure.status === 409 && /^request_(confirmed|pending|reserved)$/.test(failure.code ?? '')
         if (!duplicate && isNonTransientApiError(failure)) throw error
-        const saved = await dispatch.recover(abortSignal, onContentChunk, visible)
+        debugLogger.log('llm', 'recovery_started', {
+          status: failure.status, errorType: failure.name, visibleLength: visible.length
+        }, { sessionId: typeof config.sessionId === 'string' ? config.sessionId : undefined, level: 'warn' })
+        const saved = await dispatch.recover(abortSignal, onContentChunk, visible).catch(recoveryError => {
+          abortSignal?.throwIfAborted()
+          if (recoveryError instanceof Error && recoveryError.cause === undefined) {
+            Object.defineProperty(recoveryError, 'cause', { value: failure, configurable: true })
+          }
+          throw recoveryError
+        })
         if (saved) return saved
         throw error
       }

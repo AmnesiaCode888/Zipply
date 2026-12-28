@@ -1,11 +1,9 @@
-import { WAKE_WORD_SAMPLE_RATE } from './voice-audio-dsp'
-
 /**
  * Encodes mono float32 frames ([-1..1]) into a standard 16-bit PCM WAV buffer.
  */
 export function encodePcm16Wav(
   frames: readonly Float32Array[],
-  sampleRate = WAKE_WORD_SAMPLE_RATE
+  sampleRate = 16000
 ): ArrayBuffer {
   let totalSamples = 0
   for (const frame of frames) {

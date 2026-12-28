@@ -9,12 +9,10 @@ import {
   type TrayAgentRendererItem,
   type TrayAgentRunStatus,
   type TrayBehaviorSettings,
-  type TrayCodingCommandResult,
   type TrayCommand,
   type TrayProjectSummary,
   type TrayRendererStatePayload,
   type TrayStateSnapshot,
-  type TrayVoiceSnapshot
 } from '../../shared/tray'
 
 const APP_SETTINGS_KEY = 'zipply_app_settings_v1'
@@ -70,16 +68,6 @@ const STATUS_PRIORITY: Record<TrayAgentRunStatus, number> = {
   completed: 4
 }
 
-function defaultVoiceSnapshot(backgroundEnabled: boolean): TrayVoiceSnapshot {
-  return {
-    status: backgroundEnabled ? 'listening' : 'disabled',
-    micMuted: false,
-    speakerMuted: false,
-    backgroundEnabled,
-    wakePhrase: 'Jarvis'
-  }
-}
-
 function truncateText(text: string | undefined, max = 140): string {
   const clean = (text ?? '').replace(/\s+/gu, ' ').trim()
   if (!clean) return ''
@@ -94,7 +82,6 @@ function fallbackTitleFromPath(folderPath?: string): string {
 
 export class TrayCoordinator {
   private settings: TrayBehaviorSettings
-  private voice: TrayVoiceSnapshot
   private rendererChats = new Map<string, TrayAgentRendererItem>()
   private projects: TrayProjectSummary[] = []
   private activeSessionId: string | undefined
@@ -104,13 +91,6 @@ export class TrayCoordinator {
   private pendingQuestions = new Map<string, { sessionId: string; requestId: string; title: string }>()
   private notifiedEvents = new Set<string>()
   private snapshotListeners = new Set<(snapshot: TrayStateSnapshot) => void>()
-  private pendingCodingCommands = new Map<
-    string,
-    {
-      resolve: (res: TrayCodingCommandResult) => void
-      timer: ReturnType<typeof setTimeout>
-    }
-  >()
   private readonly now: () => number
   private readonly notificationsEnabledInEnv: boolean
 
@@ -124,7 +104,6 @@ export class TrayCoordinator {
     } catch {
       console.warn('[TrayCoordinator] Не удалось прочитать настройки трея.')
     }
-    this.voice = defaultVoiceSnapshot(this.settings.backgroundVoiceEnabled)
     try {
       this.deps.applyLoginItemSettings?.(this.settings.launchAtStartup)
     } catch {
@@ -168,21 +147,13 @@ export class TrayCoordinator {
   public syncSettingsFromRenderer(raw: unknown): TrayBehaviorSettings {
     const next = normalizeTraySettings(raw)
     const prevStartup = this.settings.launchAtStartup
-    const prevBg = this.settings.backgroundVoiceEnabled
     this.settings = next
-    this.voice.backgroundEnabled = next.backgroundVoiceEnabled
-    if (!next.backgroundVoiceEnabled && this.voice.status === 'listening') {
-      this.voice.status = 'disabled'
-    }
     if (prevStartup !== next.launchAtStartup) {
       try {
         this.deps.applyLoginItemSettings?.(next.launchAtStartup)
       } catch {
         /* ignore */
       }
-    }
-    if (prevBg !== next.backgroundVoiceEnabled) {
-      this.deps.sendCommand({ type: 'toggle_background_voice', enabled: next.backgroundVoiceEnabled })
     }
     this.emitSnapshot()
     return this.getSettings()
@@ -191,9 +162,7 @@ export class TrayCoordinator {
   public updateSettingsFromMain(patch: Partial<TrayBehaviorSettings>): TrayBehaviorSettings {
     const next = normalizeTraySettings({ ...this.settings, ...patch })
     const prevStartup = this.settings.launchAtStartup
-    const prevBg = this.settings.backgroundVoiceEnabled
     this.settings = next
-    this.voice.backgroundEnabled = next.backgroundVoiceEnabled
     this.persistSettingsPatch(next)
     if (prevStartup !== next.launchAtStartup) {
       try {
@@ -201,9 +170,6 @@ export class TrayCoordinator {
       } catch {
         /* ignore */
       }
-    }
-    if (prevBg !== next.backgroundVoiceEnabled) {
-      this.deps.sendCommand({ type: 'toggle_background_voice', enabled: next.backgroundVoiceEnabled })
     }
     this.deps.sendSettingsToRenderer?.(next)
     this.emitSnapshot()
@@ -230,7 +196,7 @@ export class TrayCoordinator {
       this.deps.storage.set(TRAY_HINT_SHOWN_KEY, '1')
       this.deps.showDesktopNotification({
         title: 'Zipply работает в фоне',
-        body: 'Джарвис и кодинг-агенты активны в системном трее. Нажмите, чтобы вернуть окно.',
+        body: 'Zipply работает в системном трее. Нажмите, чтобы вернуть окно.',
         onClick: () => this.deps.showMainWindow()
       })
     } catch {
@@ -239,17 +205,6 @@ export class TrayCoordinator {
   }
 
   public syncRendererState(payload: TrayRendererStatePayload): void {
-    if (payload.voice) {
-      this.voice = {
-        status: payload.voice.status,
-        micMuted: Boolean(payload.voice.micMuted),
-        speakerMuted: Boolean(payload.voice.speakerMuted),
-        backgroundEnabled: Boolean(payload.voice.backgroundEnabled),
-        wakePhrase: payload.voice.wakePhrase?.trim() || 'Jarvis',
-        ...(payload.voice.detail ? { detail: payload.voice.detail } : {})
-      }
-    }
-
     this.rendererChats.clear()
     for (const item of payload.chats ?? []) {
       if (!item?.sessionId) continue
@@ -267,7 +222,6 @@ export class TrayCoordinator {
     this.activeSessionId = payload.activeSessionId?.trim() || undefined
     if (
       payload.activeSection === 'workspace'
-      || payload.activeSection === 'voice'
       || payload.activeSection === 'plugins'
       || payload.activeSection === 'settings'
     ) {
@@ -572,7 +526,6 @@ export class TrayCoordinator {
     )
 
     return {
-      voice: { ...this.voice },
       agents,
       projects: [...this.projects],
       ...(this.activeSessionId ? { activeSessionId: this.activeSessionId } : {})
@@ -588,14 +541,6 @@ export class TrayCoordinator {
     this.deps.sendCommand({ type: 'cancel_chat', sessionId })
   }
 
-  public openVoiceSection(): void {
-    this.deps.showMainWindow()
-    this.deps.sendCommand({ type: 'open_voice' })
-  }
-
-  public toggleVoiceMic(muted?: boolean): void {
-    this.deps.sendCommand({ type: 'toggle_voice_mic', ...(typeof muted === 'boolean' ? { muted } : {}) })
-  }
 
   public showMainWindow(): void {
     this.deps.showMainWindow()
@@ -613,68 +558,7 @@ export class TrayCoordinator {
     this.deps.requestQuit()
   }
 
-  public handleCommandResult(result: TrayCodingCommandResult): void {
-    const pending = this.pendingCodingCommands.get(result.correlationId)
-    if (!pending) return
-    clearTimeout(pending.timer)
-    this.pendingCodingCommands.delete(result.correlationId)
-    pending.resolve(result)
-  }
-
-  public dispatchCodingCommand(params: {
-    op: 'dispatch' | 'steer' | 'stop' | 'open_chat'
-    prompt?: string
-    targetQuery?: string
-    sessionId?: string
-    folderPath?: string
-    newChat?: boolean
-  }): Promise<TrayCodingCommandResult> {
-    const correlationId = randomUUID()
-    if (params.op === 'open_chat') {
-      this.deps.showMainWindow()
-    }
-
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.pendingCodingCommands.delete(correlationId)
-        resolve({
-          correlationId,
-          ok: false,
-          op: params.op,
-          message: 'Окно приложения ещё не готово принять команду.'
-        })
-      }, CODING_COMMAND_TIMEOUT_MS)
-
-      this.pendingCodingCommands.set(correlationId, { resolve, timer })
-      const sent = this.deps.sendCommand({
-        type: 'dispatch_coding_task',
-        correlationId,
-        ...params
-      })
-      if (!sent) {
-        clearTimeout(timer)
-        this.pendingCodingCommands.delete(correlationId)
-        resolve({
-          correlationId,
-          ok: false,
-          op: params.op,
-          message: 'Не удалось передать команду в рабочую область Zipply.'
-        })
-      }
-    })
-  }
-
   public dispose(): void {
-    for (const pending of this.pendingCodingCommands.values()) {
-      clearTimeout(pending.timer)
-      pending.resolve({
-        correlationId: '',
-        ok: false,
-        op: 'dispatch',
-        message: 'Приложение завершает работу.'
-      })
-    }
-    this.pendingCodingCommands.clear()
     this.snapshotListeners.clear()
   }
 }

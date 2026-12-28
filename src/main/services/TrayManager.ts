@@ -1,13 +1,12 @@
 import { app, Menu, nativeImage, Tray, type MenuItemConstructorOptions, type NativeImage } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
-import type { TrayAgentChatItem, TrayBehaviorSettings, TrayStateSnapshot, TrayVoiceSnapshot } from '../../shared/tray'
+import type { TrayAgentChatItem, TrayBehaviorSettings, TrayStateSnapshot } from '../../shared/tray'
 import type { TrayCoordinator } from './TrayCoordinator'
 
-export type TrayBadgeKind = 'none' | 'listening' | 'working' | 'attention' | 'error'
+export type TrayBadgeKind = 'none' | 'working' | 'attention' | 'error'
 
 const BADGE_RGBA: Record<Exclude<TrayBadgeKind, 'none'>, [number, number, number, number]> = {
-  listening: [34, 197, 94, 255], // #22c55e
   working: [0, 136, 255, 255], // #0088ff
   attention: [245, 158, 11, 255], // #f59e0b
   error: [239, 68, 68, 255] // #ef4444
@@ -17,59 +16,24 @@ export function resolveTrayBadgeKind(snapshot: TrayStateSnapshot): TrayBadgeKind
   if (snapshot.agents.some((a) => a.status === 'waiting_approval' || a.status === 'waiting_question')) {
     return 'attention'
   }
-  if (snapshot.agents.some((a) => a.status === 'error') || snapshot.voice.status === 'error') {
+  if (snapshot.agents.some((a) => a.status === 'error')) {
     return 'error'
   }
   if (
-    snapshot.agents.some((a) => a.status === 'working') ||
-    snapshot.voice.status === 'capturing' ||
-    snapshot.voice.status === 'transcribing' ||
-    snapshot.voice.status === 'thinking' ||
-    snapshot.voice.status === 'speaking'
+    snapshot.agents.some((a) => a.status === 'working')
   ) {
     return 'working'
-  }
-  if (snapshot.voice.status === 'listening' && snapshot.voice.backgroundEnabled && !snapshot.voice.micMuted) {
-    return 'listening'
   }
   return 'none'
 }
 
-export function describeVoiceStatusForTray(voice: TrayVoiceSnapshot): string {
-  const wake = voice.wakePhrase || 'Jarvis'
-  switch (voice.status) {
-    case 'listening':
-      return `Слушает «${wake}»`
-    case 'capturing':
-      return 'Запись вопроса…'
-    case 'transcribing':
-      return 'Распознаю речь…'
-    case 'thinking':
-      return 'Джарвис думает…'
-    case 'speaking':
-      return 'Джарвис отвечает…'
-    case 'paused_mic':
-      return 'Микрофон выключен'
-    case 'needs_model':
-      return 'Нужна локальная модель речи'
-    case 'needs_auth':
-      return 'Ожидает входа в аккаунт'
-    case 'error':
-      return voice.detail ? `Ошибка: ${voice.detail.slice(0, 42)}` : 'Микрофон недоступен'
-    case 'disabled':
-    default:
-      return 'Фоновый режим выключен'
-  }
-}
-
 export function formatTrayTooltip(snapshot: TrayStateSnapshot): string {
-  const voiceText = `Джарвис: ${describeVoiceStatusForTray(snapshot.voice)}`
   const waitingCount = snapshot.agents.filter(
     (a) => a.status === 'waiting_approval' || a.status === 'waiting_question'
   ).length
   const workingCount = snapshot.agents.filter((a) => a.status === 'working').length
 
-  const parts = ['Zipply', voiceText]
+  const parts = ['Zipply']
   if (waitingCount > 0) {
     parts.push(`Ждут ответа: ${waitingCount}`)
   } else if (workingCount > 0) {
@@ -107,9 +71,6 @@ export function buildTrayMenuTemplate(params: {
   isMainWindowVisible: boolean
   isPackaged: boolean
   onShowOrHide: () => void
-  onToggleMic: () => void
-  onToggleBackgroundVoice: (enabled: boolean) => void
-  onOpenVoice: () => void
   onOpenChat: (sessionId: string) => void
   onCancelChat: (sessionId: string) => void
   onToggleCloseToTray: (enabled: boolean) => void
@@ -136,27 +97,6 @@ export function buildTrayMenuTemplate(params: {
     {
       label: params.isMainWindowVisible ? 'Открыть и сфокусировать Zipply' : 'Открыть Zipply',
       click: () => params.onShowOrHide()
-    },
-    { type: 'separator' },
-    {
-      label: `Джарвис · ${describeVoiceStatusForTray(snapshot.voice)}`,
-      enabled: false
-    },
-    {
-      label: snapshot.voice.micMuted ? 'Включить микрофон Джарвиса' : 'Выключить микрофон Джарвиса',
-      type: 'checkbox',
-      checked: !snapshot.voice.micMuted,
-      click: () => params.onToggleMic()
-    },
-    {
-      label: 'Слушать в фоне (в трее и в чатах)',
-      type: 'checkbox',
-      checked: settings.backgroundVoiceEnabled,
-      click: (item) => params.onToggleBackgroundVoice(Boolean(item.checked))
-    },
-    {
-      label: 'Открыть экран Джарвиса',
-      click: () => params.onOpenVoice()
     },
     { type: 'separator' },
     {
@@ -318,7 +258,6 @@ export class TrayManager {
     const settings = this.coordinator.getSettings()
     const visible = this.options.isWindowVisible()
     const signature = JSON.stringify({
-      voice: snapshot.voice,
       agents: snapshot.agents.map((a) => [a.sessionId, a.title, a.status, a.statusLabel]),
       settings,
       visible
@@ -332,10 +271,6 @@ export class TrayManager {
           isMainWindowVisible: visible,
           isPackaged: this.options.isPackaged,
           onShowOrHide: () => this.coordinator.showMainWindow(),
-          onToggleMic: () => this.coordinator.toggleVoiceMic(),
-          onToggleBackgroundVoice: (enabled) =>
-            this.coordinator.updateSettingsFromMain({ backgroundVoiceEnabled: enabled }),
-          onOpenVoice: () => this.coordinator.openVoiceSection(),
           onOpenChat: (sessionId) => this.coordinator.openChat(sessionId),
           onCancelChat: (sessionId) => this.coordinator.cancelChat(sessionId),
           onToggleCloseToTray: (enabled) => this.coordinator.updateSettingsFromMain({ closeToTray: enabled }),
