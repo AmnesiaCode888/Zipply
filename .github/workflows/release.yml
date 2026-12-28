@@ -43,7 +43,7 @@ jobs:
 
       - name: Install zstd (Linux)
         if: matrix.build_pacman == true
-        run: sudo apt-get update && sudo apt-get install -y zstd
+        run: sudo apt-get update && sudo apt-get install -y zstd gnome-keyring dbus-x11 libsecret-tools
 
       - name: Install dependencies
         run: npm ci
@@ -129,7 +129,15 @@ jobs:
             *) export TMPDIR="$smoke" TMP="$smoke" TEMP="$smoke" ;;
           esac
           if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a node scripts/verify-installed-upgrade.cjs dist
+            export XDG_RUNTIME_DIR="$smoke/runtime" XDG_DATA_HOME="$smoke/data"
+            mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+            dbus-run-session -- xvfb-run -a bash -euc '
+              eval "$(head -c 32 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets)"
+              export GNOME_KEYRING_CONTROL
+              echo ci | secret-tool store --label=ZipplyCI scope smoke
+              secret-tool lookup scope smoke | grep -qx ci
+              node scripts/verify-installed-upgrade.cjs dist
+            '
           else
             node scripts/verify-installed-upgrade.cjs dist
           fi

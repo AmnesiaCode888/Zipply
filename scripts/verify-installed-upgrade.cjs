@@ -76,7 +76,7 @@ function fakeAccount() {
 async function inspect(executablePath, profile, origin, version, check) {
   const app = await electron.launch({
     executablePath,
-    args: ['--user-data-dir=' + profile, ...(process.platform === 'linux' ? ['--password-store=basic'] : [])],
+    args: ['--user-data-dir=' + profile, ...(process.platform === 'linux' ? ['--password-store=gnome-libsecret'] : [])],
     env: { ...process.env, ZIPPLY_API_ORIGIN: origin, ZIPPLY_WEB_ORIGIN: origin, ZIPPLY_E2E_ROOT: profile },
     timeout: 60_000
   })
