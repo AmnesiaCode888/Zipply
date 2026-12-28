@@ -20,6 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: ${{ fromJSON(github.ref == 'refs/tags/v0.2.8.6' && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
         include:
           - os: windows-latest
             platform_args: --win --config.npmRebuild=false
@@ -27,9 +28,6 @@ jobs:
           - os: ubuntu-latest
             platform_args: --linux AppImage deb
             build_pacman: true
-          - os: macos-latest
-            platform_args: --mac --universal
-            build_pacman: false
 
     steps:
       - name: Checkout repository
@@ -73,11 +71,11 @@ jobs:
             CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --universal --publish never
             exit 0
           fi
-          npx electron-builder ${{ matrix.platform_args }} --publish never
+          npx electron-builder ${{ matrix.platform_args || '--mac --universal' }} --publish never
 
       - name: Build installers (artifact only)
         if: "!startsWith(github.ref, 'refs/tags/v')"
-        run: npx electron-builder ${{ matrix.platform_args }} --publish never
+        run: npx electron-builder ${{ matrix.platform_args || '--mac --universal' }} --publish never
 
       - name: Build Windows ZIP for machines where NSIS cannot use TEMP
         if: runner.os == 'Windows'
