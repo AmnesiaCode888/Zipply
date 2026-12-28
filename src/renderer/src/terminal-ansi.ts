@@ -20,24 +20,27 @@ interface TerminalLine {
   view?: { element: HTMLElement; cursor: boolean }
 }
 
-const ANSI_16: readonly string[] = [
-  '#2c2c30', // 0 black
-  '#e86e68', // 1 red
-  '#7ad696', // 2 green
-  '#e8c468', // 3 yellow
-  '#6cb0f5', // 4 blue
-  '#d68c87', // 5 warm coral (no purple)
-  '#6bd4dc', // 6 cyan
-  '#dcdcdf', // 7 white
-  '#686870', // 8 bright black
-  '#ff8b85', // 9 bright red
-  '#96eba9', // 10 bright green
-  '#f6d884', // 11 bright yellow
-  '#8fc8ff', // 12 bright blue
-  '#eba8a3', // 13 bright coral (no purple)
-  '#8ee8ef', // 14 bright cyan
-  '#f5f5f7'  // 15 bright white
-]
+// In ANSI index order, shared with the xterm theme.
+export const terminalPalette = {
+  black: '#2c2c2c',
+  red: '#e94f44',
+  green: '#26bc68',
+  yellow: '#d8a52a',
+  blue: '#338fee',
+  magenta: '#d66446',
+  cyan: '#24b8c2',
+  white: '#dcdcdc',
+  brightBlack: '#787878',
+  brightRed: '#ff6353',
+  brightGreen: '#37d77b',
+  brightYellow: '#f6c13c',
+  brightBlue: '#49a6ff',
+  brightMagenta: '#f57652',
+  brightCyan: '#32d3de',
+  brightWhite: '#f5f5f5'
+} as const
+
+const ANSI_16: readonly string[] = Object.values(terminalPalette)
 
 function color256(n: number): string | undefined {
   if (!Number.isInteger(n) || n < 0 || n > 255) return undefined

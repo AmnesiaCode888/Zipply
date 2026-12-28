@@ -108,6 +108,22 @@ function markSettled(container: Element): void {
   }
 }
 
+function localMidnight(dayOffset = 0): number {
+  const date = new Date()
+  date.setDate(date.getDate() + dayOffset)
+  return date.setHours(0, 0, 0, 0)
+}
+
+function createDateHeading(label: string): HTMLLIElement {
+  const item = document.createElement('li')
+  item.className = 'sidebar-chat-date'
+  item.setAttribute('role', 'presentation')
+  const heading = document.createElement('h3')
+  heading.textContent = label
+  item.append(heading)
+  return item
+}
+
 export function bindDemoChatSessions({
   feed,
   feedList,
@@ -159,7 +175,6 @@ export function bindDemoChatSessions({
     if (!row) return
     const button = row.querySelector<HTMLButtonElement>('.sidebar-chat-button')
     const title = row.querySelector<HTMLElement>('.sidebar-chat-title')
-    const del = row.querySelector<HTMLButtonElement>('.sidebar-chat-delete')
     const isActive = chat === activeChat
     row.toggleAttribute('data-working', Boolean(chat.activeTurn))
     if (button) {
@@ -175,10 +190,6 @@ export function bindDemoChatSessions({
         delete title.dataset.reelValue
         rollText(title, chat.title, '')
       }
-    }
-    if (del) {
-      del.ariaLabel = `Удалить чат «${chat.title}»`
-      del.title = `Удалить «${chat.title}»`
     }
   }
 
@@ -202,17 +213,17 @@ export function bindDemoChatSessions({
       if (finished) return
       finished = true
       const next = input.value.trim().replace(/\s+/gu, ' ')
+      input.remove()
+      button.hidden = false
       if (commit && next) {
         clearTitleTimer(chat)
         chat.title = next
         chat.customTitle = true
-        chat.updatedAt = Date.now()
+        touchChat(chat)
         syncRowState(chat)
         persistChat(chat)
         if (chat === activeChat) onActiveChange()
       }
-      input.remove()
-      button.hidden = false
     }
 
     input.addEventListener('keydown', event => {
@@ -299,9 +310,25 @@ export function bindDemoChatSessions({
     return row
   }
 
-  const renderList = (): void => {
-    const standaloneChats = chats.filter(chat => !chat.folderPath || !hasProjectFolder?.(chat.folderPath))
-    const empty = standaloneChats.length === 0
+  const dateHeadings = ['Сегодня', 'Вчера', 'Ранее'].map(createDateHeading)
+  let today = localMidnight()
+
+  const standaloneGroups = (): DemoChatSession[][] => {
+    const yesterday = localMidnight(-1)
+    const groups = dateHeadings.map((): DemoChatSession[] => [])
+    for (const chat of chats) {
+      if (chat.folderPath && hasProjectFolder?.(chat.folderPath)) continue
+      const time = chat.updatedAt ?? chat.createdAt ?? today
+      const group = time >= today ? 0 : time >= yesterday ? 1 : 2
+      groups[group].push(chat)
+    }
+    return groups
+  }
+
+  const renderStandaloneChats = (): void => {
+    today = localMidnight()
+    const groups = standaloneGroups()
+    const empty = groups.every(group => !group.length)
     chatList.toggleAttribute('data-empty', empty)
     if (empty) {
       if (!chatList.querySelector('.sidebar-chat-empty')) {
@@ -311,17 +338,57 @@ export function bindDemoChatSessions({
         chatList.replaceChildren(item)
       }
     } else {
-      const rows = standaloneChats.map(chat => chat.row ?? createRow(chat))
+      const rows = groups.flatMap((group, i) =>
+        group.length ? [dateHeadings[i], ...group.map(chat => chat.row ?? createRow(chat))] : []
+      )
       const unchanged =
         chatList.childElementCount === rows.length &&
         rows.every((row, index) => chatList.children[index] === row)
       if (!unchanged) {
-        animateListReorder(chatList, rows, () => chatList.replaceChildren(...rows))
+        animateListReorder(chatList, rows, () => {
+          // Keep the focused row mounted when only the day headings change.
+          const keep = new Set<Element>(rows)
+          for (const child of Array.from(chatList.children)) {
+            if (!keep.has(child)) child.remove()
+          }
+          rows.forEach((row, i) => {
+            const current = chatList.children.item(i)
+            if (row !== current) chatList.insertBefore(row, current)
+          })
+        })
       }
     }
+  }
+
+  const renderList = (): void => {
+    renderStandaloneChats()
     chats.forEach(chat => syncRowState(chat))
     onSessionsChange?.()
   }
+
+  const revealStandaloneChat = (chat: DemoChatSession): void => {
+    const row = chat.row
+    if (!row || row.parentElement !== chatList) return
+    if (row === chatList.querySelector('.sidebar-chat-item')) chatList.scrollTop = 0
+    else row.scrollIntoView({ block: 'nearest' })
+  }
+
+  const touchChat = (chat: DemoChatSession): void => {
+    const previous = chat.updatedAt ?? chat.createdAt
+    chat.updatedAt = Date.now()
+    if (previous !== undefined && previous < today) renderStandaloneChats()
+  }
+
+  let rolloverTimer: number
+  const refreshDates = (): void => {
+    if (today !== localMidnight()) renderStandaloneChats()
+    window.clearTimeout(rolloverTimer)
+    rolloverTimer = window.setTimeout(refreshDates, localMidnight(1) - Date.now())
+  }
+  refreshDates()
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshDates()
+  })
 
   // Keep the most recent two idle feeds warm. Never tear down interactive
   // controls whose closures cannot be recreated from a saved transcript.
@@ -404,21 +471,15 @@ export function bindDemoChatSessions({
     feedList.replaceChildren(...nextContainer.childNodes)
     feed.scrollTop = next.scrollTop
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      feedList.getAnimations().forEach(a => a.cancel())
-      if (feedList.childElementCount > 0) {
-        feedList.animate(
-          [{ opacity: 0.4 }, { opacity: 1 }],
-          { duration: 140, easing: 'cubic-bezier(0.36, 0.04, 0.25, 1)' }
-        )
-      } else {
-        const welcome = feed.querySelector<HTMLElement>('.chat-welcome')
-        if (welcome) {
-          welcome.getAnimations().forEach(a => a.cancel())
-          welcome.animate(
-            [{ opacity: 0.4 }, { opacity: 1 }],
-            { duration: 150, easing: 'cubic-bezier(0.36, 0.04, 0.25, 1)' }
-          )
+      const content = feedList.childElementCount ? feedList : feed.querySelector<HTMLElement>('.chat-welcome')
+      if (content) {
+        for (const motion of content.getAnimations()) {
+          if (motion.id === 'chat-switch') motion.cancel()
         }
+        content.animate(
+          [{ opacity: .45, translate: '8px 0' }, { opacity: 1, translate: '0 0' }],
+          { id: 'chat-switch', duration: 210, easing: 'cubic-bezier(.18,.8,.24,1)' }
+        )
       }
     }
     renderList()
@@ -480,8 +541,15 @@ export function bindDemoChatSessions({
 
   const persistChat = (chat: DemoChatSession, touchUpdated = false): void => {
     if (!isSessionPersistenceAvailable() || chat.isDraft || !chats.includes(chat) || deleting.has(chat.id)) return
-    if (touchUpdated) chat.updatedAt = Date.now()
+    if (touchUpdated) touchChat(chat)
     saves.request(chat)
+  }
+
+  const standaloneNeighbor = (chat: DemoChatSession): DemoChatSession | undefined => {
+    const ordered = standaloneGroups().flat()
+    const index = ordered.indexOf(chat)
+    if (index < 0) return undefined
+    return ordered[index + 1] ?? ordered[index - 1]
   }
 
   const removeChat = async (chat: DemoChatSession): Promise<void> => {
@@ -499,6 +567,7 @@ export function bindDemoChatSessions({
       return
     }
     deleting.delete(chat.id)
+    const neighbor = chat === activeChat ? standaloneNeighbor(chat) : undefined
     const index = chats.indexOf(chat)
     chats.splice(index, 1)
     detached.delete(chat)
@@ -511,7 +580,7 @@ export function bindDemoChatSessions({
       const sameFolder = chatFolderKey
         ? chats.find(c => normalizeProjectFolderKey(c.folderPath) === chatFolderKey)
         : undefined
-      const fallback = sameFolder ?? chats[index] ?? chats[index - 1]
+      const fallback = neighbor ?? sameFolder ?? chats[index] ?? chats[index - 1]
       if (!fallback || fallback.loadFromDisk) {
         const projectFolder = resolveNewChatFolder(chat.folderPath, hasProjectFolder)
         const fresh: DemoChatSession = {
@@ -547,9 +616,11 @@ export function bindDemoChatSessions({
 
     if (activeChat.isDraft && feedList.childElementCount === 0 && matchesFolder(activeChat)) {
       if (!chats.includes(activeChat)) {
+        activeChat.updatedAt = Date.now()
         chats.unshift(activeChat)
         renderList()
       }
+      revealStandaloneChat(activeChat)
       onFocusInput()
       return
     }
@@ -562,6 +633,7 @@ export function bindDemoChatSessions({
       title: 'Новый чат',
       customTitle: false,
       isDraft: true,
+      updatedAt: Date.now(),
       scrollTop: 0,
       ...(cleanFolder ? { folderPath: cleanFolder } : {}),
       history: [],
@@ -569,6 +641,7 @@ export function bindDemoChatSessions({
     }
     if (!chats.includes(draft)) chats.unshift(draft)
     void switchFeedTo(draft)
+    revealStandaloneChat(draft)
     onFocusInput()
   }
 
@@ -617,6 +690,7 @@ export function bindDemoChatSessions({
       chats.unshift(chat)
     }
     renderList()
+    if (index !== 0 || wasDraft) revealStandaloneChat(chat)
     if (wasDraft && !chat.customTitle && loadSettings().autoTitle) {
       schedulePermanentTitle(chat, text)
     }
@@ -670,6 +744,7 @@ export function bindDemoChatSessions({
       chats.push({
         id: seed.id,
         title: seed.title,
+        updatedAt: seed.turns.at(-1)?.replyTimestamp?.getTime(),
         customTitle: true,
         isDraft: false,
         scrollTop: 0,

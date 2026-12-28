@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 export interface DataTableColumn {
   key: string
   label: string
@@ -80,9 +81,8 @@ export function renderDataTable(host: HTMLElement, opts: RenderDataTableOptions)
       btn.append(labelSpan)
 
       if (isSorted) {
-        const indicator = document.createElement('span')
-        indicator.className = 'ws-dt-sort-dir'
-        indicator.textContent = sort.dir === 'asc' ? '▲' : '▼'
+        const indicator = controlIcon(sort.dir === 'asc' ? 'chevron-up' : 'chevron')
+        indicator.classList.add('ws-dt-sort-dir')
         btn.append(indicator)
       }
 
@@ -151,8 +151,12 @@ export function renderDataTable(host: HTMLElement, opts: RenderDataTableOptions)
           input.type = 'text'
           input.className = 'ws-dt-cell-input'
           input.value = cell.text
-          td.textContent = ''
-          td.append(input)
+          input.ariaLabel = `${columns[colIndex]?.label ?? ''}, строка ${rowNumberOffset + rowIndex + 1}`
+          // Keep the original value in the table's intrinsic sizing while the editor floats over it.
+          const size = document.createElement('span')
+          size.className = 'ws-dt-cell-size'
+          size.textContent = cell.text
+          td.replaceChildren(size, input)
           input.focus()
           input.select()
 

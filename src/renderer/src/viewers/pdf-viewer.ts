@@ -1,3 +1,4 @@
+import { controlIcon, selectWithIcon } from '../control-icon'
 import * as pdfjsLib from 'pdfjs-dist'
 import type {
   PDFDocumentLoadingTask,
@@ -71,7 +72,7 @@ export function renderWorkspacePdfViewer(
   prevBtn.className = 'ws-icon-btn ws-sql-page-btn'
   prevBtn.title = 'Предыдущая страница'
   prevBtn.ariaLabel = 'Предыдущая страница'
-  prevBtn.textContent = '‹'
+  prevBtn.append(controlIcon('chevron-left'))
   const pageInput = document.createElement('input')
   pageInput.type = 'number'
   pageInput.min = '1'
@@ -86,7 +87,7 @@ export function renderWorkspacePdfViewer(
   nextBtn.className = 'ws-icon-btn ws-sql-page-btn'
   nextBtn.title = 'Следующая страница'
   nextBtn.ariaLabel = 'Следующая страница'
-  nextBtn.textContent = '›'
+  nextBtn.append(controlIcon('chevron-right'))
   navGroup.append(prevBtn, pageInput, pageTotalSpan, nextBtn)
 
   const zoomGroup = document.createElement('div')
@@ -96,7 +97,7 @@ export function renderWorkspacePdfViewer(
   zoomOutBtn.className = 'ws-icon-btn ws-sql-page-btn'
   zoomOutBtn.title = 'Уменьшить'
   zoomOutBtn.ariaLabel = 'Уменьшить масштаб'
-  zoomOutBtn.textContent = '−'
+  zoomOutBtn.append(controlIcon('minus'))
   const zoomResetBtn = document.createElement('button')
   zoomResetBtn.type = 'button'
   zoomResetBtn.className = 'ws-btn ws-btn-subtle ws-pdf-zoom-btn'
@@ -107,7 +108,7 @@ export function renderWorkspacePdfViewer(
   zoomInBtn.className = 'ws-icon-btn ws-sql-page-btn'
   zoomInBtn.title = 'Увеличить'
   zoomInBtn.ariaLabel = 'Увеличить масштаб'
-  zoomInBtn.textContent = '+'
+  zoomInBtn.append(controlIcon('add'))
   zoomGroup.append(zoomOutBtn, zoomResetBtn, zoomInBtn)
 
   const searchGroup = document.createElement('div')
@@ -125,7 +126,7 @@ export function renderWorkspacePdfViewer(
   searchNextBtn.className = 'ws-icon-btn ws-sql-page-btn'
   searchNextBtn.title = 'Следующее совпадение'
   searchNextBtn.ariaLabel = 'Следующее совпадение'
-  searchNextBtn.textContent = '›'
+  searchNextBtn.append(controlIcon('chevron-right'))
   searchNextBtn.hidden = true
   searchGroup.append(searchInput, searchCount, searchNextBtn)
 
@@ -147,7 +148,7 @@ export function renderWorkspacePdfViewer(
   output.rows = 5
   output.ariaLabel = 'Результат распознавания'
   toolbar.append(navGroup, zoomGroup, searchGroup, copyBtn)
-  if (window.api?.workspace?.recognizePdfPage) toolbar.append(language, recognize)
+  if (window.api?.workspace?.recognizePdfPage) toolbar.append(selectWithIcon(language), recognize)
   const recognized = new Map<number, string>()
   recognize.addEventListener('click', async () => {
     if (!pdfDoc || recognize.disabled || !window.api?.workspace?.recognizePdfPage) return

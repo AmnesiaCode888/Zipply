@@ -14,7 +14,7 @@ const mod = new Module(file, module)
 mod.filename = file
 mod.paths = projectRequire.resolve.paths('esbuild')
 const imports = ['../services/operationStatus', 'index', 'core/RunJournal', 'core/PlanProgress', 'core/ExplorationProgress', 'core/ContextCompactor', 'tools/TerminalTool', 'tools/VerifyTool', 'tools/WorkspaceDiffTool', 'services/TerminalSessionManager',
-  'core/VisualContext', 'core/workspaceChangeIntent', 'core/VerificationEvidence', '../services/changes/WorkspaceChangesService',
+  'core/VisualContext', 'core/workspaceChangeIntent', 'core/VerificationEvidence', 'core/ProjectRulesLoader', '../services/changes/WorkspaceChangesService',
   '../services/AgentRunService', '../ipc/AgentInteractionBroker']
 const output = projectRequire('esbuild').buildSync({
   stdin: { contents: imports.map(f => 'export * from "./src/main/agent/' + f + '.ts"').join('\n'), resolveDir: root },
@@ -73,6 +73,137 @@ async function fixture(t) {
   }
   return { dir, agent, run, tool, write, board }
 }
+
+test('a project rules failure reports the original error before the first model call', async t => {
+  const { run } = await fixture(t)
+  t.mock.method(mod.exports.ProjectRulesLoader, 'loadInitial', async () => { throw new Error('test rules unavailable') })
+  const events = []
+  const { summary, requests } = await run('Check project', () => null, {}, e => events.push(e), 'error')
+  assert.equal(requests.length, 0)
+  assert.equal(summary.rounds, 0)
+  assert.equal(summary.usage.toolSchemaTokens, 0)
+  assert.match(summary.message, /test rules unavailable/)
+  assert.equal(events.filter(e => e.type === 'error').length, 1)
+})
+
+for (const stage of ['loadInitial', 'loadForPaths']) {
+  test('stop interrupts stalled project rules at ' + stage + ' without starting an edit', {timeout:3000}, async t => {
+    const { dir, agent } = await fixture(t)
+    const controller = new AbortController()
+    const events = []
+    let turns = 0
+    t.mock.method(mod.exports.ProjectRulesLoader, stage, () => {
+      setImmediate(() => controller.abort())
+      return new Promise(() => {})
+    })
+    ChatService.chat = async () => {
+      turns++
+      return {content:'',toolCalls:[{id:'edit',name:'write_file',argumentsJson:'{"path":"new.txt","content":"new"}'}]}
+    }
+    await AgentRunner.run(agent, [{role:'user', content:'Write a file'}], {
+      workspacePath:dir, model:'test', accessMode:'automatic'
+    }, e => events.push(e), controller.signal)
+    assert.equal(turns, stage === 'loadInitial' ? 0 : 1)
+    assert.equal(events.find(e => e.type === 'run_summary').summary.reason, 'cancelled')
+    assert.equal(events.some(e => e.type === 'tool_start'), false)
+    if (turns) {
+      const history = events.findLast(e => e.type === 'history').messages
+      assert.equal(history.at(-1).tool_call_id, 'edit')
+    }
+    await assert.rejects(fs.stat(path.join(dir, 'new.txt')), {code:'ENOENT'})
+  })
+}
+
+test('unreadable personal instructions end with a run summary before model execution', async t => {
+  const { dir, run } = await fixture(t)
+  const { requests, summary } = await run('Check project', () => null, {userPromptPath:dir}, undefined, 'error')
+  assert.equal(requests.length, 0)
+  assert.match(summary.message, /пользовательские инструкции/)
+})
+
+test('repeating reads within a single tool batch cannot trip the multi-round loop guard', async t => {
+  const { run, write } = await fixture(t)
+  await write('a.txt', 'Alpha')
+  await write('b.txt', 'Beta')
+  const { requests } = await run('Read the configuration', n => n === 1
+    ? Array.from({length: 8}, (_, i) => ({toolName:'read_file',path:i % 2 ? 'b.txt' : 'a.txt'}))
+    : null)
+  assert.equal(requests.length, 2)
+  assert.doesNotMatch(JSON.stringify(requests[1].messages), /Oscillating tool loop|Repeating a cycle/)
+})
+
+test('alternating failed actions are detected across rounds and a changed result breaks the cycle', async t => {
+  const { run, write } = await fixture(t)
+  const missing = n => ({toolName:'read_file', path:n % 2 ? 'first.txt' : 'second.txt'})
+  const loop = await run('Read the configuration', missing, {}, undefined, 'no_progress')
+  assert.equal(loop.requests.length, 6)
+  assert.match(JSON.stringify(loop.requests[4].messages), /Repeating a cycle/)
+  await write('fresh.txt', 'new information')
+  const recovered = await run('Read the configuration', n => n === 6 ? {toolName:'read_file',path:'fresh.txt'} : n <= 8 ? missing(n) : null)
+  assert.equal(recovered.requests.length, 9)
+})
+
+test('a changing diagnostic is new evidence even for identical failed calls', async t => {
+  const { agent, run } = await fixture(t)
+  let issue = 0
+  agent.addTool({
+    name: 'diagnose', description: 'Report the next diagnostic', parameters: {},
+    validate: () => null,
+    getExecutionPolicy: () => ({ mutates: false, cacheable: false, parallelSafe: false }),
+    execute: async () => ({ formattedContent: 'Problem ' + ++issue, error: true })
+  })
+  const { requests } = await run('Check diagnostics', n => n <= 7 ? { toolName:'diagnose' } : null)
+  assert.equal(requests.length, 8)
+  const repeated = await run('Check a missing file', () => ({ toolName:'read_file', path:'missing.txt' }), {}, undefined, 'error')
+  assert.equal(repeated.requests.length, 6)
+})
+
+test('stop while waiting for the team cannot publish a successful final answer', {timeout: 3000}, async t => {
+  const { dir, agent } = await fixture(t)
+  const controller = new AbortController()
+  const events = []
+  ChatService.chat = async () => ({content:'Preliminary result'})
+  await AgentRunner.run(agent, [{role:'user', content:'Review this'}], {
+    workspacePath:dir, model:'test',
+    beforeTeamFinal: async () => {
+      setImmediate(() => controller.abort())
+      return new Promise(() => {})
+    }
+  }, e => events.push(e), controller.signal)
+  assert.deepEqual(events.filter(e => e.type === 'run_summary').map(e => e.summary.reason), ['cancelled'])
+  assert.ok(!events.some(e => e.type === 'done'))
+})
+
+test('a stuck editor preview cannot delay tools indefinitely or publish a stale baseline', {timeout: 4000}, async t => {
+  const { dir, agent, write } = await fixture(t)
+  const events = []
+  const filename = path.join(dir,'preview.txt')
+  await write('preview.txt', 'old')
+  const original = fs.readFile
+  let release
+  const stalled = new Promise(resolve => { release = resolve })
+  const slowRead = setTimeout(() => release('old'), 2000)
+  t.after(() => clearTimeout(slowRead))
+  let intercepted = false
+  t.mock.method(fs, 'readFile', async (file, ...args) => {
+    if (!intercepted && file === filename) { intercepted = true; return stalled }
+    return original(file, ...args)
+  })
+  let turn = 0
+  ChatService.chat = async (_, messages, tools, content, reasoning, onTool) => {
+    if (++turn > 1) return {content:'Finished.'}
+    const args = JSON.stringify({path:'preview.txt',content:'new'})
+    onTool('late', 'write_file', args, args)
+    return {content:'',toolCalls:[{id:'check', name:'read_file', argumentsJson:'{"path":"other.txt"}'}]}
+  }
+  await AgentRunner.run(agent, [{role:'user',content:'Read a file'}], {workspacePath:dir,model:'test'}, e => events.push(e))
+  assert.equal(intercepted, true)
+  assert.equal(turn, 2)
+  assert.ok(events.some(e => e.type === 'done'))
+  release('old')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(events.some(e => e.type === 'tool_baseline'), false)
+})
 
 test('step ids survive reorder, blocked dependencies are skipped and untrusted evidence is ignored', async t => {
   const { tool, board } = await fixture(t)
@@ -174,7 +305,7 @@ test('blocked plans preserve the final response and report why they are incomple
   assert.match(history.at(-1).content, /Ответ.*Missing file/s)
 })
 
-test('pending steps collect evidence in sequence and an early final triggers plan reconciliation', async t => {
+test('early finals trigger another plan reminder only after a step was completed', async t => {
   const { run, write } = await fixture(t)
   await write('a.ts', 'first')
   await write('b.ts', 'second')
@@ -184,6 +315,7 @@ test('pending steps collect evidence in sequence and an early final triggers pla
   const sequence = [
     { toolName: 'update_plan', steps: [a, b] },
     { toolName: 'read_file', path: 'a.ts' },
+    null,
     { toolName: 'update_plan', steps: [done, b] },
     { toolName: 'read_file', path: 'b.ts' },
     null,
@@ -192,9 +324,11 @@ test('pending steps collect evidence in sequence and an early final triggers pla
   let state
   const { requests } = await run('Inspect both files', n => sequence[n - 1],
     { onRunCheckpoint: async cp => { state = cp.taskState } })
-  assert.match(JSON.stringify(requests[5].messages), /plan has unfinished steps/)
+  for (const index of [3, 6]) assert.match(requests[index].messages.at(-1).content, /plan has unfinished steps/)
   assert.deepEqual(state.plan.map(s => [s.status, s.files]), [['completed', ['a.ts']], ['completed', ['b.ts']]])
-  assert.equal(requests.length, 7)
+  assert.equal(requests.length, 8)
+  const stalled = await run('Inspect both files', n => n === 1 ? sequence[0] : null, {}, undefined, 'incomplete')
+  assert.equal(stalled.requests.length, 3)
 })
 
 test('a mid-task question keeps the active step and its evidence through a visible answer', async t => {
@@ -606,15 +740,17 @@ test('load_skill discovers project skills and returns the requested page', async
   const name = 'zipply-temporary-test'
   const folder = path.join(dir, '.agents', 'skills', name)
   await fs.mkdir(folder, { recursive: true })
-  await fs.writeFile(path.join(folder, 'SKILL.md'), '---\ndescription: Локальный тест\n---\n' + 'x'.repeat(12200) + 'END')
+  // The result includes a random temporary path which can itself contain "END".
+  const marker = '<end-of-test-skill>'
+  await fs.writeFile(path.join(folder, 'SKILL.md'), '---\ndescription: Локальный тест\n---\n' + 'x'.repeat(12200) + marker)
   let list = await tool('load_skill', {})
   while (!list.text.includes(name) && list.data.nextOffset) list = await tool('load_skill', { offset: list.data.nextOffset })
   assert.match(list.text, /zipply-temporary-test \[project\] Локальный тест/)
   const first = await tool('load_skill', { name })
-  assert.doesNotMatch(first.text, /END/)
+  assert.equal(first.text.includes(marker), false)
   assert.equal(first.data.nextOffset, 12000)
   const last = await tool('load_skill', { name, offset: first.data.nextOffset })
-  assert.match(last.text, /END/)
+  assert.equal(last.text.includes(marker), true)
   assert.equal(last.data.nextOffset, undefined)
 })
 
@@ -789,6 +925,43 @@ test('manual stop preserves visible text, repeated pauses and one complete assis
   assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['При', 'вет, ', 'мир!'])
 })
 
+for (const failure of ['truncated stream', 'stream exception']) {
+  test('resume appends only the missing answer after a ' + failure, async t => {
+    const { dir } = await fixture(t)
+    const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
+    const journal = new RunJournalStore(dir)
+    const events = [], calls = []
+    const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) { events.push(event) } }
+    const service = new AgentRunService(new AgentInteractionBroker(), { getChatConfig: () => ({
+      model: 'test', authMode: 'zipply', baseUrl: 'https://example.test/api/code',
+      requestTransport: async (_, init) => {
+        calls.push([init.method, init.headers['Idempotency-Key']])
+        if (init.method === 'POST') {
+          const first = 'data: {"choices":[{"delta":{"content":"Привет"}}]}\n\n'
+          return new Response(first + (failure === 'stream exception' ? 'data: {bad}\n\n' : ''))
+        }
+        if (calls.length === 2) return new Response(null, {status:403})
+        return Response.json({status:'confirmed', answer:'Привет, мир!'})
+      }
+    }) }, journal)
+    const history = [{role:'user', content:'Greet me'}]
+    const base = { sessionId:'chat', settings:{workspacePath:dir}, history }
+    await service.execute(sender, { ...base, requestId:'first' })
+    const record = await journal.load('chat')
+    assert.equal(record.partialText, 'Привет')
+    assert.deepEqual(record.history, history)
+    assert.ok(record.pendingOperation)
+    await service.execute(sender, { ...base, requestId:'second',
+      resume:{record, reconciliation:await journal.reconcileDiskState(record)} })
+    assert.deepEqual(calls, ['POST','GET','GET'].map(method => [method, record.pendingOperation]))
+    assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['Привет', ', мир!'])
+    const final = await journal.load('chat')
+    assert.deepEqual(final.history, [...history, {role:'assistant',content:'Привет, мир!'}])
+    assert.equal(final.partialText, undefined)
+    assert.equal(final.pendingOperation, undefined)
+  })
+}
+
 test('manual stop before setup and during an unmanaged stream remains resumable', async t => {
   const { dir } = await fixture(t)
   const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
@@ -889,6 +1062,156 @@ test('unsettled first operation survives interruption, failed reconciliation and
   const record = await store.load('session')
   assert.equal(record.pendingOperation, undefined)
   assert.equal(record.history.at(-1).content, 'OK')
+})
+
+test('a summary may change reasoning effort only after an explicit parameter rejection', async t => {
+  const { dir, agent } = await fixture(t)
+  for (const status of [503,400]) {
+    const calls = []
+    await AgentRunner.run(agent, [
+      {role:'user', content:'Earlier request'}, {role:'assistant', content:'Earlier answer'},
+      {role:'user', content:'Continue the task'}
+    ], {
+      workspacePath:dir, model:'test', authMode:'zipply', billing:{id:'test',source:'balance'},
+      reasoningEffort:'none', maxHistoryMessages:2, baseUrl:'https://example.test/api/code',
+      requestTransport:async (_,init)=>{
+        calls.push(init.method)
+        return Response.json({error:{message:'Reasoning cannot be disabled'}},
+          {status, headers:{'retry-after':'300'}})
+      }
+    }, ()=>{}, AbortSignal.timeout(3000))
+    assert.deepEqual(calls, status===503 ? ['POST'] : ['POST','POST'])
+  }
+})
+
+test('a lost summary is recovered silently and the agent continues with the compacted history', async t => {
+  const { dir, agent } = await fixture(t)
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {})
+  // Another chat already occupies the account's background queue.
+  let release
+  const blocker = new Promise(resolve => { release = resolve })
+  const background = ChatService.chat({
+    model:'other', authMode:'zipply', backgroundRequest:true,
+    requestTransport: async () => {
+      await blocker
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }
+  }, [{role:'user', content:'background'}])
+  t.after(async () => { release(); await background })
+  const events = [], calls = [], tracked = []
+  const summary = ['Objective','Requirements','Decisions','Work State','Next Move','Relevant Files','Important Context']
+    .map(title => '## ' + title + '\nRecovered handoff').join('\n')
+  await AgentRunner.run(agent, [
+    {role:'user', content:'Earlier request'}, {role:'assistant', content:'Earlier answer'},
+    {role:'user', content:'What was the conclusion?'}
+  ], {
+    workspacePath: dir, model: 'test', authMode: 'zipply', billing: {id:'test',source:'balance'},
+    trackOperation: async key => tracked.push(key),
+    maxHistoryMessages: 2, baseUrl: 'https://example.test/api/code',
+    requestTransport: async (_, init) => {
+      const body = init.body && JSON.parse(init.body)
+      calls.push([init.method, init.headers['Idempotency-Key'], init.headers['X-Zipply-Recover'], body])
+      if (init.method === 'GET') return Response.json(calls.length === 2
+        ? {status:'pending'} : {status:'confirmed',answer:summary})
+      if (!body.tools) return new Response(null, {status:502})
+      return Response.json({choices:[{message:{content:'Finished.'},finish_reason:'stop'}]})
+    }
+  }, event => events.push(event), AbortSignal.timeout(3000))
+  assert.deepEqual(events.filter(e => ['error', 'round_retry'].includes(e.type)), [])
+  assert.deepEqual(calls.map(c => c[0]), ['POST','GET','GET','POST'])
+  assert.equal(calls[0][2], 'text')
+  assert.equal(calls[0][3].stream, true)
+  assert.ok(calls[0][1])
+  assert.equal(calls[1][1], calls[0][1])
+  assert.equal(calls[2][1], calls[0][1])
+  assert.notEqual(calls[3][1], calls[0][1])
+  assert.deepEqual(tracked, [calls[3][1]])
+  assert.match(JSON.stringify(calls[3][3].messages), /Recovered handoff/)
+  assert.equal(events.find(e => e.type === 'run_summary')?.summary.reason, 'completed')
+})
+
+for (const restart of [false, true, 'follow-up']) {
+test('a late summary stays private and uses one POST, restart=' + restart, async t => {
+  const { dir } = await fixture(t)
+  const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
+  const journal = new RunJournalStore(dir)
+  const calls = [], events = []
+  const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) { events.push(event) } }
+  const summary = ['Objective','Requirements','Decisions','Work State','Next Move','Relevant Files','Important Context']
+    .map(title => '## ' + title + '\nPrivate summary').join('\n')
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { now += ms })
+  const service = () => new AgentRunService(new AgentInteractionBroker(), { getChatConfig: () => ({
+    model: 'test', authMode: 'zipply', baseUrl: 'https://example.test/api/code',
+    requestTransport: async (_, init) => {
+      const body = init.body && JSON.parse(init.body)
+      calls.push({ method: init.method, key: init.headers['Idempotency-Key'], body })
+      if (init.method === 'GET') {
+        if (restart && now >= 20000 && now < 30000) return new Response(null,{status:503})
+        return Response.json(now >= 90000 ? {status:'confirmed',answer:summary} : {status:'reserved'})
+      }
+      if (!body.tools) return new Response('data: {"choices":[{"delta":{"content":"## Objective"}}]}\n\n')
+      return Response.json({choices:[{message:{content:'Done.'},finish_reason:'stop'}]})
+    }
+  }) }, journal)
+  const history = [{role:'user', content:'Old request'}, {role:'assistant', content:'Old response'},
+    {role:'user', content:'Continue the task'}]
+  const base = { sessionId:'summary', history, settings:{workspacePath:dir, maxHistoryMessages:2} }
+  await service().execute(sender, {...base, requestId:'first'})
+  assert.equal(calls[0].body.stream, true)
+  if (restart) {
+    const record = await journal.load('summary')
+    assert.ok(record.pendingSummary)
+    assert.ok(journal.isResumable(record))
+    assert.deepEqual(record.history, history)
+    assert.equal(record.pendingOperation, calls[0].key)
+    assert.equal(calls.filter(c => c.method === 'POST').length, 1)
+    assert.equal(events.filter(e => e.type === 'token').length, 0)
+    assert.equal(events.find(e => e.type === 'error')?.pendingOperation, true)
+    if (restart === 'follow-up') {
+      await service().execute(sender, {...base, requestId:'new', history:[...history,{role:'user',content:'Write instructions'}]})
+      assert.match(JSON.stringify(calls.at(-1).body.messages), /Write instructions/)
+    } else {
+      await service().execute(sender, {...base, requestId:'resume', history:record.history,
+        settings:{...base.settings,taskState:record.taskState},
+        resume:{record,reconciliation:await journal.reconcileDiskState(record)}})
+    }
+  } else assert.equal(events.filter(e => e.type === 'error').length, 0)
+  assert.equal(calls.filter(c => c.method === 'POST').length, 2)
+  assert.ok(calls.slice(1,-1).every(c => c.method === 'GET' && c.key === calls[0].key))
+  assert.notEqual(calls.at(-1).key, calls[0].key)
+  assert.match(JSON.stringify(calls.at(-1).body.messages), /Private summary/)
+  assert.ok(events.some(e => e.type === 'operation_wait' && e.summary))
+  assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['Done.'])
+  const final = await journal.load('summary')
+  assert.equal(final.status, 'completed')
+  assert.equal(final.pendingOperation, undefined)
+  assert.equal(final.pendingSummary, undefined)
+  assert.equal(final.compactionSummaries, undefined)
+  assert.equal(final.compactionHistoryLength, undefined)
+})
+}
+
+test('a follow-up keeps a matching unresolved summary without inheriting the old task or a final reply', async t => {
+  const { dir } = await fixture(t)
+  const journal = new mod.exports.RunJournalStore(dir)
+  const base = { agentId:'zipply', workspacePath:dir, requestId:'first', runId:'one',
+    history:[{role:'user', content:'Check logs'}], taskState:{goal:'Check logs'} }
+  for (const sessionId of ['follow-up', 'unrelated', 'reply']) {
+    await journal.startRun({...base, sessionId})
+    await journal.updateProgress(sessionId, { pendingOperation:'original',
+      pendingSummary:sessionId === 'reply' ? undefined : 'chunk', partialText:'private old text' }, 'one')
+    await journal.finishRun(sessionId,'error',undefined,undefined,'one')
+    const history = [...(sessionId === 'unrelated' ? [] : base.history), {role:'user',content:'Write instructions'}]
+    const next = await journal.startRun({...base, sessionId, history, taskState:{goal:'Write instructions'},
+      runId:'two', requestId:'new', recoverCompaction:true})
+    assert.equal(next.pendingOperation, sessionId === 'follow-up' ? 'original' : undefined)
+    assert.equal(next.pendingSummary, sessionId === 'follow-up' ? 'chunk' : undefined)
+    assert.equal(next.partialText, undefined)
+    assert.equal(next.taskState.goal, 'Write instructions')
+    assert.deepEqual(next.history, history)
+  }
 })
 
 test('operation polling only reads the same key and stops on settlement or cancellation', async () => {

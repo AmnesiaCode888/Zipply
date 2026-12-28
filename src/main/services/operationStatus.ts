@@ -1,64 +1,138 @@
 import { setTimeout as sleep } from 'node:timers/promises'
+import { withAbort } from './withAbort'
 
-type Operation = { status?: string; answer?: string }
+type Operation = {
+  status?: string
+  answer?: string
+  charge_nano?: number
+  settled?: number
+  retrySafe?: boolean
+  retryAfterMs?: number
+}
 
-const initialDelays = [0, 1000, 2000, 4000, 8000, 12000]
-const recoveryDelays = [...initialDelays, ...Array<number>(8).fill(12000)]
-const recoveryLimitMs = 130_000
+export function hasSavedAnswer(operation?: Operation): operation is Operation & { answer: string } {
+  return typeof operation?.answer === 'string' && !!operation.answer.trim()
+}
+
+const recoveryDelays = [0, 1000, 2000, 3000, 4000, 4000, 4000, 4000, 4000, 3000]
+const recoveryLimitMs = 30_000
+const settlementDelays = Array<number>(22).fill(15_000)
+
+async function lookup(transport: typeof fetch, url: string, headers: Record<string, string>, signal: AbortSignal) {
+  const response = await transport(url, { method: 'GET', cache: 'no-store', headers, signal })
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {})
+    return { status: response.status, result: undefined }
+  }
+  return { status: response.status, result: await response.json() as Operation }
+}
+
+// Count only recovery time. Normal generation between two outages can take minutes.
+export class GatewayRecovery {
+  constructor(private budget = recoveryLimitMs) {}
+
+  get remainingMs(): number { return this.budget }
+
+  reserveDelay(ms: number): boolean {
+    if (!this.budget || ms > this.budget) return false
+    this.budget -= ms
+    return true
+  }
+
+  async *checks(transport: typeof fetch, url: string, headers: Record<string, string>,
+    signal: AbortSignal, delays: readonly number[] = recoveryDelays) {
+    const deadline = performance.now() + this.budget
+    const remainingMs = () => Math.max(0, Math.ceil(deadline - performance.now()))
+    for (const delay of delays) {
+      signal.throwIfAborted()
+      const left = remainingMs()
+      if (left <= 0) break
+      // Leave room for a final check when earlier reads were slow.
+      if (delay) await sleep(Math.min(delay, Math.max(0, left - 500)), undefined, { signal })
+      signal.throwIfAborted()
+      const remaining = remainingMs()
+      if (!remaining) break
+      const timeout = AbortSignal.timeout(Math.min(4000, remaining))
+      const attempt = AbortSignal.any([signal, timeout])
+      const response = await withAbort(lookup(transport, url, headers, attempt), attempt).catch(error => {
+        if (error?.name === 'ZipplyAuthExpiredError') throw error
+        return undefined
+      })
+      signal.throwIfAborted()
+      this.budget = remainingMs()
+      if (!this.budget) break
+      yield response
+      if (remaining <= 500) break
+    }
+  }
+
+  async waitUntilReady(transport: typeof fetch, base: string, signal: AbortSignal, customOrigin = false): Promise<void> {
+    const initial = this.budget
+    let first = true
+    for await (const response of this.checks(transport, new URL('/health', base).href, {}, signal)) {
+      // A custom proxy can expose only /api/code. A 404 after a transient
+      // failure is still part of the outage, not evidence of a missing route.
+      if (response?.result?.status === 'ok' || (first && customOrigin && response?.status === 404)) {
+        if (first) this.budget = initial
+        return
+      }
+      first = false
+    }
+    throw Object.assign(new Error('Сервер Zipply временно недоступен. Запрос не отправлен. Попробуйте позже.'), { permanent: true })
+  }
+}
 
 // Poll the original operation through transient connection failures and
 // replication delays. A missing row does not authorize another generation.
 export async function checkOperation(transport: typeof fetch, base: string, key: string, signal: AbortSignal,
-  delays?: readonly number[]) {
-  let last: 'missing' | 'unavailable' = 'unavailable'
+  delays?: readonly number[], options: { recovery?: GatewayRecovery; onPending?: () => void } = {}) {
+  const { recovery = new GatewayRecovery(), onPending } = options
+  let last: 'missing' | 'unavailable' | 'pending' = 'unavailable'
   let seenPending = false
-  const deadline = performance.now() + recoveryLimitMs
-  for (const [index, delay] of (delays ?? recoveryDelays).entries()) {
-    // Extend only known operations. A later replica miss cannot undo acceptance.
-    if (!delays && !seenPending && index >= initialDelays.length) break
-    if (performance.now() + delay >= deadline) break
-    if (delay) await sleep(delay, undefined, { signal })
-    signal.throwIfAborted()
-    const remaining = Math.ceil(deadline - performance.now())
-    if (remaining <= 0) break
-    let response: Response
-    try {
-      response = await transport(base.replace(/\/+$/, '') + '/operation', {
-        method: 'GET', headers: { 'Idempotency-Key': key, 'X-Zipply-Recover': 'text' },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.min(8000, remaining))])
-      })
-    } catch (error) {
-      signal.throwIfAborted()
+  let misses = 0
+  const headers = { 'Idempotency-Key': key, 'X-Zipply-Recover': 'text' }
+  const url = base.replace(/\/+$/, '') + '/operation'
+  async function* checks() {
+    yield* recovery.checks(transport, url, headers, signal, delays)
+    // A single replica miss at the deadline must not erase a known hold.
+    if (!seenPending || misses >= 2 || !onPending) return
+    // The Worker checks stale holds every minute. Allow several ticks for
+    // delayed receipts, only while the original operation is known to exist.
+    const settlement = new GatewayRecovery(335_000)
+    for await (const response of settlement.checks(transport, url, headers, signal, settlementDelays)) {
+      yield response
+      if (misses >= 2) break
+    }
+  }
+  for await (const response of checks()) {
+    if (!response || response.status === 408 || response.status === 429 || response.status >= 500) {
+      misses++
       last = 'unavailable'
       continue
     }
-    signal.throwIfAborted()
-    if (!response.ok) void response.body?.cancel().catch(() => {})
     if (response.status === 404) {
+      misses++
       last = 'missing'
       continue
     }
-    if (response.status === 429 || response.status >= 500) {
-      last = 'unavailable'
-      continue
-    }
-    if (!response.ok) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
-    let result: Operation
-    try { result = await response.json() as Operation }
-    catch {
-      signal.throwIfAborted()
-      last = 'unavailable'
-      continue
-    }
-    signal.throwIfAborted()
-    if (result?.status === 'released' || result?.status === 'confirmed') return result
+    if (response.status >= 300) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
+    const { result } = response
+    // Older servers saved raw deltas. Match the live stream's visible text,
+    // including whitespace, before checking any already displayed prefix.
+    if (typeof result?.answer === 'string') result.answer = result.answer.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '')
+    if (result?.status === 'confirmed') return result
+    if (result?.status === 'released' && (result.charge_nano == null || result.charge_nano === 0)) return result
     if (result?.status !== 'reserved' && result?.status !== 'pending') {
       throw new Error('Стоимость прошлого запроса требует сверки. Новый запрос не отправлен. Поддержка — @zipplyhelp.')
     }
+    if (hasSavedAnswer(result)) return result
+    misses = 0
+    last = 'pending'
+    if (!seenPending) onPending?.()
     seenPending = true
   }
   if (!seenPending && last === 'missing') return undefined
   throw new Error(seenPending
-    ? 'Сервер пока не подтвердил завершение запроса. Проверка статуса остановлена. Повторный запрос не отправлен.'
+    ? 'Сервер ещё не закрыл операцию. Проверка статуса остановлена. Повторный запрос не отправлен. При продолжении сначала проверим тот же запрос.'
     : 'Не удалось проверить прошлый запрос. Повторите позже.')
 }

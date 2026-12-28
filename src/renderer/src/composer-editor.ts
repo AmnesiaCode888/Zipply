@@ -1,3 +1,4 @@
+import { controlIcon } from './control-icon'
 import {
   type AttachmentKind,
   type ChatAttachment,
@@ -283,7 +284,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     body.className = 'composer-file-body'
     body.replaceChildren()
 
-    if ((item.kind === 'image' || item.kind === 'video') && item.previewUrl) {
+    if (item.status !== 'error' && (item.kind === 'image' || item.kind === 'video') && item.previewUrl) {
       card.title = `${item.name}${typeof item.size === 'number' ? ` (${formatByteSize(item.size)})` : ''} — клик: вставить в текст, 2× клик: открыть`
       if (item.kind === 'video') {
         const thumb = document.createElement('video')
@@ -295,7 +296,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
         const badge = document.createElement('span')
         badge.className = 'composer-file-video-badge'
         badge.ariaHidden = 'true'
-        badge.textContent = '▶'
+        badge.append(controlIcon('play'))
         body.append(thumb, badge)
       } else {
         const thumb = document.createElement('img')
@@ -310,7 +311,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       if (notice) card.title = item.name + ' — ' + notice
       const iconWrap = document.createElement('span')
       iconWrap.className = 'composer-file-icon-wrap'
-      iconWrap.append(createBadgeIcon(item.name, item.kind, 'composer-file-icon'))
+      iconWrap.append(item.status === 'error' ? controlIcon('warning') : createBadgeIcon(item.name, item.kind, 'composer-file-icon'))
 
       const meta = document.createElement('span')
       meta.className = 'composer-file-meta'

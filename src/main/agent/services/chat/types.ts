@@ -14,7 +14,13 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   cacheAccount?: string
   billing?: { id: string; source: 'plan' | 'balance' | `overage:${string}` }
   trackOperation?: (id: string | null) => Promise<void>
+  onOperationPending?: (summary: boolean) => void
   backgroundRequest?: boolean
+  recoverSummary?: boolean
+  compactionSummaries?: Record<string, string>
+  compactionHistoryLength?: number
+  /** Unauthenticated transport for the Zipply Worker's public /health endpoint. */
+  healthTransport?: typeof fetch
   presetId?: ApiPresetId
   baseUrl?: string
   apiKey?: string

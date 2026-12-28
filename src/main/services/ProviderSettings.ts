@@ -604,6 +604,7 @@ export class ProviderSettings {
         apiMode: 'chat_completions',
         reasoningEffort: resolved.reasoningEffort,
         contextLength: getModelContextLength(resolved.model, resolved.chatModel?.context_length),
+        healthTransport: this.fetchFn,
         requestTransport: this.auth.createAuthorizedFetch(),
         cacheAccount: String(this.auth.getState().profile?.id || crypto.randomUUID()),
         onModelError: () => this.auth?.invalidateModelsCache?.()

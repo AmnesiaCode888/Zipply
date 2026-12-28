@@ -161,7 +161,8 @@ test('Continue uses the saved journal after 27 completed actions and a ' + inter
     })
     assert.equal(restored, 1)
   } else {
-    await page.locator('.chat-restart-row button').click()
+    const resume = interruption === 'manual stop' ? '.composer-send[data-resume="true"]' : '.chat-restart-row button'
+    await page.locator(resume).click()
     await page.getByText('Продолжение завершено.', {exact:true}).waitFor()
     assert.equal(await page.locator('.chat-message-user').count(),1)
   }

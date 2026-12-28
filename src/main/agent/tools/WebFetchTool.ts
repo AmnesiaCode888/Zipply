@@ -3,6 +3,7 @@ import * as http from 'http'
 import * as https from 'https'
 import * as net from 'net'
 import { Readable } from 'stream'
+import { withAbort } from '../../services/withAbort'
 import type { Blackboard } from '../core/Blackboard'
 import {
   ToolBase,
@@ -41,11 +42,11 @@ function decodeEntities(text: string): string {
     if (lower in HTML_ENTITIES) return HTML_ENTITIES[lower]
     if (lower.startsWith('#x')) {
       const code = Number.parseInt(lower.slice(2), 16)
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : full
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full
     }
     if (lower.startsWith('#')) {
       const code = Number.parseInt(lower.slice(1), 10)
-      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : full
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full
     }
     return full
   })
@@ -247,20 +248,27 @@ function pinnedHttpFetch(
         }
       },
       res => {
-        const resHeaders = new Headers()
-        for (const [k, v] of Object.entries(res.headers)) {
-          if (Array.isArray(v)) {
-            for (const item of v) resHeaders.append(k, item)
-          } else if (v !== undefined) {
-            resHeaders.set(k, v)
+        // The Node response callback runs outside the Promise executor. Invalid
+        // upstream status lines must fail the tool, not the Electron main process.
+        try {
+          const resHeaders = new Headers()
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (Array.isArray(v)) {
+              for (const item of v) resHeaders.append(k, item)
+            } else if (v !== undefined) {
+              resHeaders.set(k, v)
+            }
           }
+          const status = res.statusCode ?? 200
+          const body = status === 204 || status === 205 || (status >= 300 && status < 400)
+            ? null
+            : (Readable.toWeb(res) as unknown as BodyInit)
+          if (body === null) res.destroy()
+          resolve(new Response(body, { status, statusText: res.statusMessage ?? '', headers: resHeaders }))
+        } catch (error) {
+          res.destroy()
+          reject(error)
         }
-        const status = res.statusCode ?? 200
-        const body = status === 204 || status === 304 || (status >= 300 && status < 400)
-          ? null
-          : (Readable.toWeb(res) as unknown as BodyInit)
-        if (body === null) res.resume()
-        resolve(new Response(body, { status, statusText: res.statusMessage ?? '', headers: resHeaders }))
       }
     )
     req.once('error', reject)
@@ -320,14 +328,14 @@ export function extractReadableFromHtml(html: string, baseUrl: string): { title:
   return { title, text: cleanLines.join('\n').trim() }
 }
 
-async function readBoundedText(response: Response): Promise<string> {
-  if (!response.body) return await response.text()
+async function readBoundedText(response: Response, signal: AbortSignal): Promise<string> {
+  if (!response.body) return await withAbort(response.text(), signal)
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
   try {
     while (true) {
-      const { value, done } = await reader.read()
+      const { value, done } = await withAbort(reader.read(), signal)
       if (done) break
       if (value) {
         const remaining = MAX_RESPONSE_BYTES - total
@@ -338,7 +346,9 @@ async function readBoundedText(response: Response): Promise<string> {
       }
     }
   } finally {
-    await reader.cancel().catch(() => {})
+    // A stalled producer can also fail to acknowledge cancellation.
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
   return Buffer.concat(chunks.map(c => Buffer.from(c))).toString('utf8')
 }
@@ -441,22 +451,18 @@ export class WebFetchTool extends ToolBase {
     const offset = (args.offset as number | undefined) ?? 0
     const maxChars = (args.max_chars as number | undefined) ?? DEFAULT_MAX_CHARS
 
-    let resolvedTarget: { url: URL; pinnedAddress?: { address: string; family: 4 | 6 } }
-    try {
-      resolvedTarget = await resolveAndValidatePublicUrl(rawUrl, this.skipDnsCheck, this.lookupAll)
-    } catch (err) {
-      return { formattedContent: err instanceof Error ? err.message : String(err), error: true }
-    }
-    let currentUrl = resolvedTarget.url
-
-    const timeoutController = new AbortController()
-    const onAbort = (): void => timeoutController.abort()
-    abortSignal?.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => timeoutController.abort(), FETCH_TIMEOUT_MS)
-
-    let response: Response | undefined
+    // One deadline for DNS, every redirect, headers and the entire body.
+    const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout
+    let currentUrl = new URL(rawUrl)
+    let rawBody = ''
+    let contentType = ''
     try {
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        signal.throwIfAborted()
+        const resolvedTarget = await withAbort(resolveAndValidatePublicUrl(currentUrl.href, this.skipDnsCheck, this.lookupAll), signal)
+        signal.throwIfAborted()
+        currentUrl = resolvedTarget.url
         const reqInit: RequestInit = {
           method: 'GET',
           redirect: 'manual',
@@ -464,46 +470,37 @@ export class WebFetchTool extends ToolBase {
             Accept: 'text/markdown, text/html, application/json, text/plain;q=0.9, */*;q=0.5',
             'User-Agent': 'ZipplyBot/1.0'
           },
-          signal: timeoutController.signal
+          signal
         }
-        response = this.transport === fetch && resolvedTarget.pinnedAddress
-          ? await pinnedHttpFetch(currentUrl, resolvedTarget.pinnedAddress, reqInit)
-          : await this.transport(currentUrl.href, reqInit)
-        if (response.status >= 300 && response.status < 400) {
+        const response = await withAbort(this.transport === fetch && resolvedTarget.pinnedAddress
+          ? pinnedHttpFetch(currentUrl, resolvedTarget.pinnedAddress, reqInit)
+          : this.transport(currentUrl.href, reqInit), signal)
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {})
           const location = response.headers.get('location')
-          if (!location) break
-          resolvedTarget = await resolveAndValidatePublicUrl(new URL(location, currentUrl).href, this.skipDnsCheck, this.lookupAll)
-          currentUrl = resolvedTarget.url
-          continue
+          if (response.status >= 300 && response.status < 400 && location && hop < MAX_REDIRECTS) {
+            currentUrl = new URL(location, currentUrl)
+            continue
+          }
+          return {
+            formattedContent: `HTTP ${response.status} (${response.statusText || 'Error'}) при загрузке '${currentUrl.href}'.`,
+            error: true,
+            data: { status: response.status, url: currentUrl.href }
+          }
         }
+        rawBody = await readBoundedText(response, signal)
+        contentType = (response.headers.get('content-type') || '').toLowerCase()
         break
       }
     } catch (err) {
       if (abortSignal?.aborted) {
         return { formattedContent: 'Загрузка страницы отменена пользователем.', error: true }
       }
-      const message = err instanceof Error && err.name === 'AbortError'
-        ? `Превышен таймаут ожидания (${FETCH_TIMEOUT_MS / 1000}с) при загрузке '${currentUrl.href}'.`
-        : `Ошибка загрузки '${currentUrl.href}': ${err instanceof Error ? err.message : String(err)}`
+      const message = timeout.aborted
+        ? `Превышен таймаут ожидания (${FETCH_TIMEOUT_MS / 1000}с) при загрузке страницы.`
+        : `Ошибка загрузки страницы: ${err instanceof Error ? err.message : String(err)}`
       return { formattedContent: message, error: true }
-    } finally {
-      clearTimeout(timer)
-      abortSignal?.removeEventListener('abort', onAbort)
     }
-
-    if (!response) {
-      return { formattedContent: `Не удалось получить ответ от '${currentUrl.href}'.`, error: true }
-    }
-    if (!response.ok) {
-      return {
-        formattedContent: `HTTP ${response.status} (${response.statusText || 'Error'}) при загрузке '${currentUrl.href}'.`,
-        error: true,
-        data: { status: response.status, url: currentUrl.href }
-      }
-    }
-
-    const rawBody = await readBoundedText(response)
-    const contentType = (response.headers.get('content-type') || '').toLowerCase()
 
     let title = ''
     let fullText = rawBody

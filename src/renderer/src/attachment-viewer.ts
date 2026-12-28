@@ -150,10 +150,10 @@ export function openMediaLightbox(
 
   const zoomGroup = document.createElement('div')
   zoomGroup.className = 'media-lightbox-zoom-group'
-  const zoomOutBtn = createBtn('Уменьшить', 'zoom-out', '−')
+  const zoomOutBtn = createBtn('Уменьшить', 'zoom-out', 'icon-minus', true)
   const zoomReadoutBtn = createBtn('Сбросить масштаб', 'zoom-reset', 'Вписать')
   zoomReadoutBtn.classList.add('media-lightbox-zoom')
-  const zoomInBtn = createBtn('Увеличить', 'zoom-in', '+')
+  const zoomInBtn = createBtn('Увеличить', 'zoom-in', 'icon-add', true)
   zoomGroup.append(zoomOutBtn, zoomReadoutBtn, zoomInBtn)
   const revealBtn = createBtn('Показать в папке', 'reveal', 'icon-folder', true)
   const closeBtn = createBtn('Закрыть просмотр', 'close', 'icon-close', true)

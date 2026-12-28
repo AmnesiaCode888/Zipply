@@ -58,11 +58,17 @@ export function subscribeWorkspaceContext(listener: WorkspaceContextListener): (
   return () => listeners.delete(listener)
 }
 
+/** Fold case only for paths in a Windows drive or UNC workspace. */
+export function workspacePathKey(folder: string, value = folder): string {
+  const normalized = value.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^(?:[a-z]:|[\\/]{2})/i.test(folder.trim()) ? normalized.toLowerCase() : normalized
+}
+
 export function normalizeToWorkspaceRelative(rawPath: string, folderPath?: string): string {
   const clean = rawPath.trim().replace(/\\/g, '/').replace(/^\.\//, '')
   if (!folderPath) return clean
   const root = folderPath.trim().replace(/\\/g, '/').replace(/\/+$/, '')
-  if (clean.toLowerCase().startsWith(`${root.toLowerCase()}/`)) {
+  if (workspacePathKey(root, clean).startsWith(workspacePathKey(root) + '/')) {
     return clean.slice(root.length + 1)
   }
   return clean

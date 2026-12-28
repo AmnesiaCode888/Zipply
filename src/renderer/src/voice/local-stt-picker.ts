@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 import {
   LOCAL_STT_MODEL_CATALOG,
   type LocalSttDownloadProgress,
@@ -269,7 +270,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
         refs.deleteBtn.title = isConfirming ? `Подтвердить удаление ${model.label}` : `Удалить ${model.label}`
         refs.deleteBtn.setAttribute('aria-label', refs.deleteBtn.title)
         if (isDeleting) {
-          refs.deleteBtn.textContent = '…'
+          refs.deleteBtn.replaceChildren(controlIcon('more'))
         } else if (isConfirming) {
           refs.deleteBtn.textContent = 'Удалить?'
         } else {

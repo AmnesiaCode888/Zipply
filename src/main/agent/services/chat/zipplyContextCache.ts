@@ -85,7 +85,10 @@ async function uploadMediaBlob(
       body: JSON.stringify({ mime: mime === 'image/jpg' ? 'image/jpeg' : mime, dataBase64 }),
       signal
     })
-    if (!res.ok) return null
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {})
+      return null
+    }
     const json = (await res.json()) as { ref?: unknown; expiresAt?: unknown }
     if (typeof json?.ref === 'string' && json.ref.startsWith('zipply-cache:')) {
       const expiresAt = typeof json.expiresAt === 'number' ? json.expiresAt : now + DEFAULT_TTL_MS

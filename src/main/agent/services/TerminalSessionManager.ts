@@ -134,6 +134,8 @@ const PROMPT_IDLE_MS = 3000
 const SENSITIVE_ENV_RE = /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|COOKIE|CREDENTIAL|AUTH)$/i
 const INTERACTIVE_PROMPT_RE = /(?:^>>\s*$|\[\s*[yY]\/[nN]\s*\]\s*:?\s*$|\(\s*[yY]\/[nN]\s*\)\s*:?\s*$|(?:password|passphrase|pin|passcode)\s*:?\s*$|continue\?\s*$|подтвердите.*:\s*$|\(yes\/no(?:\/\[fingerprint\])?\)\??\s*:?\s*$)/i
 const OSC_633_RE = /\x1b\]633;[^\x07\x1b]*(?:\x07|\x1b\\)/g
+// A PTY or pipe can split the completion marker even inside its first bytes.
+const PARTIAL_DONE_RE = /(?:_|__|__Z|__ZD|__ZDO|__ZDON|__ZDONE)$/
 
 function sandboxRootsKey(roots?: string[]): string {
   if (!roots?.length) return ''
@@ -453,7 +455,7 @@ export class TerminalSessionManager extends EventEmitter {
       if (!eol && text && i === lines.length - 1) {
         if (
           text.length < 8192 &&
-          (entry.inSentinelEcho ||
+          (entry.inSentinelEcho || (entry.activeSentinel && PARTIAL_DONE_RE.test(text)) ||
             /(?:__zr\s+'|__ZDONE_|\$global:LASTEXITCODE=0;|\$__ok=\$true|\$__zc\s*=|Write-Host\s*\("__ZDONE_)/i.test(text))
         ) {
           entry.sentinelPartial = text
@@ -481,6 +483,8 @@ export class TerminalSessionManager extends EventEmitter {
         const doneRe = new RegExp(`__ZDONE_${waiter.token}:(-?\\d+):([^\\r\\n]+?)__`)
         const m = doneRe.exec(cleanLine)
         if (m && !cleanLine.includes('Write-Host ("__ZDONE_')) {
+          // A command may have written its last bytes without a line break.
+          if (m.index > 0) out += cleanLine.slice(0, m.index) + eol
           entry.inSentinelEcho = false
           const parsedCode = Number(m[1])
           const nextCwd = m[2]?.trim() || undefined
@@ -1025,8 +1029,11 @@ export class TerminalSessionManager extends EventEmitter {
     if (entry.origin === 'user') {
       throw new Error('Нельзя выполнять команды в терминале пользователя.')
     }
-    if (entry.endedAt || !isTerminalLive(entry.status)) {
+    if (entry.endedAt || entry.exitSeen || !isTerminalLive(entry.status)) {
       throw new Error(`Терминал ${entry.id.slice(0, 8)} уже завершён.`)
+    }
+    if (!entry.reusable) {
+      throw new Error('В этом терминале запущен отдельный процесс. Для новой команды используйте run без id, для ввода в процесс — write.')
     }
     if (entry.busy) {
       throw new Error(`Терминал ${entry.id.slice(0, 8)} сейчас занят выполнением предыдущей команды.`)
@@ -1135,10 +1142,28 @@ export class TerminalSessionManager extends EventEmitter {
     })
 
     const payload = this.buildSentinelCommand(kind, effectiveCmd, token, Boolean(entry.pty))
-    if (entry.pty) {
-      entry.pty.write(payload)
-    } else if (entry.child?.stdin && !entry.child.stdin.destroyed) {
-      entry.child.stdin.write(payload.replace(/\r\n|\r|\n/g, process.platform === 'win32' ? '\r\n' : '\n'))
+    try {
+      if (entry.pty) {
+        entry.pty.write(payload)
+      } else if (entry.child?.stdin?.writable) {
+        const input = payload.replace(/\r\n|\r|\n/g, process.platform === 'win32' ? '\r\n' : '\n')
+        entry.child.stdin.write(input, error => {
+          // A pipe can fail asynchronously, even after the initial wait yielded.
+          const waiter = entry.activeSentinel
+          if (!error || waiter?.token !== token) return
+          entry.reusable = false
+          entry.commandExitCode = -1
+          resetAbortedState()
+          waiter.resolve({ exitCode: -1 })
+          entry.events.emit('command_complete')
+        })
+      } else {
+        throw new Error('Канал ввода терминала закрыт. Запустите новую команду без id.')
+      }
+    } catch (error) {
+      entry.reusable = false
+      resetAbortedState()
+      throw error
     }
 
     if (abortSignal?.aborted) {

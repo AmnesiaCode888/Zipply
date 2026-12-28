@@ -50,6 +50,101 @@ async function sendMessage(page, text) {
   await input.press('Enter')
 }
 
+rendererTest('the empty chat groups real shortcuts with input until the first message', async page => {
+  await page.goto(rendererUrl)
+  await page.evaluate(() => document.fonts.ready)
+  const starters = page.locator('.composer-starters')
+  const field = page.locator('.composer-field')
+  const first = await field.boundingBox()
+  assert.ok(first.y < 400 && first.y > 260)
+  await page.locator('#starter-project').click()
+  await page.locator('#project-create-close').click()
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'starter-project')
+  const chooser = page.waitForEvent('filechooser')
+  await page.locator('#starter-file').click()
+  assert.equal(await (await chooser).element().getAttribute('id'), 'composer-file-input')
+  await sendMessage(page, 'Давай начнём')
+  await page.locator('.chat-message-user').waitFor()
+  assert.equal(await starters.isVisible(), false)
+  assert.ok((await field.boundingBox()).y > 580)
+})
+
+rendererTest('the access menu leaves space for the greeting and stays inside a narrow chat column', async page => {
+  await page.setViewportSize({ width: 960, height: 640 })
+  await page.goto(rendererUrl)
+  await page.locator('#composer-access-trigger').click()
+  await page.waitForFunction(() => {
+    const welcome = document.querySelector('.chat-welcome-content').getBoundingClientRect()
+    const menu = document.querySelector('#composer-access-menu').getBoundingClientRect()
+    return welcome.height > 0 && welcome.bottom < menu.top
+  })
+  await page.keyboard.press('Escape')
+  await page.locator('#sidebar-workspace').click()
+  await page.locator('#window-workspace').click()
+  await page.locator('#composer-access-trigger').click()
+  const menu = await page.locator('#composer-access-menu').boundingBox()
+  const panel = await page.locator('.workspace-frame').boundingBox()
+  assert.ok(menu && panel && menu.x + menu.width <= panel.x)
+})
+
+rendererTest('service notices leave the header accessible and maintenance blocks background typing', async page => {
+  await page.addInitScript(() => {
+    const state = { mode: 'operational', reachable: false, blockRequests: false, services: [],
+      announcements: [], checkedAt: null, attemptedAt: Date.now(), error: 'offline' }
+    window.api = { status: {
+      getState: async () => state,
+      refresh: async () => state,
+      onStateChanged: fn => { window.showMaintenance = () => fn({
+        ...state, mode: 'maintenance', reachable: true, blockRequests: true,
+        message: 'В данный момент проводятся плановые технические работы. Приложение скоро будет доступно.',
+        services: ['Zipply API', 'Загрузка моделей'].map(label => ({ label, status: 'maintenance' }))
+      }) }
+    } }
+  })
+  await page.goto(rendererUrl)
+  await page.locator('#app-status-bar').waitFor()
+  assert.equal(await page.locator('#app-status-bar-dismiss').isVisible(), false)
+  await page.locator('#chat-status-pill').click({ trial: true })
+  await page.locator('#sidebar-profile').click()
+  await page.locator('#settings-back').click()
+  await page.setViewportSize({ width: 320, height: 300 })
+  await page.locator('.composer-input').fill('черновик')
+  await page.evaluate(() => window.showMaintenance())
+  await page.keyboard.press('Enter')
+  assert.equal(await page.locator('.chat-message-user').count(), 0)
+  assert.equal(await page.locator('#maintenance-overlay').evaluate(el => el.contains(document.activeElement)), true)
+  await page.locator('#maintenance-retry').click({ trial: true })
+  await page.locator('#maintenance-bypass').click()
+  assert.equal(await page.locator('.composer-input').innerText(), 'черновик')
+})
+
+rendererTest('failed attachment prevents repeated Enter from sending an incomplete message', async page => {
+  await page.goto(rendererUrl)
+  const field = page.locator('.composer-input')
+  await field.fill('Проверь файл')
+  await page.locator('#composer-file-input').setInputFiles({
+    name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(11 * 1024 * 1024)
+  })
+  const failed = page.locator('.composer-file[data-status="error"]')
+  await failed.locator('.icon-warning').waitFor()
+  assert.match(await failed.locator('[role=status]').innerText(), /10 МБ/)
+  const cardStyle = () => failed.evaluate(node => {
+    const style = getComputedStyle(node)
+    return [style.backgroundColor, style.boxShadow, style.borderWidth]
+  })
+  assert.deepEqual(await cardStyle(), ['rgb(28, 28, 28)', 'none', '0px'])
+  await failed.hover()
+  assert.deepEqual((await cardStyle()).slice(1), ['none', '0px'])
+  await field.press('Enter')
+  await field.press('Enter')
+  assert.equal(await page.locator('.chat-message-user').count(), 0)
+  assert.equal(await field.innerText(), 'Проверь файл')
+  assert.equal(await page.locator('.composer-send').isDisabled(), true)
+  await page.locator('.composer-file button').last().click()
+  await field.press('Enter')
+  await page.locator('.chat-message-user').waitFor()
+})
+
 rendererTest('a new message fades in with its full height already reserved', async page => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(rendererUrl)
@@ -615,6 +710,7 @@ rendererTest('top tabs toggle the cards individually and persist the selected se
   await draft.getByRole('button', { name: 'Файлы' }).click()
   assert.equal(await terminalTab.getAttribute('aria-selected'), 'true')
   assert.equal(await filesTab.getAttribute('aria-selected'), 'true')
+  assert.equal(await files.locator('.workspace-card-header').isVisible(), true)
   const startHeight = (await terminal.boundingBox()).height
   await splitter.press('ArrowDown')
   const resizedHeight = (await terminal.boundingBox()).height
@@ -827,6 +923,88 @@ rendererTest('sidebar section highlights only when expanded and matches workspac
   }), { background: 'rgba(0, 0, 0, 0)', shadow: 'none' })
 })
 
+rendererTest('chat history uses local dates, rolls over during rename and hides empty groups', async page => {
+  await page.clock.install({ time: new Date(2026, 11, 28, 23, 58) })
+  await page.addInitScript(() => {
+    const sessions = ['Макет', 'Шрифты', 'Импорт', 'Иконки'].map((title, index) => {
+      const date = new Date()
+      date.setDate(date.getDate() - [0, 0, 1, 5][index])
+      date.setHours(8 - index, 0, 0, 0)
+      return {
+        id: 'chat-' + index, title, createdAt: 1, updatedAt: date.getTime(),
+        messages: [{ id: 'm' + index, role: 'user', content: title }]
+      }
+    })
+    window.api = {
+      workspace: {
+        initializeSessions: async () => ({ sessions, errors: [] }),
+        saveSession: async () => ({ success: true })
+      }
+    }
+  })
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-workspace').click()
+  const list = page.locator('.sidebar-chat-list')
+  const labels = () => list.locator('h3, .sidebar-chat-title').allTextContents()
+  const first = list.locator('[data-chat-id="chat-0"] button')
+  await first.waitFor()
+  assert.deepEqual(await labels(), ['Сегодня', 'Макет', 'Шрифты', 'Вчера', 'Импорт', 'Ранее', 'Иконки'])
+  await first.press('F2')
+  const rename = list.getByRole('textbox', { name: 'Название чата' })
+  await rename.fill('Новый макет')
+  assert.equal(await first.isVisible(), false)
+  await page.clock.fastForward(3 * 60_000)
+  assert.deepEqual(await list.getByRole('heading').allTextContents(), ['Вчера', 'Ранее'])
+  assert.ok(await rename.evaluate(node => document.activeElement === node))
+  await rename.press('Enter')
+  assert.deepEqual(await labels(), ['Сегодня', 'Новый макет', 'Вчера', 'Шрифты', 'Ранее', 'Импорт', 'Иконки'])
+  assert.equal(await first.getAttribute('aria-current'), 'true')
+})
+
+rendererTest('opening history preserves the scroll position and a new chat reveals its row', async page => {
+  await page.addInitScript(() => {
+    const sessions = Array.from({ length: 60 }, (_, i) => ({
+      id: 'chat-' + i, title: 'Тема ' + i, createdAt: 1, updatedAt: i === 59 ? Date.now() : 1, messages: []
+    }))
+    window.api = { workspace: { initializeSessions: async () => ({ sessions, errors: [] }) } }
+  })
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-workspace').click()
+  const list = page.locator('.sidebar-chat-list')
+  const last = list.locator('.sidebar-chat-button').last()
+  await last.scrollIntoViewIfNeeded()
+  const position = await list.evaluate(node => node.scrollTop)
+  assert.ok(position > 0)
+  await last.click()
+  assert.equal(await list.evaluate(node => node.scrollTop), position)
+  await page.locator('.sidebar-new-chat').click()
+  assert.equal(await list.evaluate(node => node.scrollTop), 0)
+  assert.equal(await list.locator('[aria-current=true]').textContent(), 'Новый чат')
+  assert.equal(await list.getByRole('heading').first().textContent(), 'Сегодня')
+  // The next visible chat can differ from the next record in storage.
+  await list.locator('[aria-current=true]').click({ button: 'right' })
+  await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Удалить' }).click()
+  assert.equal(await list.locator('[aria-current=true]').textContent(), 'Тема 59')
+})
+
+rendererTest('chat sidebar grows into free space and respects a saved width', async page => {
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-workspace').click()
+  const width = async () => (await page.locator('.sidebar-body').boundingBox()).width
+  assert.equal(await width(), 216)
+  await page.setViewportSize({ width: 1220, height: 744 })
+  assert.equal(await width(), 258)
+  const title = page.locator('.sidebar-chat-title').first()
+  const before = await title.boundingBox()
+  await title.hover()
+  assert.equal((await title.boundingBox()).width, before.width)
+  await page.locator('.sidebar-resizer').press('ArrowLeft')
+  assert.equal(await width(), 246)
+  await page.reload()
+  await page.locator('#sidebar-workspace').click()
+  assert.equal(await width(), 246)
+})
+
 rendererTest('stub chats switch messages, run in background, rename, create new, and delete cleanly', async page => {
   await page.clock.install()
   await page.goto(rendererUrl)
@@ -913,6 +1091,40 @@ rendererTest('opening the workspace creates a default tab and closing the last t
   await tabs.first().press('Delete')
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
   assert.equal(await toggle.evaluate(node => node === document.activeElement), true)
+})
+
+rendererTest('context menus open at the pointer even near the bottom edge and switches have no artificial delay', async page => {
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-workspace').click()
+  await sendMessage(page, 'Проверка меню')
+  const chat = page.locator('.sidebar-chat-button').first()
+  await chat.waitFor()
+  const open = y => chat.evaluate((button, y) => {
+    button.dispatchEvent(new MouseEvent('contextmenu', { clientX: 24, clientY: y, bubbles: true }))
+    const menu = document.querySelector('.zipply-context-menu')
+    const motion = menu.getAnimations().find(a => a.id === 'context-menu-open')
+    if (!motion) return null
+    motion.pause()
+    motion.currentTime = 0
+    const offset = new DOMMatrix(getComputedStyle(menu).transform).m42
+    motion.finish()
+    return offset
+  }, y)
+  assert.equal(await open(20), null)
+  await page.keyboard.press('Escape')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.ok(await open(20) < 0)
+  await page.keyboard.press('Escape')
+  assert.ok(await open(695) > 0)
+  await page.keyboard.press('Escape')
+  await page.locator('#sidebar-profile').click()
+  const timings = await page.evaluate(() => {
+    const settings = getComputedStyle(document.querySelector('.settings-workspace'))
+    const knob = getComputedStyle(document.querySelector('.settings-switch'), '::after')
+    return [settings.transitionProperty, knob.transitionDelay]
+  })
+  assert.match(timings[0], /transform/)
+  assert.ok(timings[1].split(',').every(t => parseFloat(t) === 0))
 })
 
 rendererTest('new chats start with a temporary title and smoothly roll to the permanent title after two seconds', async page => {
@@ -1077,6 +1289,15 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   assert.equal(await providersTab.getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
   assert.equal(await settingsView.locator('#settings-panel-providers').isVisible(), true)
+  const connection = settingsView.locator('#settings-guest-connection-card')
+  const models = settingsView.locator('#settings-models-card')
+  const previousSize = page.viewportSize()
+  await page.setViewportSize({ width: 1440, height: 860 })
+  const left = await connection.boundingBox()
+  const right = await models.boundingBox()
+  assert.ok(left.x + left.width < right.x && Math.abs(left.y - right.y) < 1)
+  await page.setViewportSize(previousSize)
+  assert.ok((await models.boundingBox()).y > (await connection.boundingBox()).y)
 
   const providerGroup = settingsView.getByRole('radiogroup', { name: 'Провайдер' })
   assert.equal(await providerGroup.isVisible(), true)
@@ -1116,8 +1337,8 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
 
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Голос' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).count(), 0)
-  assert.equal(await settingsView.locator('#settings-tts-soon-card').getAttribute('aria-disabled'), 'true')
-  assert.notEqual(await settingsView.locator('#settings-tts-soon-card').getAttribute('inert'), null)
+  assert.equal(await settingsView.locator('#settings-local-stt-row').isVisible(), true)
+  assert.equal(await settingsView.locator('#settings-tts-soon-card').count(), 0)
 
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.locator('#settings-panel-agent').isVisible(), true)
@@ -1224,7 +1445,7 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   assert.match(profileMetrics.cardShadow, /0\.4px/)
   assert.ok(profileMetrics.footerTop >= profileMetrics.cardBottom - 1)
   assert.equal(profileMetrics.btnBorder, '0px')
-  assert.equal(profileMetrics.btnShadow, 'none')
+  assert.match(profileMetrics.btnShadow, /rgba\(255, 255, 255, 0\.07\).*0\.4px inset/)
 
   const searchInput = page.locator('#settings-search')
   await searchInput.fill('Гостевой')
@@ -1807,6 +2028,9 @@ rendererTest('responses render nested Markdown, tasks, aligned tables, code, and
   assert.match(await reply.textContent(), /Цена: \(\$\) или \(\$10\) в месяц\./u)
   assert.equal(await reply.locator('img.apple-emoji').getAttribute('alt'), '✅')
   assert.equal(await reply.locator('.footnote-ref a').evaluate(link => Boolean(document.getElementById(link.hash.slice(1)))), true)
+  const backref = reply.getByRole('link', { name: 'Вернуться к тексту' })
+  assert.equal(await backref.locator('.icon-revert').isVisible(), true)
+  assert.equal(await backref.evaluate(link => Boolean(document.getElementById(link.hash.slice(1)))), true)
   assert.equal(await reply.getByRole('link', { name: 'Справка' }).getAttribute('href'), 'https://example.com/docs')
   assert.equal(await reply.getByRole('link', { name: 'Рисунок' }).getAttribute('href'), 'https://example.com/image.png')
   assert.equal(await reply.locator('img:not(.apple-emoji, .md-code-icon), a[href^="javascript:"]').count(), 0)
@@ -2086,6 +2310,7 @@ rendererTest('chat persistence saves/restores turns across reload, scrollbar/bol
   assert.equal(chatListStyles.overflowX, 'hidden')
   assert.equal(chatListStyles.overflowY, 'auto')
   assert.equal(await page.locator('.sidebar-chat-item').count(), 0)
+  assert.equal(await page.locator('.sidebar-chat-date').count(), 0)
 
   // 3. Send a message, emit stage + tool + markdown reply, and verify bold styling + persistence
   const contextValue = page.locator('#composer-context')
@@ -2248,6 +2473,7 @@ rendererTest('projects organize nested chats, show the active project path in th
   assert.equal(await path.textContent(), 'D:\\Projects\\MyApp')
   await sendMessage(page, 'Чат внутри проекта')
   assert.equal(await page.locator('.sidebar-project-sublist .sidebar-chat-item').count(), 3)
+  assert.equal(await page.locator('.sidebar-project-sublist .sidebar-chat-date').count(), 0)
 
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   const projectChat = page.locator('.sidebar-project-sublist .sidebar-chat-button').first()
@@ -2437,7 +2663,8 @@ rendererTest('file tool actions render diff badges, expandable inline diff, and 
   const editRow = page.locator('.activity-action').nth(1)
   assert.equal(await editRow.locator('.activity-diff-stat-add').textContent(), '+2')
   assert.equal(await editRow.locator('.activity-diff-stat-del').textContent(), '-1')
-  assert.equal(await editRow.locator('.activity-diag-badge').textContent(), '⚠ 1')
+  assert.equal(await editRow.locator('.activity-diag-badge').textContent(), '1')
+  assert.equal(await editRow.locator('.activity-diag-badge .icon-warning').count(), 1)
   const addBg = await editRow.locator('.activity-diff-stat-add').evaluate(el => getComputedStyle(el).backgroundColor)
   assert.equal(addBg, 'rgba(0, 0, 0, 0)')
   const fileIcon = editRow.locator('img.activity-file-icon')
@@ -2503,7 +2730,7 @@ rendererTest('file tool actions render diff badges, expandable inline diff, and 
     { requestId, approvalId: 'appr-1', approved: true }
   ])
 
-  // Second approval_request -> auto-cancelled when run ends/steers
+  // Cancelling one worker must leave unrelated approvals actionable.
   await page.evaluate(id => {
     window.__emitAgentEvent({
       type: 'approval_request',
@@ -2513,10 +2740,15 @@ rendererTest('file tool actions render diff badges, expandable inline diff, and 
       target: 'C:/temp/secret.txt',
       requestId: id
     })
-    window.__emitAgentEvent({ type: 'done', requestId: id })
+    window.__emitAgentEvent({ type: 'approval_request', approvalId: 'worker', kind: 'file', command: 'Правка', requestId: id })
+    window.__emitAgentEvent({ type: 'approval_cancelled', approvalId: 'worker', requestId: id })
   }, requestId)
 
   const card2 = page.locator('.approval-card').nth(1)
+  assert.equal(await card2.getAttribute('data-status'), 'pending')
+  assert.equal(await page.locator('.approval-card').nth(2).getAttribute('data-status'), 'cancelled')
+  assert.equal(await page.evaluate(() => window.__approvalCalls.length), 1)
+  await page.evaluate(id => window.__emitAgentEvent({ type: 'done', requestId: id }), requestId)
   assert.equal(await card2.getAttribute('data-status'), 'cancelled')
   assert.equal(await card2.locator('.approval-card-status').textContent(), 'Отменено')
 })
@@ -2961,9 +3193,14 @@ rendererTest('Файлы tab browses tree, previews/edits files with diagnostics
   await filesPanel.getByRole('button', { name: 'Редактировать файл' }).click()
   const editor = filesPanel.locator('.ws-editor')
   await editor.fill('export const value = 2 // ERR\nconsole.log(value)\n')
+  await filesPanel.getByRole('button', { name: /^Файлы и изменения/ }).click()
+  await filesPanel.getByRole('button', { name: /^Изменения/ }).click()
+  await filesPanel.getByRole('button', { name: 'Файлы', exact: true }).click()
+  assert.equal(await editor.inputValue(), 'export const value = 2 // ERR\nconsole.log(value)\n')
   await filesPanel.getByRole('button', { name: 'Сохранить (Ctrl+S)' }).click()
   await filesPanel.locator('.ws-diag-pill[data-has-errors="true"]').waitFor()
-  assert.equal(await filesPanel.locator('.ws-diag-pill').textContent(), '⚠ 1')
+  assert.equal(await filesPanel.locator('.ws-diag-pill').textContent(), '1')
+  assert.equal(await filesPanel.locator('.ws-diag-pill .icon-warning').isVisible(), true)
 
   // Back to tree, open README.md -> defaults to Норм (rendered Markdown) with Raw toggle
   await filesPanel.getByRole('button', { name: 'К списку файлов' }).click()
@@ -3133,12 +3370,18 @@ rendererTest('clicking file in timeline opens Файлы tab directly, wide pane
   await page.locator('.activity-toggle').click()
   await page.waitForFunction(() => window.__savedImageSession?.messages.some(message =>
     message.blocks?.some(block => block.tool?.imagePaths?.[0] === 'D:/Фото/shot.gif')))
-  await page.locator('.activity-images summary').click()
+  const summary = page.locator('.activity-images summary')
+  const chevron = summary.locator('.icon-chevron')
+  assert.equal(await summary.evaluate(el => getComputedStyle(el).listStyleType), 'none')
+  assert.match(await chevron.evaluate(el => getComputedStyle(el).maskImage), /^url\(/)
+  await summary.press('Enter')
   await page.locator('.activity-images img').click()
   await page.locator('dialog.media-lightbox[open]').waitFor()
+  await page.locator('.media-lightbox-zoom-group .icon-minus').waitFor()
+  await page.locator('.media-lightbox-zoom-group .icon-add').waitFor()
   await page.keyboard.press('Escape')
   await page.locator('.activity-action-file-link', { hasText: 'shot.gif' }).click()
-  await page.locator('.ws-folder-bar button', { hasText: 'D:/Фото' }).waitFor()
+  await page.locator('.ws-folder-bar button[aria-label$="D:/Фото"]', { hasText: 'Фото' }).waitFor()
   await page.locator('.activity-action-file-link', { hasText: 'src/main.ts' }).click()
 
   const filesPanel = page.getByRole('tabpanel', { name: 'Файлы', exact: true })
@@ -3357,7 +3600,7 @@ rendererTest('right panel Терминал view attaches to AI sessions from tim
 
   // ANSI green color rendered cleanly on span
   const passColor = await screen.locator('.xterm-rows span', { hasText: 'PASS' }).evaluate(el => getComputedStyle(el).color)
-  assert.equal(passColor, 'rgb(122, 214, 150)')
+  assert.equal(passColor, 'rgb(38, 188, 104)')
   assert.equal(await termPanel.locator('.ws-term-origin-badge').textContent(), 'AI')
 
   // Create new interactive user terminal, focus screen directly (no bottom composer bar), type, Ctrl+C, clear, close
@@ -3688,6 +3931,11 @@ rendererTest('plan mode applies once, replaces steps, and persists the plan and 
   const chip = page.locator('#composer-plan-chip')
   const plan = page.locator('.agent-plan')
   assert.equal(await chip.isVisible(), false)
+  await page.locator('#starter-plan').click()
+  assert.equal(await chip.isVisible(), true)
+  assert.equal(await page.locator('#composer-plan').getAttribute('aria-pressed'), 'true')
+  await chip.click()
+  assert.equal(await page.locator('#starter-plan').getAttribute('aria-pressed'), 'false')
   await page.locator('.composer-add').click()
   await page.locator('#composer-plan').click()
   await chip.waitFor()
@@ -3710,7 +3958,7 @@ rendererTest('plan mode applies once, replaces steps, and persists the plan and 
   })
   await plan.waitFor()
   assert.equal(await plan.count(), 1)
-  assert.equal(await plan.locator('summary span').textContent(), '1 из 2')
+  assert.equal(await plan.locator('summary > span').textContent(), '1 из 2')
   await page.setViewportSize({ width: 360, height: 640 })
   const pending = plan.locator('li[data-state=pending]')
   await pending.waitFor()
@@ -3744,7 +3992,7 @@ rendererTest('plan mode applies once, replaces steps, and persists the plan and 
   await plan.waitFor()
   assert.equal(await plan.count(), 1)
   assert.equal(await plan.locator('li').count(), 2)
-  assert.equal(await plan.locator('summary span').textContent(), '1 из 2')
+  assert.equal(await plan.locator('summary > span').textContent(), '1 из 2')
   const owner = page.locator('.activity-stage:has(.agent-plan)')
   assert.equal(await owner.locator('.activity-actions > li').count(), 0)
   assert.equal(await owner.locator('.activity-toggle').isVisible(), false)
@@ -3759,6 +4007,80 @@ rendererTest('plan mode applies once, replaces steps, and persists the plan and 
   await plan.locator('ol').waitFor({ state: 'hidden' })
   assert.equal(await result.getAttribute('data-terminal-session-id'), 'terminal-1')
   assert.equal(await result.locator('button.activity-action-target').textContent(), 'npm test')
+})
+
+rendererTest('live plan reveals rows in order and only animates changes to existing steps', async page => {
+  await setupPersistentAgent(page)
+  await sendMessage(page, 'Составь план')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const plan = page.locator('.agent-plan')
+  const opening = await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    window.__progress = plan => window.__emitAgentEvent({ requestId, type: 'plan_progress', plan })
+    window.__steps = [
+      { id: 'a', text: 'Изучить файл', status: 'in_progress' },
+      { id: 'b', text: 'Обновить таблицу', status: 'pending' },
+      { id: 'c', text: 'Запустить тесты', status: 'pending' }
+    ]
+    window.__progress(window.__steps)
+    const details = document.querySelector('.agent-plan')
+    const motions = details.getAnimations({ subtree: true })
+    const resize = motions.find(a => a.id === 'plan-size')
+    resize.pause()
+    const heights = [0, 170, 600].map(ms => {
+      resize.currentTime = ms
+      return details.querySelector('.agent-plan-panel').getBoundingClientRect().height
+    })
+    resize.finish()
+    return {
+      heights,
+      steps: motions.filter(a => a.id === 'plan-step').map(a => a.effect.getTiming().delay),
+      header: motions.some(a => a.id === 'plan-heading')
+    }
+  })
+  assert.equal(opening.header, true)
+  assert.equal(opening.steps.length, 3)
+  assert.ok(opening.steps.every((delay, i, all) => delay > (all[i - 1] ?? 0)))
+  const [start, middle, end] = opening.heights
+  assert.ok(start === 0 && middle > 0 && middle < end, JSON.stringify(opening.heights))
+
+  const result = await plan.evaluate(async details => {
+    const motions = () => details.getAnimations({ subtree: true })
+    await Promise.allSettled(motions().map(a => a.finished))
+    const last = details.querySelector('li:last-child').lastElementChild
+    const [a, b, c] = window.__steps
+    const done = { ...a, status: 'completed', result: 'Нашёл заголовки.' }
+    const next = [done, { ...b, status: 'in_progress' }, c]
+    window.__progress(next)
+    const check = motions().find(a => a.id === 'plan-check')
+    const ids = motions().map(a => a.id || a.animationName)
+    window.__progress(next)
+    const same = motions().find(a => a.id === 'plan-check') === check
+    const stable = last === details.querySelector('li:last-child').lastElementChild
+    await Promise.allSettled(motions().map(a => a.finished))
+    window.__progress([c, done, b])
+    const moved = last === details.querySelector('li:first-child').lastElementChild
+    const replay = motions().some(a => a.id === 'plan-check')
+    return { ids, same, stable, moved, replay }
+  })
+  for (const id of ['plan-result', 'plan-check', 'text-reel-roll']) assert.ok(result.ids.includes(id), id)
+  assert.ok(!result.ids.includes('plan-step') && !result.ids.includes('plan-heading'))
+  assert.ok(result.same && result.stable && result.moved && !result.replay)
+  await plan.locator('summary').press('Enter')
+  await plan.locator('ol').waitFor({ state: 'hidden' })
+  await plan.evaluate(el => {
+    window.__progress(window.__steps)
+    if (el.open || el.querySelector('ol').getAnimations({ subtree: true }).length) throw Error('Closed list animated')
+  })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await plan.locator('summary').press('Enter')
+  await plan.evaluate(el => {
+    window.__progress(window.__steps.map(step => ({ ...step, status: 'completed' })))
+    if (el.getAnimations({ subtree: true }).length) throw Error('Motion preference ignored')
+  })
+  assert.equal(await plan.locator('summary > span').textContent(), '3 из 3')
+  assert.equal(await plan.locator('ol').isVisible(), true)
 })
 
 rendererTest('plan progress restores a single compact card with step details on a narrow screen', async page => {
@@ -3782,8 +4104,34 @@ rendererTest('plan progress restores a single compact card with step details on 
   await plan.waitFor()
   assert.equal(await plan.count(), 1)
   assert.equal(await plan.locator('.agent-step-detail').count(), 3)
-  assert.deepEqual(await plan.locator('li[data-state=completed] span').evaluateAll(
-    nodes => nodes.map(node => getComputedStyle(node).color)), Array(3).fill('rgb(89, 173, 255)'))
+  const planColors = () => plan.evaluate(el => {
+    const color = selector => getComputedStyle(el.querySelector(selector)).color
+    return {
+      count: color('summary > span'),
+      done: color('li[data-state=completed]'),
+      fill: getComputedStyle(el.querySelector('li[data-state=completed] circle')).fill,
+      check: color('li[data-state=completed] .agent-step-mark'),
+      current: color('li[data-state=in_progress] .agent-step-mark'),
+      detail: color('li[data-state=completed] .agent-step-detail')
+    }
+  })
+  const initial = await planColors()
+  assert.equal(initial.done, 'rgb(41, 152, 255)')
+  assert.equal(initial.fill, 'rgb(0, 136, 255)')
+  assert.equal(initial.done, initial.count)
+  assert.equal(initial.check, initial.done)
+  assert.equal(initial.current, initial.done)
+  assert.match(initial.detail, /^rgb\((\d+), \1, \1\)$/)
+  await page.locator('#appearance-custom-color').evaluate(input => {
+    input.value = '#20a860'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const custom = await planColors()
+  assert.notEqual(custom.done, initial.done)
+  assert.equal(custom.fill, 'rgb(32, 168, 96)')
+  assert.equal(custom.detail, initial.detail)
+  await page.locator('.appearance-swatch[data-accent="#0088ff"]').evaluate(button => button.click())
+  assert.deepEqual(await planColors(), initial)
   assert.deepEqual(await plan.getByRole('img').evaluateAll(icons => icons.map(icon => icon.getAttribute('aria-label'))),
     ['Готово', 'Заблокировано', 'В работе'])
   assert.ok(await plan.evaluate(el => {
@@ -3806,7 +4154,7 @@ rendererTest('plan progress restores a single compact card with step details on 
   await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('Нет доступа к серверу'))
   await page.reload()
   await plan.waitFor()
-  assert.equal(await plan.locator('summary span').textContent(), '1 из 3')
+  assert.equal(await plan.locator('summary > span').textContent(), '1 из 3')
   assert.equal(await plan.locator('[data-state=blocked] .agent-step-detail').textContent(), 'Нет доступа к серверу')
   await page.setViewportSize({ width: 960, height: 770 })
   await capturePlan(process.env.PLAN_SCREENSHOT_WIDE)
@@ -3842,7 +4190,7 @@ rendererTest('plan updates stay in place across stages and show the full command
   }, command)
   assert.equal(await plan.count(), 1)
   assert.equal(await page.locator('.activity-stage').first().locator('.agent-plan').count(), 1)
-  assert.equal(await plan.locator('summary span').textContent(), '1 из 1')
+  assert.equal(await plan.locator('summary > span').textContent(), '1 из 1')
   await plan.locator('ol').waitFor({ state: 'hidden' })
   const stage = page.locator('.activity-stage').last()
   assert.equal(await stage.locator('.activity-actions > li').count(), 1)
@@ -3996,6 +4344,34 @@ rendererTest('manual stop via Escape restores the continue button after reload',
   await page.locator('.composer-send[data-resume="true"]').click()
   await page.waitForFunction(() => window.__continued)
   assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
+})
+
+rendererTest('retry after a network interruption extends the visible reply exactly once', async page => {
+  await setupPersistentAgent(page)
+  await page.evaluate(() => {
+    window.api.agent.getJournal = async () => window.__journal
+    window.api.agent.resume = (sessionId, settings, requestId) => { window.__resumedId = requestId }
+  })
+  await sendMessage(page, 'Составь список')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    window.__journal = { requestId, runId:'run-1', pending:true, canResume:true, partialText:'Первый пункт' }
+    window.__emitAgentEvent({ type:'token', content:'Первый пункт', roundId:'r1', requestId })
+    window.__emitAgentEvent({ type:'round_end', hasToolCalls:false, roundId:'r1', requestId })
+    window.__emitAgentEvent({ type:'error', message:'Связь прервалась', requestId })
+  })
+  await page.locator('.chat-restart-row button').click()
+  await page.waitForFunction(() => window.__resumedId)
+  await page.evaluate(() => {
+    const requestId = window.__resumedId
+    window.__emitAgentEvent({ type:'token', content:' и второй.', requestId })
+    window.__emitAgentEvent({ type:'done', requestId })
+  })
+  const reply = page.locator('.chat-reply .chat-message-assistant')
+  await reply.filter({ hasText:'Первый пункт и второй.' }).waitFor()
+  assert.equal(await reply.count(), 1)
+  assert.equal(await page.evaluate(() => window.__chatCalls.length), 1)
 })
 
 rendererTest('manual stop resumes the same reply only for the matching journal', async page => {
@@ -5741,7 +6117,7 @@ rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 acros
   await page.locator('#settings-back').click()
   await settingsView.waitFor({ state: 'hidden' })
 
-  await page.locator('#sidebar-workspace').click()
+  assert.equal(await page.locator('#sidebar-workspace').getAttribute('aria-expanded'), 'false')
 
   // 6. Minimum Electron size 320x300 keeps composer, actions popover, and model catalog inside viewport bounds
   await page.setViewportSize({ width: 320, height: 300 })
@@ -6593,11 +6969,11 @@ rendererTest('Files panel opens pdf, csv, xlsx, docx, pptx, ipynb, zip, audio, s
 
   const filesPanel = page.getByRole('tabpanel', { name: 'Файлы', exact: true })
 
-  // 1. CSV + Таблица/Raw toggle + Fullscreen modal
+  // 1. CSV + Таблица/Текст toggle + Fullscreen modal
   await filesPanel.locator('.ws-tree-row', { hasText: 'report.csv' }).click()
   await filesPanel.locator('.ws-sql-table').waitFor()
   assert.match(await filesPanel.locator('.ws-sql-table').textContent(), /Alice.*10/)
-  await filesPanel.getByRole('button', { name: 'Raw', exact: true }).click()
+  await filesPanel.getByRole('button', { name: 'Текст', exact: true }).click()
   await filesPanel.locator('.ws-code-pre').waitFor()
   await filesPanel.getByRole('button', { name: 'Таблица', exact: true }).click()
   await filesPanel.locator('.ws-sql-table').waitFor()
@@ -6853,10 +7229,25 @@ rendererTest('chunked gigabyte-style CSV paging and inline CSV cell editing with
   const filesPanel = page.getByRole('tabpanel', { name: 'Файлы', exact: true })
 
   // 1. Chunked gigabyte CSV paging & disk search
+  assert.equal(await filesPanel.locator('.workspace-card-header').isVisible(), false)
+  const tabGeometry = await page.locator('.workspace-tab[aria-selected="true"]').first().evaluate(tab => {
+    const bar = tab.closest('.workspace-toolbar')
+    const inner = tab.getBoundingClientRect()
+    const outer = bar.getBoundingClientRect()
+    return {
+      top: inner.top - outer.top, left: inner.left - outer.left, bottom: outer.bottom - inner.bottom,
+      difference: parseFloat(getComputedStyle(bar).borderRadius) - parseFloat(getComputedStyle(tab).borderRadius)
+    }
+  })
+  assert.equal(tabGeometry.top, tabGeometry.bottom)
+  assert.equal(tabGeometry.left, tabGeometry.top)
+  assert.equal(tabGeometry.difference, tabGeometry.top)
   await filesPanel.locator('.ws-tree-row', { hasText: 'gigantic.csv' }).click()
   await filesPanel.locator('.ws-chunk-bar').waitFor()
   assert.match(await filesPanel.locator('.ws-sql-table').textContent(), /first_chunk/)
-  await filesPanel.getByRole('button', { name: 'След. фрагмент ›' }).click()
+  const nextChunk = filesPanel.getByRole('button', { name: 'След. фрагмент', exact: true })
+  assert.equal(await nextChunk.locator('.icon-chevron-right').isVisible(), true)
+  await nextChunk.click()
   await page.waitForFunction(() => document.querySelector('.ws-sql-table')?.textContent?.includes('second_chunk'))
   await filesPanel.locator('.ws-chunk-search').fill('needle')
   await filesPanel.getByRole('button', { name: 'Найти', exact: true }).click()
@@ -6866,16 +7257,67 @@ rendererTest('chunked gigabyte-style CSV paging and inline CSV cell editing with
   // 2. Inline CSV cell double-click editing + Save
   await filesPanel.locator('.ws-tree-row', { hasText: 'small.csv' }).click()
   await filesPanel.locator('.ws-sql-table').waitFor()
+  const sortByName = filesPanel.locator('.ws-dt-sort-btn', { hasText: 'Name' })
+  await sortByName.click()
+  assert.equal(await sortByName.innerText(), 'Name')
+  assert.equal(await filesPanel.locator('th[aria-sort="ascending"] .icon-chevron-up').isVisible(), true)
+  const sortColor = await filesPanel.locator('.ws-dt-sort-dir').evaluate(el => getComputedStyle(el).color)
+  assert.equal(sortColor, 'rgb(41, 152, 255)')
+  await sortByName.click()
+  assert.equal(await filesPanel.locator('th[aria-sort="descending"] .icon-chevron').isVisible(), true)
+  await sortByName.click()
+  assert.equal(await filesPanel.locator('.ws-dt-sort-dir').count(), 0)
   const scoreCell = filesPanel.locator('.ws-sql-table tbody td.ws-dt-editable', { hasText: '10' })
+  const cellBounds = await scoreCell.boundingBox()
   await scoreCell.dblclick()
   const cellInput = filesPanel.locator('.ws-dt-cell-input')
+  assert.deepEqual(await scoreCell.boundingBox(), cellBounds)
+  const editorBounds = await cellInput.boundingBox()
+  assert.ok(editorBounds.x > cellBounds.x && editorBounds.x + editorBounds.width < cellBounds.x + cellBounds.width)
+  assert.equal(await scoreCell.evaluate(el => getComputedStyle(el).color), sortColor)
+  assert.match(await cellInput.evaluate(el => getComputedStyle(el).boxShadow), /0\.4px inset/)
+  await cellInput.fill('123456789012345678901234567890')
+  await cellInput.press('Escape')
+  assert.deepEqual(await scoreCell.boundingBox(), cellBounds)
+  await scoreCell.dblclick()
   await cellInput.fill('42')
   await cellInput.press('Enter')
-  await filesPanel.getByRole('button', { name: 'Сохранить*' }).click()
+  assert.equal(await filesPanel.locator('.ws-csv-select').isDisabled(), true)
+  await filesPanel.getByText('Alice', { exact: true }).click()
+  await filesPanel.locator('.ws-csv-search').fill('missing')
+  const options = filesPanel.getByRole('button', { name: 'Действия с таблицей' })
+  await options.click()
+  const menu = await filesPanel.locator('.ws-csv-options').boundingBox()
+  const anchor = await options.boundingBox()
+  assert.ok(Math.abs(menu.x + menu.width - anchor.x - anchor.width) < 2)
+  assert.equal(await filesPanel.getByRole('button', { name: 'Удалить строку' }).isDisabled(), true)
+  await page.keyboard.press('Escape')
+  assert.equal(await filesPanel.locator('.ws-csv-options').isVisible(), false)
+  await filesPanel.locator('.ws-csv-search').fill('')
+  const save = filesPanel.getByRole('button', { name: 'Сохранить', exact: true })
+  assert.equal(await save.isEnabled(), true)
+  const box = await save.boundingBox()
+  const panelBox = await filesPanel.boundingBox()
+  assert.ok(box && panelBox && box.x >= panelBox.x && box.x + box.width <= panelBox.x + panelBox.width)
+  await page.locator('.composer-send').evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    if (!el.contains(document.elementFromPoint(x + width / 2, y + height / 2))) throw Error('Send is covered')
+  })
+  await save.click()
   await page.waitForFunction(() => (window.__savedCsv || []).length === 1)
   const saved = await page.evaluate(() => window.__savedCsv[0])
   assert.equal(saved.rel, 'small.csv')
-  assert.equal(saved.content, 'Name,Score\nAlice,42')
+  assert.equal(saved.content, 'Name,Score\nAlice,42\n')
+  await page.setViewportSize({ width: 320, height: 300 })
+  await options.click()
+  const narrowMenu = await filesPanel.locator('.ws-csv-options').boundingBox()
+  assert.ok(narrowMenu.y >= 0 && narrowMenu.y + narrowMenu.height <= 300)
+  await page.keyboard.press('Escape')
+  await filesPanel.getByRole('button', { name: 'Добавить строку' }).click()
+  assert.equal(await filesPanel.locator('.ws-sql-table tbody tr').count(), 2)
+  await options.click()
+  await filesPanel.getByRole('button', { name: 'Удалить строку' }).click()
+  assert.equal(await filesPanel.locator('.ws-sql-table tbody tr').count(), 1)
 })
 
 rendererTest('plugins MCP section opens cleanly, applies quick preset, tests server, imports JSON, adapts to 400px, and returns to chat', async page => {
@@ -6957,15 +7399,25 @@ rendererTest('plugins MCP section opens cleanly, applies quick preset, tests ser
   const pluginsBtn = page.locator('#sidebar-plugins')
   await pluginsBtn.click()
   await page.locator('#plugins-workspace').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('#plugins-add-btn .icon-add').isVisible(), true)
+  assert.equal(await page.locator('#plugins-add-btn').innerText(), 'Добавить')
   assert.equal(await page.evaluate(() => document.body.dataset.section), 'plugins')
   assert.equal(await page.locator('#window-workspace').isVisible(), false)
 
   // Apply Context7 preset & save (check sliding thumb & animated editor reveal)
+  assert.equal(await page.getByRole('button', { name: 'Вставить JSON' }).count(), 1)
+  assert.equal(await page.locator('#plugins-empty-state .plugins-preset-btn > .pack-icon').count(), 4)
   await page.locator('#plugins-empty-state .plugins-preset-btn').first().click()
   await page.locator('#plugins-mcp-editor').waitFor({ state: 'visible' })
   await page.waitForFunction(() => document.querySelector('#plugins-mcp-editor .plugins-segments[data-thumb-ready="true"]') !== null)
   const thumbW = await page.evaluate(() => getComputedStyle(document.querySelector('#plugins-mcp-editor .plugins-segment-thumb')).width)
   assert.ok(parseFloat(thumbW) > 20)
+  await page.setViewportSize({ width: 320, height: 540 })
+  assert.equal(await page.locator('.plugins-header').isVisible(), false)
+  assert.equal(await page.locator('#plugins-empty-state').isVisible(), false)
+  assert.ok(await page.locator('#plugins-editor-title').evaluate(e => e.scrollHeight <= e.clientHeight && e.scrollWidth <= e.clientWidth))
+  assert.ok(await page.locator('.plugins-content').evaluate(e => e.scrollWidth <= e.clientWidth))
+  await page.setViewportSize({ width: 960, height: 700 })
   await page.locator('#plugins-form-save').click()
   await page.locator('.plugins-server-card').first().waitFor({ state: 'visible' })
 
@@ -7348,6 +7800,29 @@ rendererTest('model handoff preserves draft on cancel and sends only the chosen 
   assert.match(history[0].content, /первый запрос/)
   assert.equal(history.at(-1).content, 'моя правка')
   assert.ok(JSON.stringify(history).length < 3000)
+})
+
+rendererTest('an unsettled request always checks the journal before a model switch or retry', async page => {
+  page.setDefaultTimeout(4500)
+  await setupPersistentAgent(page, true)
+  await page.evaluate(() => { document.querySelector('#composer-model').dataset.modelId = 'first' })
+  await sendMessage(page, 'Продолжай работу')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const { requestId } = window.__chatCalls[0]
+    window.__emitAgentEvent({ type:'error', message:'Операция не завершена.', pendingOperation:true, requestId })
+    document.querySelector('#composer-model').dataset.modelId = 'second'
+  })
+  await page.getByRole('button', { name:'Проверить запрос и продолжить' }).click()
+  await page.getByRole('button', { name:'Повторить проверку журнала' }).waitFor()
+  await page.evaluate(() => {
+    const { requestId } = window.__chatCalls[0]
+    localStorage.setItem('__journal', JSON.stringify({ requestId, canResume:true, runId:'first-run', pending:true }))
+  })
+  await page.locator('.chat-restart-row button').click()
+  await page.waitForFunction(() => window.__continued)
+  assert.equal(await page.locator('.model-handoff').count(), 0)
+  assert.equal(await page.evaluate(() => window.__chatCalls.length), 1)
 })
 
 rendererTest('model handoff works on restart and keeps the full history if requested', async page => {

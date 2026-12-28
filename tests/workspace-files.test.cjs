@@ -173,6 +173,20 @@ test('create, rename, and delete workspace files/dirs safely enforce root contai
   }
 })
 
+test('live previews respect POSIX case and clearing one chat leaves parallel work visible', () => {
+  const live = load('src/renderer/src/services/liveFileStreams.ts')
+  const write = (folder, file, requestId) => live.upsertLiveFileStream(folder, file,
+    { requestId, content: file, toolName: 'write_file' })
+  write('/home/test', 'A.ts', 'one')
+  write('/home/test', 'a.ts', 'two')
+  assert.equal(live.listLiveFileStreams('/home/test').length, 2)
+  live.clearWorkspaceLiveFileStreams('/home/test', 'one')
+  assert.equal(live.listLiveFileStreams('/home/test').length, 1)
+  assert.equal(live.getLiveFileStream('/home/test', 'a.ts').content, 'a.ts')
+  write('C:\\Workspace', 'One.ts', 'next')
+  assert.equal(live.getLiveFileStream('c:/workspace', 'one.ts').content, 'One.ts')
+})
+
 test('external file links keep drive roots, POSIX roots and network shares intact', () => {
   const { splitAbsoluteFile } = load('src/renderer/src/services/workspaceContext.ts')
   assert.deepEqual(splitAbsoluteFile('D:\\shot.png'), { folderPath: 'D:/', filePath: 'shot.png' })

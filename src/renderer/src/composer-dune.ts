@@ -180,8 +180,8 @@ export function createComposerDune(options: ComposerDuneOptions): ComposerDuneCo
     atlasKey: "",
     acw: 0,
     ach: 0,
-    accentStr: "#0088ff",
-    accentRgb: [0, 136, 255] as [number, number, number],
+    accentStr: "#2998ff",
+    accentRgb: [41, 152, 255] as [number, number, number],
     baseRgb: [224, 224, 230] as [number, number, number],
     rgbKey: "",
     gw: 0,
@@ -198,13 +198,13 @@ export function createComposerDune(options: ComposerDuneOptions): ComposerDuneCo
   const gauss = (): number => (rnd() + rnd() + rnd() - 1.5) / 1.5
 
   function refreshColors(): void {
-    const rawAccent = getComputedStyle(field).getPropertyValue("--accent").trim() || "#0088ff"
+    const rawAccent = getComputedStyle(field).getPropertyValue("--accent-ink").trim() || "#2998ff"
     if (E.rgbKey === rawAccent) return
     E.accentStr = rawAccent
     samp.width = 2
     samp.height = 2
     sctx.setTransform(1, 0, 0, 1, 0, 0)
-    sctx.fillStyle = "#0088ff"
+    sctx.fillStyle = "#2998ff"
     sctx.fillStyle = rawAccent
     sctx.fillRect(0, 0, 2, 2)
     const d = sctx.getImageData(0, 0, 1, 1).data

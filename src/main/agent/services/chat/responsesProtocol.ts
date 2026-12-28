@@ -1,5 +1,7 @@
 import type { OpenAiMessage, ResponsesOutputItem } from '../../core/ContextCompactor'
 import { checkProviderError, parseProviderChunk } from './providerError'
+import { readProviderStream } from './providerStream'
+import type { RequestDeadline } from './requestDeadline'
 import {
   normalizeUsage,
   type ChatConfig,
@@ -155,9 +157,10 @@ export function buildResponsesBody(
 export async function parseResponsesJson(
   response: Response,
   onContentChunk?: (chunk: string) => void,
-  onReasoningChunk?: (reasoningChunk: string) => void
+  onReasoningChunk?: (reasoningChunk: string) => void,
+  deadline?: RequestDeadline
 ): Promise<ChatResponse> {
-  const json = await response.json()
+  const json = await (deadline ? deadline.wait(response.json()) : response.json())
   checkProviderError(json)
   const toolCalls: ToolCallChunk[] = []
   const responsesOutput = responsesOutputItems(json?.output)
@@ -192,22 +195,15 @@ export async function parseResponsesStream(
   response: Response,
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void,
-  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void
+  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
+  deadline?: RequestDeadline
 ): Promise<ChatResponse> {
-  if (!response.body) {
-    throw new Error('Response body is empty')
-  }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
   let contentBuf = ''
   let reasoningBuf = ''
   let usage: ChatResponseUsage | undefined
   let completionStatus: ChatResponseStatus = 'truncated_stream'
   let incompleteReason: string | undefined
-  let seenTerminalEvent = false
-  let terminalOutput: ResponsesOutputItem[] = []
+  let terminalOutput: ResponsesOutputItem[] | undefined
   const completedItems = new Map<number, ResponsesOutputItem>()
   type StreamCall = ToolCallChunk & { streamId: string }
   const orderedCalls: StreamCall[] = []
@@ -245,26 +241,26 @@ export async function parseResponsesStream(
     if (!trimmed.startsWith('data:')) return false
     const payload = trimmed.slice(5).trim()
     if (!payload) return false
-    if (payload === '[DONE]') {
-      void reader.cancel().catch(() => {})
-      return true
-    }
+    if (payload === '[DONE]') return true
     const event = parseProviderChunk(payload)
 
     if (event.type === 'response.reasoning_summary_text.delta' || event.type === 'response.reasoning_text.delta') {
       const delta = typeof event.delta === 'string' ? event.delta : ''
       if (delta) {
+        deadline?.progress()
         reasoningBuf += delta
         onReasoningChunk?.(delta)
       }
     } else if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
       const delta = typeof event.delta === 'string' ? event.delta : ''
       if (delta) {
+        deadline?.progress()
         contentBuf += delta
         onContentChunk?.(delta)
       }
     } else if (event.type === 'response.output_item.added') {
       if (event.item?.type === 'function_call') {
+        deadline?.progress()
         const entry = registerCall(typeof event.output_index === 'number' ? event.output_index : undefined, event.item)
         if (entry.name) {
           onToolCallChunk?.(entry.streamId, entry.name, '', entry.argumentsJson)
@@ -278,6 +274,7 @@ export async function parseResponsesStream(
         entry = registerCall(typeof event.output_index === 'number' ? event.output_index : undefined, { id: event.item_id })
       }
       if (delta) {
+        deadline?.progress()
         entry.argumentsJson += delta
         onToolCallChunk?.(entry.streamId, entry.name, delta, entry.argumentsJson)
       }
@@ -293,22 +290,9 @@ export async function parseResponsesStream(
         if (index !== undefined) completedItems.set(index, event.item)
         if (event.item.type === 'function_call') registerCall(index, event.item, true)
       }
-    } else if (event.type === 'response.incomplete') {
-      seenTerminalEvent = true
-      completionStatus = 'incomplete'
-      terminalOutput = responsesOutputItems(event.response?.output)
-      incompleteReason = typeof event.response?.incomplete_details?.reason === 'string'
-        ? event.response.incomplete_details.reason
-        : 'incomplete'
-      if (event.response?.usage) {
-        usage = normalizeUsage(event.response.usage)
-      }
-      void reader.cancel().catch(() => {})
-      return true
-    } else if (event.type === 'response.completed' || event.type === 'response.done') {
-      seenTerminalEvent = true
-      terminalOutput = responsesOutputItems(event.response?.output)
-      if (event.response?.status === 'incomplete') {
+    } else if (event.type === 'response.incomplete' || event.type === 'response.completed' || event.type === 'response.done') {
+      if (Array.isArray(event.response?.output)) terminalOutput = responsesOutputItems(event.response.output)
+      if (event.type === 'response.incomplete' || event.response?.status === 'incomplete') {
         completionStatus = 'incomplete'
         incompleteReason = typeof event.response?.incomplete_details?.reason === 'string'
           ? event.response.incomplete_details.reason
@@ -319,47 +303,21 @@ export async function parseResponsesStream(
       if (event.response?.usage) {
         usage = normalizeUsage(event.response.usage)
       }
-      void reader.cancel().catch(() => {})
       return true
     }
     return false
   }
 
-  try {
-    readStream: while (true) {
-      const { done, value } = await reader.read()
-      if (done) {
-        const rest = decoder.decode()
-        if (rest) buffer += rest
-        if (buffer.trim()) processLine(buffer.trim())
-        break
-      }
-
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''
-
-      for (const line of lines) {
-        if (processLine(line.trim())) break readStream
-      }
-    }
-  } catch (error) {
-    void reader.cancel().catch(() => {})
-    throw error
-  } finally {
-    reader.releaseLock()
-  }
-
-  if (!seenTerminalEvent) {
-    completionStatus = 'truncated_stream'
-  }
+  await readProviderStream(response, processLine, { deadline })
 
   const byOutputIndex = <T>(entries: Map<number, T>): T[] =>
     [...entries].sort(([a], [b]) => a - b).map(([, value]) => value)
-  const responsesOutput = terminalOutput.length ? terminalOutput : byOutputIndex(completedItems)
-  const completeOutputCalls = terminalOutput.flatMap((item, index) =>
+  // An explicit empty output supersedes tentative tool previews. Only fall
+  // back to streamed calls when a compatible router omitted output altogether.
+  const responsesOutput = terminalOutput ?? byOutputIndex(completedItems)
+  const calls = terminalOutput?.flatMap((item, index) =>
     item.type === 'function_call' ? [registerCall(index, item, true)] : [])
-  const calls = terminalOutput.length ? completeOutputCalls : [...new Set([...byOutputIndex(callsByIndex), ...orderedCalls])]
+    ?? [...new Set([...byOutputIndex(callsByIndex), ...orderedCalls])]
   const toolCalls: ToolCallChunk[] = calls.map((tc) => ({
     id: tc.id,
     name: tc.name,
@@ -368,12 +326,20 @@ export async function parseResponsesStream(
   }))
 
   const terminalText = responsesOutputText(responsesOutput)
-  if (!contentBuf && terminalText.content) onContentChunk?.(terminalText.content)
-  if (!reasoningBuf && terminalText.reasoningContent) onReasoningChunk?.(terminalText.reasoningContent)
+  // Some routers send only a prefix as deltas and the complete text at the end.
+  // Extend only an exact prefix so the displayed reply and stored history agree.
+  if (terminalText.content.length > contentBuf.length && terminalText.content.startsWith(contentBuf)) {
+    onContentChunk?.(terminalText.content.slice(contentBuf.length))
+    contentBuf = terminalText.content
+  }
+  if (terminalText.reasoningContent.length > reasoningBuf.length && terminalText.reasoningContent.startsWith(reasoningBuf)) {
+    onReasoningChunk?.(terminalText.reasoningContent.slice(reasoningBuf.length))
+    reasoningBuf = terminalText.reasoningContent
+  }
 
   return {
-    content: contentBuf || terminalText.content,
-    reasoningContent: reasoningBuf || terminalText.reasoningContent,
+    content: contentBuf,
+    reasoningContent: reasoningBuf,
     toolCalls,
     ...(responsesOutput.length ? { responsesOutput } : {}),
     usage,

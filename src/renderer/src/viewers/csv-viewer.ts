@@ -1,3 +1,5 @@
+import { controlIcon, selectWithIcon } from '../control-icon'
+import { workspacePopoverButton } from '../workspace-popover'
 import type {
   TextChunkQueryRequest,
   TextChunkQueryResult,
@@ -6,6 +8,7 @@ import type {
 import { formatByteSize } from '../services/workspaceContext'
 import {
   parseCsvText,
+  serializeCsvFile,
   serializeCsvRows,
   sortCsvRows,
   type CsvDelimiter,
@@ -27,6 +30,7 @@ export function renderWorkspaceCsvViewer(
     nextOffsetBytes?: number
     readTextChunk?: (req: TextChunkQueryRequest) => Promise<WorkspaceFilesResult<TextChunkQueryResult>>
     onSaveText?: (nextText: string) => Promise<void>
+    onDirtyChange?: (dirty: boolean) => void
   }
 ): void {
   let delimiter: CsvDelimiter = opts.defaultDelimiter ?? 'auto'
@@ -46,6 +50,7 @@ export function renderWorkspaceCsvViewer(
 
   let parsed: ParsedCsvTable = parseCsvText(currentText, delimiter)
   let dirty = false
+  let revision = 0
   let saving = false
   let selectedSourceRowIdx: number | null = null
 
@@ -55,8 +60,10 @@ export function renderWorkspaceCsvViewer(
   const topBar = document.createElement('div')
   topBar.className = 'ws-sql-bar'
 
-  const leftControls = document.createElement('div')
-  leftControls.className = 'ws-csv-controls'
+  const options = document.createElement('div')
+  options.className = 'ws-csv-options'
+  options.popover = 'auto'
+  const more = workspacePopoverButton(options, 'Действия с таблицей', 'more')
 
   const delimSelect = document.createElement('select')
   delimSelect.className = 'ws-csv-select'
@@ -80,27 +87,27 @@ export function renderWorkspaceCsvViewer(
   const headersBtn = document.createElement('button')
   headersBtn.type = 'button'
   headersBtn.className = 'ws-segmented-btn ws-csv-headers-btn'
-  headersBtn.textContent = 'Заголовки'
+  headersBtn.textContent = 'Первая строка — заголовки'
   headersBtn.ariaPressed = 'true'
 
   const searchInput = document.createElement('input')
   searchInput.type = 'search'
   searchInput.className = 'ws-sql-input ws-csv-search'
-  searchInput.placeholder = opts.truncated ? 'Фильтр фрагмента…' : 'Поиск по таблице…'
+  searchInput.placeholder = opts.truncated ? 'Фильтр фрагмента…' : 'Поиск'
   searchInput.ariaLabel = 'Поиск по таблице'
   searchInput.spellcheck = false
 
-  leftControls.append(delimSelect, headersBtn, searchInput)
-
-  const rightControls = document.createElement('div')
-  rightControls.className = 'ws-sql-controls'
+  const delimiterRow = document.createElement('label')
+  delimiterRow.append('Разделитель', selectWithIcon(delimSelect))
+  options.append(delimiterRow, headersBtn)
+  topBar.append(searchInput)
 
   const copyCsvBtn = document.createElement('button')
   copyCsvBtn.type = 'button'
   copyCsvBtn.className = 'ws-btn ws-btn-ghost'
   copyCsvBtn.textContent = 'Копировать CSV'
   copyCsvBtn.title = 'Скопировать текущую таблицу'
-  rightControls.append(copyCsvBtn)
+  options.append(copyCsvBtn)
 
   const isEditable = Boolean(opts.onSaveText && !opts.truncated)
   const addRowBtn = document.createElement('button')
@@ -110,8 +117,9 @@ export function renderWorkspaceCsvViewer(
   if (isEditable) {
     addRowBtn.type = 'button'
     addRowBtn.className = 'ws-btn ws-btn-ghost'
-    addRowBtn.textContent = '+ Строка'
+    addRowBtn.append(controlIcon('add'), 'Строка')
     addRowBtn.title = 'Добавить новую строку'
+    addRowBtn.ariaLabel = 'Добавить строку'
 
     delRowBtn.type = 'button'
     delRowBtn.className = 'ws-btn ws-btn-ghost'
@@ -124,7 +132,8 @@ export function renderWorkspaceCsvViewer(
     saveBtn.title = 'Сохранить изменения (Ctrl+S)'
     saveBtn.disabled = true
 
-    rightControls.append(addRowBtn, delRowBtn, saveBtn)
+    options.append(delRowBtn)
+    topBar.append(addRowBtn, saveBtn)
   }
 
   const pagerGroup = document.createElement('div')
@@ -136,17 +145,15 @@ export function renderWorkspaceCsvViewer(
   prevBtn.className = 'ws-icon-btn ws-sql-page-btn'
   prevBtn.title = 'Предыдущая страница'
   prevBtn.ariaLabel = 'Предыдущая страница'
-  prevBtn.textContent = '‹'
+  prevBtn.append(controlIcon('chevron-left'))
   const nextBtn = document.createElement('button')
   nextBtn.type = 'button'
   nextBtn.className = 'ws-icon-btn ws-sql-page-btn'
   nextBtn.title = 'Следующая страница'
   nextBtn.ariaLabel = 'Следующая страница'
-  nextBtn.textContent = '›'
+  nextBtn.append(controlIcon('chevron-right'))
   pagerGroup.append(statsLabel, prevBtn, nextBtn)
-  rightControls.append(pagerGroup)
-
-  topBar.append(leftControls, rightControls)
+  topBar.append(more, options)
 
   const contentHost = document.createElement('div')
   contentHost.className = 'ws-sql-grid-wrap zipply-scroll'
@@ -179,12 +186,12 @@ export function renderWorkspaceCsvViewer(
       chunkPrevBtn = document.createElement('button')
       chunkPrevBtn.type = 'button'
       chunkPrevBtn.className = 'ws-btn ws-btn-ghost'
-      chunkPrevBtn.textContent = '‹ Пред. фрагмент'
+      chunkPrevBtn.append(controlIcon('chevron-left'), 'Пред. фрагмент')
 
       chunkNextBtn = document.createElement('button')
       chunkNextBtn.type = 'button'
       chunkNextBtn.className = 'ws-btn ws-btn-ghost'
-      chunkNextBtn.textContent = 'След. фрагмент ›'
+      chunkNextBtn.append('След. фрагмент', controlIcon('chevron-right'))
 
       chunkEndBtn = document.createElement('button')
       chunkEndBtn.type = 'button'
@@ -207,17 +214,21 @@ export function renderWorkspaceCsvViewer(
       chunkBar.append(nav)
     }
 
-    root.append(topBar, chunkBar, contentHost)
+    root.append(topBar, chunkBar)
   } else {
-    root.append(topBar, contentHost)
+    root.append(topBar)
   }
+  root.append(contentHost, pagerGroup)
 
   body.replaceChildren(root)
 
   const syncEditButtons = (): void => {
     if (!isEditable) return
+    opts.onDirtyChange?.(dirty)
+    delimSelect.disabled = dirty
+    delimSelect.title = dirty ? 'Сначала сохраните изменения в таблице' : 'Разделитель столбцов'
     saveBtn.disabled = !dirty || saving
-    saveBtn.textContent = saving ? 'Сохранение…' : (dirty ? 'Сохранить*' : 'Сохранить')
+    saveBtn.textContent = saving ? 'Сохранение…' : 'Сохранить'
     delRowBtn.disabled = selectedSourceRowIdx === null
   }
 
@@ -284,10 +295,14 @@ export function renderWorkspaceCsvViewer(
     saving = true
     syncEditButtons()
     try {
-      const nextText = serializeCsvRows(parsed.rows, parsed.delimiter)
+      const submitted = revision
+      const nextText = serializeCsvFile(parsed, currentText)
       await opts.onSaveText(nextText)
       currentText = nextText
-      dirty = false
+      dirty = revision !== submitted
+    } catch {
+      // The parent viewer reports the write error and handles merge conflicts.
+      dirty = true
     } finally {
       saving = false
       syncEditButtons()
@@ -327,12 +342,8 @@ export function renderWorkspaceCsvViewer(
     let sorted = filtered
     if (sort) {
       const sortedRows = sortCsvRows(filtered.map(item => item.row), sort.col, sort.dir)
-      const remaining = [...filtered]
-      sorted = sortedRows.map(rowRef => {
-        const matchIdx = remaining.findIndex(item => item.row === rowRef)
-        if (matchIdx === -1) return { sourceIdx: -1, row: rowRef }
-        return remaining.splice(matchIdx, 1)[0]
-      })
+      const byRow = new Map(filtered.map(item => [item.row, item]))
+      sorted = sortedRows.map(row => byRow.get(row)!)
     }
 
     const totalRows = sorted.length
@@ -379,6 +390,10 @@ export function renderWorkspaceCsvViewer(
     const selectedDisplayIdx = selectedSourceRowIdx !== null
       ? pageEntries.findIndex(entry => entry.sourceIdx === selectedSourceRowIdx)
       : -1
+    if (selectedDisplayIdx < 0 && selectedSourceRowIdx !== null) {
+      selectedSourceRowIdx = null
+      syncEditButtons()
+    }
 
     renderDataTable(contentHost, {
       columns,
@@ -400,8 +415,8 @@ export function renderWorkspaceCsvViewer(
         if (!targetRow) return
         while (targetRow.length <= colIndex) targetRow.push('')
         targetRow[colIndex] = nextValue
+        revision++
         dirty = true
-        syncEditButtons()
         render()
       } : undefined,
       onSort: colIndex => {
@@ -466,6 +481,8 @@ export function renderWorkspaceCsvViewer(
       const colCount = Math.max(1, parsed.maxCols)
       const newRow = Array.from({ length: colCount }, () => '')
       parsed.rows.push(newRow)
+      parsed.maxCols = colCount
+      revision++
       selectedSourceRowIdx = parsed.rows.length - 1
       dirty = true
       const bodyLen = hasHeaders ? parsed.rows.length - 1 : parsed.rows.length
@@ -476,6 +493,8 @@ export function renderWorkspaceCsvViewer(
     delRowBtn.addEventListener('click', () => {
       if (selectedSourceRowIdx === null || selectedSourceRowIdx < 0 || selectedSourceRowIdx >= parsed.rows.length) return
       parsed.rows.splice(selectedSourceRowIdx, 1)
+      options.hidePopover()
+      revision++
       selectedSourceRowIdx = null
       dirty = true
       render()

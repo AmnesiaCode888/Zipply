@@ -84,7 +84,7 @@ export function bindResizablePanel({ toggle, content, onOpenChange, canToggle, .
   })
   host.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !isOpen() || event.defaultPrevented || event.isComposing ||
-      document.querySelector(':popover-open')) return
+      document.querySelector(':popover-open') || (event.target instanceof Element && event.target.closest('dialog[open]'))) return
     if (event.target !== toggle && !panel.contains(event.target as Node)) return
     event.preventDefault()
     if (resize.cancel()) return

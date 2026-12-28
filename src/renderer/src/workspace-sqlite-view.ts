@@ -1,3 +1,4 @@
+import { controlIcon } from './control-icon'
 import type {
   SqliteCellValue,
   SqliteQueryRequest,
@@ -94,13 +95,13 @@ export function renderWorkspaceSqliteViewer(
   prevBtn.className = 'ws-icon-btn ws-sql-page-btn'
   prevBtn.title = 'Предыдущая страница'
   prevBtn.ariaLabel = 'Предыдущая страница'
-  prevBtn.textContent = '‹'
+  prevBtn.append(controlIcon('chevron-left'))
   const nextBtn = document.createElement('button')
   nextBtn.type = 'button'
   nextBtn.className = 'ws-icon-btn ws-sql-page-btn'
   nextBtn.title = 'Следующая страница'
   nextBtn.ariaLabel = 'Следующая страница'
-  nextBtn.textContent = '›'
+  nextBtn.append(controlIcon('chevron-right'))
   pagerGroup.append(rangeLabel, prevBtn, nextBtn)
 
   rightControls.append(modeGroup, pagerGroup)

@@ -85,11 +85,13 @@ export function parseCsvText(
   let row: string[] = []
   let field = ''
   let inQuotes = false
+  let startedField = false
   let maxCols = 0
 
   const pushRow = (): boolean => {
     row.push(field)
     field = ''
+    startedField = false
     if (row.length > maxCols) maxCols = row.length
     rows.push(row)
     row = []
@@ -110,6 +112,7 @@ export function parseCsvText(
         field += ch
       }
     } else if (ch === '"' && field.length === 0) {
+      startedField = true
       inQuotes = true
     } else if (ch === resolved) {
       row.push(field)
@@ -122,7 +125,7 @@ export function parseCsvText(
     }
   }
 
-  const hasRemaining = field.length > 0 || row.length > 0 || inQuotes
+  const hasRemaining = startedField || field.length > 0 || row.length > 0
   if (hasRemaining && (maxRows === undefined || maxRows <= 0 || rows.length < maxRows)) {
     pushRow()
   }
@@ -182,5 +185,14 @@ export function serializeCsvRows(
     }
     return value
   }
-  return rows.map(row => row.map(cell => quoteCell(cell ?? '')).join(delimiter)).join(lineEnding)
+  return rows.map(row => row.length === 1 && row[0] === ''
+    ? '""'
+    : row.map(cell => quoteCell(cell ?? '')).join(delimiter)).join(lineEnding)
+}
+
+export function serializeCsvFile(table: ParsedCsvTable, original: string): string {
+  const ending = original.includes('\r\n') ? '\r\n' : '\n'
+  const bom = original.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const trailing = table.rows.length && /[\r\n]$/.test(original) ? ending : ''
+  return bom + serializeCsvRows(table.rows, table.delimiter, ending) + trailing
 }

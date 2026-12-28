@@ -119,11 +119,15 @@ export class TelegramBotClient {
     payload?: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<T> {
+    // A stalled delivery blocks the bridge's ordered queue, including interactive
+    // prompts and final cleanup. Allow the requested long-poll interval first.
+    const pollMs = method === 'getUpdates' && typeof payload?.timeout === 'number' ? payload.timeout * 1000 : 0
+    const deadline = AbortSignal.timeout(30_000 + Math.max(0, pollMs))
     const res = await this.fetchImpl(`${this.baseUrl}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload ?? {}),
-      signal
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline
     })
     const json = (await res.json()) as { ok?: boolean; result?: T; error_code?: number; description?: string }
     if (!res.ok || !json.ok) {

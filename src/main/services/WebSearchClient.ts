@@ -2,6 +2,7 @@ import * as fs from 'fs/promises'
 import * as os from 'os'
 import * as path from 'path'
 import { ZIPPLY_CODE_API_BASE_URL, type AuthMode } from '../../shared/auth'
+import { withAbort } from './withAbort'
 
 const TAVILY_SEARCH_URL = 'https://api.tavily.com/search'
 const ZIPPLY_SEARCH_URL = `${ZIPPLY_CODE_API_BASE_URL}/tools/search`
@@ -87,17 +88,28 @@ export async function resolveGuestTavilyKey(config?: WebSearchConfigContext): Pr
   return typeof process.env.TAVILY_API_KEY === 'string' ? process.env.TAVILY_API_KEY.trim() : ''
 }
 
-async function runWithTimeout<T>(abortSignal: AbortSignal | undefined, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS)
-  const onParentAbort = (): void => controller.abort()
-  abortSignal?.addEventListener('abort', onParentAbort, { once: true })
-  try {
-    return await fn(controller.signal)
-  } finally {
-    clearTimeout(timer)
-    abortSignal?.removeEventListener('abort', onParentAbort)
+async function postSearch(transport: typeof fetch, url: string, payload: Record<string, unknown>, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const response = await withAbort(transport(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal
+  }), signal)
+  // Headers alone don't complete the search. Bound success and error bodies alike.
+  const data = await withAbort(response.json(), signal).catch(error => {
+    if (response.ok || signal.aborted) throw error
+    return null
+  })
+  if (!response.ok) {
+    const body = data as { detail?: { error?: string }; error?: string | { message?: string }; message?: string } | null
+    const reason = typeof body?.error === 'string' ? body.error : body?.error?.message
+    const message = url === TAVILY_SEARCH_URL
+      ? body?.detail?.error || reason || body?.message
+      : body?.message || reason
+    throw new Error(`${url === TAVILY_SEARCH_URL ? 'Ошибка Tavily Search' : 'Ошибка поиска Zipply'}: ${message || 'HTTP ' + response.status}`)
   }
+  return data
 }
 
 /**
@@ -112,27 +124,12 @@ export async function executeWebSearch(
 ): Promise<WebSearchOutput> {
   const transport = config?.requestTransport ?? fallbackTransport
   const query = params.query.trim()
+  const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS)
+  const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout
+  signal.throwIfAborted()
 
   if (config?.authMode === 'zipply') {
-    const response = await runWithTimeout(abortSignal, signal =>
-      transport(resolveZipplySearchUrl(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query }),
-        signal
-      })
-    )
-    if (!response.ok) {
-      let errText = `HTTP ${response.status}`
-      try {
-        const body = (await response.json()) as { message?: string; error?: { message?: string } | string }
-        errText = (typeof body.message === 'string' && body.message) ||
-          (typeof body.error === 'string' ? body.error : body.error?.message) ||
-          errText
-      } catch {}
-      throw new Error(`Ошибка поиска Zipply: ${errText}`)
-    }
-    const data = (await response.json()) as {
+    const data = await postSearch(transport, resolveZipplySearchUrl(), { query }, signal) as {
       snippets?: string
       sources?: Array<{ title?: string; url?: string; domain?: string }>
       answer?: string
@@ -168,7 +165,7 @@ export async function executeWebSearch(
     }
   }
 
-  const apiKey = await resolveGuestTavilyKey(config)
+  const apiKey = await withAbort(resolveGuestTavilyKey(config), signal)
   if (!apiKey) {
     throw new Error('Не задан API-ключ Tavily. Укажите его в настройках («Провайдер и модели» → Tavily API-ключ) или в файле `.tavily`.')
   }
@@ -185,24 +182,7 @@ export async function executeWebSearch(
   if (params.includeDomains?.length) payload.include_domains = params.includeDomains.map(d => d.trim())
   if (params.excludeDomains?.length) payload.exclude_domains = params.excludeDomains.map(d => d.trim())
 
-  const response = await runWithTimeout(abortSignal, signal =>
-    transport(TAVILY_SEARCH_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal
-    })
-  )
-  if (!response.ok) {
-    let errText = `HTTP ${response.status}`
-    try {
-      const body = (await response.json()) as { detail?: { error?: string }; error?: string; message?: string }
-      errText = body?.detail?.error || body?.error || body?.message || errText
-    } catch {}
-    throw new Error(`Ошибка Tavily Search: ${errText}`)
-  }
-
-  const data = (await response.json()) as {
+  const data = await postSearch(transport, TAVILY_SEARCH_URL, payload, signal) as {
     answer?: string
     results?: Array<{ title?: string; url?: string; content?: string }>
   }

@@ -230,7 +230,8 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     await settingsNav.getByRole('tab', { name: 'Голос' }).click()
     assert.equal(await settingsView.getByRole('radiogroup', { name: 'Источник распознавания речи' }).count(), 0)
     assert.equal(await page.locator('#settings-model-voice').count(), 0)
-    assert.equal(await page.locator('#settings-tts-soon-card').getAttribute('aria-disabled'), 'true')
+    assert.equal(await settingsView.locator('#settings-local-stt-row').isVisible(), true)
+    assert.equal(await settingsView.locator('#settings-tts-soon-card').count(), 0)
 
     await settingsNav.getByRole('tab', { name: 'Система' }).click()
     assert.equal((await page.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').releaseVersion}`)
@@ -275,8 +276,9 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await page.locator('#model-catalog-refresh').isVisible(), true)
 
     const longCyberBtn = page.locator('.model-options button[value="deepseek-v4-1-flash-1017-uncensored"]')
+    // Opening the catalog focuses the selected model and may already show its card.
     await longCyberBtn.hover()
-    await page.locator('#model-hover-card').waitFor({ state: 'visible' })
+    await page.locator('#model-hover-card', { hasText: 'Long name uncensored cybersecurity MoE model' }).waitFor({ state: 'visible' })
     assert.equal(await longCyberBtn.getAttribute('data-overflow'), 'true')
     const btnBox = await longCyberBtn.boundingBox()
     assert.ok(btnBox && pickerBox && btnBox.x + btnBox.width <= pickerBox.x + pickerBox.width + 1, 'button overflows 260px picker')

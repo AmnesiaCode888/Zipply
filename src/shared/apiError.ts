@@ -135,7 +135,7 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   if (/task budget (exceeded|changed)|invalid task budget/.test(reason))
     return 'Сервер отклонил параметры оплаты. Проверьте версию приложения и сервера.'
   if (/wallet approval required/.test(reason)) return 'Оплата из кошелька недоступна. Проверьте тариф и настройку доплаты в разделе «Баланс и подписка».'
-  if (/request released/.test(reason)) return 'Резерв снят. Запрос можно отправить заново.'
+  if (/request released/.test(reason)) return 'Резерв снят. Готовый ответ недоступен. Попробуйте позже или смените модель.'
   if (/idempotency conflict/.test(reason)) return 'Содержимое запроса изменилось. Автоматический повтор остановлен.'
   if (/request confirmed/.test(reason)) return 'Этот запрос уже оплачен. Автоматический повтор остановлен.'
   if (/request (reserved|pending)/.test(reason)) return 'Запрос уже в работе. Дождитесь его завершения.'

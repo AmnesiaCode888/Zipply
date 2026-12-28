@@ -4,6 +4,8 @@ import { subscribeOpenWorkspaceFile, subscribeOpenWorkspaceTerminal } from './se
 import { bindWorkspaceTabs } from './workspace-tabs'
 
 const mobileLayoutQuery = window.matchMedia('(max-width: 629px)')
+// Two minimum panel widths, the chat column and their gutters need 830px.
+const singlePanelQuery = window.matchMedia('(width < 830px)')
 
 const sidebar = document.querySelector<HTMLElement>('.sidebar')
 const sidebarBackdrop = sidebar?.querySelector<HTMLElement>('#sidebar-backdrop')
@@ -94,7 +96,7 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
     storageKey: 'zipply_sidebar_width_v1',
     canToggle: () => document.body.dataset.section !== 'plugins',
     onOpenChange: open => {
-      if (open && mobileLayoutQuery.matches && workspacePanelHandle?.isOpen()) {
+      if (open && singlePanelQuery.matches && workspacePanelHandle?.isOpen()) {
         workspacePanelHandle.setOpen(false)
       }
       syncSidebarContent(open)
@@ -158,7 +160,7 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
     onOpenChange: open => {
       if (open) {
         tabs.ensureDefaultTab()
-        if (mobileLayoutQuery.matches && sidebarPanelHandle?.isOpen()) {
+        if (singlePanelQuery.matches && sidebarPanelHandle?.isOpen()) {
           sidebarPanelHandle.setOpen(false)
         }
       }
@@ -196,10 +198,13 @@ window.addEventListener('zipply:settings-tab-selected', () => {
   }
 })
 
-mobileLayoutQuery.addEventListener('change', event => {
+singlePanelQuery.addEventListener('change', event => {
   if (event.matches && sidebarPanelHandle?.isOpen() && workspacePanelHandle?.isOpen()) {
     sidebarPanelHandle.setOpen(false)
   }
+})
+
+mobileLayoutQuery.addEventListener('change', () => {
   syncCollapsedControlsFn?.(sidebarPanelHandle?.isOpen() ?? false)
   syncBackdrops()
 })

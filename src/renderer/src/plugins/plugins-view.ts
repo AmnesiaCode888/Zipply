@@ -176,6 +176,13 @@ function createIcon(iconClass: string): HTMLElement {
   return span
 }
 
+function createAddButton(label: string, style: string): HTMLButtonElement {
+  const button = el('button', 'settings-action-btn ' + style)
+  button.type = 'button'
+  button.append(createIcon('icon-add'), label)
+  return button
+}
+
 function formatEndpointLine(server: McpServerPublicView): string {
   if (server.transport === 'http') return server.url || ''
   return [server.command || '', ...(server.args || [])].filter(Boolean).join(' ')
@@ -232,16 +239,15 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   const header = el('header', 'plugins-header')
   const headerTitle = el('div', 'plugins-header-title')
   const heading = el('h2', 'plugins-title', 'MCP-серверы')
-  const subtitle = el('p', 'plugins-subtitle', 'Подключение внешних сервисов, баз данных и инструментов')
+  const subtitle = el('p', 'plugins-subtitle')
   headerTitle.append(heading, subtitle)
 
   const headerActions = el('div', 'plugins-header-actions')
   const jsonTopBtn = el('button', 'settings-action-btn', 'Вставить JSON')
   jsonTopBtn.id = 'plugins-json-btn'
   jsonTopBtn.type = 'button'
-  const addTopBtn = el('button', 'settings-action-btn settings-action-primary', '+ Добавить')
+  const addTopBtn = createAddButton('Добавить', 'settings-action-primary')
   addTopBtn.id = 'plugins-add-btn'
-  addTopBtn.type = 'button'
   headerActions.append(jsonTopBtn, addTopBtn)
   header.append(headerTitle, headerActions)
 
@@ -380,8 +386,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   setCollapseOpen(customHeadersCollapse.shell, false)
   const customHeadersWrap = el('div', 'plugins-kv-wrap')
   const customHeadersList = el('div', 'plugins-kv-list')
-  const addHeaderBtn = el('button', 'settings-action-btn settings-action-subtle', '+ Добавить заголовок')
-  addHeaderBtn.type = 'button'
+  const addHeaderBtn = createAddButton('Добавить заголовок', 'settings-action-subtle')
   addHeaderBtn.addEventListener('click', () => {
     customHeaders.push({ key: '', value: '', isSecret: true, hasExistingSecret: false })
     renderKvRows(customHeadersList, customHeaders, 'Заголовок (напр. X-API-Key)')
@@ -458,8 +463,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   const envWrap = el('div', 'plugins-kv-wrap')
   const envLabel = el('span', 'settings-row-label', 'Переменные окружения и секреты')
   const envList = el('div', 'plugins-kv-list')
-  const addEnvBtn = el('button', 'settings-action-btn settings-action-subtle', '+ Добавить переменную')
-  addEnvBtn.type = 'button'
+  const addEnvBtn = createAddButton('Добавить переменную', 'settings-action-subtle')
   addEnvBtn.addEventListener('click', () => {
     envRows.push({ key: '', value: '', isSecret: true, hasExistingSecret: false })
     renderKvRows(envList, envRows, 'Имя (напр. GITHUB_TOKEN)')
@@ -547,40 +551,20 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   editorCard.append(editorInner)
 
   // --- Empty state & Presets ---
-  const emptyCard = el('section', 'settings-card plugins-empty')
+  const emptyCard = el('section', 'plugins-empty')
   emptyCard.id = 'plugins-empty-state'
-  const emptyHero = el('div', 'plugins-empty-hero')
-  const emptyIconWrap = el('div', 'plugins-empty-icon')
-  emptyIconWrap.append(createIcon('icon-plugins'))
-  const emptyTitle = el('h3', 'plugins-empty-title', 'Пока нет подключённых MCP-серверов')
-  const emptyDesc = el(
-    'p',
-    'plugins-empty-desc',
-    'Добавьте сервер по ссылке, локальной команде или вставьте готовый JSON из документации.'
-  )
-  const emptyActions = el('div', 'plugins-empty-actions')
-  const emptyAddBtn = el('button', 'settings-action-btn settings-action-primary', 'Добавить сервер')
-  emptyAddBtn.type = 'button'
-  const emptyJsonBtn = el('button', 'settings-action-btn', 'Вставить JSON')
-  emptyJsonBtn.type = 'button'
-  emptyActions.append(emptyAddBtn, emptyJsonBtn)
-  emptyHero.append(emptyIconWrap, emptyTitle, emptyDesc, emptyActions)
-
-  const presetsBlock = el('div', 'plugins-presets-block')
-  presetsBlock.append(el('span', 'plugins-presets-label', 'Быстрый старт — готовые шаблоны'))
+  const presetsLabel = el('h3', 'plugins-presets-label', 'Шаблоны подключения')
   const presetsGrid = el('div', 'plugins-presets-grid')
   for (const preset of MCP_PRESETS) {
     presetsGrid.append(createPresetButton(preset))
   }
-  presetsBlock.append(presetsGrid)
-  emptyCard.append(emptyHero, presetsBlock)
+  emptyCard.append(presetsLabel, presetsGrid)
 
   // --- Server list + summary + smooth inline presets drawer ---
   const summaryBar = el('div', 'plugins-summary-bar')
   summaryBar.hidden = true
   const summaryText = el('span', 'plugins-summary-text text-reel')
-  const summaryPresetsToggle = el('button', 'settings-action-btn settings-action-subtle', '+ Из шаблона')
-  summaryPresetsToggle.type = 'button'
+  const summaryPresetsToggle = createAddButton('Из шаблона', 'settings-action-subtle')
   summaryPresetsToggle.setAttribute('aria-expanded', 'false')
 
   const inlinePresetsCollapse = createCollapse('plugins-collapse-gap-card')
@@ -601,11 +585,9 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   const serverList = el('div', 'plugins-server-list')
   serverList.id = 'plugins-server-list'
 
-  const footerNote = el('p', 'plugins-footer-note', 'Другие типы плагинов и наборы навыков появятся в следующих обновлениях.')
-
-  inner.append(editorCard, emptyCard, summaryBar, inlinePresetsCollapse.shell, serverList, footerNote)
+  inner.append(header, statusBar, editorCard, emptyCard, summaryBar, inlinePresetsCollapse.shell, serverList)
   scrollWrap.append(inner)
-  main.append(header, statusBar, scrollWrap)
+  main.append(scrollWrap)
   host.append(topbarWrap, main)
 
   function createPresetButton(preset: McpPresetTemplate): HTMLButtonElement {
@@ -614,7 +596,10 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     btn.dataset.presetId = preset.id
     const head = el('div', 'plugins-preset-head')
     head.append(el('span', 'plugins-preset-name', preset.label), el('span', 'settings-value-tag', preset.badge))
-    btn.append(head, el('span', 'plugins-preset-desc', preset.description))
+    const icons: Record<string, string> = {
+      context7: 'icon-document', github: 'icon-branch', filesystem: 'icon-folder', postgres: 'icon-data'
+    }
+    btn.append(createIcon(icons[preset.id] ?? 'icon-plugins'), head, el('span', 'plugins-preset-desc', preset.description))
     btn.addEventListener('click', () => openPresetForm(preset))
     return btn
   }
@@ -767,11 +752,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   function openEditorForm(seed?: McpServerUpsertInput, existing?: McpServerPublicView): void {
     editingId = existing?.id
     editingExisting = existing
-    editorOpen = true
-    editorCard.hidden = false
-    editorCard.inert = false
-    setCollapseOpen(inlinePresetsCollapse.shell, false)
-    summaryPresetsToggle.setAttribute('aria-expanded', 'false')
+    showEditor()
 
     const source = seed ?? existing
     setTransport(source?.transport ?? 'http')
@@ -843,12 +824,22 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   function openJsonEditor(): void {
     editingId = undefined
     editingExisting = undefined
+    showEditor()
+    setEditorMode('json')
+  }
+
+  let returnTo: HTMLButtonElement | null = null
+  let listScrollTop = 0
+
+  function showEditor(): void {
+    returnTo = host.querySelector<HTMLButtonElement>('button:focus')
+    listScrollTop = scrollWrap.scrollTop
+    scrollWrap.scrollTop = 0
     editorOpen = true
     editorCard.hidden = false
     editorCard.inert = false
     setCollapseOpen(inlinePresetsCollapse.shell, false)
     summaryPresetsToggle.setAttribute('aria-expanded', 'false')
-    setEditorMode('json')
   }
 
   function closeEditor(): void {
@@ -858,6 +849,10 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     editingId = undefined
     editingExisting = undefined
     setFormError('')
+    scrollWrap.scrollTop = listScrollTop
+    const target = returnTo?.offsetWidth ? returnTo : addTopBtn
+    target.focus({ preventScroll: true })
+    returnTo = null
   }
 
   function buildHeadersForSave(): McpKeyValueInput[] {
@@ -1224,6 +1219,9 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
 
   function syncSummaryAndEmptyState(): void {
     const hasServers = servers.length > 0
+    subtitle.textContent = hasServers
+      ? 'Подключение внешних сервисов, баз данных и инструментов'
+      : 'Подключите первый сервер вручную или выберите шаблон.'
     emptyCard.hidden = hasServers
     summaryBar.hidden = !hasServers
     if (!hasServers) {
@@ -1275,9 +1273,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     window.dispatchEvent(new CustomEvent('zipply:set-section', { detail: { section: 'workspace' } }))
   })
   addTopBtn.addEventListener('click', () => openEditorForm())
-  emptyAddBtn.addEventListener('click', () => openEditorForm())
   jsonTopBtn.addEventListener('click', () => openJsonEditor())
-  emptyJsonBtn.addEventListener('click', () => openJsonEditor())
   formCancelBtn.addEventListener('click', closeEditor)
   jsonCancelBtn.addEventListener('click', closeEditor)
   formSaveBtn.addEventListener('click', () => { void handleFormSubmit() })

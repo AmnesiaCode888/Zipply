@@ -31,6 +31,7 @@ export interface CompactorOptions {
   maxContextTokens?: number
   maxHistoryMessages?: number
   activeWindowTurns?: number
+  compactionHistoryLength?: number
   summarize?: (messages: OpenAiMessage[]) => Promise<string>
   force?: boolean
   taskState?: AgentTaskState
@@ -429,6 +430,23 @@ export class ContextCompactor {
       ? Math.max(1, Math.floor(initialTokens * 0.7))
       : baseBudget
 
+    // A follow-up can move both the last user boundary and the last tool
+    // exchange. Rebuild the interrupted slice first. The runner still checks
+    // the exact transcript hash for each chunk before using a saved answer.
+    let followUp: OpenAiMessage[] = []
+    const priorLength = options.compactionHistoryLength
+    if (priorLength && Number.isSafeInteger(priorLength) && priorLength > 0) {
+      let count = 0
+      const boundary = messages.findIndex((message, index) => {
+        if (!index || message.name === this.RUNTIME_CONTEXT_NAME || message.name === this.RESUME_CONTEXT_NAME) return false
+        return count++ === priorLength
+      })
+      if (boundary > 1 && this.isRealUserMessage(messages[boundary])) {
+        followUp = messages.slice(boundary)
+        messages = messages.slice(0, boundary)
+      }
+    }
+
     // Build the summary from original observations, before any lossy masking.
     const summarize = (slice: OpenAiMessage[]) => this.summarizeHistory(slice, options)
     const precomputed = options.precomputedSummary as { splitIndex: number; summary: string; sliceSignature?: string } | undefined
@@ -488,6 +506,7 @@ export class ContextCompactor {
         })
       }
     }
+    if (followUp.length) result.push(...followUp)
     if (this._estimateTokens(result, meta) > budget) result = this.maskStaleToolOutputs(result, 4)
     // Retain every remaining call/result pair and shorten large tool outputs
     // as a last resort; the explicit marker tells the model to reread.

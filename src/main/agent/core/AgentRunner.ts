@@ -5,6 +5,7 @@ import { AgentBase } from './AgentBase'
 import type { ToolBase, ToolExecutionPolicy, ToolResult } from './ToolBase'
 import { Blackboard, normalizeAgentTaskState, type AgentTaskState } from './Blackboard'
 import { debugLogger } from '../../services/DebugLogger'
+import { withAbort } from '../../services/withAbort'
 import { summaryOutputLimit, summaryPrompt, validSummary } from './CompactionSummary'
 import { ContextCompactor, OpenAiMessage } from './ContextCompactor'
 import { ChatService, ChatConfig, ChatResponseUsage } from '../services/ChatService'
@@ -51,6 +52,7 @@ import {
 import { RunVerification, type WorkspaceCheck } from './RunVerification'
 import { resolveExpectsWorkspaceChange } from './workspaceChangeIntent'
 import { ExplorationProgress } from './ExplorationProgress'
+import { RoundProgress, type RoundObservation } from './RoundProgress'
 import { compactVisualHistory, latestVisualType, visualPrompt } from './VisualContext'
 import * as fs from 'fs/promises'
 import * as path from 'path'
@@ -144,6 +146,20 @@ export class AgentRunner {
     }, { sessionId, runId: agentRunId })
     const stages = new RunStages(agentRunId, safeEmit)
     const unverifiedCriteria = (): string[] => verification.unverifiedCriteria().map((c) => c.text)
+    let toolSchemaTokens = 0
+    const bgState: {
+      summary: { splitIndex: number; summary: string; sliceSignature: string } | null
+      promise: Promise<void> | null
+      abort: AbortController | null
+      epoch: number
+      status: 'idle' | 'running' | 'ready'
+    } = {
+      summary: null,
+      promise: null,
+      abort: null,
+      epoch: 0,
+      status: 'idle'
+    }
     const invalidateBgSummary = (): void => {
       bgState.epoch++
       bgState.summary = null
@@ -158,7 +174,7 @@ export class AgentRunner {
       const message = detail instanceof Error ? detail.message : detail
       invalidateBgSummary()
       stages.close()
-      if (!taskOutcome) {
+      if (!taskOutcome && !abortSignal?.aborted) {
         verification.refreshPending(blackboard)
         await verification.recheckLiveFiles(abortSignal)
       }
@@ -233,9 +249,12 @@ export class AgentRunner {
 
     let rulesSession: ProjectRulesSession
     try {
-      rulesSession = await ProjectRulesLoader.loadInitial(config.workspacePath, blackboard, config)
+      abortSignal?.throwIfAborted()
+      const initial = ProjectRulesLoader.loadInitial(config.workspacePath, blackboard, config)
+      rulesSession = await (abortSignal ? withAbort(initial, abortSignal) : initial)
     } catch (err) {
-      await finish('error', `Не удалось прочитать правила проекта: ${err instanceof Error ? err.message : String(err)}`)
+      if (abortSignal?.aborted) await finish('cancelled', 'Операция отменена пользователем.')
+      else await finish('error', `Не удалось прочитать правила проекта: ${err instanceof Error ? err.message : String(err)}`)
       return
     }
 
@@ -258,10 +277,19 @@ export class AgentRunner {
       const canonicalUserPromptPath = await canonicalPath(rawUserPromptPath).catch(() => path.resolve(rawUserPromptPath))
       blackboard.setArtifact('userPromptCanonicalPath', canonicalUserPromptPath, false)
       if (config.systemPrompt === undefined) {
-        const rawPrompt = await fs.readFile(canonicalUserPromptPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
-          if (err?.code === 'ENOENT') return ''
-          throw err
-        })
+        let rawPrompt = ''
+        try {
+          rawPrompt = await fs.readFile(canonicalUserPromptPath, { encoding: 'utf8', signal: abortSignal })
+        } catch (error) {
+          if (abortSignal?.aborted) {
+            await finish('cancelled', 'Операция отменена пользователем.')
+            return
+          }
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            await finish('error', `Не удалось прочитать пользовательские инструкции: ${error instanceof Error ? error.message : String(error)}`)
+            return
+          }
+        }
         const trimmedPrompt = rawPrompt.trim()
         if (countUtf8Bytes(trimmedPrompt) <= MAX_USER_PROMPT_BYTES) {
           userPromptContent = trimmedPrompt
@@ -385,9 +413,9 @@ export class AgentRunner {
         appliedSteers
       }
     }
-    const publishHistory = async (appliedSteers?: readonly string[]): Promise<void> => {
+    const publishHistory = async (appliedSteers?: readonly string[], saved?: RunJournalCheckpoint): Promise<void> => {
       publishPlan()
-      if (!parentBlackboard && config.onRunCheckpoint) await config.onRunCheckpoint(checkpoint(appliedSteers))
+      if (!parentBlackboard && config.onRunCheckpoint) await config.onRunCheckpoint(saved ?? checkpoint(appliedSteers))
       safeEmit({ type: 'history', messages: historySinceStart() })
     }
 
@@ -401,7 +429,7 @@ export class AgentRunner {
     }
     let registeredTools = agent.getTools()
     let lastAccessMode = config.accessMode
-    let toolSchemaTokens = Math.ceil(JSON.stringify(toolDefs).length / 3.2)
+    toolSchemaTokens = Math.ceil(JSON.stringify(toolDefs).length / 3.2)
     const refreshToolDefs = (): void => {
       const current = agent.getTools()
       const modeChanged = readOnlyMode !== isReadOnly() || lastAccessMode !== config.accessMode
@@ -438,35 +466,16 @@ export class AgentRunner {
     const resultCache = new Map<string, import('./ToolExecutor').CachedToolResult>()
     blackboard.setArtifact('verification', verification, false)
     blackboard.setArtifact('mutatedPaths', mutatedPaths, false)
-    let lastFailedCall = ''
-    let repeatedFailures = 0
-    let lastFailedRound = -1
-    let lastNoProgressFingerprint = recentStepFingerprints.at(-1) ?? ''
-    let repeatedNoProgress = 0
-    for (let i = recentStepFingerprints.length - 2; i >= 0 && recentStepFingerprints[i] === lastNoProgressFingerprint; i--) repeatedNoProgress++
+    const roundProgress = new RoundProgress(recentStepFingerprints)
     let bookkeepingRounds = 0
-    let lastNoProgressRound = -1
-    let noProgressWarningStage = 0
-    let consecutiveEmptyPolls = 0
-    let lastEmptyPollRound = -1
-    let oscillationCount = 0
     let lastEditTargetKey = ''
     let consecutiveSameTargetEdits = 0
-    const MAX_REPEATED_FAILURES = 6
-    const MAX_REPEATED_NO_PROGRESS = 6
-    const MAX_OSCILLATIONS = 3
     let madeWorkspaceChange = resumed && config.resumeHasAppliedMutation === true
     let hasMutations = madeWorkspaceChange
     const resetExploration = (): void => {
       exploration = new ExplorationProgress()
-      lastNoProgressFingerprint = ''
-      recentStepFingerprints.length = 0
-      oscillationCount = 0
-      repeatedNoProgress = 0
-      noProgressWarningStage = 0
+      roundProgress.reset()
       bookkeepingRounds = 0
-      lastFailedCall = ''
-      repeatedFailures = 0
     }
     const advanceBlocked = (reason: string): boolean => {
       const state = blackboard.getTaskState()
@@ -486,25 +495,15 @@ export class AgentRunner {
         content: '<system_reminder>Repeated attempts yielded no new results. Leave this step blocked. Work on the newly active independent step.</system_reminder>' })
       return true
     }
-    let attemptedPlanRecovery = false
+    let completedAtPlanReminder = -1
     let attemptedDeliveryRecovery = false
     let attemptedVerificationRecovery = false
     let wasCompacted = false
+    // Keep successful chunks until the compacted history is durable. A later
+    // chunk may lose its connection or the process may stop mid-compaction.
+    let compactionSummaries = config.compactionSummaries ?? {}
     let lastProgressHint: string | undefined
     let stageStepId: string | undefined
-    const bgState: {
-      summary: { splitIndex: number; summary: string; sliceSignature: string } | null
-      promise: Promise<void> | null
-      abort: AbortController | null
-      epoch: number
-      status: 'idle' | 'running' | 'ready'
-    } = {
-      summary: null,
-      promise: null,
-      abort: null,
-      epoch: 0,
-      status: 'idle'
-    }
     const attachmentMeta = config.attachmentMeta ?? createAttachmentResolutionMap()
     blackboard.setArtifact('attachmentMeta', attachmentMeta, false)
     const resolvedContextLength = getModelContextLength(config.model, config.contextLength)
@@ -554,6 +553,9 @@ export class AgentRunner {
       }
       stages.endTurn()
       stageStepId = undefined
+      completedAtPlanReminder = -1
+      attemptedDeliveryRecovery = false
+      attemptedVerificationRecovery = false
       resetExploration()
       invalidateBgSummary()
       const steerTexts = cleaned.map(entry => entry.text)
@@ -600,7 +602,6 @@ export class AgentRunner {
       iteration++
       const roundId = `${agentRunId}:${iteration}`
       let restoredThisRound = resumed && iteration === 1
-      const previews = new Map<string, Promise<void>>()
       const uiCallId = (callId: string): string => `${agentRunId}:${iteration}:${callId}`
 
       const summaryModel = config.fastModel?.trim() || config.model || ''
@@ -617,13 +618,24 @@ export class AgentRunner {
       }
       const summarizeWithSignal = async (oldMessages: OpenAiMessage[], signalOverride?: AbortSignal): Promise<string> => {
         const effectiveSignal = signalOverride ?? abortSignal
+        const managed = config.authMode === 'zipply'
+        const backgroundRequest = Boolean(signalOverride || parentBlackboard || config.backgroundRequest)
+        const save = managed && !backgroundRequest ? config.onRunCheckpoint : undefined
+        const signature = save ? ContextCompactor.computeSliceSignature(toSavedHistory(oldMessages)) : ''
+        const previous = compactionSummaries[signature]
+        if (previous && validSummary(previous)) return previous
         const summaryConfig: ChatConfig = {
           ...config,
-          model: summaryModel,
-          backgroundRequest: true,
+          model: summaryModel, backgroundRequest,
+          trackOperation: save ? key => save({
+            ...checkpoint(), pendingOperation: key, pendingSummary: signature
+          }) : undefined,
+          recoverSummary: true,
           sessionId: undefined,
           contextLength: summaryWindow,
-          stream: false,
+          // A long summary can outlast the unary timeout. Stream privately
+          // so model progress renews the deadline without rendering the text.
+          stream: managed,
           maxTokens: summaryOutputLimit(summaryLimit, ContextCompactor._estimateTokens(oldMessages)),
           reasoningEffort: config.reasoningEffort === 'none' ? 'none' : 'low'
         }
@@ -634,7 +646,8 @@ export class AgentRunner {
             return await ChatService.chat(cfg, msgs, undefined, undefined, undefined, undefined, effectiveSignal)
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
-            if (cfg.reasoningEffort === 'none' && /reasoning.*mandatory|cannot be disabled/i.test(msg)) {
+            const rejected = err instanceof Error && 'status' in err && (err.status === 400 || err.status === 422)
+            if ((!managed || rejected) && cfg.reasoningEffort === 'none' && /reasoning.*mandatory|cannot be disabled/i.test(msg)) {
               return await ChatService.chat({ ...cfg, reasoningEffort: 'low' }, msgs, undefined, undefined, undefined, undefined, effectiveSignal)
             }
             throw err
@@ -647,8 +660,20 @@ export class AgentRunner {
           ]
           const result = await chatForSummary(summaryConfig, summaryMessages)
           recordUsage(result.usage, estimateUsage(summaryMessages, result, false))
+          if (result.status === 'truncated_stream') {
+            throw new Error('Поток резюме прервался. При продолжении проверим исходный запрос.')
+          }
           const content = result.content?.trim() || ''
-          if (result.status !== 'incomplete' && validSummary(content)) return content
+          const valid = result.status !== 'incomplete' && validSummary(content)
+          if (save) {
+            if (valid) compactionSummaries = { ...compactionSummaries, [signature]: content }
+            await save({ ...checkpoint(), pendingOperation: null, compactionSummaries })
+          }
+          if (valid) return content
+          if (managed) {
+            // Even a length-limited or malformed completion can be billed.
+            throw new Error('Модель вернула неполное резюме. Повторный запрос не отправлен. Новая попытка оплачивается отдельно.')
+          }
         }
         throw new Error('Модель дважды вернула неполное резюме. История сохранена.')
       }
@@ -664,6 +689,7 @@ export class AgentRunner {
         },
         attachmentMeta,
         toolSchemaTokens,
+        compactionHistoryLength: Object.keys(compactionSummaries).length ? config.compactionHistoryLength : undefined,
         summaryInputBudgetTokens: Math.max(1, summaryWindow - summaryOutputLimit(summaryLimit, Infinity) - 1024),
         summarize: (oldMessages: OpenAiMessage[]): Promise<string> => summarizeWithSignal(oldMessages)
       }
@@ -676,7 +702,8 @@ export class AgentRunner {
         messages.splice(0, messages.length, ...result)
         historySnapshot = visibleHistory()
         historyStart = historySnapshot.length
-        await publishHistory()
+        compactionSummaries = {}
+        await publishHistory(undefined, { ...checkpoint(), compactionSummaries: null })
       }
       const withoutTaskState = (source: OpenAiMessage[]): OpenAiMessage[] => source.flatMap(message => {
         if (message.name === ContextCompactor.RUNTIME_CONTEXT_NAME && typeof message.content === 'string') {
@@ -689,7 +716,17 @@ export class AgentRunner {
       const reserveTokens = Math.max(Math.floor(resolvedContextLength * 0.2), typeof effectiveChatConfig.maxTokens === 'number' ? effectiveChatConfig.maxTokens : 0)
       const baseBudgetTokens = Math.max(1, resolvedContextLength - reserveTokens - toolSchemaTokens)
       const estimatedBeforeCompact = ContextCompactor._estimateTokens(messages, attachmentMeta)
+      const needsSummary = estimatedBeforeCompact > baseBudgetTokens * 0.9 ||
+        (typeof config.maxHistoryMessages === 'number' && config.maxHistoryMessages > 0 && messages.length > config.maxHistoryMessages)
+      // Speculative paid summaries can hold the wallet alongside the live
+      // round and can be lost on Stop. Submit only required managed summaries.
+      if (abortSignal?.aborted) {
+        await finish('cancelled', 'Операция отменена пользователем.')
+        return
+      }
       if (
+        config.authMode !== 'zipply' &&
+        !needsSummary &&
         !bgState.summary &&
         !bgState.promise &&
         messages.length >= 6 &&
@@ -754,7 +791,8 @@ export class AgentRunner {
         })
       }
       catch (error) {
-        await finish('error', error instanceof Error ? error.message : String(error))
+        if (abortSignal?.aborted) await finish('cancelled', 'Операция отменена пользователем.')
+        else await finish('error', error instanceof Error ? error.message : String(error))
         return
       }
       if (JSON.stringify(compactedMessages) !== JSON.stringify(messages)) {
@@ -785,6 +823,7 @@ export class AgentRunner {
       const suffix = (text: string): string =>
         resumePrefix && text.startsWith(resumePrefix) ? text.slice(resumePrefix.length) : text
       let abortedBySteer = false
+      const journaled = !parentBlackboard && !config.backgroundRequest && config.authMode === 'zipply' && !!config.trackOperation
       const sendRequest = async (requestMessages: OpenAiMessage[], modelOverride?: string) => {
         streamedContent = ''
         matchingPrefix = Boolean(resumePrefix)
@@ -855,6 +894,7 @@ export class AgentRunner {
           compacted: wasCompacted
         }
         safeEmit({ type: 'context_status', ...requestContext })
+        const previews = new Map<string, Promise<void>>()
         const baselineContents = new Map<string, string>()
         let attemptId = 1
         const streamStates = new Map<string, {
@@ -889,7 +929,7 @@ export class AgentRunner {
           })
         }
         try {
-          return await taskContext.run(task, () => ChatService.chat(
+          const reply = await taskContext.run(task, () => ChatService.chat(
             {
               ...effectiveChatConfig,
               ...(parentBlackboard && sessionId ? { sessionId: sessionId + ':' + agentRunId } : {}),
@@ -944,7 +984,7 @@ export class AgentRunner {
                       })
                       if (stat && (!stat.isFile() || stat.size > 2_000_000)) return
                       const content = stat ? await fs.readFile(target, 'utf8') : ''
-                      if (previewAttempt !== attemptId || roundAbortController.signal.aborted) return
+                      if (previewAttempt !== attemptId || !previews.has(callId) || roundAbortController.signal.aborted) return
                       baselineContents.set(callId, content)
                       if (!abortSignal?.aborted) {
                         safeEmit({ type: 'tool_baseline', callId: uiId, content })
@@ -991,7 +1031,15 @@ export class AgentRunner {
               safeEmit({ type: 'round_retry', roundId, ...retry })
             }
           ))
+          // Baselines are optional UI data. A slow filesystem must not hold up
+          // execution after the model has already delivered a complete call.
+          if (reply.toolCalls?.length && previews.size) {
+            const signal = AbortSignal.any([roundAbortController.signal, AbortSignal.timeout(500)])
+            await withAbort(Promise.all(previews.values()), signal).catch(() => {})
+          }
+          return reply
         } finally {
+          previews.clear()
           perf.modelMs += Date.now() - modelStart
           abortSignal?.removeEventListener('abort', onParentAbort)
           unsubscribeSteer?.()
@@ -1011,6 +1059,9 @@ export class AgentRunner {
         catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           if (streamed || abortSignal?.aborted || abortedBySteer || /context[_ ]budget[_ ]exceeded/i.test(message)) throw error
+          // A managed 5xx or stream failure can include context-limit text
+          // even when a generation has already been accepted and billed.
+          if (config.authMode === 'zipply' && !/^API error HTTP (?:400|413|422)\b/i.test(message)) throw error
           const sizeRejected = /^API error HTTP 413\b|body_too_large|provider_context_too_large/i.test(message)
           if (!sizeRejected && !/(context.{0,30}(length|window|limit|exceed|large)|too many tokens|maximum context)/i.test(message)) throw error
           const shortened = sizeRejected
@@ -1042,7 +1093,6 @@ export class AgentRunner {
         ) {
           // A partial primary stream must not be joined to the replacement response.
           streamed = false
-          previews.clear()
           perf.retries++
           safeEmit({ type: 'round_retry', roundId, attempt: 2, maxAttempts: 2, delayMs: 0 })
           safeEmit({ type: 'assistant_commentary', content: `Ответ остановлен фильтром провайдера — повторяю раунд на резервной модели ${fallbackModel}.`, roundId })
@@ -1050,7 +1100,8 @@ export class AgentRunner {
         }
         abortSignal?.throwIfAborted()
       } catch (err: unknown) {
-        if (!parentBlackboard && abortSignal && wasStoppedByUser(abortSignal) && streamedContent) {
+        const stopped = !parentBlackboard && abortSignal && wasStoppedByUser(abortSignal)
+        if (streamedContent && (stopped || (journaled && !abortedBySteer))) {
           await config.onRunCheckpoint?.({ ...checkpoint(), partialText: resumePrefix + streamedContent })
         }
         if (abortedBySteer && !abortSignal?.aborted && hasPendingSteers()) {
@@ -1100,16 +1151,18 @@ export class AgentRunner {
         if (!streamed && newContent) {
           safeEmit({ type: 'token', content: newContent, roundId })
         }
+        // A later status check returns the full answer. Keep the visible prefix
+        // outside the journal history so resume can append only the missing text.
+        if (response.status === 'truncated_stream') responseReady = false
+        const partial = journaled && response.status === 'truncated_stream' && config.onRunCheckpoint
+          ? { ...checkpoint(), partialText: response.content || null } : undefined
         if (response.content || (!outputLimit && response.reasoningContent)) {
           const partialMsg: OpenAiMessage = { role: 'assistant', content: response.content || '' }
           if (!outputLimit && response.reasoningContent) partialMsg.reasoning_content = response.reasoningContent
           messages.push(partialMsg)
         }
-        // A terminal length marker also closes an empty or tool-only response.
-        // A broken stream without a terminal marker still needs reconciliation.
-        if (response.status === 'truncated_stream') responseReady = false
-        if (outputLimit || response.content || response.reasoningContent) {
-          await publishHistory()
+        if (partial || outputLimit || response.content || response.reasoningContent) {
+          await publishHistory(undefined, partial)
         }
         const detail = response.incompleteReason ? ` (${response.incompleteReason})` : ''
         const reasonMsg = outputLimit
@@ -1188,7 +1241,13 @@ export class AgentRunner {
           continue
         }
         if (!responseOverBudget && !responseOverTime && iteration < maxRounds && config.beforeTeamFinal) {
-          const notice = await config.beforeTeamFinal()
+          const waiting = config.beforeTeamFinal()
+          const notice = abortSignal
+            ? await withAbort(waiting, abortSignal).catch(error => {
+                if (!abortSignal.aborted) throw error
+                return undefined
+              })
+            : await waiting
           if (notice && !abortSignal?.aborted) {
             safeEmit({ type: 'round_end', roundId, hasToolCalls: false })
             pushInterimAssistant()
@@ -1197,9 +1256,18 @@ export class AgentRunner {
             continue
           }
         }
-        config.onFinalizing?.(true)
-        verification.refreshPending(blackboard)
-        await verification.recheckLiveFiles(abortSignal)
+        if (!abortSignal?.aborted) {
+          config.onFinalizing?.(true)
+          verification.refreshPending(blackboard)
+          await verification.recheckLiveFiles(abortSignal)
+        }
+        if (abortSignal?.aborted) {
+          if (streamedContent && !parentBlackboard) {
+            await config.onRunCheckpoint?.({ ...checkpoint(), partialText: response.content })
+          }
+          await finish('cancelled', 'Операция отменена пользователем.')
+          return
+        }
         const status = verification.computeStatus()
         const taskState = blackboard.getTaskState()
         if (taskState && syncPlanChecks(taskState, verification.toRunChecks())) blackboard.setTaskState(taskState, false)
@@ -1212,8 +1280,8 @@ export class AgentRunner {
         const workUnverified = needsVerification && (missingChange || status !== 'verified')
         const missingCriteria = unverifiedCriteria()
         const missingRecords = verification.unverifiedCriteria()
-        const finalOverBudget = responseOverBudget
-        const finalOverTime = responseOverTime
+        const finalOverBudget = runBudget.isTokenLimitExceeded()
+        const finalOverTime = runBudget.isTimeLimitExceeded()
         const canRecover = !(missingChange ? attemptedDeliveryRecovery : attemptedVerificationRecovery)
           && (missingChange || requiresCheck || hasExplicitCriteriaUpdate || verification.hasPending)
           && workUnverified
@@ -1248,9 +1316,11 @@ export class AgentRunner {
           continue
         }
         const plan = taskState?.planMode ? undefined : taskState?.plan
-        if (plan && nextPlanStep(plan) && !attemptedPlanRecovery && !parentBlackboard &&
+        // A later step can also end prematurely. Only retry after measurable progress.
+        const completedSteps = plan?.filter(step => step.status === 'completed').length ?? 0
+        if (plan && nextPlanStep(plan) && completedSteps > completedAtPlanReminder && !parentBlackboard &&
             !finalOverBudget && !finalOverTime && iteration < maxRounds && agent.getHandler('update_plan')) {
-          attemptedPlanRecovery = true
+          completedAtPlanReminder = completedSteps
           config.onFinalizing?.(false)
           safeEmit({ type: 'round_end', roundId, hasToolCalls: false })
           pushInterimAssistant()
@@ -1285,6 +1355,7 @@ export class AgentRunner {
         const finalNote = `${fallback}${verificationNote}${budgetNote}${timeNote}${planNote}`
         const finalContent = `${visibleText ? response.content : ''}${finalNote}`
         if (!finalOverBudget && !finalOverTime && iteration < maxRounds && await drainSteers(response) > 0) {
+          config.onFinalizing?.(false)
           safeEmit({ type: 'round_end', roundId, hasToolCalls: false })
           continue
         }
@@ -1304,6 +1375,22 @@ export class AgentRunner {
         return
       }
 
+      // Discover rules before recording or executing the batch. Cancellation
+      // during a slow lookup must not leave unmatched tool calls in history.
+      const preTargets = response.toolCalls.flatMap((call) => extractToolTargetPaths(call.name, call.argumentsJson, agent))
+      let preloadedSubdirRules = ''
+      if (rulesSession.workspaceRoot && ProjectRulesLoader.hasRemainingBudget(rulesSession) && preTargets.length > 0) {
+        try {
+          const loading = ProjectRulesLoader.loadForPaths(rulesSession, blackboard, preTargets, config)
+          preloadedSubdirRules = await (abortSignal ? withAbort(loading, abortSignal) : loading)
+        } catch (error) {
+          const message = abortSignal?.aborted ? 'Операция отменена пользователем.'
+            : `Не удалось прочитать правила каталога: ${error instanceof Error ? error.message : String(error)}`
+          await skipToolCalls(message)
+          await finish(abortSignal?.aborted ? 'cancelled' : 'error', message)
+          return
+        }
+      }
       const batchStart = messages.length
       messages.push({
         role: 'assistant',
@@ -1318,8 +1405,6 @@ export class AgentRunner {
         ...(response.anthropicBlocks?.length ? { anthropicBlocks: response.anthropicBlocks } : {})
       })
 
-      // Pre-load nested subdirectory AGENTS.md rules BEFORE any mutating tool runs.
-      const preTargets = response.toolCalls.flatMap((call) => extractToolTargetPaths(call.name, call.argumentsJson, agent))
       const hasMutatingCall = response.toolCalls.some((call) => {
         try {
           const parsed = JSON.parse(call.argumentsJson || '{}') as Record<string, unknown>
@@ -1328,9 +1413,6 @@ export class AgentRunner {
           return false
         }
       })
-      const preloadedSubdirRules = (rulesSession.workspaceRoot && ProjectRulesLoader.hasRemainingBudget(rulesSession) && preTargets.length > 0)
-        ? await ProjectRulesLoader.loadForPaths(rulesSession, blackboard, preTargets, config)
-        : ''
 
       const hiddenCalls = new Set<string>(
         response.toolCalls
@@ -1346,7 +1428,6 @@ export class AgentRunner {
       )
 
       if (preloadedSubdirRules && (hasMutatingCall || preTargets.some((t) => t.isMutation))) {
-        await Promise.all(previews.values())
         const deferredMessage = 'Deferred: new subdirectory AGENTS.md rules were detected before mutation. Review the rules below and adjust your edit before retrying.'
         for (const call of response.toolCalls) {
           const uiId = uiCallId(call.streamId || call.id)
@@ -1374,11 +1455,9 @@ export class AgentRunner {
         continue
       }
 
-      await Promise.all(previews.values())
       // Keep UI events on their original streaming ID while preserving the
       // provider's final ID in the assistant/tool message protocol.
       const streamIds = new Map(response.toolCalls.map((call) => [call.id, uiCallId(call.streamId || call.id)]))
-      const failures = new Map<string, boolean>()
       const starts = new Map<string, number>()
       const durations = new Map<string, number>()
       const toolResults = new Map<string, Extract<AgentEvent, { type: 'tool_result' }>>()
@@ -1514,7 +1593,6 @@ export class AgentRunner {
         }
         if (event.type === 'tool_result') {
           if (toolResults.has(event.callId)) return
-          failures.set(event.callId, Boolean(event.error))
           durations.set(event.callId, Date.now() - (starts.get(event.callId) ?? Date.now()))
           toolResults.set(event.callId, event)
           debugLogger.log('tool', 'result', {
@@ -1615,8 +1693,7 @@ export class AgentRunner {
       bookkeepingRounds = onlyBookkeeping ? bookkeepingRounds + 1 : 0
       if (bookkeepingRounds === 2) messages.push({ role: 'user', name: ContextCompactor.SYSTEM_REMINDER_NAME,
         content: '<system_reminder>Updates alone do not advance the task. Perform the next concrete action or finish with the result or blocker.</system_reminder>' })
-      let shouldStopForNoProgress = bookkeepingRounds >= 5
-      let failureLimit = false
+      const observations: RoundObservation[] = []
       const assessExploration = (expectsWorkspaceChange() || !!activeStep(blackboard.getTaskState())) && completed && !hasPendingSteers()
       const hadWorkspaceChange = madeWorkspaceChange
       const roundEditTargets = new Set<string>()
@@ -1671,7 +1748,7 @@ export class AgentRunner {
             madeWorkspaceChange = inspectedTouched.length === 0 || inspectedTouched.some(location => !location.external)
           }
         }
-        const data = resultEvent?.data as { status?: string; idle?: boolean } | undefined
+        const data = resultEvent?.data as { status?: string; idle?: boolean; terminalSessionId?: string; exitCode?: number } | undefined
         const isPassiveRunningPoll = data?.idle === true && (data.status === 'running' || data.status === 'starting')
         if (resultEvent) {
           const started = startedChecks.get(call.id)
@@ -1682,130 +1759,26 @@ export class AgentRunner {
             if (madeWorkspaceChange) hasMutations = true
           }
         }
-        if (isPassiveRunningPoll) {
-          if (lastEmptyPollRound !== iteration) {
-            consecutiveEmptyPolls++
-            lastEmptyPollRound = iteration
-            if (consecutiveEmptyPolls === 12) {
-              messages.push({
-                role: 'user',
-                name: ContextCompactor.SYSTEM_REMINDER_NAME,
-                content: '<system_reminder>\nBackground process produced no new output for a long time. Check whether it awaits input or hung.\n</system_reminder>'
-              })
-            } else if (consecutiveEmptyPolls >= 24) {
-              shouldStopForNoProgress = true
-            }
-          }
-        } else {
-          consecutiveEmptyPolls = 0
-          lastEmptyPollRound = -1
+        if (resultEvent) {
+          // Terminal headers include a session ID and reuse flag, even for identical output.
+          const output = isShell && data?.terminalSessionId && data.exitCode != null
+            ? data.exitCode + ':' + resultEvent.result.replace(/^Терминал [^\n]*\n/, '')
+            : resultEvent.result
+          observations.push({
+            key: digest(JSON.stringify([fingerprint, Boolean(resultEvent.error), output])),
+            failed: Boolean(resultEvent.error),
+            idle: isPassiveRunningPoll,
+            discovery: assessExploration && ExplorationProgress.isDiscovery(call.name)
+          })
         }
-        const managedRead = assessExploration && ExplorationProgress.isDiscovery(call.name)
-        const noProgressFingerprint = !managedRead && !isPassiveRunningPoll && resultEvent && !resultEvent.error
-          ? digest(`${fingerprint}:${resultEvent.result}`)
-          : ''
-        if (noProgressFingerprint) {
-          recentStepFingerprints.push(noProgressFingerprint)
-          if (recentStepFingerprints.length > 8) recentStepFingerprints.shift()
-        } else {
-          recentStepFingerprints.length = 0
-          oscillationCount = 0
-        }
-        if (noProgressFingerprint && noProgressFingerprint === lastNoProgressFingerprint) {
-          if (lastNoProgressRound !== iteration) {
-            perf.repeats++
-            repeatedNoProgress++
-            lastNoProgressRound = iteration
-            if (repeatedNoProgress >= 1 && noProgressWarningStage === 0) {
-              messages.push({
-                role: 'user',
-                name: ContextCompactor.SYSTEM_REMINDER_NAME,
-                content: '<system_reminder>\nRepeated tool call added no new results or changes. If the task is complete, finish now. Otherwise try a different approach.\n</system_reminder>'
-              })
-              noProgressWarningStage = 1
-            } else if (repeatedNoProgress >= 4 && noProgressWarningStage === 1) {
-              const clarifyHint = agent.getHandler('ask_user')
-                ? 'clarify via ask_user'
-                : 'ask the user to clarify'
-              messages.push({
-                role: 'user',
-                name: ContextCompactor.SYSTEM_REMINDER_NAME,
-                content: `<system_reminder>\nSame tool call repeated ${repeatedNoProgress} rounds without progress. Stop repeating it: switch tool/arguments, ${clarifyHint}, or finish with current results.\n</system_reminder>`
-              })
-              noProgressWarningStage = 2
-            }
-            if (repeatedNoProgress >= MAX_REPEATED_NO_PROGRESS) shouldStopForNoProgress = true
-          }
-        } else {
-          lastNoProgressFingerprint = noProgressFingerprint
-          repeatedNoProgress = 0
-          lastNoProgressRound = noProgressFingerprint ? iteration : -1
-          noProgressWarningStage = 0
-          // Detect 2-step oscillation pattern (A -> B -> A -> B) without progress
-          if (recentStepFingerprints.length >= 4) {
-            const len = recentStepFingerprints.length
-            const a = recentStepFingerprints[len - 4]
-            const b = recentStepFingerprints[len - 3]
-            if (a !== b && recentStepFingerprints[len - 2] === a && recentStepFingerprints[len - 1] === b) {
-              oscillationCount++
-              if (oscillationCount < MAX_OSCILLATIONS) {
-                const clarifyHint = agent.getHandler('ask_user')
-                  ? 'clarify via ask_user'
-                  : 'ask the user to clarify'
-                messages.push({
-                  role: 'user',
-                  name: ContextCompactor.SYSTEM_REMINDER_NAME,
-                  content: `<system_reminder>\nOscillating tool loop detected without progress. Change strategy: inspect other files/logs, try a different approach, or ${clarifyHint}.\n</system_reminder>`
-                })
-              } else {
-                shouldStopForNoProgress = true
-              }
-            }
-          }
-        }
-        if (failures.get(call.id)) {
-          const isSameFailure = fingerprint === lastFailedCall
-          const newRoundFailure = !isSameFailure || lastFailedRound !== iteration
-          if (newRoundFailure) {
-            repeatedFailures = isSameFailure ? repeatedFailures + 1 : 1
-            lastFailedCall = fingerprint
-            lastFailedRound = iteration
-            if (repeatedFailures >= 2) {
-              debugLogger.log('agent', 'loop_guard', {
-                repeatedFailures,
-                fingerprint,
-                toolName: call.name,
-                argumentsJson: call.argumentsJson
-              }, { sessionId, runId: agentRunId, round: iteration, level: 'warn' })
-            }
-            if (repeatedFailures === 2) {
-              messages.push({
-                role: 'user',
-                name: ContextCompactor.SYSTEM_REMINDER_NAME,
-                content: '<system_reminder>\nIdentical tool call failed twice. Diagnose the error and change approach, arguments, or tool.\n</system_reminder>'
-              })
-            } else if (repeatedFailures === 4) {
-              const clarifyHint = agent.getHandler('ask_user')
-                ? 'clarify via ask_user'
-                : 'ask the user to clarify'
-              messages.push({
-                role: 'user',
-                name: ContextCompactor.SYSTEM_REMINDER_NAME,
-                content: `<system_reminder>\nIdentical tool call failed ${repeatedFailures} consecutive rounds. Stop repeating the same arguments: change tool/parameters, verify paths/state, or ${clarifyHint}.\n</system_reminder>`
-              })
-            }
-            if (repeatedFailures >= MAX_REPEATED_FAILURES) failureLimit = true
-          }
-        } else { lastFailedCall = ''; repeatedFailures = 0; lastFailedRound = -1 }
       }
 
-      if (failureLimit && !hasPendingSteers()) {
-        const advanced = advanceBlocked('Повторяется одна и та же ошибка')
-        await publishHistory()
-        if (advanced) continue
-        await finish('error', `Агент остановлен: одинаковый вызов инструмента многократно (${repeatedFailures} раз) завершился ошибкой. История сохранена.`)
-        return
-      }
+      const progress = completed && !abortSignal?.aborted ? roundProgress.observe(observations) : undefined
+      if (progress?.repeated) perf.repeats++
+      if (progress?.hint) messages.push({
+        role: 'user', name: ContextCompactor.SYSTEM_REMINDER_NAME,
+        content: `<system_reminder>${progress.hint}</system_reminder>`
+      })
       // Soft reminder when the agent keeps editing the same file(s) repeatedly without verification passing
       if (roundHadPassingVerification) {
         lastEditTargetKey = ''
@@ -1870,12 +1843,12 @@ export class AgentRunner {
         }
       }
 
-      if (shouldStopForNoProgress && !hasPendingSteers()) {
-        const advanced = advanceBlocked('Действия повторяются без нового результата')
-        const message = 'Агент остановлен: несколько одинаковых успешных действий подряд не добавили новых результатов. Последний результат сохранён; продолжите с другой стратегией.'
+      const stopReason = progress?.stop ?? (bookkeepingRounds >= 5 ? 'Пять раундов подряд агент только обновлял статус или план.' : undefined)
+      if (stopReason && !hasPendingSteers() && !abortSignal?.aborted) {
+        const advanced = advanceBlocked(stopReason)
         await publishHistory()
         if (advanced) continue
-        await finish('no_progress', message)
+        await finish(progress?.failed ? 'error' : 'no_progress', stopReason + ' История сохранена.')
         return
       }
 

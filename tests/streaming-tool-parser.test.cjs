@@ -128,6 +128,7 @@ test('parseCompletionsStream deduplicates cumulative tool_call argument chunks',
 
   const chunksSeen = []
   const sseChunks = [
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cum1","function":{"name":"write_file","arguments":"{"}}]}}]}\n\n',
     'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"cum1","function":{"name":"write_file","arguments":"{\\"path\\":\\"bot.py\\""}}]}}]}\n\n',
     'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"{\\"path\\":\\"bot.py\\",\\"content\\":\\"line1\\\\nline2"}}]}}]}\n\n',
     'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"{\\"path\\":\\"bot.py\\",\\"content\\":\\"line1\\\\nline2\\\\nline3\\"}"}}]}}]}\n\n',
@@ -148,9 +149,10 @@ test('parseCompletionsStream deduplicates cumulative tool_call argument chunks',
   )
   assert.equal(parsedResp.toolCalls.length, 1)
   assert.equal(parsedResp.toolCalls[0].argumentsJson, '{"path":"bot.py","content":"line1\\nline2\\nline3"}')
-  assert.equal(chunksSeen.length, 3)
-  assert.equal(chunksSeen[1].delta, ',"content":"line1\\nline2')
-  assert.equal(chunksSeen[2].delta, '\\nline3"}')
+  assert.equal(chunksSeen.length, 4)
+  assert.equal(chunksSeen[1].delta, '"path":"bot.py"')
+  assert.equal(chunksSeen[2].delta, ',"content":"line1\\nline2')
+  assert.equal(chunksSeen[3].delta, '\\nline3"}')
   const preview = buildStreamingToolPreview('write_file', parsedResp.toolCalls[0].argumentsJson)
   assert.equal(preview.additions, 3)
 })

@@ -34,6 +34,10 @@ import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AccessMode } f
 import { rollText } from './text-reel'
 import { registerTrayCodingHandler, scheduleTrayStateSync } from './tray-bridge'
 
+const MAX_SINGLE_SEND_BYTES = 10 * 1024 * 1024
+const MAX_TOTAL_SEND_BYTES = 25 * 1024 * 1024
+const attachmentSizeError = 'Лимит файла — 10 МБ'
+
 const ACCESS_MODE_LABELS: Record<AccessMode, string> = {
   'read-only': 'Только чтение',
   confirm: 'С подтверждением',
@@ -368,13 +372,13 @@ if (form && input && tray && send && field && header && feed && list) {
     syncAccessMode()
   }
 
-  const planButton = document.querySelector<HTMLButtonElement>('#composer-plan')
+  const planButtons = document.querySelectorAll<HTMLButtonElement>('#composer-plan, #starter-plan')
   const planChip = document.querySelector<HTMLButtonElement>('#composer-plan-chip')
   const planningChats = new Set<string>()
   const draftKey = (): string => sessions?.getActiveChat().id ?? fallbackSessionId ?? ''
   const syncPlan = (busy: boolean): void => {
     const enabled = planningChats.has(draftKey()) && !busy
-    if (planButton) {
+    for (const planButton of planButtons) {
       planButton.disabled = busy || !isLiveAgentAvailable()
       planButton.setAttribute('aria-pressed', String(enabled))
     }
@@ -389,7 +393,7 @@ if (form && input && tray && send && field && header && feed && list) {
     if (menu?.matches(':popover-open')) menu.hidePopover()
     input.focus({ preventScroll: true })
   }
-  planButton?.addEventListener('click', togglePlanning)
+  for (const button of planButtons) button.addEventListener('click', togglePlanning)
   planChip?.addEventListener('click', togglePlanning)
 
   const unsent = new WeakMap<HTMLElement, () => ChatTurnHandle>()
@@ -401,12 +405,13 @@ if (form && input && tray && send && field && header && feed && list) {
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
     const busy = Boolean(activeTurn)
     syncPlan(busy)
+    const items = composerEditor.getItems()
     const hasSendable = (
       Boolean(composerEditor.getPlainText().trim())
-      || composerEditor.getItems().some(item => item.status === 'ready')
-    ) && !composerEditor.hasUploading()
+      || items.length > 0
+    ) && items.every(item => item.status === 'ready')
     const stopMode = Boolean(busy && activeTurn?.cancel && !hasSendable)
-    const paused = !busy && !composerEditor.hasUploading() ? stoppedTurn() : null
+    const paused = !busy && items.every(item => item.status === 'ready') ? stoppedTurn() : null
     const resumeMode = Boolean(paused && !hasSendable)
     if (stopExtra) {
       stopExtra.hidden = !hasSendable || !(activeTurn?.cancel || paused)
@@ -737,7 +742,7 @@ if (form && input && tray && send && field && header && feed && list) {
       row.remove()
       trackChatTurn(chat, startLiveTurn({
         ...liveTurnOptions(chat, container, chat.folderPath),
-        retryTurn: turn, resumeRunId: record.runId, planMode: record.planMode
+        retryTurn: turn, resumeRunId: record.runId, planMode: record.planMode, partialText: record.partialText
       }))
       syncComposer()
     }
@@ -1080,6 +1085,13 @@ if (form && input && tray && send && field && header && feed && list) {
         : `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       const kind = inferClientAttachmentKind(entry.name, entry.mime)
       if (kind === 'image' && blockImage()) continue
+      // The upload service can shrink images before returning their final size.
+      if (entry.size > MAX_SINGLE_SEND_BYTES && !(kind === 'image' && saveApi)) {
+        composerEditor.upsertAttachmentItem({
+          id, kind, name: entry.name, size: entry.size, status: 'error', error: attachmentSizeError
+        })
+        continue
+      }
       const previewUrl = (kind === 'image' || kind === 'video') && entry.previewBlob ? URL.createObjectURL(entry.previewBlob) : undefined
       const item: ComposerAttachmentItem = {
         id,
@@ -1263,8 +1275,9 @@ if (form && input && tray && send && field && header && feed && list) {
         try {
           const parsed = JSON.parse(rawWs) as { folderPath?: string; relativePath?: string; name?: string }
           if (parsed.folderPath && parsed.relativePath && window.api?.workspace?.readAttachmentBytes) {
+            const targetDraft = draftKey()
             void window.api.workspace.readAttachmentBytes(parsed.folderPath, parsed.relativePath).then(res => {
-              if (!res?.bytes) return
+              if (!res?.bytes || draftKey() !== targetDraft) return
               const fileName = parsed.name || parsed.relativePath!.split('/').pop() || 'file'
               void attachRawByteFiles([{ name: fileName, bytes: res.bytes, mime: res.mime }], false)
             }).catch(() => {})
@@ -1280,14 +1293,21 @@ if (form && input && tray && send && field && header && feed && list) {
     })
   }
 
+  const measuredElements = new Map<Element | null | undefined, string>([
+    [header, '--chat-top-inset'],
+    [field, '--chat-bottom-inset'],
+    [contextDetails, '--context-menu-height'],
+    [accessMenu, '--access-menu-height']
+  ])
   const resizeObserver = new ResizeObserver(entries => {
     for (const { target, borderBoxSize: [size] } of entries) {
-      const inset = target === header ? '--chat-top-inset' : '--chat-bottom-inset'
-      feed.style.setProperty(inset, `${size.blockSize}px`)
+      const property = measuredElements.get(target)
+      if (property) (workspace ?? feed).style.setProperty(property, `${size.blockSize}px`)
     }
   })
-  resizeObserver.observe(header, { box: 'border-box' })
-  resizeObserver.observe(field, { box: 'border-box' })
+  for (const element of measuredElements.keys()) {
+    if (element) resizeObserver.observe(element, { box: 'border-box' })
+  }
 
   const stopActiveTurn = (): void => {
     const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
@@ -1340,7 +1360,7 @@ if (form && input && tray && send && field && header && feed && list) {
   form.addEventListener('submit', async event => {
     event.preventDefault()
     if (document.querySelector('.model-handoff[open]')) return
-    if (composerEditor.hasUploading()) return
+    if (composerEditor.getItems().some(item => item.status !== 'ready')) return
     const serialized = composerEditor.serialize()
     const readyAttachments = serialized.attachments.filter(att => {
       const item = composerEditor.getItem(att.id)
@@ -1350,38 +1370,24 @@ if (form && input && tray && send && field && header && feed && list) {
     if (readyAttachments.some(a => a.kind === 'image') && blockImage()) return
     warning.textContent = ''
 
-    // Pre-send guard: warn user before sending if any attachment > 10 MB or total attachments > 25 MB.
-    const MAX_SINGLE_SEND_BYTES = 10 * 1024 * 1024
-    const MAX_TOTAL_SEND_BYTES = 25 * 1024 * 1024
-    let hasOversizedAttachment = false
     let totalAttachmentBytes = 0
     for (const att of readyAttachments) {
       const item = composerEditor.getItem(att.id)
       const size = att.size ?? item?.size ?? 0
       totalAttachmentBytes += size
       if (size > MAX_SINGLE_SEND_BYTES && item) {
-        hasOversizedAttachment = true
         composerEditor.upsertAttachmentItem({
           ...item,
           status: 'error',
-          error: 'Файл больше 10 МБ — уменьшите размер перед отправкой'
+          error: attachmentSizeError
         })
+        return
       }
     }
-    if (!hasOversizedAttachment && totalAttachmentBytes > MAX_TOTAL_SEND_BYTES) {
-      hasOversizedAttachment = true
-      const lastAtt = readyAttachments[readyAttachments.length - 1]
-      const lastItem = lastAtt ? composerEditor.getItem(lastAtt.id) : undefined
-      if (lastItem) {
-        composerEditor.upsertAttachmentItem({
-          ...lastItem,
-          status: 'error',
-          error: 'Суммарный размер вложений превышает 25 МБ'
-        })
-      }
-    }
-    if (hasOversizedAttachment) {
-      syncSendButton()
+    if (totalAttachmentBytes > MAX_TOTAL_SEND_BYTES) {
+      warning.textContent = 'Суммарный размер вложений превышает 25 МБ. Удалите лишние файлы.'
+      window.clearTimeout(warningTimer)
+      warningTimer = window.setTimeout(() => { warning.textContent = '' }, 6000)
       return
     }
 

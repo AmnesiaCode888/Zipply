@@ -58,6 +58,7 @@ if (picker && range && value && auto && custom && customLabel && status) {
   }
 
   const renderAccent = (): void => {
+    root.toggleAttribute('data-custom-accent', settings.accent !== DEFAULT_ACCENT)
     root.style.setProperty('--accent', settings.accent)
     root.style.setProperty('--accent-text', accentText(settings.accent))
     const selected = swatches.find(button => button.dataset.accent === settings.accent)

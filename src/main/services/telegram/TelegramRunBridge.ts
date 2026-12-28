@@ -1,4 +1,4 @@
-import type { AgentEvent } from '../../../shared/agentEvents'
+import type { AgentEvent, QuestionItem } from '../../../shared/agentEvents'
 import type { AgentEventSink } from '../../ipc/AgentInteractionBroker'
 import type {
   TelegramBotClient,
@@ -19,6 +19,13 @@ interface ToolLogEntry {
   status: 'running' | 'completed' | 'error'
 }
 
+interface QuestionProgress {
+  id: string
+  items: QuestionItem[]
+  grouped: boolean
+  answers: string[]
+}
+
 export interface TelegramRunBridgeOptions {
   client: TelegramBotClient
   chatId: number
@@ -27,6 +34,7 @@ export interface TelegramRunBridgeOptions {
   sessionId: string
   mirrorSink?: () => AgentEventSink | undefined
   onCancelRequested: () => void
+  onPromptFailed?: (kind: 'approval' | 'question', id: string) => void
   onConversation?: (role: 'user' | 'assistant', content: string) => Promise<void>
   onFinalized: (result: { replyText: string; thinkingText: string; error?: string }) => void | Promise<void>
 }
@@ -39,7 +47,7 @@ export class TelegramRunBridge implements AgentEventSink {
   // Destroying a sender closes its processes. Each concurrent session needs its own sender.
   private static nextSenderId = -1
   readonly id = TelegramRunBridge.nextSenderId--
-  private readonly interactions = new Map<string, { options?: string[]; trustFolder?: string }>()
+  private readonly interactions = new Map<string, { question?: QuestionProgress; trustFolder?: string; messageId?: number }>()
   private cancelled = false
   private destroyed = false
   private readonly destroyListeners = new Set<() => void>()
@@ -79,7 +87,19 @@ export class TelegramRunBridge implements AgentEventSink {
   get sessionId(): string { return this.opts.sessionId }
   ownsInteraction(id: string): boolean { return this.accepting && this.interactions.has(id) }
   trustFolder(id: string): string | undefined { return this.interactions.get(id)?.trustFolder }
-  questionOption(id: string, index: number): string | undefined { return this.interactions.get(id)?.options?.[index] }
+  takeQuestionAnswer(id: string, index: number): { questionId: string; selected: string; answer?: string | string[] } | undefined {
+    const progress = this.interactions.get(id)?.question
+    if (!this.accepting || !progress || !Number.isInteger(index)) return
+    const selected = progress.items[progress.answers.length]?.options[index]
+    if (!selected) return
+    this.interactions.delete(id)
+    progress.answers.push(selected)
+    if (progress.answers.length < progress.items.length) {
+      this.queueQuestion(progress)
+      return { questionId: progress.id, selected }
+    }
+    return { questionId: progress.id, selected, answer: progress.grouped ? progress.answers : selected }
+  }
   get accepting(): boolean { return !this.finished && !this.cancelled && !this.destroyed }
 
   belongsTo(userId: number, chatId: number): boolean {
@@ -220,11 +240,30 @@ export class TelegramRunBridge implements AgentEventSink {
       }
       case 'approval_request': {
         this.interactions.set(event.approvalId, { trustFolder: event.trustFolder })
-        void this.enqueue(() => this.sendApprovalPrompt(event))
+        void this.enqueue(async () => {
+          if (!this.ownsInteraction(event.approvalId)) return
+          try {
+            const messageId = await this.sendApprovalPrompt(event)
+            const pending = this.interactions.get(event.approvalId)
+            if (pending) pending.messageId = messageId
+            else await this.opts.client.deleteMessage(this.opts.chatId, messageId)
+          } catch {
+            if (this.interactions.delete(event.approvalId)) this.opts.onPromptFailed?.('approval', event.approvalId)
+          }
+        })
+        break
+      }
+      case 'approval_cancelled': {
+        const messageId = this.interactions.get(event.approvalId)?.messageId
+        this.interactions.delete(event.approvalId)
+        if (messageId) void this.opts.client.deleteMessage(this.opts.chatId, messageId).catch(() => {})
         break
       }
       case 'question_request': {
-        void this.enqueue(() => this.sendQuestionPrompt(event))
+        this.queueQuestion({
+          id: event.questionId, grouped: 'questions' in event,
+          items: 'questions' in event ? event.questions : [event], answers: []
+        })
         break
       }
       case 'error': {
@@ -394,13 +433,12 @@ export class TelegramRunBridge implements AgentEventSink {
   }
 
   private async sendApprovalPrompt(event: {
-    approvalId?: string
+    approvalId: string
     command?: string
     details?: string
     target?: string
     trustFolder?: string
-  }): Promise<void> {
-    if (!event.approvalId) return
+  }): Promise<number> {
     const command = event.command || event.target || 'Действие агента'
     const details = event.details ? `\n<blockquote>${escapeTelegramHtml(event.details.slice(0, 600))}</blockquote>` : ''
     const text = `<b>Требуется подтверждение</b>\n<code>${escapeTelegramHtml(command)}</code>${details}`
@@ -429,29 +467,38 @@ export class TelegramRunBridge implements AgentEventSink {
       }])
     }
 
-    await this.opts.client.sendMessage({
+    const message = await this.opts.client.sendMessage({
       chat_id: this.opts.chatId,
       text,
       parse_mode: 'HTML',
       reply_markup: { inline_keyboard }
-    }).catch(() => {})
+    })
+    return message.message_id
   }
 
-  private async sendQuestionPrompt(event: {
-    questionId?: string
-    question?: string
-    options?: string[]
-    questions?: Array<{ question: string; options: string[] }>
-  }): Promise<void> {
-    if (!event.questionId) return
-    const item = event.questions?.[0] || (event.question ? { question: event.question, options: event.options || [] } : undefined)
-    if (!item) return
-    this.interactions.set(event.questionId, { options: item.options })
+  private queueQuestion(progress: QuestionProgress): void {
+    const step = progress.answers.length
+    // Separate button IDs prevent a repeated click from answering the next item.
+    const id = progress.grouped ? `${progress.id}.${step}` : progress.id
+    this.interactions.set(id, { question: progress })
+    void this.enqueue(async () => {
+      if (!this.ownsInteraction(id)) return
+      try {
+        await this.sendQuestionPrompt(id, progress.items[step])
+      } catch {
+        if (this.interactions.delete(id)) this.opts.onPromptFailed?.('question', progress.id)
+      }
+    })
+  }
 
+  private async sendQuestionPrompt(id: string, item: QuestionItem): Promise<void> {
+    if (!item.options.length || item.options.some(text => !text.trim() || text.length > 4000)) {
+      throw new Error('Вариант ответа не поддерживается.')
+    }
     const text = `<b>Вопрос от агента</b>\n${escapeTelegramHtml(item.question)}`
     const inline_keyboard: TelegramInlineKeyboardButton[][] = item.options.slice(0, 6).map((opt, idx) => [{
       text: opt.slice(0, 60),
-      callback_data: `tg:ans:${event.questionId}:${idx}`,
+      callback_data: `tg:ans:${id}:${idx}`,
       style: 'primary'
     }])
 
@@ -460,7 +507,7 @@ export class TelegramRunBridge implements AgentEventSink {
       text,
       parse_mode: 'HTML',
       ...(inline_keyboard.length > 0 ? { reply_markup: { inline_keyboard } } : {})
-    }).catch(() => {})
+    })
   }
 
   finalize(): Promise<void> {

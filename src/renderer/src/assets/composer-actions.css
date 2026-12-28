@@ -5,7 +5,7 @@
 }
 
 :root {
-  --composer-actions-height: 216px;
+  --composer-actions-height: 176px;
   --composer-actions-gap: 8px;
 }
 
@@ -26,6 +26,7 @@
   padding: var(--composer-actions-inset);
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: none;
   overscroll-behavior: contain;
   scroll-padding-block: var(--composer-actions-inset);
   border: 0;
@@ -41,8 +42,7 @@
     opacity 165ms ease-out,
     --composer-actions-offset var(--composer-actions-motion) cubic-bezier(0.36, 0.04, 0.25, 1),
     display var(--composer-actions-motion) allow-discrete,
-    overlay var(--composer-actions-motion) allow-discrete,
-    var(--zipply-scroll-fade);
+    overlay var(--composer-actions-motion) allow-discrete;
 }
 
 .composer-actions:popover-open {
@@ -151,9 +151,21 @@
   display: none;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  /* The action closest to the composer settles first. */
+  .composer-actions:popover-open .composer-action {
+    --section-shift: -6px;
+    animation: section-enter 185ms var(--motion-out) 82ms backwards;
+  }
+  .composer-actions:popover-open .composer-action:nth-last-child(3) { animation-delay: 64ms; }
+  .composer-actions:popover-open .composer-action:nth-last-child(2) { animation-delay: 46ms; }
+  .composer-actions:popover-open .composer-action:last-child { animation-delay: 28ms; }
+}
+
 @keyframes composer-file-reveal {
   from {
-    clip-path: inset(100% 0 0 0 round var(--composer-file-radius, 13px));
+    clip-path: inset(12% 20% 0 0 round var(--composer-file-radius, 13px));
+    opacity: 0;
     transform: translateY(6px);
   }
   to {
@@ -177,16 +189,12 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   cursor: pointer;
-  animation: composer-file-reveal 210ms cubic-bezier(0.36, 0.04, 0.25, 1) both;
+  animation: composer-file-reveal 255ms var(--motion-out) backwards;
   transition: background-color 140ms ease;
 }
 
 .composer-file:hover {
   background: #212121;
-}
-
-.composer-file[data-status='error'] {
-  box-shadow: inset 0 0 0 1px rgb(255 69 58 / 55%);
 }
 
 .composer-file:is([data-kind='image'], [data-kind='video']):has(.composer-file-thumb) {
@@ -261,6 +269,10 @@
   block-size: 16px;
 }
 
+.composer-file[data-status='error'] .composer-file-sub {
+  color: #bcbcbc;
+}
+
 .composer-file-meta {
   display: grid;
   min-inline-size: 0;
@@ -329,148 +341,6 @@
   block-size: 11px;
 }
 
-.composer-actions[data-view='terminal'] {
-  max-block-size: min(360px, calc(100dvh - 110px));
-}
-
-.composer-terminal-picker {
-  display: grid;
-  gap: 8px;
-  padding: 4px;
-}
-
-.composer-terminal-picker[hidden] {
-  display: none;
-}
-
-.composer-terminal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.composer-terminal-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px 5px 6px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: #e4e4e4;
-  font: 500 13px/18px Inter, system-ui, sans-serif;
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-
-.composer-terminal-back:hover,
-.composer-terminal-back:focus-visible {
-  background: var(--hover-fill);
-  outline: none;
-}
-
-.composer-terminal-back-icon {
-  inline-size: 14px;
-  block-size: 14px;
-  transform: rotate(90deg);
-}
-
-.composer-terminal-select {
-  max-inline-size: 200px;
-  padding: 4px 8px;
-  border: 1px solid #333;
-  border-radius: 9px;
-  background: #1b1b1b;
-  color: #e4e4e4;
-  font: 400 12px/16px Inter, system-ui, sans-serif;
-  outline: none;
-}
-
-.composer-terminal-modes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.composer-terminal-mode {
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 7%);
-  color: #cfcfcf;
-  font: 500 12px/16px Inter, system-ui, sans-serif;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.composer-terminal-mode[hidden] {
-  display: none;
-}
-
-.composer-terminal-mode:hover,
-.composer-terminal-mode:focus-visible {
-  background: rgb(255 255 255 / 13%);
-  color: #fff;
-  outline: none;
-}
-
-.composer-terminal-mode[aria-pressed='true'] {
-  background: rgb(255 255 255 / 18%);
-  color: #fff;
-}
-
-.composer-terminal-preview {
-  box-sizing: border-box;
-  inline-size: 100%;
-  min-block-size: 112px;
-  max-block-size: 180px;
-  padding: 8px 10px;
-  border: 1px solid #303030;
-  border-radius: 12px;
-  background: #161616;
-  color: #e6e6ea;
-  font: 400 12px/17px ui-monospace, 'Cascadia Code', Consolas, monospace;
-  resize: vertical;
-  outline: none;
-}
-
-.composer-terminal-preview:focus {
-  border-color: rgb(255 255 255 / 24%);
-}
-
-.composer-terminal-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.composer-terminal-meta {
-  color: #96969e;
-  font: 400 12px/16px Inter, system-ui, sans-serif;
-}
-
-.composer-terminal-insert {
-  padding: 6px 14px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--accent, #0088ff);
-  color: #fff;
-  font: 500 13px/18px Inter, system-ui, sans-serif;
-  cursor: pointer;
-  transition: opacity 140ms ease, filter 140ms ease;
-}
-
-.composer-terminal-insert:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-
-.composer-terminal-insert:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .composer-actions,
   .composer-add,
@@ -485,6 +355,10 @@
 }
 
 @media (max-width: 420px) {
+  .composer-actions {
+    --composer-actions-height: 168px;
+  }
+
   .composer-action {
     min-block-size: 36px;
     padding-inline: 12px;
@@ -494,34 +368,11 @@
   .composer-file {
     max-inline-size: min(232px, calc(100vw - 44px));
   }
-
-  .composer-terminal-head {
-    flex-wrap: wrap;
-  }
-
-  .composer-terminal-select {
-    max-inline-size: 100%;
-    flex: 1 1 140px;
-  }
-
-  .composer-terminal-preview {
-    min-block-size: 84px;
-    max-block-size: min(160px, 28dvh);
-  }
 }
 
 @media (max-height: 460px) {
   .composer-actions {
-    max-block-size: calc(100dvh - 88px);
-  }
-
-  .composer-actions[data-view='terminal'] {
-    max-block-size: calc(100dvh - 88px);
-  }
-
-  .composer-terminal-preview {
-    min-block-size: 64px;
-    max-block-size: 24dvh;
+    max-block-size: min(var(--composer-actions-height), calc(100dvh - 88px));
   }
 }
 

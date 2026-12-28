@@ -24,7 +24,7 @@ export function bindTopUp(button: HTMLButtonElement, onError: (message: string) 
       cancelRefresh = clear
       window.addEventListener('focus', refresh, { once: true })
     } catch {
-      onError('Не удалось открыть браузер. Перейдите на zipply.my → Тарифы → Пополнить баланс.')
+      onError('Не удалось открыть браузер. Откройте на zipply.my раздел «Тарифы» и нажмите «Пополнить баланс».')
     } finally {
       button.disabled = false
     }

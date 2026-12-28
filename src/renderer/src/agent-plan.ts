@@ -1,4 +1,6 @@
 import { isAgentPlan, planProgress, type PlanStep } from '../../shared/agentPlan'
+import { bindPlanDisclosure, updatePlanRows } from './agent-plan-motion'
+import { rollText } from './text-reel'
 
 const labels = {
   pending: 'Предстоит', in_progress: 'В работе', completed: 'Готово', blocked: 'Заблокировано'
@@ -21,44 +23,50 @@ function planIcon(name: keyof typeof paths): SVGSVGElement {
     const circle = document.createElementNS(ns, 'circle')
     circle.setAttribute('cx', '10')
     circle.setAttribute('cy', '10')
-    circle.setAttribute('r', '8')
+    circle.setAttribute('r', name === 'pending' ? '6.5' : '8')
     svg.append(circle)
   }
   if (paths[name]) {
     const path = document.createElementNS(ns, 'path')
     path.setAttribute('d', paths[name])
+    if (name === 'completed') path.setAttribute('pathLength', '1')
     svg.append(path)
   }
   return svg
 }
 
-function animateDisclosure(details: HTMLDetailsElement, summary: HTMLElement, list: HTMLElement): void {
-  let motion: Animation | undefined
-  let expanded = details.open
-  summary.addEventListener('click', event => {
-    event.preventDefault()
-    const from = details.open ? list.getBoundingClientRect().height : 0
-    motion?.cancel()
-    expanded = !expanded
-    details.toggleAttribute('data-closing', !expanded)
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      details.open = expanded
-      return
-    }
-    details.open = true
-    const full = list.getBoundingClientRect().height
-    const frame = (height: number) => ({
-      height: height + 'px', opacity: height / Math.max(1, full),
-      transform: 'translateY(' + (-6 * (1 - height / Math.max(1, full))) + 'px)'
-    })
-    motion = list.animate([frame(from), frame(expanded ? full : 0)], {
-      duration: 260, easing: 'cubic-bezier(.36,.04,.25,1)'
-    })
-    motion.onfinish = () => {
-      details.open = expanded
-      motion = undefined
-    }
-  })
+function syncStep(item: HTMLLIElement, step: PlanStep): void {
+  if (!item.childElementCount) {
+    const status = document.createElement('span')
+    status.className = 'agent-step-mark'
+    status.setAttribute('role', 'img')
+    const copy = document.createElement('span')
+    copy.append(document.createTextNode(''))
+    item.append(status, copy)
+  }
+  if (item.dataset.state !== step.status) {
+    item.dataset.state = step.status
+    const status = item.firstElementChild as HTMLElement
+    status.title = labels[step.status]
+    status.setAttribute('aria-label', status.title)
+    status.replaceChildren(planIcon(step.status))
+  }
+  const copy = item.lastElementChild!
+  const title = copy.firstChild as Text
+  if (title.data !== step.text) title.data = step.text
+  const note = step.status === 'blocked' ? step.blocker
+    : step.status === 'completed' ? step.result
+    : step.status === 'in_progress' ? step.nextAction : undefined
+  const detail = copy.firstElementChild
+  if (!note || note === step.text) {
+    detail?.remove()
+  } else if (detail?.textContent !== note) {
+    const next = document.createElement('span')
+    next.className = 'agent-step-detail'
+    next.textContent = note
+    if (detail) detail.replaceWith(next)
+    else copy.append(next)
+  }
 }
 
 const snapshots = new WeakMap<HTMLElement, PlanStep[]>()
@@ -80,14 +88,16 @@ export function showPlanSnapshot(stage: HTMLElement, steps: unknown): boolean {
     details.className = 'agent-plan'
     const summary = document.createElement('summary')
     const count = document.createElement('span')
+    count.className = 'text-reel'
     count.setAttribute('aria-live', 'polite')
+    count.setAttribute('aria-atomic', 'true')
     summary.append(planIcon('plan'), 'План работы', count, planIcon('chevron'))
     const list = document.createElement('ol')
     const panel = document.createElement('div')
     panel.className = 'agent-plan-panel'
     panel.append(list)
     details.append(summary, panel)
-    animateDisclosure(details, summary, panel)
+    bindPlanDisclosure(details, summary, panel)
     card.prepend(details)
   }
   // Persist only visible data in the transcript. Tool evidence belongs to the run journal.
@@ -95,38 +105,20 @@ export function showPlanSnapshot(stage: HTMLElement, steps: unknown): boolean {
     text, status, ...(id && { id }), ...(result && { result }), ...(blocker && { blocker }), ...(nextAction && { nextAction })
   }))
   const owner = details.closest<HTMLElement>('.activity-stage') ?? stage
-  if (JSON.stringify(snapshots.get(owner)) === JSON.stringify(display)) return true
+  const previous = snapshots.get(owner)
+  if (JSON.stringify(previous) === JSON.stringify(display)) return true
   snapshots.set(owner, display)
-  details.querySelector('summary span')!.textContent = planProgress(steps)
+  const count = details.querySelector<HTMLElement>('summary > span')!
+  rollText(count, planProgress(steps), previous && details.isConnected && !document.hidden ? planProgress(previous) : '')
   const list = details.querySelector('ol')!
-  while (list.childElementCount > steps.length) list.lastElementChild!.remove()
-  for (const [index, step] of steps.entries()) {
-    const item = list.children[index] as HTMLLIElement || document.createElement('li')
-    const changed = item.dataset.state !== step.status
-    item.dataset.state = step.status
-    const status = item.firstElementChild as HTMLElement || document.createElement('span')
-    status.className = 'agent-step-mark'
-    status.title = labels[step.status]
-    status.setAttribute('role', 'img')
-    status.setAttribute('aria-label', status.title)
-    if (changed) status.replaceChildren(planIcon(step.status))
-    const text = document.createElement('span')
-    text.textContent = step.text
-    const note = step.status === 'blocked' ? step.blocker
-      : step.status === 'completed' ? step.result
-      : step.status === 'in_progress' ? step.nextAction : undefined
-    if (note && note !== step.text) {
-      const detail = document.createElement('span')
-      detail.className = 'agent-step-detail'
-      detail.textContent = note
-      text.append(detail)
+  updatePlanRows(details, list, () => {
+    const rows = new Map(previous?.map((step, index) => [step.id ?? index, list.children[index] as HTMLLIElement]))
+    for (const [index, step] of steps.entries()) {
+      const item = rows.get(step.id ?? index) ?? document.createElement('li')
+      syncStep(item, step)
+      if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null)
     }
-    if (!item.parentNode) {
-      item.append(status, text)
-      list.append(item)
-    } else {
-      item.lastElementChild!.replaceWith(text)
-    }
-  }
+    while (list.childElementCount > steps.length) list.lastElementChild!.remove()
+  })
   return true
 }

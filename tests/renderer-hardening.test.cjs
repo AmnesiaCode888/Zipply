@@ -251,6 +251,7 @@ function createMinimalDomEnv() {
   const saved = {
     document: global.document,
     window: global.window,
+    matchMedia: global.matchMedia,
     CustomEvent: global.CustomEvent,
     localStorage: global.localStorage,
     requestAnimationFrame: global.requestAnimationFrame,
@@ -263,6 +264,7 @@ function createMinimalDomEnv() {
   }
   global.document = documentMock
   global.window = windowMock
+  global.matchMedia = windowMock.matchMedia
   global.CustomEvent = CustomEventShim
   global.localStorage = localStorageShim
   global.requestAnimationFrame = (fn) => setTimeout(fn, 0)
@@ -280,6 +282,8 @@ function createMinimalDomEnv() {
     restore: () => {
       global.document = saved.document
       global.window = saved.window
+      if (saved.matchMedia === undefined) delete global.matchMedia
+      else global.matchMedia = saved.matchMedia
       global.CustomEvent = saved.CustomEvent
       global.localStorage = saved.localStorage
       global.requestAnimationFrame = saved.requestAnimationFrame

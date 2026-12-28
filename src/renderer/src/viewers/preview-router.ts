@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 import type {
   SpreadsheetPageData,
   SpreadsheetQueryRequest,
@@ -35,6 +36,7 @@ export interface PreviewRenderOptions {
   readArchiveEntry?: (entryPath: string) => Promise<WorkspaceFilesResult<WorkspaceFilePreview>>
   readTextChunk?: (req: TextChunkQueryRequest) => Promise<WorkspaceFilesResult<TextChunkQueryResult>>
   onSaveText?: (nextText: string) => Promise<void>
+  onDirtyChange?: (dirty: boolean) => void
   onOpenExternal?: () => void
   onReveal?: () => void
 }
@@ -149,12 +151,12 @@ function renderChunkedTextViewer(
     prevBtn = document.createElement('button')
     prevBtn.type = 'button'
     prevBtn.className = 'ws-btn ws-btn-ghost'
-    prevBtn.textContent = '‹ Пред. фрагмент'
+    prevBtn.append(controlIcon('chevron-left'), 'Пред. фрагмент')
 
     nextBtn = document.createElement('button')
     nextBtn.type = 'button'
     nextBtn.className = 'ws-btn ws-btn-ghost'
-    nextBtn.textContent = 'След. фрагмент ›'
+    nextBtn.append('След. фрагмент', controlIcon('chevron-right'))
 
     endBtn = document.createElement('button')
     endBtn.type = 'button'
@@ -468,7 +470,8 @@ export function renderPreviewContent(body: HTMLElement, opts: PreviewRenderOptio
         size: preview.size,
         nextOffsetBytes: preview.nextOffsetBytes,
         readTextChunk: opts.readTextChunk,
-        onSaveText: opts.onSaveText
+        onSaveText: opts.onSaveText,
+        onDirtyChange: opts.onDirtyChange
       })
       return {}
     }
@@ -480,7 +483,8 @@ export function renderPreviewContent(body: HTMLElement, opts: PreviewRenderOptio
             text: preview.text,
             defaultDelimiter: /\.tsv$/iu.test(filePath) ? '\t' : 'auto',
             size: preview.size,
-            onSaveText: opts.onSaveText
+            onSaveText: opts.onSaveText,
+            onDirtyChange: opts.onDirtyChange
           })
           return {}
         }
@@ -488,7 +492,8 @@ export function renderPreviewContent(body: HTMLElement, opts: PreviewRenderOptio
           renderWorkspaceNotebookViewer(body, {
             text: preview.text,
             objectUrls,
-            onSaveText: opts.onSaveText
+            onSaveText: opts.onSaveText,
+            onDirtyChange: opts.onDirtyChange
           })
           return {}
         }

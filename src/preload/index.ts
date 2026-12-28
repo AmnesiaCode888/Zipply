@@ -141,6 +141,7 @@ const api = {
       ipcRenderer.send('debug:log', { event, data, level })
   },
   storage: {
+    usage: (): Promise<import('../shared/storageUsage').StorageUsage | null> => ipcRenderer.invoke('storage:usage'),
     get: (key: string): { value?: string | null; exists?: boolean; error?: boolean } => ipcRenderer.sendSync('storage:get', key),
     set: (key: string, value: string | null): { ok?: boolean; error?: boolean } => ipcRenderer.sendSync('storage:set', key, value),
     keys: (): { keys?: string[]; error?: boolean } => ipcRenderer.sendSync('storage:keys')

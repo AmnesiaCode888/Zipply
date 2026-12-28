@@ -61,7 +61,7 @@
 .appearance-scale input::-webkit-slider-runnable-track {
   block-size: 5px;
   border-radius: 5px;
-  background: linear-gradient(to right, var(--accent) var(--scale-fill, 44%), var(--outline) var(--scale-fill, 44%));
+  background: linear-gradient(to right, var(--accent-ink) var(--scale-fill, 44%), var(--outline) var(--scale-fill, 44%));
 }
 
 .appearance-scale input::-webkit-slider-thumb {

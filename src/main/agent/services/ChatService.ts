@@ -1,12 +1,15 @@
 import { RequestDeadline } from './chat/requestDeadline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { readErrorBody } from './chat/providerStream'
 import { prepareManagedCache } from './chat/prepareManagedCache'
 import { isNonTransientApiError, retryWithBackoff } from './chat/retry'
-import { ManagedOperation } from './chat/managedOperation'
+import { ManagedOperation, ReleasedOperationError } from './chat/managedOperation'
 import { createHash } from 'crypto'
-import { formatHttpApiError } from '../../../shared/apiError'
+import { extractApiErrorMessage, formatHttpApiError } from '../../../shared/apiError'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
 import type { OpenAiMessage } from '../core/ContextCompactor'
 import { debugLogger } from '../../services/DebugLogger'
+import { withAbort } from '../../services/withAbort'
 import { resolveMessageAttachments, sanitizeMessages as sanitizeChatMessages } from './chat/messageSanitizer'
 import { buildResponsesBody, parseResponsesJson, parseResponsesStream } from './chat/responsesProtocol'
 import { buildCompletionsBody, parseCompletionsResponse } from './chat/completionsProtocol'
@@ -37,7 +40,7 @@ export type {
 }
 
 declare const __APP_VERSION__: string | undefined
-const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.8'
+const APP_VERSION = typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.9'
 
 export const MAX_REQUEST_PAYLOAD_BYTES = 28 * 1024 * 1024
 const STREAM_REQUEST_TIMEOUT_MS = 600_000
@@ -92,14 +95,20 @@ function parseRetryAfterMs(response: Response): number | undefined {
 
 const closedRoutes = new Set(['provider_rate_limit', 'route_busy', 'route_circuit_open', 'provider_budget', 'provider_unavailable'])
 
-function createHttpApiError(response: Response, bodyText: string, prefix = 'API error HTTP'): ApiHttpError {
-  const err = new Error(formatHttpApiError(response.status, bodyText, prefix)) as ApiHttpError
+function createHttpApiError(response: Response, bodyText: string, managed: boolean): ApiHttpError {
+  const err = new Error(formatHttpApiError(response.status, bodyText)) as ApiHttpError
   err.status = response.status
   try {
     const payload = JSON.parse(bodyText)?.error
     const code = payload?.code
     err.retrySafe = payload?.retrySafe === true
     if (typeof code === 'string') err.code = code
+    // Keep the gateway's pre-admission explanation, including when a
+    // text-only route remains available but images cannot be sent.
+    if (managed && response.status === 503 && code === 'route_circuit_open' &&
+        payload.reason === 'provider_paused' && !err.retrySafe && typeof payload.message === 'string') {
+      err.message = extractApiErrorMessage(response.status, bodyText)
+    }
   } catch { /* non-JSON upstream */ }
   err.retryAfterMs = parseRetryAfterMs(response)
   // A declined gateway operation has been closed. A replay would mask the
@@ -141,23 +150,26 @@ export class ChatService {
     // A parse error can throw after text was already rendered. A recovered
     // answer must extend that exact prefix, never emit it a second time.
     let visible = ''
-    const deliver = dispatch && onContentChunk ? (chunk: string) => {
+    let outputStarted = false
+    let attempts = 0
+    const deliver = dispatch ? (chunk: string) => {
       visible += chunk
-      onContentChunk(chunk)
+      onContentChunk?.(chunk)
     } : onContentChunk
+    const reasoning = dispatch ? (chunk: string) => {
+      outputStarted = true
+      onReasoningChunk?.(chunk)
+    } : onReasoningChunk
+    const toolChunk: typeof onToolCallChunk = dispatch ? (...args) => {
+      outputStarted = true
+      onToolCallChunk?.(...args)
+    } : onToolCallChunk
     const attempt = () => retryWithBackoff(
       async lastAttempt => {
+        attempts++
         const result = await this._sendRequest(
-          config, messages, tools, deliver, onReasoningChunk, onToolCallChunk, abortSignal, false, dispatch
+          config, messages, tools, deliver, reasoning, toolChunk, abortSignal, false, dispatch
         )
-        if (dispatch && config.billing && result.status === 'truncated_stream') {
-          // A partial stream is never an instruction to submit a second generation.
-          const saved = await dispatch.recover(abortSignal, onContentChunk, result.content).catch(() => {
-            abortSignal?.throwIfAborted()
-            return undefined
-          })
-          if (saved) return saved
-        }
         // Only a missing terminal marker is a transport failure. Keep the final
         // partial result for history, but never execute its tool calls.
         if (result.status === 'truncated_stream' && !managed && !lastAttempt) {
@@ -170,10 +182,11 @@ export class ChatService {
         return result
       },
       {
-        maxAttempts: config.maxAttempts,
+        maxAttempts: attempts ? 1 : config.maxAttempts,
         baseDelayMs: config.retryBaseDelayMs,
         abortSignal,
         onRetry,
+        recovery: dispatch?.admissionRecovery,
         label: 'Chat',
         canRetry: () => !dispatch?.pending
       }
@@ -181,35 +194,62 @@ export class ChatService {
     // Status polling owns its own backoff. Never nest it in generation retries
     // or emit a round_retry that would reset already displayed text.
     const execute = async (): Promise<ChatResponse> => {
+      if (!dispatch) return attempt()
+      let partial: ChatResponse | undefined
+      let failure: ApiHttpError | undefined
       try {
-        return await attempt()
+        const result = await attempt()
+        if (!config.billing || result.status !== 'truncated_stream') return result
+        partial = result
       } catch (error) {
-        if (!dispatch?.pending || abortSignal?.aborted) throw error
-        const failure = (error instanceof Error ? error : new Error(String(error))) as ApiHttpError
-        const duplicate = failure.status === 409 && /^request_(confirmed|pending|reserved)$/.test(failure.code ?? '')
-        if (!duplicate && isNonTransientApiError(failure)) throw error
+        if (!dispatch.pending || abortSignal?.aborted) throw error
+        failure = (error instanceof Error ? error : new Error(String(error))) as ApiHttpError
+        const duplicate = failure.status === 409 && /^request_(confirmed|pending|reserved|released)$/.test(failure.code ?? '')
+        if (!duplicate && isNonTransientApiError(failure, true)) throw error
         debugLogger.log('llm', 'recovery_started', {
           status: failure.status, errorType: failure.name, visibleLength: visible.length
         }, { sessionId: typeof config.sessionId === 'string' ? config.sessionId : undefined, level: 'warn' })
-        const saved = await dispatch.recover(abortSignal, onContentChunk, visible).catch(recoveryError => {
-          abortSignal?.throwIfAborted()
-          if (recoveryError instanceof Error && recoveryError.cause === undefined) {
-            Object.defineProperty(recoveryError, 'cause', { value: failure, configurable: true })
-          }
-          throw recoveryError
-        })
-        if (saved) return saved
-        throw error
       }
+      try {
+        const saved = await dispatch.recover(abortSignal, onContentChunk, partial?.content ?? visible)
+        if (saved) return saved
+      } catch (error) {
+        abortSignal?.throwIfAborted()
+        // Only a closed, explicitly declined operation with no output earns
+        // one replacement. Never replay a bare release, a tool or a partial.
+        if (error instanceof ReleasedOperationError && error.retrySafe && config.billing &&
+            !config.backgroundRequest && !visible && !outputStarted && !partial &&
+            attempts === 1 && (config.maxAttempts ?? 5) > 1) {
+          if (error.retryAfterMs) {
+            onRetry?.({ attempt: 2, maxAttempts: 2, delayMs: error.retryAfterMs })
+            await sleep(error.retryAfterMs, undefined, { signal: abortSignal })
+          }
+          if (!await dispatch.restartDeclined()) throw error
+          return execute()
+        }
+        if (!partial || config.recoverSummary) {
+          if (error instanceof Error && error.cause === undefined && failure) {
+            Object.defineProperty(error, 'cause', { value: failure, configurable: true })
+          }
+          throw error
+        }
+      }
+      if (partial) return partial
+      throw failure
     }
     if (!managed || !config.backgroundRequest) return execute()
     const owner = config.cacheAccount || 'default'
-    const result = (background.get(owner) ?? Promise.resolve()).then(execute)
+    const previous = background.get(owner)
+    const result = (previous ?? Promise.resolve()).then(execute)
     const tail = result.then(() => {}, () => {})
     background.set(owner, tail)
-    try { return await result } finally {
+    void tail.then(() => {
       if (background.get(owner) === tail) background.delete(owner)
-    }
+    })
+    // Let a cancelled caller leave immediately. Keep its slot chained to the
+    // predecessor so the next caller cannot jump a still-running generation.
+    if (previous && abortSignal) await withAbort(previous, abortSignal)
+    return result
   }
 
   static async classify(
@@ -305,6 +345,7 @@ export class ChatService {
     const { signal } = deadline
 
     try {
+      await dispatch?.ensureReady(signal)
       const prepared = useZipplyCache && sessionId
         ? await prepareManagedCache({messages:sanitizedMessages,baseUrl,transport,headers,signal,account:config.cacheAccount,
           sessionId,model:cleanModel,tools,forceFull:forceFullCache})
@@ -363,19 +404,32 @@ export class ChatService {
       }, { sessionId, level: 'debug' })
 
       const target = dispatch && config.billing && !useResponsesApi && !useAnthropicApi ? baseUrl + '/task/chat/completions' : url
-      const post = () => transport(target, {
-        method: 'POST',
-        headers,
-        body: payloadJson,
-        signal
-      })
-      const response = await (dispatch ? dispatch.post(post) : post())
+      const post = () => {
+        signal.throwIfAborted()
+        deadline.progress()
+        return deadline.wait(transport(target, {
+          method: 'POST',
+          headers,
+          body: payloadJson,
+          signal
+        }))
+      }
+      const response = await (dispatch ? dispatch.post(post, signal) : post())
       if (!response.ok) {
-        const text = await response.text()
-        const failure = createHttpApiError(response, text)
+        const recovery = response.status >= 500 ? dispatch?.recovery : undefined
+        const startedAt = performance.now()
+        const text = await readErrorBody(response, signal, Math.min(4000, recovery?.remainingMs ?? 4000))
+        const readMs = Math.floor(performance.now() - startedAt)
+        if (recovery) recovery.reserveDelay(Math.min(recovery.remainingMs, readMs))
+        const failure = createHttpApiError(response, text, !!dispatch)
         if (dispatch && failure.retrySafe && closedRoutes.has(failure.code ?? '') &&
             (response.status === 429 || response.status === 503)) {
-          await dispatch.restartDeclined()
+          // A relative Retry-After starts at response headers. Include time
+          // spent reading the refusal only once in the 30s recovery budget.
+          if (failure.retryAfterMs !== undefined && /^\d+$/.test(response.headers.get('retry-after')?.trim() ?? '')) {
+            failure.retryAfterMs = Math.max(0, failure.retryAfterMs - readMs)
+          }
+          if (!await dispatch.restartDeclined()) failure.permanent = true
         }
         const cacheMiss = response.status === 409 && failure.code === 'cache_miss'
         if (cacheMiss || (response.status === 409 && failure.code === 'funds_in_use') ||
@@ -444,19 +498,20 @@ export class ChatService {
       const readStream = isStreaming && !response.headers?.get('content-type')?.toLowerCase().includes('application/json')
       const result = useAnthropicApi
         ? (readStream
-            ? await parseAnthropicStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
-            : parseAnthropicJson(await response.json(), onContentChunk, onReasoningChunk))
+            ? await parseAnthropicStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, deadline)
+            : parseAnthropicJson(await deadline.wait(response.json()), onContentChunk, onReasoningChunk))
         : useResponsesApi
           ? (readStream
-              ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk)
-              : await parseResponsesJson(response, onContentChunk, onReasoningChunk))
+              ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, deadline)
+              : await parseResponsesJson(response, onContentChunk, onReasoningChunk, deadline))
           : await parseCompletionsResponse(
               response,
               readStream,
               onContentChunk,
               onReasoningChunk,
               onToolCallChunk,
-              config.authMode === 'zipply'
+              config.authMode === 'zipply',
+              deadline
             )
 
       debugLogger.log('llm', 'response_done', {

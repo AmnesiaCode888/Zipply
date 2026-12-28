@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="./src/assets/appearance-picker.css" />
     <link rel="stylesheet" href="./src/assets/settings-view.css" />
     <link rel="stylesheet" href="./src/assets/chat.css" />
+    <link rel="stylesheet" href="./src/assets/syntax.css" />
     <link rel="stylesheet" href="./src/assets/dictation.css" />
     <link rel="stylesheet" href="./src/assets/plugins-workspace.css" />
     <link rel="stylesheet" href="./src/assets/icons.css" />
@@ -53,13 +54,13 @@
         </div>
       </div>
     </dialog>
-    <div class="maintenance-overlay" id="maintenance-overlay" role="alertdialog" aria-modal="true" aria-labelledby="maintenance-title" hidden>
+    <dialog class="maintenance-overlay" id="maintenance-overlay" role="alertdialog" aria-labelledby="maintenance-title" aria-describedby="maintenance-message">
       <div class="maintenance-card">
         <span class="maintenance-badge">
           <span class="app-status-dot" data-level="maintenance" aria-hidden="true"></span>
           Технические работы
         </span>
-        <h2 id="maintenance-title">Идут технические работы</h2>
+        <h2 id="maintenance-title" tabindex="-1" autofocus>Идут технические работы</h2>
         <p id="maintenance-message">Обновляем серверы Zipply. Ваши локальные файлы и проекты в безопасности.</p>
         <div class="maintenance-eta" id="maintenance-eta" hidden></div>
         <div class="app-status-list" id="maintenance-services" hidden></div>
@@ -68,7 +69,7 @@
           <button class="app-status-btn" id="maintenance-bypass" type="button">Продолжить со своим API</button>
         </div>
       </div>
-    </div>
+    </dialog>
     <div class="startup-loader" id="startup-loader" role="status" aria-live="polite" aria-label="Загрузка приложения">
       <div class="startup-loader-content">
         <img class="startup-loader-mark" src="./src/assets/model-icons/zipply.svg" alt="" draggable="false" />
@@ -675,16 +676,17 @@
               </span>
             </button>
           </div>
+          <div class="composer-starters" role="group" aria-label="Начать работу">
+            <button type="button" id="starter-project" aria-haspopup="dialog" aria-controls="sidebar-project-creator"><span class="ui-icon pack-icon icon-new-folder" aria-hidden="true"></span>Новый проект</button>
+            <button type="button" id="starter-file"><span class="ui-icon pack-icon icon-attach" aria-hidden="true"></span>Прикрепить файл</button>
+            <button type="button" id="starter-plan" aria-pressed="false" title="Следующий запрос без правок и запуска команд"><span class="ui-icon pack-icon icon-plan" aria-hidden="true"></span>Только план</button>
+          </div>
         </form>
-        <section class="composer-actions zipply-scroll" id="composer-actions" role="dialog" aria-label="Действия в чате" popover>
+        <section class="composer-actions" id="composer-actions" role="dialog" aria-label="Действия в чате" popover>
           <div class="composer-action-list">
             <button class="composer-action" id="composer-choose-file" type="button" autofocus>
               <span class="ui-icon pack-icon icon-attach" aria-hidden="true"></span>
               Файл добавить
-            </button>
-            <button class="composer-action" id="composer-add-terminal" type="button">
-              <span class="ui-icon pack-icon icon-terminal" aria-hidden="true"></span>
-              Из терминала
             </button>
             <button class="composer-action" type="button" disabled>
               <span class="ui-icon pack-icon icon-goal" aria-hidden="true"></span>
@@ -698,31 +700,6 @@
               <span class="ui-icon pack-icon icon-branch" aria-hidden="true"></span>
               Команда агентов
             </button>
-          </div>
-          <div class="composer-terminal-picker" id="composer-terminal-picker" hidden>
-            <div class="composer-terminal-head">
-              <button class="composer-terminal-back" id="composer-terminal-back" type="button" aria-label="Назад">
-                <span class="ui-icon pack-icon icon-chevron-down composer-terminal-back-icon" aria-hidden="true"></span>
-                <span>Из терминала</span>
-              </button>
-              <select class="composer-terminal-select" id="composer-terminal-select" aria-label="Выбор терминала" hidden></select>
-            </div>
-            <div class="composer-terminal-modes" role="group" aria-label="Фрагмент вывода">
-              <button class="composer-terminal-mode" id="composer-terminal-mode-selection" type="button" data-mode="selection" hidden>Выделенное</button>
-              <button class="composer-terminal-mode" id="composer-terminal-mode-tail" type="button" data-mode="tail" aria-pressed="true">Последние 50 строк</button>
-              <button class="composer-terminal-mode" id="composer-terminal-mode-all" type="button" data-mode="all" aria-pressed="false">Весь вывод</button>
-            </div>
-            <textarea
-              class="composer-terminal-preview zipply-scroll"
-              id="composer-terminal-preview"
-              rows="6"
-              spellcheck="false"
-              placeholder="В активном чате пока нет вывода терминала…"
-            ></textarea>
-            <div class="composer-terminal-foot">
-              <span class="composer-terminal-meta" id="composer-terminal-meta"></span>
-              <button class="composer-terminal-insert" id="composer-terminal-insert" type="button" disabled>Добавить в чат</button>
-            </div>
           </div>
           <input id="composer-file-input" type="file" multiple hidden />
         </section>
@@ -1034,7 +1011,7 @@
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Источник API и моделей</span>
-                      <p class="settings-row-desc" id="settings-provider-mode-desc">Выберите аккаунт Zipply или подключите собственный OpenAI-совместимый API</p>
+                      <p class="settings-row-desc" id="settings-provider-mode-desc">Используйте аккаунт Zipply или укажите свой API.</p>
                     </div>
                     <div class="settings-segments" role="radiogroup" aria-label="Провайдер" data-setting="authMode">
                       <button class="settings-segment" id="settings-provider-mode-zipply" type="button" role="radio" aria-checked="false" data-value="zipply">Аккаунт Zipply</button>
@@ -1457,15 +1434,16 @@
                   <h4 class="settings-card-title">Локальное хранилище</h4>
                   <div class="settings-row">
                     <div class="settings-row-info">
-                      <span class="settings-row-label">Занято всего</span>
+                      <span class="settings-row-label">История чатов и индексы</span>
+                      <p class="settings-row-desc">Без вложений в рабочих папках</p>
                     </div>
-                    <output class="settings-value-tag" id="settings-storage-size">0 Б</output>
+                    <output class="settings-value-tag" id="settings-storage-size">—</output>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Настройки и профиль</span>
                     </div>
-                    <output class="settings-value-tag" id="settings-app-storage-size">0 Б</output>
+                    <output class="settings-value-tag" id="settings-app-storage-size">—</output>
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">

@@ -1,5 +1,7 @@
 import type { AnthropicContentBlock, OpenAiMessage } from '../../core/ContextCompactor'
 import { checkProviderError, parseProviderChunk } from './providerError'
+import { readProviderStream } from './providerStream'
+import type { RequestDeadline } from './requestDeadline'
 import type {
   ChatConfig,
   ChatResponse,
@@ -264,15 +266,9 @@ export async function parseAnthropicStream(
   response: Response,
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void,
-  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void
+  onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
+  deadline?: RequestDeadline
 ): Promise<ChatResponse> {
-  if (!response.body) {
-    throw new Error('Response body is empty')
-  }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
   let contentBuf = ''
   let reasoningBuf = ''
   let stopReason: string | undefined
@@ -298,7 +294,8 @@ export async function parseAnthropicStream(
     if (!trimmed || trimmed.startsWith('event:') || trimmed.startsWith(':')) return false
     if (!trimmed.startsWith('data:')) return false
     const payload = trimmed.slice(5).trim()
-    if (!payload || payload === '[DONE]') return false
+    if (!payload) return false
+    if (payload === '[DONE]') return true
 
     const event = parseProviderChunk(payload)
 
@@ -315,6 +312,7 @@ export async function parseAnthropicStream(
     }
 
     if (event.type === 'content_block_start') {
+      deadline?.progress()
       const idx = typeof event.index === 'number' ? event.index : blockSlots.size
       const cb = event.content_block
       if (cb?.type === 'thinking') {
@@ -356,6 +354,7 @@ export async function parseAnthropicStream(
       const slot = blockSlots.get(idx)
       const delta = event.delta
       if (!slot || !delta || typeof delta !== 'object') return false
+      if (delta.thinking || delta.signature || delta.text || delta.partial_json) deadline?.progress()
 
       if (delta.type === 'thinking_delta' && slot.type === 'thinking' && typeof delta.thinking === 'string') {
         slot.thinking += delta.thinking
@@ -390,41 +389,13 @@ export async function parseAnthropicStream(
 
     if (event.type === 'message_stop') {
       seenMessageStop = true
-      void reader.cancel().catch(() => {})
       return true
     }
 
     return false
   }
 
-  try {
-    readStream: while (true) {
-      const { done, value } = await reader.read()
-      if (done) {
-        const rest = decoder.decode()
-        if (rest) buffer += rest
-        if (buffer.trim()) {
-          for (const tail of buffer.split(/\r?\n/)) {
-            if (processDataLine(tail.trim())) break
-          }
-        }
-        break
-      }
-
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() || ''
-
-      for (const line of lines) {
-        if (processDataLine(line.trim())) break readStream
-      }
-    }
-  } catch (error) {
-    void reader.cancel().catch(() => {})
-    throw error
-  } finally {
-    reader.releaseLock()
-  }
+  await readProviderStream(response, processDataLine, { deadline })
 
   const sortedEntries = [...blockSlots.entries()].sort(([a], [b]) => a - b)
   const anthropicBlocks: AnthropicContentBlock[] = []

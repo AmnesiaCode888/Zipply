@@ -68,9 +68,9 @@ async function copyMessageText(button: HTMLButtonElement): Promise<void> {
   button.dataset.copyState = copied ? 'copied' : 'error'
   button.title = copied ? 'Скопировано' : 'Не удалось скопировать'
   button.ariaLabel = button.title
-  if (copied && icon) {
-    icon.classList.remove('icon-copy')
-    icon.classList.add('icon-complete')
+  if (icon) {
+    icon.classList.remove('icon-copy', 'icon-complete', 'icon-warning')
+    icon.classList.add(copied ? 'icon-complete' : 'icon-warning')
   }
 
   copyTimers.set(button, window.setTimeout(() => {
@@ -78,7 +78,7 @@ async function copyMessageText(button: HTMLButtonElement): Promise<void> {
     button.title = 'Скопировать'
     button.ariaLabel = 'Скопировать сообщение'
     if (icon) {
-      icon.classList.remove('icon-complete')
+      icon.classList.remove('icon-complete', 'icon-warning')
       icon.classList.add('icon-copy')
     }
     copyTimers.delete(button)

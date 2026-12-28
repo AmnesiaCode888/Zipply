@@ -56,6 +56,12 @@ export interface InteractionObserver {
   onQuestionResolved?: (questionId: string) => void
 }
 
+// A tray notification may fail after the renderer has already received a prompt.
+// The observer must not reject the prompt or prevent the caller from resuming.
+function notify(callback: () => void): void {
+  try { callback() } catch { /* Optional notification. */ }
+}
+
 /**
  * Coordinates interactive renderer prompts (approvals and clarifying questions).
  */
@@ -90,10 +96,10 @@ export class AgentInteractionBroker {
         if (done) return
         done = true
         this.questions.delete(questionId)
-        this.observer?.onQuestionResolved?.(questionId)
         signal.removeEventListener('abort', onAbort)
         sender.removeListener('destroyed', onAbort)
         resolve(signal.aborted ? null : answer)
+        notify(() => this.observer?.onQuestionResolved?.(questionId))
       }
       const onAbort = (): void => finish(null)
       this.questions.set(questionId, {
@@ -109,27 +115,31 @@ export class AgentInteractionBroker {
         const questionTitle = 'questions' in question
           ? (question.questions[0]?.question || 'Уточняющий вопрос')
           : question.question
-        this.observer?.onQuestionRequested?.({
+        if (!done) notify(() => this.observer?.onQuestionRequested?.({
           sessionId: ctx.sessionId,
           requestId,
           questionId,
           title: questionTitle
-        })
+        }))
       } catch { finish(null) }
     })
   }
 
-  createConfirmAction(ctx: InteractionContext): (action: ToolApprovalRequest) => Promise<boolean> {
-    return (action) => new Promise((resolve) => {
-      const { sender, requestId, signal, isCurrent } = ctx
+  createConfirmAction(ctx: InteractionContext): (action: ToolApprovalRequest, childSignal?: AbortSignal) => Promise<boolean> {
+    return (action, childSignal) => new Promise((resolve) => {
+      const { sender, requestId, isCurrent } = ctx
+      const signal = childSignal ? AbortSignal.any([ctx.signal, childSignal]) : ctx.signal
       if (!isCurrent() || signal.aborted || sender.isDestroyed()) return resolve(false)
       const approvalId = `approval_${Date.now()}_${Math.random().toString(36).slice(2)}`
       const finish = (approved: boolean): void => {
-        this.approvals.delete(approvalId)
-        this.observer?.onApprovalResolved?.(approvalId)
+        if (!this.approvals.delete(approvalId)) return
         signal.removeEventListener('abort', onAbort)
         sender.removeListener('destroyed', onDestroyed)
         resolve(approved && !signal.aborted)
+        notify(() => this.observer?.onApprovalResolved?.(approvalId))
+        if (childSignal?.aborted && !ctx.signal.aborted && isCurrent() && !sender.isDestroyed()) {
+          notify(() => sender.send('agent:event', { type: 'approval_cancelled', approvalId, requestId }))
+        }
       }
       const onAbort = (): void => finish(false)
       const onDestroyed = (): void => finish(false)
@@ -147,13 +157,13 @@ export class AgentInteractionBroker {
       sender.once('destroyed', onDestroyed)
       try {
         sender.send('agent:event', { type: 'approval_request', approvalId, ...action, requestId })
-        this.observer?.onApprovalRequested?.({
+        if (this.approvals.has(approvalId)) notify(() => this.observer?.onApprovalRequested?.({
           sessionId: ctx.sessionId,
           requestId,
           approvalId,
           command: action.command,
           reason: action.details || action.target
-        })
+        }))
       } catch { finish(false) }
     })
   }
@@ -167,21 +177,17 @@ export class AgentInteractionBroker {
     if (!pending) return false
     if (options?.senderId !== undefined && pending.senderId !== options.senderId) return false
     if (options?.requestId !== undefined && pending.requestId !== options.requestId) return false
-    if (approved && typeof options?.trustFolder === 'string' && options.trustFolder.trim()) {
-      pending.onTrustFolder?.(options.trustFolder.trim())
-    }
-    if (
-      approved &&
-      options?.remember === true &&
-      pending.rememberServerId &&
-      pending.rememberToolName &&
-      pending.rememberKey
-    ) {
-      this.onRememberMcpTrust?.(
-        pending.rememberServerId,
-        pending.rememberToolName,
-        pending.rememberKey
-      )
+    try {
+      if (approved && typeof options?.trustFolder === 'string' && options.trustFolder.trim()) {
+        pending.onTrustFolder?.(options.trustFolder.trim())
+      }
+      if (approved && options?.remember === true && pending.rememberServerId && pending.rememberToolName && pending.rememberKey) {
+        this.onRememberMcpTrust?.(pending.rememberServerId, pending.rememberToolName, pending.rememberKey)
+      }
+    } catch {
+      // Persistence failed. Do not leave an unseen approval pending or grant extra access.
+      pending.resolve(false)
+      return false
     }
     pending.resolve(approved)
     return true

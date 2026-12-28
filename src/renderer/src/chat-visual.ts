@@ -1,3 +1,4 @@
+import { controlIcon } from './control-icon'
 import { parseChatVisual, type ChartVisual, type DiagramVisual, type PollVisual, type VisualNode } from '../../shared/chatVisual'
 
 const numberFormat = new Intl.NumberFormat('ru', { maximumSignificantDigits: 6 })
@@ -38,8 +39,14 @@ function renderDiagram(visual: DiagramVisual): HTMLElement {
     if (!linear) {
       const from = visual.edges.filter(([, to]) => to === node.id).map(([id]) => nodes.get(id)!.label)
       const to = visual.edges.filter(([source]) => source === node.id).map(([, id]) => nodes.get(id)!.label)
-      if (from.length) detail.append(element('p', 'chat-visual-relations', `← ${from.join(', ')}`))
-      if (to.length) detail.append(element('p', 'chat-visual-relations', `→ ${to.join(', ')}`))
+      const relation = (labels: string[], direction: 'arrow-left' | 'arrow-right'): void => {
+        if (!labels.length) return
+        const line = element('p', 'chat-visual-relations')
+        line.append(controlIcon(direction), ' ', labels.join(', '))
+        detail.append(line)
+      }
+      relation(from, 'arrow-left')
+      relation(to, 'arrow-right')
     }
   }
   const nodeButton = (node: VisualNode): HTMLButtonElement => {
@@ -52,7 +59,8 @@ function renderDiagram(visual: DiagramVisual): HTMLElement {
   }
   for (const [index, node] of (linear ? chain : visual.nodes).entries()) {
     if (linear && index > 0) {
-      const arrow = element('span', 'chat-visual-arrow', '→')
+      const arrow = element('span', 'chat-visual-arrow')
+      arrow.append(controlIcon('arrow-right'))
       arrow.ariaLabel = 'ведёт к'
       flow.append(arrow)
     }
@@ -100,6 +108,8 @@ function renderChart(visual: ChartVisual): HTMLElement {
       track.style.setProperty('--visual-zero', `${zero}%`)
       bar.style.insetInlineStart = `${value < 0 ? zero - width : zero}%`
       bar.style.inlineSize = `${width}%`
+      bar.style.transformOrigin = value < 0 ? 'right' : 'left'
+      bar.style.setProperty('--bar-delay', `${Math.min(category * 46 + index * 24, 200)}ms`)
       track.append(bar)
       row.append(track, element('span', 'chat-visual-value', display))
       group.append(row)

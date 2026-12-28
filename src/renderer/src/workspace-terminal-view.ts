@@ -1,3 +1,5 @@
+import { terminalPalette } from './terminal-ansi'
+import { controlIcon } from './control-icon'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal } from '@xterm/xterm'
@@ -13,7 +15,7 @@ import {
 } from '../../shared/terminal'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { loadSettings, SETTINGS_CHANGED_EVENT, type AppSettings } from './services/settingsService'
-import { dispatchAddTerminalOutputToChat, registerTerminalSelectionProvider } from './services/terminalSelection'
+import { dispatchAddTerminalOutputToChat } from './services/terminalSelection'
 import { copyTextToClipboard, readTextFromClipboard } from './utils/clipboard'
 import {
   consumePendingOpenWorkspaceTerminal,
@@ -46,22 +48,7 @@ const ZIPPLY_XTERM_THEME = {
   cursorAccent: '#171717',
   selectionBackground: 'rgba(255, 255, 255, 0.16)',
   selectionInactiveBackground: 'rgba(255, 255, 255, 0.10)',
-  black: '#2c2c30',
-  red: '#e86e68',
-  green: '#7ad696',
-  yellow: '#e8c468',
-  blue: '#6cb0f5',
-  magenta: '#d68c87',
-  cyan: '#6bd4dc',
-  white: '#dcdcdf',
-  brightBlack: '#686870',
-  brightRed: '#ff8b85',
-  brightGreen: '#96eba9',
-  brightYellow: '#f6d884',
-  brightBlue: '#8fc8ff',
-  brightMagenta: '#eba8a3',
-  brightCyan: '#8ee8ef',
-  brightWhite: '#f5f5f7'
+  ...terminalPalette
 } as const
 
 function formatChipExitCode(code: number): string {
@@ -113,7 +100,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   scrollLeftBtn.className = 'ws-icon-btn ws-term-scroll-tab-btn'
   scrollLeftBtn.title = 'Прокрутить вкладки влево'
   scrollLeftBtn.ariaLabel = 'Прокрутить вкладки влево'
-  scrollLeftBtn.textContent = '‹'
+  scrollLeftBtn.append(controlIcon('chevron-left'))
   scrollLeftBtn.hidden = true
 
   const sessionStrip = document.createElement('div')
@@ -126,7 +113,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   scrollRightBtn.className = 'ws-icon-btn ws-term-scroll-tab-btn'
   scrollRightBtn.title = 'Прокрутить вкладки вправо'
   scrollRightBtn.ariaLabel = 'Прокрутить вкладки вправо'
-  scrollRightBtn.textContent = '›'
+  scrollRightBtn.append(controlIcon('chevron-right'))
   scrollRightBtn.hidden = true
 
   stripWrap.append(scrollLeftBtn, sessionStrip, scrollRightBtn)
@@ -188,7 +175,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   const scrollBottomBtn = document.createElement('button')
   scrollBottomBtn.type = 'button'
   scrollBottomBtn.className = 'ws-term-scroll-btn'
-  scrollBottomBtn.textContent = 'Вниз ↓'
+  scrollBottomBtn.append('Вниз', controlIcon('arrow-down'))
   scrollBottomBtn.hidden = true
 
   const emptyState = document.createElement('div')
@@ -708,8 +695,8 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
 
     const items: ContextMenuEntry[] = [
       {
-        label: currentPref === 'auto' ? `${autoLabel} ✓` : autoLabel,
-        icon: 'icon-terminal',
+        label: autoLabel,
+        icon: currentPref === 'auto' ? 'icon-complete' : 'icon-terminal',
         action: () => void createSession('auto')
       }
     ]
@@ -720,16 +707,16 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
 
     for (const opt of list) {
       items.push({
-        label: opt.id === currentPref ? `${opt.label} ✓` : opt.label,
-        icon: 'icon-terminal',
+        label: opt.label,
+        icon: opt.id === currentPref ? 'icon-complete' : 'icon-terminal',
         action: () => void createSession(opt.id)
       })
     }
 
     if (settings.terminalCustomShellPath) {
       items.push({
-        label: currentPref === 'custom' ? `${terminalShells.custom} ✓` : terminalShells.custom,
-        icon: 'icon-terminal',
+        label: terminalShells.custom,
+        icon: currentPref === 'custom' ? 'icon-complete' : 'icon-terminal',
         action: () => void createSession('custom')
       })
     }
@@ -872,18 +859,6 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     else void refreshSessions(terminalId)
   })
 
-  const unsubSelection = registerTerminalSelectionProvider(() => {
-    if (destroyed || !xterm.hasSelection()) return null
-    const text = xterm.getSelection()
-    if (!text.trim()) return null
-    const active = activeSession()
-    return {
-      text,
-      title: active?.title,
-      terminalId: active?.id
-    }
-  })
-
   const pendingTerminalId = consumePendingOpenWorkspaceTerminal()
   void refreshSessions(pendingTerminalId)
 
@@ -900,7 +875,6 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       writeDisp.dispose()
       selectionDisp.dispose()
       xterm.dispose()
-      unsubSelection()
       unsubTerminal()
       unsubContext()
       unsubOpenRequest()

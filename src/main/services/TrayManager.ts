@@ -7,7 +7,7 @@ import type { TrayCoordinator } from './TrayCoordinator'
 export type TrayBadgeKind = 'none' | 'working' | 'attention' | 'error'
 
 const BADGE_RGBA: Record<Exclude<TrayBadgeKind, 'none'>, [number, number, number, number]> = {
-  working: [0, 136, 255, 255], // #0088ff
+  working: [41, 152, 255, 255], // #2998ff
   attention: [245, 158, 11, 255], // #f59e0b
   error: [239, 68, 68, 255] // #ef4444
 }
@@ -44,25 +44,25 @@ export function formatTrayTooltip(snapshot: TrayStateSnapshot): string {
   return parts.join(' · ')
 }
 
-function agentItemPrefix(agent: TrayAgentChatItem): string {
+function agentStatusLabel(agent: TrayAgentChatItem): string {
   switch (agent.status) {
     case 'waiting_approval':
-      return '⚠ '
+      return 'Ждёт подтверждения'
     case 'waiting_question':
-      return '❓ '
+      return 'Ждёт ответа'
     case 'working':
-      return '● '
+      return 'В работе'
     case 'error':
-      return '✕ '
+      return 'Ошибка'
     case 'completed':
-      return '✓ '
+      return 'Готово'
   }
 }
 
 function formatAgentMenuLabel(agent: TrayAgentChatItem): string {
   const title = agent.title.length > 26 ? `${agent.title.slice(0, 25)}…` : agent.title
-  const status = agent.statusLabel?.trim()
-  return `${agentItemPrefix(agent)}${title}${status ? ` — ${status}` : ''}`
+  const status = agent.statusLabel?.trim() || agentStatusLabel(agent)
+  return `${title} — ${status}`
 }
 
 export function buildTrayMenuTemplate(params: {
@@ -126,7 +126,7 @@ export function buildTrayMenuTemplate(params: {
   template.push(
     { type: 'separator' },
     {
-      label: 'Сворачивать в трей при закрытии (×)',
+      label: 'Сворачивать в трей при закрытии окна',
       type: 'checkbox',
       checked: settings.closeToTray,
       click: (item) => params.onToggleCloseToTray(Boolean(item.checked))

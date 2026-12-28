@@ -290,10 +290,11 @@ export function startLiveTurn({
   const recentSlowPhrases = new Set<string>()
   let heartbeatTimer: number | undefined
   let livePhaseHint = 'Думает…'
+  let checkingOperation = false
   const animations: Promise<unknown>[] = []
   let settled = false
   let started = false
-  let prefix = continueStopped ? partialText || '' : ''
+  let prefix = resumeRunId ? partialText || '' : ''
   let resumedRound: string | undefined
   const queuedSteers: AgentSteerPayload[] = []
   let turnModel = selectedModel()
@@ -506,7 +507,7 @@ export function startLiveTurn({
         toolRows.delete(callId)
       }
       if (info.targetPath && (info.toolName === 'write_file' || info.toolName === 'edit_file') && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(info.targetPath)) {
-        finishLiveFileStream(workspacePath, info.targetPath, 'error')
+        finishLiveFileStream(workspacePath, info.targetPath, 'error', requestId)
       }
     }
     streamingTools.clear()
@@ -590,17 +591,19 @@ export function startLiveTurn({
     consumePendingInto(reply, stamp, errorBubble).dataset.retryNotice = ''
   }
 
-  const offerRestart = (): void => {
+  const offerRestart = (pendingOperation = false): void => {
     if (!onRestart || scheduledTaskId || (!hasUserPayload && !retryTurn)) return
     const row = document.createElement('div')
     row.className = 'chat-restart-row'
     const button = document.createElement('button')
     button.type = 'button'
-    button.textContent = hasProgress ? 'Продолжить' : 'Повторить запрос'
-    button.title = 'Продолжить с последнего сохранённого шага с учётом уточнений.'
+    button.textContent = pendingOperation ? 'Проверить запрос и продолжить' : hasProgress ? 'Продолжить' : 'Повторить запрос'
+    button.title = pendingOperation ? 'Сначала проверим, сохранился ли ответ на сервере.'
+      : 'Продолжить с последнего сохранённого шага с учётом уточнений.'
     button.addEventListener('click', async () => {
       if (!row.isConnected || turn.nextElementSibling) return
       let savedRunId: string | undefined
+      let savedPrefix: string | undefined
       if (started && agent.getJournal && agent.resume) {
         button.disabled = true
         try {
@@ -615,7 +618,11 @@ export function startLiveTurn({
             button.disabled = false
             return
           }
-          if (record?.requestId === requestId && record.canResume) savedRunId = record.runId
+          if (record?.requestId === requestId && record.canResume) {
+            savedRunId = record.runId
+            savedPrefix = record.partialText
+            pendingOperation ||= !!record.pending
+          }
         } catch {
           button.textContent = 'Повторить проверку журнала'
           button.disabled = false
@@ -624,9 +631,13 @@ export function startLiveTurn({
         button.disabled = false
         if (!row.isConnected || turn.nextElementSibling) return
       }
+      if (pendingOperation && !savedRunId) {
+        button.textContent = 'Повторить проверку журнала'
+        return
+      }
       const nextModel = selectedModel()
       let nextHistory = restartHistory
-      if (turnModel && nextModel && turnModel !== nextModel) {
+      if (!pendingOperation && turnModel && nextModel && turnModel !== nextModel) {
         const chosen = await chooseHistory(restartHistory, turnContext, true)
         if (!chosen || selectedModel() !== nextModel || !row.isConnected || turn.nextElementSibling) return
         if (chosen !== restartHistory) {
@@ -638,7 +649,7 @@ export function startLiveTurn({
         row.remove()
         return startLiveTurn({
           list: turn.parentElement!, retryTurn: turn, sessionId, history: nextHistory,
-          resumeRunId: savedRunId,
+          resumeRunId: savedRunId, partialText: savedPrefix,
           workspacePath, prepareWorkspace: workspacePath ? undefined : prepareWorkspace,
           planMode, onHistory, onContext, onSubagentChange, onRestart
         })
@@ -692,7 +703,7 @@ export function startLiveTurn({
     queuedSteers.length = 0
     streamingTools.clear()
     runningTools.clear()
-    if (started) clearWorkspaceLiveFileStreams(workspacePath)
+    if (started) clearWorkspaceLiveFileStreams(workspacePath, requestId)
     syncHeaderStatus()
     unsubscribe()
     if (interrupted || document.hidden || animations.length === 0) {
@@ -764,7 +775,18 @@ export function startLiveTurn({
         }
         break
       }
+      case 'operation_wait': {
+        checkingOperation = true
+        livePhaseHint = event.summary ? 'Проверяю готовность резюме…' : 'Проверяю предыдущий запрос…'
+        syncHeaderStatus()
+        break
+      }
       case 'context_status': {
+        if (checkingOperation) {
+          checkingOperation = false
+          livePhaseHint = 'Думает…'
+          syncHeaderStatus()
+        }
         const { estimatedTokens, promptTokens, limit, compacted } = event
         const status = { estimatedTokens, promptTokens, limit, compacted, modelId: event.modelId || turnModel || undefined }
         if (isAgentContextStatus(status)) {
@@ -907,6 +929,7 @@ export function startLiveTurn({
 
         if ((toolName === 'write_file' || toolName === 'edit_file') && displayTarget && workspacePath && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(displayTarget)) {
           upsertLiveFileStream(workspacePath, displayTarget, {
+            requestId,
             toolName,
             ...(event.previewContent !== undefined ? { content: event.previewContent } : {}),
             additions,
@@ -971,6 +994,7 @@ export function startLiveTurn({
         const editTarget = target || prevStream?.targetPath
         if ((event.toolName === 'write_file' || event.toolName === 'edit_file') && editTarget && workspacePath && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(editTarget)) {
           upsertLiveFileStream(workspacePath, editTarget, {
+            requestId,
             toolName: event.toolName,
             status: 'applying'
           })
@@ -1020,7 +1044,7 @@ export function startLiveTurn({
         tracked.row.setStreaming(false)
         tracked.row.setProgressBadge(undefined)
         if (tracked.target && (tracked.toolName === 'write_file' || tracked.toolName === 'edit_file') && !/^(?:[a-zA-Z]:[\\/]|\/)/.test(tracked.target)) {
-          finishLiveFileStream(workspacePath, tracked.target, event.error ? 'error' : 'done')
+          finishLiveFileStream(workspacePath, tracked.target, event.error ? 'error' : 'done', requestId)
         }
         const info = event.data as {
           plan?: unknown; planRevision?: number; commandId?: string; terminalSessionId?: string; status?: string; exitCode?: number; checkStatus?: string
@@ -1097,6 +1121,16 @@ export function startLiveTurn({
             }
           }
         }
+        syncHeaderStatus()
+        break
+      }
+      case 'approval_cancelled': {
+        const card = pendingApprovals.get(event.approvalId)
+        if (!card) break
+        pendingApprovals.delete(event.approvalId)
+        card.resolve('cancelled')
+        timing.waiting(pendingApprovals.size + pendingQuestions.size > 0)
+        resetStageWorkingStatus()
         syncHeaderStatus()
         break
       }
@@ -1265,7 +1299,7 @@ export function startLiveTurn({
         finishStreams(new Date())
         appendErrorNotice(event.message, event.topUp)
         settle(true)
-        offerRestart()
+        offerRestart(event.pendingOperation)
         break
       }
       case 'done': {

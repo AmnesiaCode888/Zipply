@@ -7,8 +7,8 @@ import {
   type SubagentSnapshot,
   type SubagentStatus
 } from '../../shared/subagents'
+import { anchorChatFeedScroll } from './chat-scroll-anchor'
 import {
-  anchorChatFeedScroll,
   createStageView,
   setTime,
   syncAdjacentTimes,

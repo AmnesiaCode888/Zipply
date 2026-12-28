@@ -1,3 +1,4 @@
+import { selectWithIcon } from '../control-icon'
 import { DICTATION_LANGUAGES, isRecognitionLanguage, supportsLanguage, type DictationLanguage } from '../../../shared/wakeWord'
 import type { LocalSttModelCatalogEntry } from '../../../shared/localSttModels'
 
@@ -42,7 +43,7 @@ export function dictationOptions(onChange: (language: DictationLanguage) => void
     other.append(option)
   }
   other.addEventListener('change', () => choose(other.value as DictationLanguage))
-  languages.append(other)
+  languages.append(selectWithIcon(other))
 
   const polish = document.createElement('label')
   polish.className = 'dictation-polish'

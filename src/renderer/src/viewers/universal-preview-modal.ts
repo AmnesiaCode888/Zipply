@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 import type {
   SpreadsheetPageData,
   SpreadsheetQueryRequest,
@@ -132,7 +133,7 @@ export function openUniversalPreviewModal(opts: UniversalPreviewModalOptions): {
   const closeBtn = document.createElement('button')
   closeBtn.type = 'button'
   closeBtn.className = 'media-lightbox-btn doc-lightbox-close-btn'
-  closeBtn.textContent = '×'
+  closeBtn.append(controlIcon('close'))
   closeBtn.title = 'Закрыть (Esc)'
   closeBtn.ariaLabel = 'Закрыть'
   controls.append(closeBtn)

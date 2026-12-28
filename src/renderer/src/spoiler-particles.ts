@@ -59,7 +59,7 @@ class SpoilerParticles extends HTMLElement {
         const y = 2 + random() * Math.max(0, height - 4)
         const radius = 0.35 + random() * 0.65
         context.globalAlpha = 0.18 + random() * 0.68
-        context.fillStyle = index % 7 === 0 ? '#89adcd' : '#ced9e4'
+        context.fillStyle = index % 7 === 0 ? '#999' : '#d8d8d8'
         context.beginPath()
         context.arc(x, y, radius, 0, Math.PI * 2)
         context.fill()

@@ -240,6 +240,7 @@ export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, option
   }
 
   const hideTab = (view: TabView, removeItem: boolean, fromPointer = false): void => {
+    if (removeItem && view.mounted?.hasUnsavedChanges?.() && !window.confirm('Закрыть вкладку без сохранения правок?')) return
     const { id } = view.tab
     const shown = selected(id)
     state.selectedIds = state.selectedIds.filter(selectedId => selectedId !== id)

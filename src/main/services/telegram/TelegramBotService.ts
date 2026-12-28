@@ -578,13 +578,13 @@ export class TelegramBotService {
       const questionId = rest.slice(0, lastColon)
       const optIdx = Number(rest.slice(lastColon + 1))
       const target = this.findBridge(userId, chatId, bridge => bridge.ownsInteraction(questionId))
-      const answer = target?.questionOption(questionId, optIdx)
-      const ok = target && answer && this.deps.interactions.resolveQuestion(questionId, answer, {
+      const choice = target?.takeQuestionAnswer(questionId, optIdx)
+      const ok = target && choice && (choice.answer === undefined || this.deps.interactions.resolveQuestion(choice.questionId, choice.answer, {
         senderId: target.id, requestId: target.requestId
-      })
+      }))
       await client.answerCallbackQuery({
         callback_query_id: query.id,
-        text: ok ? `Выбрано: ${answer}` : 'Вопрос уже закрыт'
+        text: ok ? `Выбрано: ${choice.selected.slice(0, 170)}` : 'Вопрос уже закрыт'
       })
       this.safeDelete(client, chatId, msgId)
       return
@@ -915,6 +915,11 @@ export class TelegramBotService {
       mirrorSink: this.deps.getLiveWebContents,
       onCancelRequested: () => {
         this.deps.runs.cancel(bridge.id, requestId)
+      },
+      onPromptFailed: (kind, id) => {
+        const owner = { senderId: bridge.id, requestId }
+        if (kind === 'approval') this.deps.interactions.resolveApproval(id, false, owner)
+        else this.deps.interactions.resolveQuestion(id, null, owner)
       },
       onConversation: async (role, content) => {
         session.messages.push({ id: `msg_${randomUUID().slice(0, 8)}`, role, content })

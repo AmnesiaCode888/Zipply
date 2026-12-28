@@ -1,4 +1,5 @@
 import { isSubagentActiveStatus, type SubagentStatus } from '../../shared/subagents'
+import { controlIcon } from './control-icon'
 import { getSubagentSnapshot, triggerSubagentStop } from './subagent-view'
 
 const STATUS_LABELS: Record<SubagentStatus, string> = {
@@ -101,7 +102,8 @@ export function mountWorkspaceAgentsView(body: HTMLElement) {
       state.textContent = STATUS_LABELS[status] || status
 
       const taskText = snap?.task || card.querySelector('.subagent-task-preview')?.textContent || ''
-      const activityText = snap?.currentActivity || snap?.activities.at(-1)?.text || ''
+      const lastActivity = snap?.activities.at(-1)
+      const activityText = snap?.currentActivity || lastActivity?.text || ''
       const lineText = activityText || taskText
       if (taskText) mainBtn.title = taskText
 
@@ -114,7 +116,13 @@ export function mountWorkspaceAgentsView(body: HTMLElement) {
       foot.className = 'workspace-agent-foot'
       const activity = document.createElement('span')
       activity.className = 'workspace-agent-activity'
-      activity.textContent = lineText
+      if (lastActivity?.kind === 'message' && /^[←→] /.test(activityText)) {
+        const outgoing = activityText.startsWith('→')
+        activity.append(controlIcon(outgoing ? 'arrow-right' : 'arrow-left'), ' ', activityText.slice(2))
+        activity.title = (outgoing ? 'Отправлено · ' : 'Получено · ') + activityText.slice(2)
+      } else {
+        activity.textContent = lineText
+      }
       foot.append(activity)
 
       copy.append(head, foot)

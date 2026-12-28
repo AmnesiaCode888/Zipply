@@ -35,7 +35,7 @@ export function showContextMenu(
     document.removeEventListener('keydown', onDocumentKeyDown, true)
     window.removeEventListener('resize', close)
     window.removeEventListener('blur', close)
-    window.removeEventListener('scroll', close, true)
+    window.removeEventListener('scroll', onOutsideScroll, true)
     menu.remove()
   }
 
@@ -90,17 +90,26 @@ export function showContextMenu(
   menu.style.top = `${Math.round(top)}px`
 
   if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    // At an edge the pointer may be anywhere inside the clamped menu.
+    const x = Math.max(0, Math.min(1, (clientX - left) / rect.width))
+    const y = Math.max(0, Math.min(1, (clientY - top) / rect.height))
+    const start = [y * 80, (1 - x) * 55, (1 - y) * 80, x * 55].map(n => n + '%').join(' ')
     menu.animate(
       [
-        { opacity: 0, transform: 'translateY(-6px)', clipPath: 'inset(6px 0 90% 0 round 16px)' },
-        { opacity: 1, transform: 'translateY(0)', clipPath: 'inset(0 0 0 0 round 16px)' }
+        { opacity: .35, transform: `translate(${(x - .5) * 8}px, ${(y - .5) * 8}px)`, clipPath: `inset(${start} round 16px)` },
+        { opacity: 1, transform: 'none', clipPath: 'inset(0 round 16px)' }
       ],
-      { duration: 150, easing: 'cubic-bezier(0.36, 0.04, 0.25, 1)' }
+      { id: 'context-menu-open', duration: 205, easing: 'cubic-bezier(.18,.8,.24,1)' }
     )
   }
 
   function onOutsidePointerDown(e: PointerEvent): void {
     if (e.target instanceof Node && menu.contains(e.target)) return
+    close()
+  }
+
+  function onOutsideScroll(event: Event): void {
+    if (event.target instanceof Node && menu.contains(event.target)) return
     close()
   }
 
@@ -116,10 +125,12 @@ export function showContextMenu(
       e.preventDefault()
       const next = buttons[(currentIndex + 1) % buttons.length]
       next.focus({ preventScroll: true })
+      next.scrollIntoView({ block: 'nearest' })
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       const prev = buttons[(currentIndex - 1 + buttons.length) % buttons.length]
       prev.focus({ preventScroll: true })
+      prev.scrollIntoView({ block: 'nearest' })
     }
   }
 
@@ -128,6 +139,6 @@ export function showContextMenu(
   document.addEventListener('keydown', onDocumentKeyDown, true)
   window.addEventListener('resize', close)
   window.addEventListener('blur', close)
-  window.addEventListener('scroll', close, true)
+  window.addEventListener('scroll', onOutsideScroll, true)
   menu.focus({ preventScroll: true })
 }

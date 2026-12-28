@@ -5,6 +5,7 @@ export interface ComposerDraftChat {
   id: string
   isDraft: boolean
   folderPath?: string
+  updatedAt?: number
 }
 
 const key = 'zipply_composer_drafts_v1'
@@ -61,7 +62,8 @@ export function createPersistedComposerDrafts(storage: Pick<Storage, 'getItem' |
   return {
     get: (id: string): ComposerDraftSnapshot | undefined => drafts.get(id)?.snapshot,
     unsentChats: (): ComposerDraftChat[] => [...drafts.values()].filter(entry => entry.isDraft)
-      .sort((a, b) => b.updatedAt - a.updatedAt).map(({ id, isDraft, folderPath }) => ({ id, isDraft, folderPath })),
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map(({ id, isDraft, folderPath, updatedAt }) => ({ id, isDraft, folderPath, updatedAt })),
     save(chat: ComposerDraftChat, snapshot: ComposerDraftSnapshot): void {
       const cleaned = sanitize(snapshot)
       if (!cleaned.items.length && !cleaned.segments.length) {

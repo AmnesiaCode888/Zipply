@@ -125,7 +125,12 @@ test('ProviderSettings resolves zipply models from /api/code/models cache and pr
 
   const store = new ProviderSettings(
     { get: k => values.get(k) || '', set: (k, v) => values.set(k, v) },
-    authMock
+    authMock,
+    async (url, init) => {
+      assert.equal(url, 'https://zipply.my/health')
+      assert.equal(new Headers(init.headers).has('Authorization'), false)
+      return Response.json({status:'ok'})
+    }
   )
 
   const initialZipply = store.getChatConfig()

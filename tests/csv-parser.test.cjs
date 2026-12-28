@@ -66,6 +66,14 @@ test('csv-parser treats unquoted mid-field quotes as literal characters', () => 
   assert.deepEqual(parsed.rows[2], ['Mouse', '20'])
 })
 
+test('CSV file edits keep the BOM, line endings and empty quoted records', () => {
+  const { parseCsvText, serializeCsvFile } = load('src/renderer/src/viewers/csv-parser.ts')
+  for (const original of ['Name\r\n""', '\uFEFFName,Score\r\nAlice,10\r\n', '""', 'Name\n""\n']) {
+    const table = parseCsvText(original)
+    assert.equal(serializeCsvFile(table, original), original)
+  }
+})
+
 test('csv-parser serializeCsvRows round-trips delimiters, quotes, and newlines', () => {
   const { parseCsvText, serializeCsvRows } = load('src/renderer/src/viewers/csv-parser.ts')
   const rows = [

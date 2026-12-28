@@ -93,11 +93,11 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch))
 }
 
-function renderCallbackHtml(title: string, detail: string, ok: boolean): string {
+function renderCallbackHtml(title: string, detail: string): string {
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#101010;color:#ededed;font:14px/1.5 Inter,system-ui,sans-serif}
-.card{max-width:420px;padding:28px;border-radius:16px;background:#171717;border:1px solid #303030;text-align:center}
-h1{margin:0 0 8px;font-size:18px;font-weight:600;color:${ok ? '#f5f5f5' : '#ff6b63'}}
+.card{max-width:420px;padding:28px;border-radius:16px;background:#171717;box-shadow:inset 0 0 0 0.4px #303030;text-align:center}
+h1{margin:0 0 8px;font-size:18px;font-weight:600;color:#f5f5f5}
 p{margin:0;color:#a0a0a0}</style></head>
 <body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></main></body></html>`
 }
@@ -1025,8 +1025,8 @@ export class ZipplyAuthService extends EventEmitter {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         res.end(
           hasError
-            ? renderCallbackHtml('Вход не выполнен', 'Можно закрыть эту вкладку и вернуться в Zipply.', false)
-            : renderCallbackHtml('Вход выполнен', 'Вы можете закрыть эту вкладку и вернуться в Zipply.', true)
+            ? renderCallbackHtml('Вход не выполнен', 'Можно закрыть эту вкладку и вернуться в Zipply.')
+            : renderCallbackHtml('Вход выполнен', 'Вы можете закрыть эту вкладку и вернуться в Zipply.')
         )
       })
       server.once('error', reject)

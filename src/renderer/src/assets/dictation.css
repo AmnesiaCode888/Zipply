@@ -41,7 +41,7 @@
 }
 
 .voice-mini-model[data-selected='true'] {
-  background: color-mix(in srgb, var(--accent) 16%, rgb(255 255 255 / 4%));
+  background: var(--active-fill);
 }
 
 .voice-mini-model-main {
@@ -80,8 +80,8 @@
 }
 
 .voice-mini-tag.is-accent {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: color-mix(in srgb, var(--accent) 34%, white);
+  background: var(--hover-fill);
+  color: var(--text-primary);
 }
 
 .voice-mini-model-meta {
@@ -116,8 +116,8 @@
 
 .voice-mini-delete-btn:hover:not(:disabled),
 .voice-mini-delete-btn[data-confirm='true'] {
-  background: rgb(255 69 58 / 16%);
-  color: #ff453a;
+  background: var(--active-fill);
+  color: var(--text-primary);
 }
 
 .voice-mini-btn {
@@ -144,6 +144,7 @@
 .voice-mini-btn.is-primary {
   background: var(--accent);
   color: var(--accent-text);
+  box-shadow: var(--accent-stroke);
 }
 
 .voice-mini-btn.is-primary:hover:not(:disabled) {
@@ -165,8 +166,8 @@
   align-items: center;
   padding: 4px 10px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  color: color-mix(in srgb, var(--accent) 26%, white);
+  background: var(--hover-fill);
+  color: var(--text-primary);
   font: 500 11.5px/15px Inter, system-ui, sans-serif;
 }
 
@@ -175,8 +176,8 @@
   min-inline-size: 62px;
   padding: 4px 9px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: color-mix(in srgb, var(--accent) 32%, white);
+  background: var(--hover-fill);
+  color: var(--text-primary);
   font: 500 11px/15px Inter, system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -224,6 +225,7 @@
   transition: background-color 140ms ease;
 }
 
+.dictation-languages .select-with-icon select { padding-inline-end: 21px; }
 .dictation-languages option { background: #242424; }
 .dictation-languages :is(button, select):hover { background: #222; }
 .dictation-languages :is([aria-pressed='true'], [data-active='true']) {

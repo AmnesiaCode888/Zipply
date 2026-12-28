@@ -36,8 +36,9 @@ function harness(options = {}) {
         telemetryModule = telemetry.exports
         return telemetryModule
       }
-      if (id === './PlatformPaths' || id === './operationStatus' || id === '../services/AgentRunService') {
-        const svcFile = path.resolve('src/main/services', `${path.basename(id)}.ts`)
+      if (['./PlatformPaths', './operationStatus', './withAbort', '../services/AgentRunService',
+        '../agent/core/CompactionSummary', '../agent/core/journalHistory'].includes(id)) {
+        const svcFile = path.resolve('src/main/services', `${id}.ts`)
         const svc = new Module(svcFile, module)
         svc.filename = svcFile
         svc.paths = module.paths

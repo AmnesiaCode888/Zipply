@@ -1,6 +1,5 @@
 import { appStorage } from './appStorage'
 import { isValidChatSessions } from '../../../shared/chatValidation'
-import { formatByteSize } from '../../../shared/formatBytes'
 import {
   DEFAULT_TRAY_SETTINGS,
   normalizeTraySettings,
@@ -563,10 +562,6 @@ export function calculateAppStorageBytes(): number {
   } catch {
     return 0
   }
-}
-
-export function calculateStorageSize(extraBytes = 0): string {
-  return formatByteSize(calculateAppStorageBytes() + Math.max(0, extraBytes))
 }
 
 export function exportChatsToJson(sessions: ChatSession[]): void {

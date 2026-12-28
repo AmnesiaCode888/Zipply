@@ -1,6 +1,7 @@
-import { normalizeToWorkspaceRelative } from './workspaceContext'
+import { normalizeToWorkspaceRelative, workspacePathKey } from './workspaceContext'
 
 export interface LiveFileStreamEntry {
+  requestId?: string
   folderPath: string
   relPath: string
   toolName: string
@@ -23,7 +24,7 @@ function makeKey(folderPath: string, rawPath: string): { folder: string; relPath
   const folder = normFolder(folderPath)
   const relPath = normalizeToWorkspaceRelative(rawPath, folderPath)
   if (!folder || !relPath || relPath.startsWith('..') || /^[a-zA-Z]:/.test(relPath)) return null
-  return { folder, relPath, key: `${folder.toLowerCase()}\0${relPath.toLowerCase()}` }
+  return { folder, relPath, key: workspacePathKey(folder) + '\0' + workspacePathKey(folder, relPath) }
 }
 
 function notify(folderPath: string, relPath: string): void {
@@ -38,6 +39,7 @@ export function upsertLiveFileStream(
   folderPath: string | undefined,
   rawPath: string | undefined,
   patch: {
+    requestId?: string
     toolName: string
     content?: string
     additions?: number
@@ -48,8 +50,10 @@ export function upsertLiveFileStream(
   if (!folderPath || !rawPath) return null
   const parts = makeKey(folderPath, rawPath)
   if (!parts) return null
-  const existing = streams.get(parts.key)
+  const previous = streams.get(parts.key)
+  const existing = previous?.requestId === patch.requestId ? previous : undefined
   const next: LiveFileStreamEntry = {
+    requestId: patch.requestId,
     folderPath: parts.folder,
     relPath: parts.relPath,
     toolName: patch.toolName || existing?.toolName || 'write_file',
@@ -67,31 +71,32 @@ export function upsertLiveFileStream(
 export function finishLiveFileStream(
   folderPath: string | undefined,
   rawPath: string | undefined,
-  status: 'done' | 'error' = 'done'
+  status: 'done' | 'error' = 'done',
+  requestId?: string
 ): void {
   if (!folderPath || !rawPath) return
   const parts = makeKey(folderPath, rawPath)
   if (!parts) return
   const existing = streams.get(parts.key)
-  if (!existing) return
-  streams.set(parts.key, { ...existing, status, updatedAt: Date.now() })
+  if (!existing || (requestId && requestId !== existing.requestId)) return
+  const finished = { ...existing, status, updatedAt: Date.now() }
+  streams.set(parts.key, finished)
   notify(parts.folder, parts.relPath)
   // Remove short-lived live overlay once disk preview/watcher takes over cleanly.
   window.setTimeout(() => {
-    const current = streams.get(parts.key)
-    if (current && current.status === status && Date.now() - current.updatedAt >= 400) {
+    if (streams.get(parts.key) === finished) {
       streams.delete(parts.key)
       notify(parts.folder, parts.relPath)
     }
   }, 450)
 }
 
-export function clearWorkspaceLiveFileStreams(folderPath: string | undefined): void {
+export function clearWorkspaceLiveFileStreams(folderPath: string | undefined, requestId?: string): void {
   if (!folderPath) return
-  const folderLower = normFolder(folderPath).toLowerCase()
+  const folderKey = workspacePathKey(folderPath)
   const removed: Array<{ folder: string; relPath: string }> = []
   for (const [key, entry] of streams) {
-    if (entry.folderPath.toLowerCase() === folderLower) {
+    if (workspacePathKey(entry.folderPath) === folderKey && (!requestId || requestId === entry.requestId)) {
       streams.delete(key)
       removed.push({ folder: entry.folderPath, relPath: entry.relPath })
     }
@@ -108,10 +113,10 @@ export function getLiveFileStream(folderPath: string | undefined, rawPath: strin
 
 export function listLiveFileStreams(folderPath: string | undefined): LiveFileStreamEntry[] {
   if (!folderPath) return []
-  const folderLower = normFolder(folderPath).toLowerCase()
+  const folderKey = workspacePathKey(folderPath)
   const out: LiveFileStreamEntry[] = []
   for (const entry of streams.values()) {
-    if (entry.folderPath.toLowerCase() === folderLower) out.push(entry)
+    if (workspacePathKey(entry.folderPath) === folderKey) out.push(entry)
   }
   return out
 }

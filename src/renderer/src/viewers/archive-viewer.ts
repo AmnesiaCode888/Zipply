@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 import type {
   ArchiveEntryInfo,
   WorkspaceFilePreview,
@@ -97,7 +98,7 @@ export function renderWorkspaceArchiveViewer(
   const backBtn = document.createElement('button')
   backBtn.type = 'button'
   backBtn.className = 'ws-btn ws-btn-ghost ws-zip-back-btn'
-  backBtn.textContent = '← Назад к архиву'
+  backBtn.append(controlIcon('arrow-left'), 'Назад к архиву')
 
   const nestedPath = document.createElement('span')
   nestedPath.className = 'ws-zip-nested-path'

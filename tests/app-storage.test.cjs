@@ -18,6 +18,21 @@ function load(file) {
   return mod.exports
 }
 
+test('storage reports actual settings and chat bytes independently, without scanning workspace files', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-usage-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const { readStorageUsage } = load('src/main/services/StorageUsage.ts')
+  assert.deepEqual(await readStorageUsage(root), { settingsBytes: 0, sessionBytes: 0 })
+  await fs.mkdir(path.join(root, 'storage'))
+  await fs.mkdir(path.join(root, 'sessions', 'index'), { recursive: true })
+  await fs.writeFile(path.join(root, 'storage', 'zipply_settings.json'), 'аб')
+  await fs.writeFile(path.join(root, 'storage', 'zipply_chat_sessions_v1.json'), '[]')
+  await fs.writeFile(path.join(root, 'sessions', 'id.json'), '12345')
+  await fs.writeFile(path.join(root, 'sessions', 'index', 'id.json'), 'abc')
+  await fs.writeFile(path.join(root, 'sessions', 'tmp.bin'), 'ignored')
+  assert.deepEqual(await readStorageUsage(root), { settingsBytes: 4, sessionBytes: 10 })
+})
+
 function chat(id, updatedAt) {
   return {
     id, title: id, createdAt: 1, updatedAt,

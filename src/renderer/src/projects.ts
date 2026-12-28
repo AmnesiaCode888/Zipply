@@ -82,6 +82,8 @@ function extractFolderName(folderPath: string): string {
 
 export function createProjectsController() {
   const newProjectBtn = document.querySelector<HTMLButtonElement>('.sidebar-new-project')
+  const starterProject = document.querySelector<HTMLButtonElement>('#starter-project')
+  let projectOpener = newProjectBtn
   const projectList = document.querySelector<HTMLUListElement>('.sidebar-project-list')
   const projectsLabel = document.querySelector<HTMLElement>('#sidebar-projects-label')
   const chatsHeader = document.querySelector<HTMLElement>('#sidebar-chats-header')
@@ -525,7 +527,7 @@ export function createProjectsController() {
         else creator.removeAttribute('open')
       }
       if (restoreFocus) {
-        newProjectBtn.focus({ preventScroll: true })
+        projectOpener?.focus({ preventScroll: true })
       }
     }
   }
@@ -533,9 +535,12 @@ export function createProjectsController() {
   if (creator && createForm && createNameInput && createPathInput) {
     let closeOnBackdrop = false
 
-    newProjectBtn?.addEventListener('click', () => {
-      setCreatorOpen(!isCreatorOpen())
-    })
+    for (const button of [newProjectBtn, starterProject]) {
+      button?.addEventListener('click', () => {
+        projectOpener = button
+        setCreatorOpen(!isCreatorOpen())
+      })
+    }
 
     createNameInput.addEventListener('input', () => {
       showCreatorError('')

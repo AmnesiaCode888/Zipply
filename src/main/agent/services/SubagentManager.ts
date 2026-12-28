@@ -14,7 +14,7 @@ import { AgentRunner } from '../core/AgentRunner'
 import { Blackboard } from '../core/Blackboard'
 import { RunBudget } from '../core/RunBudget'
 import { SystemPromptPipeline } from '../core/SystemPromptPipeline'
-import { ToolBase, type ToolExecutionPolicy, type ToolParameterDef, type ToolResult } from '../core/ToolBase'
+import { ToolBase, type ToolApprovalRequest, type ToolExecutionPolicy, type ToolParameterDef, type ToolResult } from '../core/ToolBase'
 import type { ChatConfig } from './chat/types'
 
 const DEFAULT_MAX_ACTIVE = 3
@@ -100,6 +100,7 @@ type RecordState = {
   startedAt: number
   pendingStart?: { config: ChatConfig; tools: ToolBase[]; budget?: RunBudget; tokenLimit?: number }
   running?: Promise<void>
+  nestedTeam?: SubagentManager
 }
 
 function stepOrigin(board: Blackboard): string | undefined {
@@ -161,7 +162,10 @@ export class SubagentManager extends EventEmitter {
   private readonly onSnapshotsChange?: (snapshots: SubagentSnapshot[]) => void
   private closed = false
   private messageCount = 0
-  private readonly onAbort = (): void => { this.cancelAll() }
+  private readonly onAbort = (): void => {
+    this.closed = true
+    this.cancelAll()
+  }
 
   constructor(
     private readonly emitUpdate: (event: AgentEvent) => void,
@@ -369,6 +373,7 @@ export class SubagentManager extends EventEmitter {
           onSnapshotsChange: this.onSnapshotsChange
         })
       : undefined
+    record.nestedTeam = nestedTeam
     class ChildAgent extends AgentBase {
       get id(): string { return `subagent_${role}` }
       get name(): string { return record.snapshot.name }
@@ -397,6 +402,8 @@ export class SubagentManager extends EventEmitter {
     let finalText = ''
     const startedAt = Date.now()
     record.startedAt = startedAt
+    const childSignal = record.controller.signal
+    const confirm = parentConfig.confirmAction as ((action: ToolApprovalRequest, signal?: AbortSignal) => Promise<boolean>) | undefined
     const config: ChatConfig = {
       ...parentConfig,
       accessMode: effectiveReadOnly ? 'read-only' : (parentConfig.accessMode || 'confirm'),
@@ -411,11 +418,15 @@ export class SubagentManager extends EventEmitter {
         confirmedFacts: [],
         nextStep: ''
       },
-      askUser: undefined, confirmAction: effectiveReadOnly ? undefined : parentConfig.confirmAction, consumeSteers: undefined,
+      askUser: undefined,
+      confirmAction: effectiveReadOnly || !confirm ? undefined : (action: ToolApprovalRequest, signal?: AbortSignal) =>
+        confirm(action, signal ? AbortSignal.any([childSignal, signal]) : childSignal),
+      // Parent steering must not abort an independent child generation.
+      consumeSteers: undefined, subscribeSteer: undefined,
       consumeAgentMessages: () => [...this.consumeChildMessages(record), ...(nestedTeam ? nestedTeam.consumeParentMessages() : [])],
-      beforeTeamFinal: undefined,
+      beforeTeamFinal: nestedTeam ? () => nestedTeam.beforeFinal(childSignal) : undefined,
       onFinalizing: finalizing => { record.finalizing = finalizing },
-      onRunCheckpoint: undefined, onMutationStart: undefined, onMutationResult: undefined,
+      trackOperation: undefined, onRunCheckpoint: undefined, onMutationStart: undefined, onMutationResult: undefined,
       // Capture the original in the parent's turn, without publishing child history into its journal.
       onBeforeMutate: effectiveReadOnly ? undefined : parentConfig.onBeforeMutate,
       userPromptPath: undefined, onUserPromptUpdated: undefined,
@@ -464,6 +475,7 @@ export class SubagentManager extends EventEmitter {
         error = err instanceof Error ? err.message : String(err)
       } finally {
         await nestedTeam?.close()
+        record.nestedTeam = undefined
         record.finalizing = false
         this.waitingOn.delete(record.snapshot.id)
         reservation?.release()
@@ -696,7 +708,9 @@ export class SubagentManager extends EventEmitter {
 
   stop(id: string): boolean {
     const record = this.records.get(id)
-    if (!record || !isSubagentActiveStatus(record.snapshot.status)) return false
+    // The renderer receives nested updates on the root request's event channel.
+    if (!record) return [...this.records.values()].some(item => item.nestedTeam?.stop(id))
+    if (!isSubagentActiveStatus(record.snapshot.status)) return false
     if (record.snapshot.status === 'queued') {
       record.pendingStart = undefined
       record.snapshot.status = 'cancelled'
@@ -722,9 +736,20 @@ export class SubagentManager extends EventEmitter {
     await Promise.allSettled([...this.records.values()].map(record => record.running))
   }
 
-  async wait(id: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<SubagentSnapshot[]> {
+  async beforeFinal(signal: AbortSignal): Promise<string | undefined> {
+    const hasMessages = this.parentInbox.length > 0 || this.parentObservations.length > 0
+    if (!this.hasRunning() && !hasMessages) return undefined
+    const outcome = await this.waitForCompletion(undefined, hasMessages ? 0 : 30000, signal)
+    if (this.closed) return undefined
+    const messages = this.consumeParentMessages()
+    const agents = outcome.agents.map(({ id, name, role, status, result }) => ({ id, name, role, status, result }))
+    return `Команда ещё работает или только что завершилась (${outcome.message}). Учти результаты и при необходимости дождись остальных через manage_agents.\n${messages.join('\n')}\nСостояние: ${JSON.stringify(agents)}`
+  }
+
+  async wait(id: string | undefined, timeoutMs: number, signal?: AbortSignal, wakeOnMessage = false): Promise<SubagentSnapshot[]> {
     if (id && !this.records.has(id)) throw new Error('Сабагент не найден в этой команде.')
     const done = (): boolean => {
+      if (wakeOnMessage && this.parentInbox.some(msg => !id || msg.fromId === id)) return true
       if (id) {
         const item = this.records.get(id)
         return !item || !isSubagentActiveStatus(item.snapshot.status)
@@ -766,15 +791,16 @@ export class SubagentManager extends EventEmitter {
     this.waitingOn.set('parent', new Set(targets))
     let agents: SubagentSnapshot[]
     try {
-      agents = await this.wait(id, timeoutMs, signal)
+      agents = await this.wait(id, timeoutMs, signal, true)
     } finally {
       this.waitingOn.delete('parent')
     }
     const stillActive = agents.some(item => isSubagentActiveStatus(item.status))
+    const received = this.parentInbox.some(msg => !id || msg.fromId === id)
     return {
-      timedOut: stillActive,
+      timedOut: stillActive && !received,
       deadlock: false,
-      message: stillActive ? 'ответ пока не получен' : 'все выбранные задачи завершены',
+      message: !stillActive ? 'все выбранные задачи завершены' : received ? 'получено сообщение от агента' : 'ответ пока не получен',
       agents,
       recentMessages: this.listRecentMessages(20)
     }

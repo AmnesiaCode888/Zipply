@@ -5,6 +5,7 @@ declare function zipplyBootFailure(error: unknown, stage: string): void
 
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
 import { stageMacUpdate } from './services/macUpdate'
+import { readStorageUsage } from './services/StorageUsage'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import iconAsset from '../../resources/icon.png?asset'
@@ -156,6 +157,10 @@ app.whenReady().then(async () => {
       if (key === 'zipply_app_settings_v1') debugLogger.refreshFromStorage()
       event.returnValue = { ok: true }
     } catch { event.returnValue = { error: true } }
+  })
+  ipcMain.handle('storage:usage', async event => {
+    if (!isMainFrame(event)) return null
+    return readStorageUsage(app.getPath('userData')).catch(() => null)
   })
   ipcMain.on('storage:keys', event => {
     if (!isMainFrame(event)) {

@@ -1,6 +1,7 @@
 import { zipplyFundingFailure } from '../../shared/apiError'
 import { RENDERER_INTERRUPTED, stopByUser, wasStoppedByUser } from '../agent/core/runTelemetry'
-import { checkOperation } from './operationStatus'
+import { checkOperation, hasSavedAnswer } from './operationStatus'
+import { validSummary } from '../agent/core/CompactionSummary'
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
@@ -14,6 +15,7 @@ import { resolveSessionWorkspaceDir } from './PlatformPaths'
 import type { ChatConfig } from '../agent/services/chat/types'
 import type { SandboxAccessMode } from '../../shared/sandbox'
 import { isAgentProfileId } from '../../shared/agentProfiles'
+import { repeatsPendingTurn } from '../agent/core/journalHistory'
 import type { JournalReconciliation, RunJournalRecord, RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from './changes/WorkspaceChangesService'
 import type { AgentEventSink, AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
@@ -218,7 +220,8 @@ export class AgentRunService {
     let terminalEvent: AgentEvent | undefined
     let terminalSent = false
     let replyCompleted = false
-    this.observer?.onRunStarted?.({ sessionId, requestId, folderPath: workspacePath })
+    try { this.observer?.onRunStarted?.({ sessionId, requestId, folderPath: workspacePath }) }
+    catch { /* Tray updates cannot interrupt a registered run. */ }
     const send = (agentEvent: AgentEvent): void => {
       try {
         if (isCurrent() && !sender.isDestroyed()) {
@@ -289,13 +292,19 @@ export class AgentRunService {
       if (journal && sessionId) {
         const latestUser = (history || []).findLast(message => message?.role === 'user')
         const goal = this.extractUserText(latestUser) || settings?.taskState?.goal || ''
-        if (!resume && /^(?:продолжай|продолжи|продолжить|дальше|continue|resume)[.!\s]*$/iu.test(goal.trim())) {
+        const continueRequest = /^(?:продолжай|продолжи|продолжить|дальше|continue|resume)[.!\s]*$/iu.test(goal.trim())
+        const managedTurn = runSettings.authMode === 'zipply' && !scheduled && !!history?.length
+        if (!resume && (continueRequest || managedTurn)) {
           const prior = await journal.load(sessionId)
           const previousUser = (items: AgentHistoryMessage[]) => this.extractUserText(items.findLast(m => m.role === 'user' && !m.name))
           const last = previousUser((history ?? []).slice(0, -1))
+          // A resubmitted identical history can arrive through chat(), e.g.
+          // after a renderer restart. Check the original operation first.
+          const sameRequest = managedTurn && prior?.pendingOperation && history && repeatsPendingTurn(prior.history, history)
           if (prior && prior.agentId === selectedAgent && prior.workspacePath === workspacePath &&
             (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted' ||
-              prior.taskState.plan?.some(s => s.status !== 'completed')) && last && previousUser(prior.history) === last &&
+              prior.taskState.plan?.some(s => s.status !== 'completed')) &&
+            (sameRequest || (continueRequest && last && previousUser(prior.history) === last)) &&
             !!prior.taskState.planMode === !!runSettings.planMode) {
             if (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted') history = prior.history
             runSettings.taskState = prior.taskState
@@ -317,8 +326,10 @@ export class AgentRunService {
           history: history || [],
           resumeRunId: resumeInterrupted ? resume?.record.runId : params.resume?.record.runId,
           continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
+          recoverCompaction: managedTurn,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
+        if (record.pendingSummary || record.compactionSummaries) history = record.history
       }
       if (controller.signal.aborted) return
       if (this.userPrompt) {
@@ -371,9 +382,12 @@ export class AgentRunService {
           if (runSettings.authMode !== 'zipply' || !runSettings.requestTransport || !runSettings.baseUrl) {
             throw new Error('Войдите в Zipply, чтобы проверить оплату предыдущего запроса.')
           }
-          const previous = await checkOperation(runSettings.requestTransport, runSettings.baseUrl, record.pendingOperation, controller.signal)
-          if (previous?.status === 'confirmed' && typeof previous.answer === 'string' && previous.answer.trim()) {
-            controller.signal.throwIfAborted()
+          const previous = await checkOperation(runSettings.requestTransport, runSettings.baseUrl,
+            record.pendingOperation, controller.signal, undefined, {
+              onPending: () => send({ type: 'operation_wait', summary: !!record.pendingSummary })
+            })
+          controller.signal.throwIfAborted()
+          if (hasSavedAnswer(previous) && !record.pendingSummary) {
             const partial = record.partialText ?? ''
             const streamed = previous.answer.startsWith(partial) ? partial : partial.slice(record.operationOffset ?? 0)
             if (!previous.answer.startsWith(streamed)) {
@@ -389,9 +403,15 @@ export class AgentRunService {
             terminalEvent = { type: 'done' }
             return
           }
-          if (previous?.status !== 'released') {
+          if (record.pendingSummary && hasSavedAnswer(previous) && validSummary(previous.answer)) {
+            record.compactionSummaries = {
+              ...record.compactionSummaries, [record.pendingSummary]: previous.answer.trim()
+            }
+          } else if (previous?.status !== 'released') {
             const proceed = 'Отправить новый запрос'
-            const reason = previous?.status === 'confirmed'
+            const reason = record.pendingSummary && hasSavedAnswer(previous)
+              ? 'Сохранённое резюме неполное.'
+              : previous?.status === 'confirmed'
               ? 'Прошлый запрос уже учтён, но ответ не сохранился.'
               : 'На сервере нет сведений об оплате прошлого запроса.'
             const answer = await this.interactions.createAskUser(interactionCtx)({
@@ -400,6 +420,9 @@ export class AgentRunService {
             })
             if (answer !== proceed) throw new Error('Новый запрос не отправлен. Сохранённый шаг доступен для продолжения.')
           }
+          await journal.updateProgress(sessionId, {
+            pendingOperation: null, compactionSummaries: record.compactionSummaries
+          }, runId)
         }
         steerQueue.unshift(...record.pendingSteers.map(steer => steer.content))
       }
@@ -407,6 +430,9 @@ export class AgentRunService {
         ...runSettings,
         sessionId,
         backgroundRequest: scheduled,
+        compactionSummaries: record?.compactionSummaries,
+        compactionHistoryLength: record?.compactionHistoryLength,
+        onOperationPending: summary => send({ type: 'operation_wait', summary }),
         resumePartialText: record?.partialText,
         resumeContext: resume
           ? (resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>') +
@@ -419,24 +445,15 @@ export class AgentRunService {
         ...(mcpServersSummary ? { mcpServersSummary } : {}),
         consumeAgentMessages: () => team.consumeParentMessages(),
         beforeTeamFinal: async () => {
-          let messages = team.consumeParentMessages()
-          if (!team.hasRunning() && !messages.length) return undefined
-          const waitController = new AbortController()
-          const onAbort = (): void => waitController.abort()
-          controller.signal.addEventListener('abort', onAbort, { once: true })
-          const onSteer = (): void => waitController.abort()
+          const steer = new AbortController()
+          const onSteer = (): void => steer.abort()
+          if (steerQueue.length) onSteer()
           steerListeners.add(onSteer)
-          let outcome
           try {
-            outcome = team.hasRunning() && !steerQueue.length
-              ? await team.waitForCompletion(undefined, 30000, waitController.signal)
-              : { timedOut: false, deadlock: false, message: 'готово', agents: team.list(), recentMessages: team.listRecentMessages(20) }
+            return await team.beforeFinal(AbortSignal.any([controller.signal, steer.signal]))
           } finally {
-            controller.signal.removeEventListener('abort', onAbort)
             steerListeners.delete(onSteer)
           }
-          messages = [...messages, ...team.consumeParentMessages()]
-          return `Команда ещё работает или только что завершилась (${outcome.message}). Учти результаты и при необходимости дождись остальных через manage_agents.\n${messages.join('\n')}\nСостояние: ${JSON.stringify(outcome.agents.map(({ id, name, role, status, result }) => ({ id, name, role, status, result })))}`
         },
         consumeSteers: () => steerQueue.splice(0),
         subscribeSteer: (listener: () => void) => {
@@ -537,9 +554,10 @@ export class AgentRunService {
       if (journal && sessionId) {
         const journalStatus = controller.signal.reason === RENDERER_INTERRUPTED ? 'interrupted' : finalStatus
         const manualStop = wasStoppedByUser(controller.signal) && lastSummary?.reason !== 'completed'
-        await journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId, manualStop).catch(() => {
+        const saved = await journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId, manualStop).catch(() => {
           send({ type: 'assistant_commentary', content: 'Не удалось сохранить итог запуска. При возобновлении проверьте состояние файлов.' })
         })
+        if (saved?.pending && terminalEvent?.type === 'error') terminalEvent = { ...terminalEvent, pendingOperation: true }
       }
       sender.removeListener('destroyed', onSenderDestroyed)
       try {

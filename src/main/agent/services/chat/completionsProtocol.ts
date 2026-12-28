@@ -1,6 +1,8 @@
 import type { OpenAiMessage } from '../../core/ContextCompactor'
 import { applyAnthropicCacheControl } from './messageSanitizer'
 import { checkProviderError, parseProviderChunk } from './providerError'
+import { readProviderStream } from './providerStream'
+import type { RequestDeadline } from './requestDeadline'
 import {
   normalizeUsage,
   type ChatConfig,
@@ -100,10 +102,11 @@ export async function parseCompletionsResponse(
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void,
   onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
-  paidStream = false
+  paidStream = false,
+  deadline?: RequestDeadline
 ): Promise<ChatResponse> {
   if (!isStreaming) {
-    const json = await response.json()
+    const json = await (deadline ? deadline.wait(response.json()) : response.json())
     checkProviderError(json)
     const choice = json?.choices?.[0]
     const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined
@@ -155,7 +158,7 @@ export async function parseCompletionsResponse(
     }
   }
 
-  return parseCompletionsStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, paidStream)
+  return parseCompletionsStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, paidStream, deadline)
 }
 
 export async function parseCompletionsStream(
@@ -163,22 +166,17 @@ export async function parseCompletionsStream(
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void,
   onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
-  paidStream = false
+  paidStream = false,
+  deadline?: RequestDeadline
 ): Promise<ChatResponse> {
-  if (!response.body) {
-    throw new Error('Response body is empty')
-  }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-
   let contentBuf = ''
   let reasoningBuf = ''
   let inThinkTag = false
   let pendingThink = ''
   let seenDone = false
   let finishReason: string | undefined
+  const hasTerminalChoice = (): boolean => finishReason === 'stop' || finishReason === 'tool_calls' ||
+    finishReason === 'function_call' || finishReason === 'length' || finishReason === 'content_filter'
   const toolCallsBuf: Record<number, { id: string; streamId: string; name: string; argumentsJson: string }> = {}
   let usage: ChatResponseUsage | undefined = undefined
 
@@ -200,9 +198,6 @@ export async function parseCompletionsStream(
     if (!payload) return false
     if (payload === '[DONE]') {
       seenDone = true
-      // The provider has completed the response; do not wait for the
-      // underlying connection to close or treat a later reset as failure.
-      void reader.cancel().catch(() => {})
       return true
     }
     const chunk = parseProviderChunk(payload)
@@ -212,10 +207,12 @@ export async function parseCompletionsStream(
     }
 
     const choice = chunk.choices?.[0]
-    if (!choice) return false
+    // After finish_reason only usage is allowed to update this response.
+    if (!choice || hasTerminalChoice()) return false
 
     if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
       finishReason = choice.finish_reason
+      if (hasTerminalChoice()) deadline?.progress()
     }
 
     const delta = choice.delta
@@ -224,12 +221,14 @@ export async function parseCompletionsStream(
     // Explicit reasoning fields (DeepSeek R1/V3, OpenRouter)
     const explicitReasoning = delta.reasoning_content || delta.reasoning || delta.thought
     if (explicitReasoning) {
+      deadline?.progress()
       reasoningBuf += explicitReasoning
       onReasoningChunk?.(explicitReasoning)
     }
 
     // Content chunks (also parsing inline <think>...</think> tags if emitted)
     if (delta.content || delta.refusal) {
+      deadline?.progress()
       pendingThink += delta.content || delta.refusal
       while (pendingThink) {
         const tag = inThinkTag ? '</think>' : '<think>'
@@ -280,7 +279,7 @@ export async function parseCompletionsStream(
             if (!currentArgs) {
               argsDelta = argPart
               toolCallsBuf[idx].argumentsJson = argPart
-            } else if (currentArgs.length >= 2 && argPart.startsWith(currentArgs)) {
+            } else if ((currentArgs === '{' || currentArgs.length >= 2) && argPart.startsWith(currentArgs)) {
               // Some OpenAI-compatible providers send cumulative tool arguments instead of deltas.
               argsDelta = argPart.slice(currentArgs.length)
               toolCallsBuf[idx].argumentsJson = argPart
@@ -291,8 +290,9 @@ export async function parseCompletionsStream(
           }
         }
 
-        if ((argsDelta || tc.function?.name) && onToolCallChunk) {
-          onToolCallChunk(
+        if (argsDelta || tc.function?.name) {
+          deadline?.progress()
+          onToolCallChunk?.(
             toolCallsBuf[idx].streamId,
             toolCallsBuf[idx].name,
             argsDelta,
@@ -305,43 +305,14 @@ export async function parseCompletionsStream(
   }
 
   try {
-    readStream: while (true) {
-      let next: ReadableStreamReadResult<Uint8Array>
-      try {
-        next = await reader.read()
-      } catch (error) {
-        // A terminal finish reason already makes the response complete (or
-        // explicitly incomplete). A later socket reset must not discard it.
-        // Before that marker, propagate the error so partial tool calls are
-        // never mistaken for a finished response.
-        const terminal = finishReason === 'stop' || finishReason === 'tool_calls' ||
-          finishReason === 'function_call' || finishReason === 'length' || finishReason === 'content_filter'
-        if (paidStream && !terminal) break
-        if (terminal && error instanceof TypeError && error.message === 'terminated') break
-        throw error
-      }
-      const { done, value } = next
-      if (done) {
-        const rest = decoder.decode()
-        if (rest) buffer += rest
-        if (buffer.trim()) processLine(buffer.trim())
-        break
-      }
-
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''
-
-      for (const line of lines) {
-        if (processLine(line.trim())) break readStream
-      }
-    }
-  } catch (error) {
-    void reader.cancel().catch(() => {})
-    throw error
+    await readProviderStream(response, processLine, {
+      deadline, hasTerminalChoice,
+      acceptDisconnect: error => hasTerminalChoice()
+        ? error instanceof TypeError && error.message === 'terminated'
+        : paidStream
+    })
   } finally {
-    emitThinkText(pendingThink)
-    reader.releaseLock()
+    if (!deadline?.signal.aborted) emitThinkText(pendingThink)
   }
 
   const toolCalls: ToolCallChunk[] = Object.values(toolCallsBuf).map((tc) => ({

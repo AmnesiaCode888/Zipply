@@ -1,4 +1,6 @@
-import type { ChangeStatus, WorkspaceChangeEntry, WorkspaceChangesSummary, WorkspaceFileDiff } from '../../shared/workspaceChanges'
+import { controlIcon } from './control-icon'
+import { changeBadge } from './workspace-change-badge'
+import type { WorkspaceChangeEntry, WorkspaceChangesSummary, WorkspaceFileDiff } from '../../shared/workspaceChanges'
 import { getActiveWorkspaceContext, subscribeWorkspaceContext } from './services/workspaceContext'
 import { renderPathBadgeIcon, renderWorkspaceDiffViewer, type MountedViewHandle } from './workspace-diff-view'
 
@@ -9,16 +11,6 @@ export interface WorkspaceChangesViewOptions {
 
 export interface WorkspaceChangesViewHandle extends MountedViewHandle {
   refresh: () => Promise<void>
-}
-
-const STATUS_BADGE: Record<ChangeStatus, string> = {
-  modified: 'M',
-  added: 'A',
-  deleted: 'D',
-  renamed: 'R',
-  copied: 'C',
-  untracked: 'U',
-  conflicted: '!'
 }
 
 function splitPathParts(relPath: string): { name: string; dir: string } {
@@ -290,9 +282,7 @@ export function mountWorkspaceChangesView(
     selectBtn.className = 'ws-change-row'
     selectBtn.dataset.active = String(entry.id === selectedEntryId)
 
-    const status = document.createElement('span')
-    status.className = `ws-status-badge ws-status-${entry.status}`
-    status.textContent = STATUS_BADGE[entry.status]
+    const status = changeBadge(entry.status)
 
     const icon = renderPathBadgeIcon(entry.path)
     const { name, dir } = splitPathParts(entry.path)
@@ -332,7 +322,7 @@ export function mountWorkspaceChangesView(
     }
 
     selectBtn.append(status, icon, textWrap, meta)
-    selectBtn.title = entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path
+    selectBtn.title = entry.oldPath ? `Из «${entry.oldPath}» в «${entry.path}»` : entry.path
     selectBtn.addEventListener('click', () => {
       selectedEntryId = entry.id
       selectedDiff = null
@@ -349,7 +339,7 @@ export function mountWorkspaceChangesView(
         const unstageBtn = document.createElement('button')
         unstageBtn.type = 'button'
         unstageBtn.className = 'ws-mini-btn'
-        unstageBtn.textContent = '−'
+        unstageBtn.append(controlIcon('minus'))
         unstageBtn.title = 'Убрать из индекса'
         unstageBtn.ariaLabel = `Убрать ${entry.path} из индекса`
         unstageBtn.addEventListener('click', () => {
@@ -360,7 +350,7 @@ export function mountWorkspaceChangesView(
         const stageBtn = document.createElement('button')
         stageBtn.type = 'button'
         stageBtn.className = 'ws-mini-btn'
-        stageBtn.textContent = '+'
+        stageBtn.append(controlIcon('add'))
         stageBtn.title = 'Подготовить к коммиту (Stage)'
         stageBtn.ariaLabel = `Подготовить ${entry.path}`
         stageBtn.addEventListener('click', () => {
@@ -375,19 +365,19 @@ export function mountWorkspaceChangesView(
     const discardBtn = document.createElement('button')
     discardBtn.type = 'button'
     discardBtn.className = 'ws-mini-btn ws-mini-danger'
-    discardBtn.textContent = '↩'
-    discardBtn.title = 'Откатить изменения'
-    discardBtn.ariaLabel = `Откатить ${entry.path}`
+    const setDiscardArmed = (armed: boolean): void => {
+      rowArmed = armed
+      discardBtn.replaceChildren(controlIcon(armed ? 'complete' : 'revert'))
+      discardBtn.title = armed ? 'Подтвердить откат' : 'Откатить изменения'
+      discardBtn.ariaLabel = armed ? `Подтвердить откат ${entry.path}` : `Откатить ${entry.path}`
+      if (armed) discardBtn.dataset.armed = 'true'
+      else delete discardBtn.dataset.armed
+    }
+    setDiscardArmed(false)
     discardBtn.addEventListener('click', () => {
       if (!rowArmed) {
-        rowArmed = true
-        discardBtn.textContent = '✓?'
-        discardBtn.dataset.armed = 'true'
-        rowArmTimer = window.setTimeout(() => {
-          rowArmed = false
-          discardBtn.textContent = '↩'
-          delete discardBtn.dataset.armed
-        }, 2400)
+        setDiscardArmed(true)
+        rowArmTimer = window.setTimeout(() => setDiscardArmed(false), 2400)
         return
       }
       if (rowArmTimer !== undefined) window.clearTimeout(rowArmTimer)
@@ -562,7 +552,7 @@ export function mountWorkspaceChangesView(
     refreshBtn.className = 'ws-icon-btn'
     refreshBtn.title = 'Обновить изменения'
     refreshBtn.ariaLabel = 'Обновить изменения'
-    refreshBtn.textContent = '↻'
+    refreshBtn.append(controlIcon('refresh'))
     refreshBtn.addEventListener('click', () => void refresh())
     controls.append(refreshBtn)
 

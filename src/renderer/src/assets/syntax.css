@@ -1,0 +1,13 @@
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-comment, .hljs-quote) { color: #999; font-style: italic; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta, .hljs-template-tag) { color: #f46b45; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: #3ebe75; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-number, .hljs-literal, .hljs-deletion, .hljs-symbol) { color: #ec9341; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-title, .hljs-title\.function_, .hljs-title\.class_, .hljs-section) { color: #349afb; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-built_in, .hljs-type, .hljs-class .hljs-title) { color: #dcab31; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-attr, .hljs-property, .hljs-attribute, .hljs-variable.language_) { color: #32b9ca; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-variable, .hljs-template-variable, .hljs-params) { color: #e4e4e7; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-tag, .hljs-name, .hljs-selector-id, .hljs-selector-class) { color: #31a8ed; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-operator, .hljs-punctuation, .hljs-subst) { color: #aaa; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) :is(.hljs-bullet, .hljs-link) { color: #31a8ed; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) .hljs-strong { font-weight: 600; color: #f4f4f6; }
+:is(.md-code-block, .ws-code-pre, .ws-diff-viewer) .hljs-emphasis { font-style: italic; }

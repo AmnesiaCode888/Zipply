@@ -99,6 +99,7 @@ export type AgentEvent =
   | { type: 'uncensored_mode_enabled'; requestId?: string }
   | ({ type: 'context_status'; requestId?: string } & AgentContextStatus)
   | { type: 'tool_baseline'; callId: string; content: string; requestId?: string }
+  | { type: 'approval_cancelled'; approvalId: string; requestId?: string }
   | { type: 'approval_request'; approvalId: string; command: string; kind?: AgentApprovalKind; target?: string; cwd?: string; details?: string; trustFolder?: string; serverId?: string; toolId?: string; toolName?: string; rememberKey?: string; rememberLabel?: string; requestId?: string }
   | ({ type: 'question_request'; questionId: string; requestId?: string } & QuestionRequest)
   | { type: 'history'; messages: AgentHistoryMessage[]; requestId?: string }
@@ -109,6 +110,7 @@ export type AgentEvent =
   | { type: 'token'; content: string; roundId?: string; requestId?: string }
   | { type: 'reasoning'; content: string; roundId?: string; requestId?: string }
   | { type: 'round_end'; roundId: string; hasToolCalls: boolean; requestId?: string }
+  | { type: 'operation_wait'; summary: boolean; requestId?: string }
   | { type: 'round_retry'; waitingForFunds?: boolean; rateLimited?: boolean; roundId: string; attempt: number; maxAttempts: number; delayMs: number; requestId?: string }
   | {
       type: 'tool_start'
@@ -188,4 +190,4 @@ export type AgentEvent =
   | { type: 'run_summary'; summary: AgentRunSummary; requestId?: string }
   | { type: 'plan_update'; plan: PlanStep[]; explanation?: string; requestId?: string }
   | { type: 'done'; usage?: AgentUsage; requestId?: string }
-  | { type: 'error'; message: string; requestId?: string; topUp?: 'wallet' | 'subscription' }
+  | { type: 'error'; message: string; requestId?: string; topUp?: 'wallet' | 'subscription'; pendingOperation?: boolean }

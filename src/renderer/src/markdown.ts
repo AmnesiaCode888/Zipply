@@ -1,3 +1,4 @@
+import { controlIcon } from './control-icon'
 import { tasklist } from '@mdit/plugin-tasklist'
 import { tex } from '@mdit/plugin-tex'
 import hljs from 'highlight.js/lib/common'
@@ -329,12 +330,16 @@ export function markdownHtmlToFragment(html: string, block = true): DocumentFrag
       if (node instanceof Text && !node.data.trim()) node.remove()
     }
   }
+  for (const link of fragment.querySelectorAll<HTMLAnchorElement>('.footnote-backref')) {
+    link.ariaLabel = 'Вернуться к тексту'
+    link.replaceChildren(controlIcon('revert'))
+  }
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT)
   const emojiNodes: Text[] = []
   while (walker.nextNode()) {
     const node = walker.currentNode as Text
     if (/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(node.data) &&
-        !node.parentElement?.closest('code, math, .footnote-backref')) {
+        !node.parentElement?.closest('code, math')) {
       emojiNodes.push(node)
     }
   }

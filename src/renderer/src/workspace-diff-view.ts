@@ -1,3 +1,5 @@
+import { controlIcon } from './control-icon'
+import { changeBadge } from './workspace-change-badge'
 import { mergeWorkspaceText } from './services/mergeWorkspaceText'
 import hljs from 'highlight.js/lib/common'
 import type { WorkspaceChangeEntry, WorkspaceFileDiff } from '../../shared/workspaceChanges'
@@ -9,7 +11,7 @@ import {
   isUserPromptFilePath,
   looksLikeUserPromptFilePath
 } from './services/settingsService'
-import { normalizeToWorkspaceRelative } from './services/workspaceContext'
+import { normalizeToWorkspaceRelative, workspacePathKey } from './services/workspaceContext'
 import {
   escapeHtml,
   HIGHLIGHT_CHAR_LIMIT,
@@ -22,32 +24,12 @@ import { openUniversalPreviewModal } from './viewers/universal-preview-modal'
 
 export { renderCodePreviewGrid, renderPathBadgeIcon, resolveHljsLanguage }
 
-const STATUS_LETTER: Record<WorkspaceChangeEntry['status'], string> = {
-  modified: 'M',
-  added: 'A',
-  deleted: 'D',
-  renamed: 'R',
-  copied: 'C',
-  untracked: 'U',
-  conflicted: '!'
-}
-
-const STATUS_TITLE: Record<WorkspaceChangeEntry['status'], string> = {
-  modified: 'Изменён',
-  added: 'Добавлен',
-  deleted: 'Удалён',
-  renamed: 'Переименован',
-  copied: 'Скопирован',
-  untracked: 'Новый (неотслеживаемый)',
-  conflicted: 'Конфликт'
-}
-
 function hasFormattedTextMode(filePath: string): boolean {
   return /\.(?:md|mdx|markdown|csv|tsv|ipynb|svg)$/iu.test(filePath)
 }
 
 function getFormattedSwitchLabels(filePath: string): { formatted: string; raw: string; ariaLabel: string } {
-  if (/\.(?:csv|tsv)$/iu.test(filePath)) return { formatted: 'Таблица', raw: 'Raw', ariaLabel: 'Формат чтения таблицы' }
+  if (/\.(?:csv|tsv)$/iu.test(filePath)) return { formatted: 'Таблица', raw: 'Текст', ariaLabel: 'Формат чтения таблицы' }
   if (/\.ipynb$/iu.test(filePath)) return { formatted: 'Блокнот', raw: 'Raw', ariaLabel: 'Формат чтения блокнота' }
   if (/\.svg$/iu.test(filePath)) return { formatted: 'Превью', raw: 'Код', ariaLabel: 'Формат просмотра SVG' }
   return { formatted: 'Норм', raw: 'Raw', ariaLabel: 'Формат чтения Markdown' }
@@ -94,12 +76,14 @@ export interface WorkspaceFileViewerOptions {
   externalToken?: string
   isPersonalPrompt?: boolean
   startInEditMode?: boolean
+  fileActions?: HTMLButtonElement
   onBack?: () => void
   onSaved?: () => void
 }
 
 export interface MountedViewHandle {
   destroy: () => void
+  hasUnsavedChanges?: () => boolean
 }
 
 export function mountWorkspaceFileViewer(
@@ -118,6 +102,9 @@ export function mountWorkspaceFileViewer(
   let mode: 'view' | 'edit' | 'formatted' = opts.startInEditMode ? 'edit' : isFormattedFile ? 'formatted' : 'view'
   let diagOpen = false
   let saving = false
+  let formattedDirty = false
+  const hasUnsavedChanges = (): boolean =>
+    saving || formattedDirty || Boolean(editorEl && editorEl.value !== diskSnapshot)
   let statusMessage = ''
   let statusKind: 'error' | 'info' | '' = ''
   let previewChildDestroy: (() => void) | undefined
@@ -213,6 +200,7 @@ export function mountWorkspaceFileViewer(
   body.className = 'ws-viewer-body zipply-scroll'
 
   header.append(pathGroup, actionsGroup)
+  if (opts.fileActions) header.append(opts.fileActions)
   root.append(header, statusBar, diagDrawer, body)
 
   const setNotice = (message: string, kind: 'error' | 'info' | '' = 'info'): void => {
@@ -257,8 +245,10 @@ export function mountWorkspaceFileViewer(
     const count = diagnosticsData.items.length
     diagBtn.hidden = false
     diagBtn.dataset.hasErrors = String(count > 0)
-    diagBtn.textContent = count > 0 ? `⚠ ${count}` : '✓'
+    diagBtn.replaceChildren(controlIcon(count > 0 ? 'warning' : 'complete'))
+    if (count > 0) diagBtn.append(String(count))
     diagBtn.title = count > 0 ? `Проблем диагностики: ${count}` : 'Ошибок не найдено'
+    diagBtn.ariaLabel = diagBtn.title
 
     if (!diagOpen || count === 0) {
       diagDrawer.hidden = true
@@ -326,7 +316,7 @@ export function mountWorkspaceFileViewer(
     const button = (label: string, action: () => void): HTMLButtonElement => {
       const result = document.createElement('button')
       result.type = 'button'
-      result.className = 'ws-btn'
+      result.className = 'ws-btn ws-btn-ghost'
       result.textContent = label
       result.addEventListener('click', action)
       controls.append(result)
@@ -353,7 +343,7 @@ export function mountWorkspaceFileViewer(
       }).catch(() => { message.textContent = 'Не удалось сохранить копию.' })
         .finally(() => { copy.disabled = false })
     })
-    button('Применить как черновик', () => {
+    const apply = button('Применить как черновик', () => {
       diskSnapshot = disk
       previewData = { kind: 'text', text: disk, size: new Blob([disk]).size }
       if (!editorEl) { mode = 'edit'; renderBody() }
@@ -364,9 +354,21 @@ export function mountWorkspaceFileViewer(
       panel.close()
       setNotice('Проверьте черновик и сохраните файл.')
     })
+    apply.className = 'ws-btn ws-btn-primary'
+    draft.autofocus = true
     panel.append(controls, message)
     root.append(panel)
     panel.showModal()
+  }
+
+  const finishEditorSave = (submitted: string): void => {
+    if (editorEl?.value === submitted && submitted !== diskSnapshot) editorEl.value = diskSnapshot
+    dirtyDot.hidden = !editorEl || editorEl.value === diskSnapshot
+    setNotice(dirtyDot.hidden ? 'Сохранено' : 'Есть несохранённые изменения', 'info')
+    window.setTimeout(() => {
+      if (!destroyed && statusMessage === 'Сохранено') setNotice('')
+    }, 1600)
+    opts.onSaved?.()
   }
 
   const saveEditor = async (): Promise<void> => {
@@ -386,12 +388,7 @@ export function mountWorkspaceFileViewer(
         cacheUserPromptPath(saved.filePath)
         diskSnapshot = saved.content
         previewData = { kind: 'text', text: saved.content, size: saved.bytes }
-        dirtyDot.hidden = true
-        setNotice('Сохранено', 'info')
-        window.setTimeout(() => {
-          if (!destroyed && statusMessage === 'Сохранено') setNotice('')
-        }, 1600)
-        opts.onSaved?.()
+        finishEditorSave(nextText)
       } catch (err) {
         if (!destroyed) setNotice(err instanceof Error ? err.message : 'Ошибка сохранения', 'error')
       } finally {
@@ -421,12 +418,7 @@ export function mountWorkspaceFileViewer(
       } else {
         diskSnapshot = nextText
         previewData = { kind: 'text', text: nextText, size: new Blob([nextText]).size }
-        dirtyDot.hidden = true
-        setNotice('Сохранено', 'info')
-        window.setTimeout(() => {
-          if (!destroyed && statusMessage === 'Сохранено') setNotice('')
-        }, 1600)
-        opts.onSaved?.()
+        finishEditorSave(nextText)
       }
     } catch (err) {
       if (!destroyed) setNotice(err instanceof Error ? err.message : 'Ошибка сохранения', 'error')
@@ -438,6 +430,7 @@ export function mountWorkspaceFileViewer(
 
   const renderBody = (): void => {
     cleanupPreviewChild()
+    formattedDirty = false
     editorEl = undefined
     codePreEl = undefined
     codeGutterEl = undefined
@@ -470,6 +463,7 @@ export function mountWorkspaceFileViewer(
       textarea.ariaLabel = `Редактирование ${opts.filePath}`
       textarea.addEventListener('input', () => {
         dirtyDot.hidden = textarea.value === diskSnapshot
+        if (statusMessage === 'Сохранено' || statusMessage === 'Есть несохранённые изменения') setNotice('')
         renderActions()
         if (diagTimer !== undefined) window.clearTimeout(diagTimer)
         diagTimer = window.setTimeout(() => {
@@ -521,7 +515,8 @@ export function mountWorkspaceFileViewer(
             diskSnapshot,
             nextText,
             opts.getSessionId?.()
-          )
+          ).catch(error => ({ error: error instanceof Error ? error.message : 'Ошибка сохранения', conflict: undefined }))
+          if (destroyed) return
           if (res.error) {
             setNotice(res.error, 'error')
             if (res.conflict) showFileConflict(nextText, res.conflict.diskText)
@@ -559,7 +554,13 @@ export function mountWorkspaceFileViewer(
         readArchiveEntry: readArchiveEntryFn
       } : {}),
       ...(readTextChunkFn ? { readTextChunk: readTextChunkFn } : {}),
-      ...(onSaveTextFn ? { onSaveText: onSaveTextFn } : {}),
+      ...(onSaveTextFn ? {
+        onSaveText: onSaveTextFn,
+        onDirtyChange: (dirty: boolean) => {
+          formattedDirty = dirty
+          dirtyDot.hidden = !dirty
+        }
+      } : {}),
       ...(onOpenExternalFn ? { onOpenExternal: onOpenExternalFn } : {}),
       ...(onRevealFn ? { onReveal: onRevealFn } : {})
     })
@@ -590,6 +591,7 @@ export function mountWorkspaceFileViewer(
       saveBtn.disabled = !isDirty || saving
       if (isDirty) saveBtn.classList.add('ws-btn-primary')
       const cancelBtn = createIconButton('icon-close', 'Выйти из редактирования', () => {
+        if (saving || (hasUnsavedChanges() && !window.confirm('Выйти без сохранения правок?'))) return
         mode = isFormattedFile ? 'formatted' : 'view'
         dirtyDot.hidden = true
         setNotice('')
@@ -624,6 +626,8 @@ export function mountWorkspaceFileViewer(
         rawBtn.ariaPressed = String(mode === 'view')
         rawBtn.addEventListener('click', () => {
           if (mode === 'view') return
+          if (formattedDirty && !window.confirm('Перейти к исходному тексту без сохранения правок?')) return
+          dirtyDot.hidden = true
           mode = 'view'
           renderActions()
           renderBody()
@@ -634,6 +638,8 @@ export function mountWorkspaceFileViewer(
       }
       if (previewData?.kind === 'text' && !previewData.truncated && !opts.externalToken) {
         const editBtn = createIconButton('icon-edit', 'Редактировать файл', () => {
+          if (formattedDirty && !window.confirm('Открыть текстовый редактор без сохранения правок?')) return
+          dirtyDot.hidden = true
           mode = 'edit'
           renderActions()
           renderBody()
@@ -719,7 +725,13 @@ export function mountWorkspaceFileViewer(
   }
 
   let wasLiveStreaming = false
-  const viewerNormRel = normalizeToWorkspaceRelative(opts.filePath, opts.folderPath).toLowerCase()
+  const viewerNormRel = workspacePathKey(opts.folderPath, normalizeToWorkspaceRelative(opts.filePath, opts.folderPath))
+
+  const keepDraft = (): boolean => {
+    if (!hasUnsavedChanges()) return false
+    setNotice('Возможны изменения на диске. Ваши правки остались в редакторе.', 'info')
+    return true
+  }
 
   const loadFromDisk = async (): Promise<void> => {
     if (!resolvedPersonalPrompt && looksLikeUserPromptFilePath(opts.filePath)) {
@@ -819,7 +831,7 @@ export function mountWorkspaceFileViewer(
     }
     try {
       const res = await readPreview(opts.folderPath, opts.filePath)
-      if (destroyed) return
+      if (destroyed || keepDraft()) return
       const activeLive = getLiveFileStream(opts.folderPath, opts.filePath)
       if (res.error || !res.data) {
         if (activeLive && (activeLive.status === 'streaming' || activeLive.status === 'applying')) {
@@ -846,7 +858,7 @@ export function mountWorkspaceFileViewer(
       renderBody()
       if (opts.startInEditMode) editorEl?.focus()
     } catch (err) {
-      if (!destroyed && !getLiveFileStream(opts.folderPath, opts.filePath)) {
+      if (!destroyed && !getLiveFileStream(opts.folderPath, opts.filePath) && !keepDraft()) {
         loadError = err instanceof Error ? err.message : 'Ошибка чтения файла.'
         previewData = null
         setNotice(loadError, 'error')
@@ -866,7 +878,7 @@ export function mountWorkspaceFileViewer(
         ? ` ${live.additions > 0 ? `+${live.additions}` : ''}${live.additions > 0 && live.deletions > 0 ? ' ' : ''}${live.deletions > 0 ? `-${live.deletions}` : ''}`
         : ''
       liveBadge.textContent = `LIVE${statSuffix}`
-      if (mode !== 'edit') {
+      if (mode !== 'edit' && !formattedDirty) {
         const wasNearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 64
         const streamText = live.content
         const needsActionsRender = firstLiveFrame || previewData?.kind !== 'text'
@@ -900,7 +912,7 @@ export function mountWorkspaceFileViewer(
     liveBadge.hidden = true
     if (wasLiveStreaming) {
       wasLiveStreaming = false
-      void loadFromDisk()
+      if (!keepDraft()) void loadFromDisk()
     }
   }
 
@@ -928,9 +940,7 @@ export function mountWorkspaceFileViewer(
 
   const unsubLive = !resolvedPersonalPrompt && opts.folderPath
     ? subscribeLiveFileStreams((folder, relPath) => {
-        const cleanFolder = folder.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-        const targetFolder = opts.folderPath.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-        if (cleanFolder !== targetFolder || relPath.toLowerCase() !== viewerNormRel) return
+        if (workspacePathKey(folder) !== workspacePathKey(opts.folderPath) || workspacePathKey(folder, relPath) !== viewerNormRel) return
         scheduleLiveSync()
       })
     : () => {}
@@ -952,6 +962,7 @@ export function mountWorkspaceFileViewer(
   void loadFromDisk()
 
   return {
+    hasUnsavedChanges,
     destroy: () => {
       destroyed = true
       conflictDialog?.close()
@@ -988,15 +999,13 @@ export function renderWorkspaceDiffViewer(
   const titleWrap = document.createElement('div')
   titleWrap.className = 'ws-diff-title-wrap'
 
-  const statusTag = document.createElement('span')
-  statusTag.className = `ws-status-badge ws-status-${entry.status}`
-  statusTag.textContent = STATUS_LETTER[entry.status]
-  statusTag.title = STATUS_TITLE[entry.status]
+  const statusTag = changeBadge(entry.status)
 
   const pathSpan = document.createElement('span')
   pathSpan.className = 'ws-diff-path'
-  pathSpan.textContent = entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path
-  pathSpan.title = pathSpan.textContent
+  if (entry.oldPath) pathSpan.append(entry.oldPath, ' ', controlIcon('arrow-right'), ' ')
+  pathSpan.append(entry.path)
+  pathSpan.title = entry.oldPath ? `Из «${entry.oldPath}» в «${entry.path}»` : entry.path
 
   titleWrap.append(statusTag, renderPathBadgeIcon(entry.path), pathSpan)
 

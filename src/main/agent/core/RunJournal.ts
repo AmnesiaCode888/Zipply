@@ -4,6 +4,7 @@ import * as path from 'path'
 import type { AgentHistoryMessage, AgentRunSummary } from '../../../shared/agentEvents'
 import { isSubagentActiveStatus, type SubagentRole, type SubagentStatus } from '../../../shared/subagents'
 import type { AgentTaskState } from './Blackboard'
+import { hasJournalPrefix } from './journalHistory'
 import { computeFileSnapshotHash, normalizePathKey } from './VerificationEvidence'
 import { extractToolTargetPaths } from './ToolPathExtractor'
 
@@ -43,6 +44,12 @@ export interface RunJournalRecord {
   // A recovered server answer covers only the latest operation, not earlier pauses.
   operationOffset?: number
   pendingOperation?: string
+  // A summary is an internal generation. Its answer belongs only to the
+  // identical transcript chunk, never to the user's reply stream.
+  pendingSummary?: string
+  compactionSummaries?: Record<string, string>
+  /** Number of history messages before a follow-up moved the summary boundary. */
+  compactionHistoryLength?: number
   checkpointId?: string
   runId: string
   sessionId: string
@@ -75,6 +82,8 @@ export interface JournalReconciliation {
 export interface RunJournalCheckpoint {
   partialText?: string | null
   pendingOperation?: string | null
+  pendingSummary?: string
+  compactionSummaries?: Record<string, string> | null
   history: AgentHistoryMessage[]
   taskState: AgentTaskState
   appliedSteers?: readonly string[]
@@ -105,7 +114,7 @@ function canResumeJournal(record: RunJournalRecord | null): record is RunJournal
   if (!record) return false
   return record.status === 'running' || record.status === 'interrupted' || record.status === 'incomplete' ||
     ((record.status === 'error' || record.status === 'cancelled') &&
-      (!!record.manualStop || !!record.partialText || !!record.pendingOperation || record.pendingSteers.length > 0 || record.history.slice(record.history.findLastIndex(m => m.role === 'user' && !m.name) + 1)
+      (!!record.manualStop || !!record.partialText || !!record.pendingOperation || !!record.compactionSummaries || record.pendingSteers.length > 0 || record.history.slice(record.history.findLastIndex(m => m.role === 'user' && !m.name) + 1)
         .some(m => m.role === 'tool') || record.tools.some(tool =>
         tool.status === 'started' || tool.status === 'aborted' || (tool.status === 'completed' && Boolean(tool.targetPaths?.length)))))
 }
@@ -119,8 +128,11 @@ function parseHistory(value: unknown): AgentHistoryMessage[] | null {
 function applyProgress(record: RunJournalRecord, progress: JournalProgress): void {
   if (progress.pendingOperation !== undefined) {
     record.pendingOperation = progress.pendingOperation ?? undefined
+    record.pendingSummary = progress.pendingOperation ? progress.pendingSummary : undefined
     record.operationOffset = progress.pendingOperation ? record.partialText?.length : undefined
   }
+  if (progress.compactionSummaries !== undefined) record.compactionSummaries = progress.compactionSummaries ?? undefined
+  if (!record.pendingSummary && !record.compactionSummaries) delete record.compactionHistoryLength
   if (progress.partialText !== undefined) record.partialText = progress.partialText ?? undefined
   if (progress.history) record.history = [...progress.history]
   if (progress.taskState) record.taskState = progress.taskState
@@ -228,10 +240,21 @@ export class RunJournalStore {
     history: AgentHistoryMessage[]
     resumeRunId?: string
     continuePlanRunId?: string
+    recoverCompaction?: boolean
     recoveredWrites?: JournalReconciliation['recoveredWrites']
   }): Promise<RunJournalRecord> {
     return this.enqueue(input.sessionId, async () => {
-      const previous = input.resumeRunId || input.continuePlanRunId ? await this.readUnsafe(input.sessionId) : null
+      const continuing = input.resumeRunId || input.continuePlanRunId
+      const stored = continuing || input.recoverCompaction ? await this.readUnsafe(input.sessionId) : null
+      const previous = continuing ? stored : null
+      // Typing a follow-up instead of clicking Continue can require the same
+      // summary. Carry only the internal operation, never an old final reply,
+      // tools, pending edits or a prior task's instructions into the new run.
+      const operationSource = previous ?? (stored &&
+        (stored.pendingSummary && stored.pendingOperation || !stored.pendingOperation && stored.compactionSummaries) &&
+        stored.agentId === input.agentId && stored.workspacePath === input.workspacePath &&
+        hasJournalPrefix(stored.history, input.history)
+        ? stored : undefined)
       if (input.continuePlanRunId && (!previous || previous.runId !== input.continuePlanRunId ||
         previous.workspacePath !== input.workspacePath || previous.agentId !== input.agentId ||
         !previous.taskState.plan?.some(step => step.status !== 'completed'))) {
@@ -263,8 +286,15 @@ export class RunJournalStore {
         startedAt: now,
         updatedAt: now,
         taskState: input.taskState,
-        history: [...input.history],
-        pendingOperation: previous?.pendingOperation,
+        // Keep the original JSON field order for the saved summary signatures.
+        history: !previous && operationSource
+          ? [...operationSource.history, ...input.history.slice(operationSource.history.length)] : [...input.history],
+        pendingOperation: operationSource?.pendingOperation,
+        pendingSummary: operationSource?.pendingSummary,
+        compactionSummaries: operationSource?.compactionSummaries,
+        compactionHistoryLength: operationSource?.compactionHistoryLength ??
+          (!previous && operationSource && input.history.length > operationSource.history.length
+            ? operationSource.history.length : undefined),
         operationOffset: previous?.operationOffset,
         partialText: previous?.partialText,
         pendingSteers: previous?.pendingSteers ?? [],
@@ -412,8 +442,8 @@ export class RunJournalStore {
     finalHistory?: AgentHistoryMessage[],
     runId?: string,
     manualStop = false
-  ): Promise<void> {
-    await this.enqueue(sessionId, async () => {
+  ): Promise<{ pending: boolean } | undefined> {
+    return this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
       if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) return
       for (const t of record.tools) {
@@ -436,6 +466,7 @@ export class RunJournalStore {
       if (finalHistory) record.history = [...finalHistory]
       record.updatedAt = Date.now()
       await this.writeUnsafe(record)
+      return { pending: !!record.pendingOperation }
     })
   }
 

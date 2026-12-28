@@ -180,7 +180,7 @@ export function renderWorkspaceAudioPlayer(
     ctx.scale(dpr, dpr)
     ctx.clearRect(0, 0, cssWidth, cssHeight)
 
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#0088ff'
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent-ink').trim() || '#2998ff'
     const count = peaks.length
     const gap = 2
     const barW = Math.max(2, (cssWidth - gap * (count - 1)) / count)

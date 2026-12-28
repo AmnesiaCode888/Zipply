@@ -1,13 +1,17 @@
 import type { ChatRetry } from '../ChatService'
+import type { GatewayRecovery } from '../../../services/operationStatus'
 
 interface ApiHttpError extends Error { status?: number; retryAfterMs?: number; permanent?: boolean; code?: string }
 
-export function isNonTransientApiError(error: ApiHttpError): boolean {
+export function isNonTransientApiError(error: ApiHttpError, pendingOperation = false): boolean {
   if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
   if (error.status === 409 && error.code === 'funds_in_use') return false
   if (error.status !== undefined && error.status >= 400 && error.status < 500) {
     return ![408, 425, 429, 499].includes(error.status)
   }
+  // Error text from a gateway or a broken stream cannot establish that the
+  // provider rejected an operation. Check its key before interpreting it.
+  if (pendingOperation) return false
   if (error instanceof TypeError && /Invalid URL/i.test(error.message)) return true
   if (error.message.startsWith('Некорректный URL')) return true
   if (error.message.startsWith('Не удалось открыть прикреплённ')) return true
@@ -61,6 +65,7 @@ export async function retryWithBackoff<T>(
     baseDelayMs?: number
     abortSignal?: AbortSignal
     onRetry?: (retry: ChatRetry) => void
+    recovery?: GatewayRecovery
     label: string
     canRetry?: () => boolean
   }
@@ -95,12 +100,15 @@ export async function retryWithBackoff<T>(
       if (options.canRetry?.() === false || isNonTransientApiError(error) || (error.status === 429 && attempt >= 2)) {
         throw error
       }
-      console.warn(`[ChatService] ${options.label} attempt ${attempt}/${attemptLimit} failed:`, error.message)
+      // Only a closed, explicitly retryable Zipply 503 can get here. Ambiguous
+      // operations stay pending and are recovered with GETs in ChatService.
+      const outage = error.status === 503 ? options.recovery : undefined
+      if (!outage) console.warn(`[ChatService] ${options.label} attempt ${attempt}/${attemptLimit} failed:`, error.message)
 
       if (attempt < attemptLimit) {
         let delayMs = 0
         if (typeof error.retryAfterMs === 'number' && error.retryAfterMs >= 0) {
-          delayMs = error.retryAfterMs + (baseDelayMs > 0 ? Math.random() * 250 : 0)
+          delayMs = error.retryAfterMs + (!outage && baseDelayMs > 0 ? Math.random() * 250 : 0)
         } else if (baseDelayMs > 0) {
           delayMs = isGatewayOrRateLimitError(error)
             ? Math.min(12_000, baseDelayMs * 2 ** (attempt - 1)) + Math.random() * 400
@@ -114,7 +122,9 @@ export async function retryWithBackoff<T>(
           ...(waitingForFunds ? { waitingForFunds: true } : {}),
           delayMs: Math.ceil(delayMs)
         }
-        options.onRetry?.(retry)
+        if (outage) {
+          if (!outage.reserveDelay(retry.delayMs)) throw error
+        } else options.onRetry?.(retry)
         await sleepWithAbort(retry.delayMs, options.abortSignal)
       }
     }

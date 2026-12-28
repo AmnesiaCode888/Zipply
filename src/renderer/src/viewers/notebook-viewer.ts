@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 import hljs from 'highlight.js/lib/common'
 import { renderMarkdown } from '../markdown'
 import { handleMarkdownClick } from '../markdown-actions'
@@ -161,6 +162,7 @@ export function renderWorkspaceNotebookViewer(
     text: string
     objectUrls: string[]
     onSaveText?: (nextText: string) => Promise<void>
+    onDirtyChange?: (dirty: boolean) => void
   }
 ): void {
   const { text, objectUrls, onSaveText } = opts
@@ -196,6 +198,7 @@ export function renderWorkspaceNotebookViewer(
   const cells = parsed.cells ?? []
   const isEditable = Boolean(onSaveText)
   let dirty = false
+  let revision = 0
   let saving = false
 
   const bar = document.createElement('div')
@@ -234,8 +237,9 @@ export function renderWorkspaceNotebookViewer(
   const saveBtn = document.createElement('button')
   const syncEditControls = (): void => {
     if (!isEditable) return
+    opts.onDirtyChange?.(dirty)
     saveBtn.disabled = !dirty || saving
-    saveBtn.textContent = saving ? 'Сохранение…' : (dirty ? 'Сохранить*' : 'Сохранить')
+    saveBtn.textContent = saving ? 'Сохранение…' : 'Сохранить'
   }
 
   const performSave = async (): Promise<void> => {
@@ -243,10 +247,14 @@ export function renderWorkspaceNotebookViewer(
     saving = true
     syncEditControls()
     try {
+      const submitted = revision
       const serialized = JSON.stringify(parsed, null, 1) + '\n'
       await onSaveText(serialized)
       rawView.textContent = serialized
-      dirty = false
+      dirty = revision !== submitted
+    } catch {
+      // The parent viewer reports failed writes and keeps the editor open.
+      dirty = true
     } finally {
       saving = false
       syncEditControls()
@@ -256,7 +264,8 @@ export function renderWorkspaceNotebookViewer(
   if (isEditable) {
     addCellBtn.type = 'button'
     addCellBtn.className = 'ws-btn ws-btn-ghost'
-    addCellBtn.textContent = '+ Ячейка'
+    addCellBtn.append(controlIcon('add'), 'Ячейка')
+    addCellBtn.ariaLabel = 'Добавить ячейку'
     saveBtn.type = 'button'
     saveBtn.className = 'ws-btn ws-btn-primary'
     saveBtn.textContent = 'Сохранить'
@@ -309,6 +318,7 @@ export function renderWorkspaceNotebookViewer(
           ta.focus()
           applyBtn.addEventListener('click', () => {
             cell.source = toNotebookLines(ta.value)
+            revision++
             dirty = true
             syncEditControls()
             mdWrap.replaceChildren(renderMarkdown(getSource()))
@@ -408,6 +418,7 @@ export function renderWorkspaceNotebookViewer(
           ta.focus()
           applyBtn.addEventListener('click', () => {
             cell.source = toNotebookLines(ta.value)
+            revision++
             dirty = true
             syncEditControls()
             renderCodeHtml()
@@ -456,6 +467,7 @@ export function renderWorkspaceNotebookViewer(
       emptyPlaceholder?.remove()
       const newCell: NotebookCell = { cell_type: 'code', execution_count: null, source: [''] }
       cells.push(newCell)
+      revision++
       updateMeta()
       dirty = true
       syncEditControls()

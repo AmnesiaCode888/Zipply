@@ -1,7 +1,6 @@
 import { renderReleaseNotes } from '../../release-notes'
 import {
   calculateAppStorageBytes,
-  calculateStorageSize,
   resetAppSettings,
   saveSettings,
   type AppSettings
@@ -11,7 +10,7 @@ import { formatByteSize } from '../../services/workspaceContext'
 import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
 
 const FALLBACK_APP_VERSION =
-  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.8'
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.9'
 
 export interface SystemDataContext {
   root: HTMLElement
@@ -83,10 +82,21 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     }
   })
 
+  let loadingUsage = false
   const refreshStorageSize = (): void => {
-    const appBytes = calculateAppStorageBytes()
-    if (storageSize) storageSize.textContent = calculateStorageSize()
-    if (appStorageSizeEl) appStorageSizeEl.textContent = formatByteSize(appBytes)
+    if (loadingUsage) return
+    const usage = window.api?.storage?.usage
+    if (!usage) {
+      if (storageSize) storageSize.textContent = '—'
+      if (appStorageSizeEl) appStorageSizeEl.textContent = '≈ ' + formatByteSize(calculateAppStorageBytes())
+      return
+    }
+    loadingUsage = true
+    void usage().catch(() => null).then(result => {
+      loadingUsage = false
+      if (storageSize) storageSize.textContent = result ? formatByteSize(result.sessionBytes) : '—'
+      if (appStorageSizeEl) appStorageSizeEl.textContent = result ? formatByteSize(result.settingsBytes) : '—'
+    })
   }
 
   const refreshDebugStatus = async (): Promise<void> => {

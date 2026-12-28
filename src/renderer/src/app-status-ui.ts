@@ -55,7 +55,8 @@ function initAppStatusUi(): void {
   const dialogRefresh = document.getElementById('app-status-dialog-refresh') as HTMLButtonElement | null
   const dialogClose = document.getElementById('app-status-dialog-close') as HTMLButtonElement | null
 
-  const overlay = document.getElementById('maintenance-overlay')
+  const overlay = document.querySelector<HTMLDialogElement>('#maintenance-overlay')
+  overlay?.addEventListener('cancel', event => event.preventDefault())
   const overlayTitle = document.getElementById('maintenance-title')
   const overlayMessage = document.getElementById('maintenance-message')
   const overlayEta = document.getElementById('maintenance-eta')
@@ -117,7 +118,6 @@ function initAppStatusUi(): void {
 
     const isBlocking = state.mode === 'maintenance' && state.blockRequests && !bypassedMaintenance
     if (overlay) {
-      overlay.hidden = !isBlocking
       if (isBlocking) {
         if (overlayTitle) overlayTitle.textContent = state.title || 'Идут технические работы'
         if (overlayMessage) {
@@ -128,6 +128,12 @@ function initAppStatusUi(): void {
           overlayEta.hidden = !overlayEta.textContent
         }
         renderComponents(overlayList, state)
+        if (!overlay.open) {
+          dialog?.close()
+          overlay.showModal()
+        }
+      } else if (overlay.open) {
+        overlay.close()
       }
     }
 

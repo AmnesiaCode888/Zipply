@@ -4,6 +4,77 @@
   mask: var(--icon-image) center / contain no-repeat;
 }
 
+.control-icon {
+  display: inline-block;
+  inline-size: 15px;
+  block-size: 15px;
+  flex: none;
+  vertical-align: middle;
+}
+
+.icon-minus { --icon-image: url('./minus.svg'); }
+.icon-warning { --icon-image: url('./warning.svg'); }
+.icon-play { --icon-image: url('./play.svg'); }
+.icon-more { --icon-image: url('./openai-icons/community/more.svg'); }
+.icon-refresh { --icon-image: url('./openai-icons/community/remix.svg'); }
+.icon-chevron-left, .icon-chevron-right { --icon-image: url('./openai-icons/community/arrowR.svg'); }
+.icon-chevron-left, .icon-chevron-up, .icon-arrow-down { rotate: 180deg; }
+.icon-arrow-left, .icon-arrow-right, .icon-arrow-down { --icon-image: url('./openai-icons/community/arrowUp.svg'); }
+.icon-arrow-left { rotate: -90deg; }
+.icon-arrow-right { rotate: 90deg; }
+
+:is(.settings-status, .plugins-status, .plugins-json-preview):is([data-state='success'], [data-state='ready']) {
+  --notice-icon: url('./openai-icons/community/check.svg');
+}
+
+:is(
+  .settings-status[data-state], .plugins-status[data-state], .plugins-json-preview[data-state],
+  .auth-gate-error, .stt-onboarding-error, .plugins-form-error, .ws-inline-notice[data-kind='error']
+):not(:empty):not([data-state='neutral'])::before {
+  content: '';
+  display: inline-block;
+  inline-size: 15px;
+  block-size: 15px;
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+  background: currentColor;
+  mask: var(--notice-icon, url('./warning.svg')) center / contain no-repeat;
+}
+
+:is(.activity-images, .ws-pptx-notes) > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  list-style: none;
+}
+
+:is(.activity-images, .ws-pptx-notes) > summary::-webkit-details-marker { display: none; }
+:is(.activity-images, .ws-pptx-notes):not([open]) > summary .icon-chevron { rotate: -90deg; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.activity-images, .ws-pptx-notes) > summary .icon-chevron { transition: rotate 140ms ease; }
+}
+
+.select-with-icon {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.select-with-icon > select {
+  appearance: none;
+  padding-inline-end: 24px;
+  text-overflow: ellipsis;
+}
+
+.select-with-icon > .icon-chevron {
+  position: absolute;
+  inset-inline-end: 6px;
+  align-self: center;
+  pointer-events: none;
+  color: var(--text-secondary);
+}
+
 .icon-panel {
   --icon-image: url('./openai-icons/community/sidebar.svg');
   transform: scaleX(-1);
@@ -17,7 +88,7 @@
 .icon-context { --icon-image: url('./openai-icons/community/Icon-11.svg'); }
 .icon-thinking { --icon-image: url('./openai-icons/community/thinking-1.svg'); }
 .icon-complete { --icon-image: url('./openai-icons/community/check.svg'); }
-.icon-chevron { --icon-image: url('./openai-icons/community/downArrow.svg'); }
+.icon-chevron, .icon-chevron-up { --icon-image: url('./openai-icons/community/downArrow.svg'); }
 .icon-document { --icon-image: url('./openai-icons/community/icons-14.svg'); }
 .icon-new-file { --icon-image: url('./openai-icons/community/newFile.svg'); }
 .icon-folder { --icon-image: url('./openai-icons/community/files.svg'); }

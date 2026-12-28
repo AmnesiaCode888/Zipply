@@ -8,8 +8,12 @@ export async function prepareManagedCache(args: {
   signal: AbortSignal; account?: string; sessionId: string; model: string;
   tools?: OpenAiToolDefinition[]; forceFull: boolean
 }) {
+  // Media references are an optimization. A stalled upload must not consume
+  // the generation timeout. Keep the original inline image on timeout.
+  const uploadSignal = AbortSignal.any([args.signal, AbortSignal.timeout(8000)])
   const messages = await replaceInlineImagesWithCacheRefs(args.messages, args.baseUrl, args.transport,
-    args.headers, args.signal, undefined, args.account)
+    args.headers, uploadSignal, undefined, args.account)
+  args.signal.throwIfAborted()
   const sessionKey = JSON.stringify([args.account, buildZipplySessionKey(args.baseUrl, args.sessionId, args.model)])
   const envelope = buildZipplyCacheEnvelope({
     sessionKey, sessionId:createHash('sha256').update(sessionKey).digest('hex'),

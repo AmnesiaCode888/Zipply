@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 const SVG_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
 
 type SvgBackdrop = 'dark' | 'checker' | 'light'
@@ -60,7 +61,7 @@ export function renderWorkspaceSvgViewer(
   const zoomOutBtn = document.createElement('button')
   zoomOutBtn.type = 'button'
   zoomOutBtn.className = 'ws-icon-btn ws-sql-page-btn'
-  zoomOutBtn.textContent = '−'
+  zoomOutBtn.append(controlIcon('minus'))
   zoomOutBtn.title = 'Уменьшить'
   zoomOutBtn.ariaLabel = 'Уменьшить масштаб'
 
@@ -73,7 +74,7 @@ export function renderWorkspaceSvgViewer(
   const zoomInBtn = document.createElement('button')
   zoomInBtn.type = 'button'
   zoomInBtn.className = 'ws-icon-btn ws-sql-page-btn'
-  zoomInBtn.textContent = '+'
+  zoomInBtn.append(controlIcon('add'))
   zoomInBtn.title = 'Увеличить'
   zoomInBtn.ariaLabel = 'Увеличить масштаб'
 

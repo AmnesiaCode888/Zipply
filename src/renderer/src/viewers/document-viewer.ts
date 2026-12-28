@@ -1,3 +1,4 @@
+import { controlIcon } from '../control-icon'
 import type {
   DocumentHeading,
   EmbeddedMediaAsset,
@@ -318,7 +319,8 @@ export function renderWorkspaceDocumentViewer(
   docSearchNext.type = 'button'
   docSearchNext.className = 'ws-icon-btn ws-sql-page-btn'
   docSearchNext.title = 'Следующее совпадение'
-  docSearchNext.textContent = '›'
+  docSearchNext.ariaLabel = docSearchNext.title
+  docSearchNext.append(controlIcon('chevron-right'))
   docSearchNext.hidden = true
   docSearchWrap.append(docSearchInput, docSearchMeta, docSearchNext)
 
@@ -437,7 +439,7 @@ export function renderWorkspacePptxViewer(
   const prevBtn = document.createElement('button')
   prevBtn.type = 'button'
   prevBtn.className = 'ws-icon-btn ws-sql-page-btn'
-  prevBtn.textContent = '‹'
+  prevBtn.append(controlIcon('chevron-left'))
   prevBtn.title = 'Предыдущий слайд'
   prevBtn.ariaLabel = 'Предыдущий слайд'
 
@@ -447,7 +449,7 @@ export function renderWorkspacePptxViewer(
   const nextBtn = document.createElement('button')
   nextBtn.type = 'button'
   nextBtn.className = 'ws-icon-btn ws-sql-page-btn'
-  nextBtn.textContent = '›'
+  nextBtn.append(controlIcon('chevron-right'))
   nextBtn.title = 'Следующий слайд'
   nextBtn.ariaLabel = 'Следующий слайд'
 
@@ -597,7 +599,7 @@ export function renderWorkspacePptxViewer(
       const details = document.createElement('details')
       details.className = 'ws-pptx-notes'
       const summary = document.createElement('summary')
-      summary.textContent = 'Заметки докладчика'
+      summary.append(controlIcon('chevron'), 'Заметки докладчика')
       const notesBody = document.createElement('div')
       notesBody.className = 'ws-pptx-notes-body'
       notesBody.textContent = slide.notes

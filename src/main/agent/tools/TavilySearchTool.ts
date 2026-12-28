@@ -135,7 +135,7 @@ export class TavilySearchTool extends ToolBase {
       if (abortSignal?.aborted) {
         return { formattedContent: 'Поиск отменён.', error: true }
       }
-      const msg = error instanceof Error && error.name === 'AbortError'
+      const msg = error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')
         ? 'Таймаут запроса веб-поиска.'
         : error instanceof Error ? error.message : String(error)
       return { formattedContent: msg, error: true }

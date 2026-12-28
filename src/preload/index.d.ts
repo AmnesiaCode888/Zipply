@@ -114,6 +114,7 @@ export interface WindowApi {
     log: (event: string, data?: unknown, level?: 'debug' | 'info' | 'warn' | 'error') => void
   }
   storage: {
+    usage: () => Promise<import('../shared/storageUsage').StorageUsage | null>
     get: (key: string) => { value?: string | null; exists?: boolean; error?: boolean }
     set: (key: string, value: string | null) => { ok?: boolean; error?: boolean }
     keys: () => { keys?: string[]; error?: boolean }
