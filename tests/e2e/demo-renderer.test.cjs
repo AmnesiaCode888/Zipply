@@ -7482,6 +7482,15 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
   assert.ok((await card.boundingBox()).y + (await card.boundingBox()).height <= (await trigger.boundingBox()).y)
   await page.locator('#usage-settings').click()
   await page.locator('#settings-panel-account').waitFor({ timeout: 2000 })
+  assert.equal(await page.locator('#settings-task-budget').count(), 0)
+  const overage = page.locator('#settings-wallet-overage input')
+  await overage.waitFor({state:'visible', timeout:3000})
+  assert.equal(await overage.isChecked(), false)
+  await overage.check()
+  assert.equal(await page.evaluate(() => localStorage.getItem('zipply_wallet_overage_account')), 'qa')
+  await overage.uncheck()
+  assert.equal(await page.evaluate(() => localStorage.getItem('zipply_wallet_overage_account')), '')
+
 })
 
 rendererTest('text-only model rejects photos before upload and leaves typed text intact', async page => {

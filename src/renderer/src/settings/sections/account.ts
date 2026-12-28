@@ -1,4 +1,4 @@
-import { mountTaskBudget } from '../../task-budget'
+import { appStorage } from '../../services/appStorage'
 import { formatWallet, limitsFreshness, usageLabels as names } from '../../services/usage'
 import type {
   SubscriptionWindowSnapshot,
@@ -251,7 +251,18 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
   const metaEl = panel.querySelector<HTMLElement>('#settings-account-meta')
   const modeBadgeEl = panel.querySelector<HTMLElement>('#settings-account-mode-badge')
   const telegramAlertEl = panel.querySelector<HTMLElement>('#settings-account-telegram-alert')
-  mountTaskBudget(panel)
+  const overageRow = panel.querySelector<HTMLElement>('#settings-wallet-overage')
+  const overage = overageRow?.querySelector<HTMLInputElement>('input')
+  let accountId = ''
+  overage?.addEventListener('change', () => {
+    if (!accountId) return
+    try {
+      appStorage.setItem('zipply_wallet_overage_account', overage.checked ? accountId : '')
+    } catch {
+      overage.checked = !overage.checked
+      showStatus('Не удалось сохранить настройку доплаты.', 'error')
+    }
+  })
   const limitsCardEl = panel.querySelector<HTMLElement>('#settings-account-limits-card')
   const planEl = panel.querySelector<HTMLElement>('#settings-account-plan')
   const freshness = document.createElement('small')
@@ -391,7 +402,13 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     )
 
     if (topUp) topUp.hidden = !isAuthed || !electron
-    if (fundingHint) fundingHint.hidden = !isAuthed || !state.limits?.subscription
+    accountId = isAuthed && state.profile?.id ? String(state.profile.id) : ''
+    if (fundingHint) fundingHint.hidden = !isAuthed || !!state.limits?.subscription
+    if (overageRow) overageRow.hidden = !accountId || !state.limits?.subscription
+    if (overage) {
+      try { overage.checked = !!accountId && appStorage.getItem('zipply_wallet_overage_account') === accountId }
+      catch { overage.checked = false }
+    }
     if (refreshBtn) refreshBtn.hidden = !isZipply || !electron
     if (switchGuestBtn) switchGuestBtn.hidden = !isZipply || !electron
     if (signOutBtn) signOutBtn.hidden = !isZipply || !electron

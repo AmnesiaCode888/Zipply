@@ -43,8 +43,6 @@ export interface RunJournalRecord {
   // A recovered server answer covers only the latest operation, not earlier pauses.
   operationOffset?: number
   pendingOperation?: string
-  budgetId?: string
-  budgetCap?: number | null
   checkpointId?: string
   runId: string
   sessionId: string
@@ -221,7 +219,6 @@ export class RunJournalStore {
   }
 
   async startRun(input: {
-    budgetCap?: number | null
     runId: string
     sessionId: string
     requestId: string
@@ -257,8 +254,6 @@ export class RunJournalStore {
       }
       const record: RunJournalRecord = {
         runId: input.runId,
-        budgetId: previous?.budgetId ?? previous?.runId ?? input.runId,
-        budgetCap: previous?.budgetCap === undefined ? input.budgetCap : previous.budgetCap,
         sessionId: input.sessionId,
         requestId: input.requestId,
         checkpointId: input.resumeRunId && previous ? previous.checkpointId || previous.requestId : input.requestId,

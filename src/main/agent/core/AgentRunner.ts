@@ -877,7 +877,6 @@ export class AgentRunner {
           return await taskContext.run(task, () => ChatService.chat(
             {
               ...effectiveChatConfig,
-              onWalletWait: active => timing.waiting(active),
               ...(parentBlackboard && sessionId ? { sessionId: sessionId + ':' + agentRunId } : {}),
               backgroundRequest: Boolean(parentBlackboard || config.backgroundRequest),
               ...(modelOverride ? { model: modelOverride } : {}),
@@ -1045,10 +1044,6 @@ export class AgentRunner {
           continue
         }
         const error = err instanceof Error ? err : new Error(String(err))
-        if (error.name === 'WalletApprovalCancelled') {
-          await finish('cancelled', error)
-          return
-        }
         await finish(abortSignal?.aborted || error.message === 'Cancelled by user.' ? 'cancelled' : 'error',
           abortSignal?.aborted || error.message === 'Cancelled by user.' ? 'Операция отменена пользователем.' : error)
         return

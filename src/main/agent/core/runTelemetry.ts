@@ -18,7 +18,7 @@ export function runOutcome(reason: AgentRunReason, detail: string, error?: Error
   if (reason === 'cancelled') {
     if (signal && manualStops.has(signal)) return 9
     if (signal?.reason === RENDERER_INTERRUPTED) return 10
-    return Number(error?.name === 'WalletApprovalCancelled')
+    return 0
   }
   if (reason === 'limit_rounds') return 11
   if (reason === 'limit_tokens') return 12

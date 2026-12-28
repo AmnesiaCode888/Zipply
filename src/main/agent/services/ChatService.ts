@@ -1,7 +1,7 @@
 import { RequestDeadline } from './chat/requestDeadline'
 import { prepareManagedCache } from './chat/prepareManagedCache'
 import { isNonTransientApiError, retryWithBackoff } from './chat/retry'
-import { ManagedOperation, requestWalletApproval } from './chat/managedOperation'
+import { ManagedOperation } from './chat/managedOperation'
 import { createHash } from 'crypto'
 import { formatHttpApiError } from '../../../shared/apiError'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
@@ -146,7 +146,7 @@ export class ChatService {
         const result = await this._sendRequest(
           config, messages, tools, deliver, onReasoningChunk, onToolCallChunk, abortSignal, false, dispatch
         )
-        if (dispatch && config.taskBudget && result.status === 'truncated_stream') {
+        if (dispatch && config.billing && result.status === 'truncated_stream') {
           // A partial stream is never an instruction to submit a second generation.
           const saved = await dispatch.recover(abortSignal, onContentChunk, result.content).catch(() => undefined)
           if (saved) return saved
@@ -346,17 +346,14 @@ export class ChatService {
         reasoningEffort: config.reasoningEffort
       }, { sessionId, level: 'debug' })
 
-      const task = config.authMode === 'zipply' ? config.taskBudget : undefined
-      const target = task && !useResponsesApi && !useAnthropicApi ? baseUrl + '/task/chat/completions' : url
+      const target = dispatch && config.billing && !useResponsesApi && !useAnthropicApi ? baseUrl + '/task/chat/completions' : url
       const post = () => transport(target, {
         method: 'POST',
         headers,
         body: payloadJson,
         signal
       })
-      const send = () => dispatch ? dispatch.post(post) : post()
-
-      const response = await requestWalletApproval({ config, task, model: cleanModel, headers, deadline, send })
+      const response = await (dispatch ? dispatch.post(post) : post())
       if (!response.ok) {
         const text = await response.text()
         const failure = createHttpApiError(response, text)

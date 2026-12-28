@@ -1,6 +1,5 @@
 import { subscribeAuthState } from './services/authService'
 import { modelAdvice } from '../../shared/modelQuote'
-import { TASK_BUDGET_CHANGED, taskBudgetNano } from './task-budget'
 import { chooseHistory, selectedModel, historySize, oversized } from './model-handoff'
 import { allowsImages, imageWarning } from '../../shared/modelImages'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
@@ -1150,8 +1149,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const changed = changedModel()
     const busy = !!(chat ? chat.activeTurn : fallbackTurn)
     const key = draftKey()
-    const cap = taskBudgetNano()
-    const next = JSON.stringify([key, model, changed, busy, history.length, cap, draftRevision, fundingKey])
+    const next = JSON.stringify([key, model, changed, busy, history.length, draftRevision, fundingKey])
     if (hintKey === next) return
     hintKey = next
     const current = ++revision
@@ -1166,7 +1164,7 @@ if (form && input && tray && send && field && header && feed && list) {
       if (bytes <= 4000000) nextQuoteAt = Date.now() + 1250
       const result = bytes > 4000000 ? null : await quote(model, bytes).catch(() => null)
       if (current !== revision || key !== draftKey() || model !== selectedModel()) return
-      const advice = result ? modelAdvice(result, cap, changed) : changed && bytes > 4000000 ? oversized : ''
+      const advice = result ? modelAdvice(result, changed) : changed && bytes > 4000000 ? oversized : ''
       if (advice) {
         modelHint.dataset.alert = 'true'
         modelHint.textContent = advice
@@ -1180,7 +1178,6 @@ if (form && input && tray && send && field && header && feed && list) {
     fundingKey = next
     syncModelHint()
   })
-  window.addEventListener(TASK_BUDGET_CHANGED, syncModelHint)
   syncModelHint()
   const warning = document.createElement('div')
   warning.className = 'composer-image-warning'

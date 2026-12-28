@@ -12,9 +12,7 @@ import type { SandboxPolicyConfigLike } from '../../../../shared/sandbox'
 export interface ChatConfig extends SandboxPolicyConfigLike {
   authMode?: AuthMode
   cacheAccount?: string
-  /** null keeps operation recovery and per-request consent without a task-wide cap. */
-  taskBudget?: { id: string; cap: number | null; scheduled: boolean; walletApproved?: boolean }
-  onWalletWait?: (active: boolean) => void
+  billing?: { id: string; source: 'plan' | 'balance' | `overage:${string}` }
   trackOperation?: (id: string | null) => Promise<void>
   backgroundRequest?: boolean
   presetId?: ApiPresetId

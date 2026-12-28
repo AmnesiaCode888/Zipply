@@ -705,7 +705,6 @@ test('manual stop preserves visible text, repeated pauses and one complete assis
   assert.equal(requests.length, 2)
   assert.equal(final.partialText, undefined)
   assert.equal(final.pendingOperation, undefined)
-  assert.equal(final.budgetId, first.budgetId)
   assert.equal(journal.isResumable(final), false)
   assert.deepEqual(final.history, [...first.history, { role: 'assistant', content: 'Привет, мир!' }])
   assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['При', 'вет, ', 'мир!'])
@@ -778,19 +777,17 @@ test('manual stop preserves completed writes and never runs a tool returned afte
   assert.equal(final.history.at(-1).content, 'Готово!')
 })
 
-test('resuming a task preserves the original automatic or explicit budget', async t => {
+test('resuming a legacy session drops obsolete spending limits without losing history', async t => {
   const { dir } = await fixture(t)
   const store = new mod.exports.RunJournalStore(dir)
-  for (const budgetCap of [null, 1000000000]) {
-    const sessionId = 'budget-' + budgetCap
-    const base = { sessionId, requestId:'req', agentId:'zipply', workspacePath:dir,
-      history:[{role:'user',content:'go'}], taskState:{goal:'go'} }
-    await store.startRun({...base,runId:'one',budgetCap})
-    await store.finishRun(sessionId,'interrupted',undefined,undefined,'one')
-    const record = await store.startRun({...base,runId:'two',resumeRunId:'one',budgetCap:budgetCap === null ? 1e9 : null})
-    assert.equal(record.budgetCap,budgetCap)
-    assert.equal(record.budgetId,'one')
-  }
+  const base = { sessionId: 'legacy-budget', requestId:'req', agentId:'zipply', workspacePath:dir,
+    history:[{role:'user',content:'go'}], taskState:{goal:'go'} }
+  await store.startRun({...base,runId:'one'})
+  await store.finishRun(base.sessionId,'interrupted',undefined,undefined,'one')
+  const record = await store.startRun({...base,runId:'two',resumeRunId:'one'})
+  assert.equal(record.budgetCap, undefined)
+  assert.equal(record.budgetId, undefined)
+  assert.equal(record.history[0].content,'go')
 })
 
 test('unsettled first operation survives interruption, failed reconciliation and stale writes', async t => {

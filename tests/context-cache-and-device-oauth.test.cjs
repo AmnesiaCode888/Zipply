@@ -179,85 +179,51 @@ test('ZipplyAuthService.startDeviceSignIn polls pending code and stores OAuth to
   }
 })
 
-test('paid task asks once, repeats identical operation, and restores a lost reply via GET without another POST', async () => {
+test('balance sends one managed POST per generation without a budget or payment dialog', async () => {
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   const seen = []
-  const prompts = []
-  const taskBudget = {id:'test-task',cap:1000000000,scheduled:false}
-  const cfg = {
-    authMode:'zipply',baseUrl:'https://example.test/api/code',model:'test',taskBudget,
-    retryBaseDelayMs:0,maxAttempts:2,
-    askUser:async request => { prompts.push(request);return request.options[1] },
-    requestTransport:async (url,init)=>{
-      const headers = new Headers(init.headers)
-      seen.push({url,method:init.method,headers,body:init.body})
-      if(init.method==='GET') return Response.json({status:'confirmed',answer:'Recovered'})
-      if(!headers.has('x-zipply-wallet'))return Response.json({error:{code:'wallet_approval_required',wallet:123456}}, {status:402})
-      throw new TypeError('fetch failed')
-    }
-  }
-  const chunks=[]
-  const result=await ChatService.chat(cfg,[{role:'user',content:'hi'}],undefined,text=>chunks.push(text))
-  assert.equal(result.content,'Recovered')
-  assert.deepEqual(result.toolCalls,[])
-  assert.deepEqual(chunks,['Recovered'])
-  assert.deepEqual(seen.map(x=>x.method),['POST','POST','GET'])
-  assert.equal(seen[0].url,cfg.baseUrl+'/task/chat/completions')
-  assert.equal(seen[0].body,seen[1].body)
-  assert.equal(seen[1].headers.get('x-zipply-wallet'),'123456')
-  assert.equal(seen[0].headers.get('x-zipply-budget'),'1000000000')
-  assert.equal(seen[2].url,cfg.baseUrl+'/operation')
-  assert.equal(new Set(seen.map(x=>x.headers.get('idempotency-key'))).size,1)
-  assert.equal(prompts.length,1)
-  assert.equal(taskBudget.walletApproved,undefined)
-})
-
-test('auto mode keeps a separate exact wallet approval for each operation', async () => {
-  const { ChatService } = load('src/main/agent/services/ChatService.ts')
-  const seen = [], prompts = []
-  const cfg = {
-    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code', stream: false,
-    taskBudget: {id:'run_interactive', cap:null, scheduled:false, walletApproved:true},
-    askUser: async request => {
-      prompts.push(request)
-      return prompts.length === 2 ? 'Разрешить на всю задачу' : request.options[1]
-    },
+  let prompts = 0
+  const config = {
+    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code',
+    billing: { id: 'run_interactive', source: 'balance' },
+    askUser: async () => { prompts++ },
     requestTransport: async (url, init) => {
+      assert.equal(url, config.baseUrl + '/task/chat/completions')
       const headers = new Headers(init.headers)
-      assert.equal(url, cfg.baseUrl + '/task/chat/completions')
       assert.equal(headers.get('x-zipply-task'), 'auto:run_interactive')
       assert.equal(headers.get('x-zipply-budget'), 'auto')
-      seen.push(headers)
-      if (!headers.has('x-zipply-wallet')) return Response.json(
-        {error:{code:'wallet_approval_required',wallet:1200000000}}, {status:402})
+      assert.equal(headers.get('x-zipply-wallet'), 'balance')
+      seen.push(headers.get('idempotency-key'))
       return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
     }
   }
-  const send = () => ChatService.chat(cfg, [{role:'user', content:'go'}])
-  assert.equal((await send()).content,'ok')
-  await assert.rejects(send(), {name:'WalletApprovalCancelled'})
-  assert.deepEqual(seen.map(h=>h.get('x-zipply-wallet')), [null, '1200000000', null])
-  assert.equal(seen[0].get('idempotency-key'),seen[1].get('idempotency-key'))
-  assert.notEqual(seen[1].get('idempotency-key'),seen[2].get('idempotency-key'))
-  assert.equal(prompts.length, 2)
-  assert.deepEqual(prompts[0].options, ['Остановиться','Разрешить один запрос'])
+  for (let n=0; n<2; n++) {
+    const result = await ChatService.chat(config, [{role:'user',content:'hi'}])
+    assert.equal(result.content, 'ok')
+  }
+  assert.equal(prompts, 0)
+  assert.equal(seen.length, 2)
+  assert.equal(new Set(seen).size, 2)
+  assert.ok(seen.every(Boolean))
 })
 
-test('no automatic wallet approval for cancelled, scheduled and background calls',async()=>{
-  const {ChatService}=load('src/main/agent/services/ChatService.ts')
-  for(const kind of ['cancel','scheduled','background']){
-    let calls=0,prompts=0
-    const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
-      taskBudget:{id:'test-task',cap:1000000000,scheduled:kind==='scheduled'},
-      backgroundRequest:kind==='background',askUser:async()=>{prompts++;return null},
-      requestTransport:async(url,init)=>{
+test('a refused payment cannot prompt the user or retry the POST', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  for (const source of ['balance','plan','overage:account']) {
+    let calls = 0, prompts = 0
+    const config = {
+      authMode:'zipply', model:'test', baseUrl:'https://example.test/api/code',
+      billing:{id:'run_interactive', source}, retryBaseDelayMs:0, maxAttempts:3,
+      askUser:async () => { prompts++ },
+      requestTransport:async (_,init) => {
         calls++
-        assert.equal(new Headers(init.headers).get('x-zipply-wallet'),null)
-        return Response.json({error:{code:'wallet_approval_required',wallet:100000}}, {status:402})
-      }}
-    await assert.rejects(ChatService.chat(cfg,[{role:'user',content:'hi'}]),err=>kind!=='cancel'||err.name==='WalletApprovalCancelled')
+        assert.equal(new Headers(init.headers).get('x-zipply-wallet'),source === 'plan' ? null : source)
+        return Response.json({error:{code:'wallet_approval_required',wallet:20200000}}, {status:402})
+      }
+    }
+    await assert.rejects(ChatService.chat(config,[{role:'user',content:'hi'}]), /402/)
     assert.equal(calls,1)
-    assert.equal(prompts,kind==='cancel'?1:0)
+    assert.equal(prompts,0)
   }
 })
 
@@ -266,7 +232,7 @@ test('partial stream recovers only missing visible text and never replays tools'
   const chunks=[]
   const calls=[]
   const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
-    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},
+    billing: {id:'test-task', source:'balance'},
     requestTransport:async(url,init)=>{
       calls.push(init.method)
       if(init.method==='GET')return Response.json({status:'confirmed',answer:'Hello there'})
@@ -280,23 +246,22 @@ test('partial stream recovers only missing visible text and never replays tools'
   assert.deepEqual(calls,['POST','GET'])
 })
 
-test('model warnings distinguish expensive plans, insufficient funds, task caps and shorter answers', () => {
+test('model warnings distinguish expensive plans, insufficient funds, shorter answers', () => {
   const { modelAdvice } = load('src/shared/modelQuote.ts')
   const base = { included:true, hasPlan:true, available:100000000, allowance:100000000, cash:0,
     reference:5000000, minimum:1000000, total:10000000, plan:10000000, wallet:0, minWallet:0 }
-  const advice = (patch, cap=100000000) => modelAdvice({...base,...patch},cap,true)
+  const advice = patch => modelAdvice({...base,...patch},true)
   assert.equal(advice({}), '')
   assert.match(advice({reference:20000000}), /дорогая для вашего тарифа/)
   assert.match(advice({available:30000000}), /следующие шаги/)
-  assert.match(advice({},500000), /лимит задачи/)
   const short = advice({available:5000000, plan:5000000, wallet:5000000})
   assert.match(short, /остановиться раньше/)
   assert.doesNotMatch(short, /даже на короткий/)
   const low = {available:0, plan:0, minWallet:1000000, wallet:10000000}
   assert.match(advice(low), /не хватит даже на короткий.*прочитать переписку.*кратко/)
-  assert.match(advice({...low,cash:10000000}), /доплата.*разрешения/)
+  assert.match(advice({...low,cash:10000000}), /доплата.*настройку/)
   assert.match(advice({...low,included:false,cash:10000000}), /не входит в тариф/)
-  assert.doesNotMatch(modelAdvice({...base,...low},100000000,false), /переписку|кратко/)
+  assert.doesNotMatch(modelAdvice({...base,...low},false), /переписку|кратко/)
 })
 
 test('handoff pricing counts UTF-8 bytes of the draft without changing history', () => {
@@ -323,7 +288,7 @@ test('502 after a cached round with released hold never retransmits the paid POS
   const {ChatService}=load('src/main/agent/services/ChatService.ts')
   const calls=[]
   const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
-    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},retryBaseDelayMs:0,maxAttempts:3,
+    billing: {id:'test-task', source:'balance'},retryBaseDelayMs:0,maxAttempts:3,
     sessionId:'cached-retry',stream:false,
     requestTransport:async(url,init)=>{
       calls.push(init.method)
@@ -343,7 +308,7 @@ test('missing operation after lost paid reply never starts a second POST', async
   const {ChatService}=load('src/main/agent/services/ChatService.ts')
   const seen=[]
   const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
-    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},retryBaseDelayMs:0,maxAttempts:3,
+    billing: {id:'test-task', source:'balance'},retryBaseDelayMs:0,maxAttempts:3,
     requestTransport:async(_url,init)=>{
       seen.push(init.method)
       if(init.method==='GET') return Response.json({error:{code:'operation_not_found'}},{status:404})
@@ -357,7 +322,7 @@ test('gateway 429 retries after admission refusal without checking a nonexistent
   const {ChatService}=load('src/main/agent/services/ChatService.ts')
   const seen=[]
   const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
-    taskBudget:{id:'test-task',cap:1000000000,scheduled:false},retryBaseDelayMs:0,maxAttempts:2,stream:false,
+    billing: {id:'test-task', source:'balance'},retryBaseDelayMs:0,maxAttempts:2,stream:false,
     requestTransport:async(_url,init)=>{
       seen.push(init.method)
       if(seen.length===1)return Response.json({error:{code:'rate_limit'}},{status:429,headers:{'retry-after':'0'}})
@@ -390,7 +355,7 @@ test('failed media upload falls back to one generation with inline data', async 
   const result = await ChatService.chat({
     authMode: 'zipply', model:'test', baseUrl:'https://example.test/api/code', stream:false,
     sessionId:'media-fallback', retryBaseDelayMs:0, maxAttempts:2,
-    taskBudget:{id:'media-task',cap:1000000000,scheduled:false},
+    billing: {id:'media-task', source:'balance'},
     requestTransport: async (url, init) => {
       seen.push(new URL(url).pathname)
       if (url.endsWith('/cache/media')) throw new TypeError('fetch failed')
@@ -409,7 +374,7 @@ test('only an unresolved generation stays in the journal for recovery after rest
     const journal = [], methods = []
     const cfg = {
       authMode:'zipply', model:'test', baseUrl:'https://example.test/api/code',
-      taskBudget:{id:'journal-test', cap:1000000000}, maxAttempts:1, retryBaseDelayMs:0,
+      billing: {id:'journal-test', source:'balance'}, maxAttempts:1, retryBaseDelayMs:0,
       trackOperation:async key => journal.push(key),
       requestTransport:async (_, init) => {
         methods.push(init.method)
@@ -429,7 +394,7 @@ test('gateway status errors do not restart polling or count as generation retrie
   const seen = [], journal = [], retries = []
   const cfg = {
     authMode:'zipply', model:'test', baseUrl:'https://example.test/api/code',
-    taskBudget:{id:'journal-test', cap:1000000000}, maxAttempts:5, retryBaseDelayMs:0,
+    billing: {id:'journal-test', source:'balance'}, maxAttempts:5, retryBaseDelayMs:0,
     trackOperation:async key => journal.push(key),
     requestTransport:async (_, init) => {
       seen.push(init.method)
@@ -445,18 +410,13 @@ test('gateway status errors do not restart polling or count as generation retrie
   assert.ok(journal[0])
 })
 
-test('journal covers only the generation, excluding media uploads and wallet prompts', async () => {
+test('journal covers only the generation, excluding media uploads', async () => {
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   const journal = [], events = []
   const cfg = {
     authMode:'zipply', model:'test', baseUrl:'https://example.test/api/code',
-    taskBudget:{id:'journal-test', cap:1000000000}, sessionId:'journal-test', stream:false,
+    billing: {id:'journal-test', source:'balance'}, sessionId:'journal-test', stream:false,
     trackOperation:async key => journal.push(key),
-    askUser:async prompt => {
-      events.push('ask')
-      assert.equal(journal.at(-1), null)
-      return prompt.options[1]
-    },
     requestTransport:async (url, init) => {
       if (url.endsWith('/cache/media')) {
         events.push('media')
@@ -466,15 +426,15 @@ test('journal covers only the generation, excluding media uploads and wallet pro
       events.push('post')
       const headers = new Headers(init.headers)
       assert.equal(journal.at(-1), headers.get('idempotency-key'))
-      if (!headers.has('x-zipply-wallet')) return Response.json({error:{code:'wallet_approval_required',wallet:100}}, {status:402})
+      assert.equal(headers.get('x-zipply-wallet'), 'balance')
       return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
     }
   }
   const image = 'data:image/png;base64,' + 'g'.repeat(8192)
   const result = await ChatService.chat(cfg, [{role:'user', content:[{type:'image_url', image_url:{url:image}}]}])
   assert.equal(result.content, 'ok')
-  assert.deepEqual(events, ['media', 'post', 'ask', 'post'])
-  assert.deepEqual(journal, [journal[0], null, journal[0]])
+  assert.deepEqual(events, ['media', 'post'])
+  assert.deepEqual(journal, [journal[0]])
   assert.ok(journal[0])
 })
 
@@ -512,7 +472,7 @@ test('managed SSE parse errors recover only text beyond the visible prefix', asy
     const methods = [], chunks = []
     const result = ChatService.chat({
       authMode: 'zipply', model: 'test', retryBaseDelayMs: 0,
-      taskBudget: {id:'prefix',cap:1000000,scheduled:false},
+      billing: {id:'prefix', source:'balance'},
       requestTransport: async (_, init) => {
         methods.push(init.method)
         if (init.method === 'GET') return Response.json({status:'confirmed',answer})
@@ -528,40 +488,6 @@ test('managed SSE parse errors recover only text beyond the visible prefix', asy
     }
     assert.deepEqual(methods, ['POST','GET'])
   }
-})
-
-test('dialog failures cannot trigger new wallet requests', async () => {
-  const { ChatService } = load('src/main/agent/services/ChatService.ts')
-  const waits = [], methods = []
-  await assert.rejects(ChatService.chat({
-    authMode: 'zipply', model:'test', retryBaseDelayMs: 0,
-    taskBudget: {id:'payment',cap:1000000,scheduled:false},
-    onWalletWait: active => waits.push(active),
-    askUser: async () => { throw new Error('dialog disconnected') },
-    requestTransport: async (_, init) => {
-      methods.push(init.method)
-      return Response.json({error:{code:'wallet_approval_required',wallet:100}}, {status:402})
-    }
-  }, []), /разрешение на оплату/)
-  assert.deepEqual(waits,[true,false])
-  assert.deepEqual(methods,['POST'])
-})
-
-test('approval pauses network expiry without disabling user cancellation', async () => {
-  const { RequestDeadline } = load('src/main/agent/services/chat/requestDeadline.ts')
-  const parent = new AbortController()
-  const deadline = new RequestDeadline(parent.signal, 5)
-  deadline.clear()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(deadline.signal.aborted, false)
-  parent.abort()
-  deadline.restart()
-  assert.equal(deadline.signal.aborted, true)
-  const next = new RequestDeadline(undefined, 5)
-  next.clear()
-  next.restart()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(next.signal.aborted, true)
 })
 
 test('first text latency excludes overlapping user decisions only once', () => {
@@ -611,7 +537,6 @@ test('only an explicit stop marks a manual cancellation and the first abort wins
   const replaced = new AbortController()
   replaced.abort()
   assert.equal(outcome(replaced), 0)
-  assert.equal(runOutcome('cancelled', '', {name:'WalletApprovalCancelled'}), 1)
   assert.equal(runOutcome('error', '', undefined, click.signal), 0)
   assert.deepEqual(['limit_rounds','limit_tokens','limit_time','no_progress','incomplete']
     .map(reason => runOutcome(reason, '')), [11,12,13,14,15])
@@ -626,4 +551,23 @@ test('terminal limits require an exact machine code and keep provider failures s
   assert.equal(outcome(429,'provider_rate_limit'),19)
   assert.equal(outcome(429,'unknown'),0)
   assert.equal(outcome(503,'quota_exhausted'),0)
+})
+
+test('automatic balance recovery reads the original generation key after a lost response without paying again', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const operations = []
+  const answer = await ChatService.chat({
+    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code',
+    billing: { id:'run_interactive', source:'balance' }, retryBaseDelayMs:0, maxAttempts:2,
+    requestTransport: async (_,init) => {
+      const headers = new Headers(init.headers)
+      operations.push([init.method,headers.get('idempotency-key')])
+      if (init.method === 'GET') return Response.json({status:'confirmed',answer:'Recovered'})
+      assert.equal(headers.get('x-zipply-wallet'),'balance')
+      throw new TypeError('fetch failed')
+    }
+  }, [{role:'user',content:'hi'}], undefined, () => {})
+  assert.equal(answer.content, 'Recovered')
+  assert.ok(operations[0][1])
+  assert.deepEqual(operations,[['POST',operations[0][1]],['GET',operations[0][1]]])
 })

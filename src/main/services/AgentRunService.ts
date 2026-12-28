@@ -110,7 +110,9 @@ export class AgentRunService {
       userPromptPath: _ignoredUserPromptPath,
       onUserPromptUpdated: _ignoredOnUserPromptUpdated,
       taskBudget: _ignoredTaskBudget,
-      taskBudgetCents,
+      taskBudgetCents: _ignoredTaskBudgetCents,
+      billing: _ignoredBilling,
+      overageAccount,
       authMode: _ignoredAuthMode,
       baseUrl: _ignoredBaseUrl,
       apiKey: _ignoredApiKey,
@@ -185,12 +187,13 @@ export class AgentRunService {
     const previous = this.activeControllers.get(requestKey)
     const previousSession = sessionKey ? this.activeSessionSteers.get(sessionKey) : undefined
     const runId = `run_${randomUUID()}`
-    const cents = typeof taskBudgetCents === 'number' && Number.isInteger(taskBudgetCents)
-      && taskBudgetCents >= 1 && taskBudgetCents <= 1000 ? taskBudgetCents : 100
     if (providerConfig?.authMode === 'zipply') {
-      // Only a deliberate null from the interactive composer selects automatic mode.
-      const cap = taskBudgetCents === null && !scheduled ? null : cents * 1e7
-      runSettings.taskBudget = { id: runId, cap, scheduled }
+      const account = providerConfig.cacheAccount
+      const allowOverage = account && account === overageAccount
+      runSettings.billing = {
+        id: runId,
+        source: scheduled ? 'plan' : allowOverage ? `overage:${account}` : 'balance'
+      }
     }
     this.activeControllers.set(requestKey, controller)
     const steerQueue: AgentSteerPayload[] = []
@@ -302,7 +305,6 @@ export class AgentRunService {
         const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
           resume.record.status === 'running' || resume.record.status === 'interrupted')
         record = await journal.startRun({
-          budgetCap: runSettings.taskBudget?.cap,
           runId,
           sessionId,
           requestId,
@@ -317,10 +319,6 @@ export class AgentRunService {
           continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
-        if (runSettings.taskBudget) {
-          runSettings.taskBudget.id = record.budgetId ?? runId
-          if (record.budgetCap !== undefined) runSettings.taskBudget.cap = record.budgetCap
-        }
       }
       if (controller.signal.aborted) return
       if (this.userPrompt) {

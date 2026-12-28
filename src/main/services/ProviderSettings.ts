@@ -634,7 +634,7 @@ export class ProviderSettings {
       const resolved = this.resolveZipplyModels(saved)
       return {
         authMode: 'zipply',
-        taskBudget: {id:crypto.randomUUID(),cap:1000000000,scheduled:false},
+        billing: { id: crypto.randomUUID(), source: 'plan' },
         apiKey: '',
         model: resolved.model,
         fastModel: resolved.fastModel,

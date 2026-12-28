@@ -122,19 +122,20 @@ function harness(options = {}) {
   return { handlers, runs, sender, mainEvent, stopCalls, titleRequests, runOutcome }
 }
 
-test('interactive null removes the task cap, explicit and legacy budgets remain bounded', async () => {
+test('only the current account can opt into subscription overage and obsolete caps are ignored', async () => {
   const { handlers, runs, sender, mainEvent } = harness({
-    provider: { getChatConfig: () => ({ authMode: 'zipply', model: 'test' }) }
+    provider: { getChatConfig: () => ({ authMode: 'zipply', model: 'test', cacheAccount: 'mine' }) }
   })
   const event = mainEvent(sender(5))
-  for (const [taskBudgetCents, expected] of [[null, null], [100, 1e9], [3, 3e7], [undefined, 1e9], [-1, 1e9]]) {
+  for (const overageAccount of [undefined, 'other', 'mine']) {
     const run = handlers['agent:chat'](event, {
-      requestId: 'budget-' + runs.length,
-      settings: { taskBudgetCents, taskBudget: {walletApproved:true} }
+      requestId: 'balance-' + runs.length,
+      settings: { taskBudgetCents: 1, billing: {source:'overage:other'}, overageAccount }
     })
     const active = runs.at(-1)
-    assert.equal(active.config.taskBudget.cap, expected)
-    assert.equal(active.config.taskBudget.walletApproved, undefined)
+    assert.equal(active.config.billing.source, overageAccount === 'mine' ? 'overage:mine' : 'balance')
+    assert.equal(active.config.taskBudgetCents, undefined)
+    assert.equal(active.config.taskBudget, undefined)
     active.resolve()
     await run
   }

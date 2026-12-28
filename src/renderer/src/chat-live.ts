@@ -1,5 +1,5 @@
 import { TurnTiming } from '../../shared/turnTiming'
-import { taskBudgetCents } from './task-budget'
+import { appStorage } from './services/appStorage'
 import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
@@ -1284,7 +1284,7 @@ export function startLiveTurn({
     unsubscribe = agent.onEvent(handleEvent)
     const chatConfig = {
       ...toChatConfig(loadSettings()),
-      taskBudgetCents: taskBudgetCents(),
+      overageAccount: readOverageAccount(),
       ...(planMode ? { planMode: true } : {}),
       ...(workspacePath ? { workspacePath } : {})
     }
@@ -1366,4 +1366,9 @@ export function startLiveTurn({
     },
     finished
   }
+}
+
+function readOverageAccount(): string | null {
+  try { return appStorage.getItem('zipply_wallet_overage_account') }
+  catch { return null }
 }
