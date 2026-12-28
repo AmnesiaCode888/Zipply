@@ -1213,7 +1213,9 @@ export function startLiveTurn({
         clearInterruptedStreamingTools(true)
         if (!pending && !resolveWorkingStageRecord()) pending = createPendingPlaceholder(turn)
         resetStageWorkingStatus()
-        livePhaseHint = event.rateLimited
+        livePhaseHint = event.waitingForFunds
+          ? 'Средства заняты другим запросом · повтор через ' + Math.ceil(event.delayMs / 1000) + ' с'
+          : event.rateLimited
           ? `Лимит запросов · пауза ${Math.ceil(event.delayMs / 1000)} с перед повтором`
           : `Переподключение к ИИ… ${event.attempt}/${event.maxAttempts}`
         syncHeaderStatus()

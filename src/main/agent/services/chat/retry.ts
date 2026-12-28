@@ -1,9 +1,10 @@
 import type { ChatRetry } from '../ChatService'
 
-interface ApiHttpError extends Error { status?: number; retryAfterMs?: number; permanent?: boolean }
+interface ApiHttpError extends Error { status?: number; retryAfterMs?: number; permanent?: boolean; code?: string }
 
 export function isNonTransientApiError(error: ApiHttpError): boolean {
   if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
+  if (error.status === 409 && error.code === 'funds_in_use') return false
   if (error.status !== undefined && error.status >= 400 && error.status < 500) {
     return ![408, 425, 429, 499].includes(error.status)
   }
@@ -71,12 +72,13 @@ export async function retryWithBackoff<T>(
     ? options.baseDelayMs
     : 1500
   let lastError: Error | null = null
+  let attemptLimit = maxAttempts
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  for (let attempt = 1; attempt <= attemptLimit; attempt++) {
     if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
 
     try {
-      const result = await fn(attempt === maxAttempts)
+      const result = await fn(attempt === attemptLimit)
       if (options.abortSignal?.aborted) throw new Error('Cancelled by user.')
       return result
     } catch (err: unknown) {
@@ -85,12 +87,17 @@ export async function retryWithBackoff<T>(
         throw new Error('Cancelled by user.')
       }
       lastError = error
+      const waitingForFunds = error.status === 409 && error.code === 'funds_in_use'
+      // The explicit temporary refusal has not reached a provider. Interactive
+      // callers without a smaller explicit retry limit may wait up to a minute.
+      attemptLimit = waitingForFunds && options.maxAttempts === undefined ? Math.max(maxAttempts, 13) : maxAttempts
+      if (attempt >= attemptLimit) throw error
       if (options.canRetry?.() === false || isNonTransientApiError(error) || (error.status === 429 && attempt >= 2)) {
         throw error
       }
-      console.warn(`[ChatService] ${options.label} attempt ${attempt}/${maxAttempts} failed:`, error.message)
+      console.warn(`[ChatService] ${options.label} attempt ${attempt}/${attemptLimit} failed:`, error.message)
 
-      if (attempt < maxAttempts) {
+      if (attempt < attemptLimit) {
         let delayMs = 0
         if (typeof error.retryAfterMs === 'number' && error.retryAfterMs >= 0) {
           delayMs = error.retryAfterMs + (baseDelayMs > 0 ? Math.random() * 250 : 0)
@@ -99,10 +106,12 @@ export async function retryWithBackoff<T>(
             ? Math.min(12_000, baseDelayMs * 2 ** (attempt - 1)) + Math.random() * 400
             : Math.min(8_000, Math.round(baseDelayMs * 0.7) * attempt) + Math.random() * 300
         }
+        if (waitingForFunds && baseDelayMs > 0) delayMs = Math.max(5000, delayMs)
         const retry = {
           attempt: attempt + 1,
-          maxAttempts: error.status === 429 ? Math.min(maxAttempts, 2) : maxAttempts,
+          maxAttempts: error.status === 429 ? Math.min(attemptLimit, 2) : attemptLimit,
           ...(error.status === 429 ? { rateLimited: true } : {}),
+          ...(waitingForFunds ? { waitingForFunds: true } : {}),
           delayMs: Math.ceil(delayMs)
         }
         options.onRetry?.(retry)

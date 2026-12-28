@@ -9,7 +9,7 @@ import type { ChatConfig, ChatResponse } from './types'
 export class ManagedOperation {
   private inFlight = false
 
-  private readonly key = randomUUID()
+  private key = randomUUID()
 
   constructor(private readonly config: ChatConfig) {}
 
@@ -49,6 +49,13 @@ export class ManagedOperation {
     if (!this.inFlight) return
     this.inFlight = false
     await this.checkpoint(null)
+  }
+
+  // The gateway confirms that every attempted route rejected the request and
+  // all holds are closed. A new key may then identify the next generation.
+  async restartDeclined(): Promise<void> {
+    await this.declined()
+    this.key = randomUUID()
   }
 
   async recover(

@@ -304,18 +304,34 @@ test('502 after a cached round with released hold never retransmits the paid POS
   assert.deepEqual(calls,['POST','POST','GET'])
 })
 
-test('missing operation after lost paid reply never starts a second POST', async () => {
+test('a late operation row recovers the paid response without a second POST', async () => {
   const {ChatService}=load('src/main/agent/services/ChatService.ts')
   const seen=[]
   const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
-    billing: {id:'test-task', source:'balance'},retryBaseDelayMs:0,maxAttempts:3,
+    billing:{id:'test-task',source:'balance'},retryBaseDelayMs:0,maxAttempts:3,
     requestTransport:async(_url,init)=>{
       seen.push(init.method)
-      if(init.method==='GET') return Response.json({error:{code:'operation_not_found'}},{status:404})
+      if(init.method==='GET') {
+        if (seen.length===2) return Response.json({error:{code:'operation_not_found'}},{status:404})
+        if (seen.length===3) return Response.json({error:{code:'temporarily_unavailable'}},{status:503})
+        return Response.json({status:'confirmed',answer:'Recovered'})
+      }
       throw new TypeError('fetch failed')
     }}
-  await assert.rejects(ChatService.chat(cfg,[{role:'user',content:'hi'}]),/состояние прошлого запроса/)
-  assert.deepEqual(seen,['POST','GET'])
+  const result=await ChatService.chat(cfg,[{role:'user',content:'hi'}])
+  assert.equal(result.content,'Recovered')
+  assert.deepEqual(seen,['POST','GET','GET','GET'])
+})
+
+test('missing operation lookup stays read-only and can be cancelled', async () => {
+  const {checkOperation}=load('src/main/services/operationStatus.ts')
+  const methods=[]
+  const result=await checkOperation(async (_,init)=>{
+    methods.push(init.method)
+    return Response.json({error:{code:'operation_not_found'}},{status:404})
+  },'https://example.test/api/code','key',new AbortController().signal,[0,0,0])
+  assert.equal(result,undefined)
+  assert.deepEqual(methods,['GET','GET','GET'])
 })
 
 test('gateway 429 retries after admission refusal without checking a nonexistent operation',async()=>{
@@ -570,4 +586,40 @@ test('automatic balance recovery reads the original generation key after a lost 
   assert.equal(answer.content, 'Recovered')
   assert.ok(operations[0][1])
   assert.deepEqual(operations,[['POST',operations[0][1]],['GET',operations[0][1]]])
+})
+
+test('temporarily held funds retry the same unadmitted request', async () => {
+  const {ChatService}=load('src/main/agent/services/ChatService.ts')
+  const seen=[]
+  const result=await ChatService.chat({
+    authMode:'zipply',model:'test',billing:{id:'test-task',source:'balance'},maxAttempts:3,retryBaseDelayMs:0,
+    requestTransport:async(_,init)=>{
+      assert.equal(init.method,'POST')
+      seen.push(new Headers(init.headers).get('idempotency-key'))
+      if(seen.length<3)return Response.json({error:{code:'funds_in_use'}},{status:409,headers:{'retry-after':'0'}})
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }
+  },[{role:'user',content:'hi'}])
+  assert.equal(result.content,'ok')
+  assert.equal(seen.length,3)
+  assert.equal(new Set(seen).size,1)
+})
+
+test('explicit closed provider refusal retries under a new key, never for a generic 503', async () => {
+  const {ChatService}=load('src/main/agent/services/ChatService.ts')
+  const seen=[],journal=[]
+  const result=await ChatService.chat({
+    authMode:'zipply',model:'test',billing:{id:'test-task',source:'balance'},maxAttempts:2,retryBaseDelayMs:0,
+    trackOperation:async key=>journal.push(key),
+    requestTransport:async(_,init)=>{
+      assert.equal(init.method,'POST')
+      seen.push(new Headers(init.headers).get('idempotency-key'))
+      if(seen.length===1)return Response.json({error:{code:'provider_unavailable',retrySafe:true}},{status:503,headers:{'retry-after':'0'}})
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }
+  },[{role:'user',content:'hi'}])
+  assert.equal(result.content,'ok')
+  assert.equal(seen.length,2)
+  assert.notEqual(seen[0],seen[1])
+  assert.deepEqual(journal,[seen[0],null,seen[1]])
 })

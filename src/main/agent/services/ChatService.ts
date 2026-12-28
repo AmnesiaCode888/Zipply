@@ -64,10 +64,12 @@ interface ApiHttpError extends Error {
   code?: string
   status?: number
   retryAfterMs?: number
+  retrySafe?: boolean
   permanent?: boolean
 }
 
 export interface ChatRetry {
+  waitingForFunds?: boolean
   rateLimited?: boolean
   attempt: number
   maxAttempts: number
@@ -94,13 +96,15 @@ function createHttpApiError(response: Response, bodyText: string, prefix = 'API 
   const err = new Error(formatHttpApiError(response.status, bodyText, prefix)) as ApiHttpError
   err.status = response.status
   try {
-    const code = JSON.parse(bodyText)?.error?.code
+    const payload = JSON.parse(bodyText)?.error
+    const code = payload?.code
+    err.retrySafe = payload?.retrySafe === true
     if (typeof code === 'string') err.code = code
   } catch { /* non-JSON upstream */ }
   err.retryAfterMs = parseRetryAfterMs(response)
   // A declined gateway operation has been closed. A replay would mask the
   // original reason with a duplicate-operation error.
-  if ((response.status === 429 || response.status === 503) && closedRoutes.has(err.code ?? '')) {
+  if ((response.status === 429 || response.status === 503) && closedRoutes.has(err.code ?? '') && !err.retrySafe) {
     err.permanent = true
   }
   if (response.status === 429) {
@@ -357,6 +361,10 @@ export class ChatService {
       if (!response.ok) {
         const text = await response.text()
         const failure = createHttpApiError(response, text)
+        if (dispatch && failure.retrySafe && closedRoutes.has(failure.code ?? '') &&
+            (response.status === 429 || response.status === 503)) {
+          await dispatch.restartDeclined()
+        }
         const cacheMiss = response.status === 409 && failure.code === 'cache_miss'
         if (cacheMiss || (response.status === 409 && failure.code === 'funds_in_use') ||
             (response.status === 503 && closedRoutes.has(failure.code ?? ''))) await dispatch?.declined()

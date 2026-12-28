@@ -1,8 +1,8 @@
 {
   "name": "zipply",
   "productName": "Zipply",
-  "version": "0.2.8+7",
-  "releaseVersion": "0.2.8.7",
+  "version": "0.2.8+8",
+  "releaseVersion": "0.2.8.8",
   "description": "Zipply — Autonomous Desktop AI Coding Workspace",
   "main": "./out/main/index.js",
   "homepage": "https://zipply.my",
