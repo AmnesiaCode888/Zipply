@@ -226,3 +226,20 @@ test('readWorkspacePreview, queryWorkspaceSpreadsheet, readWorkspaceArchiveEntry
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('large-file search separates a bounded scan from the real end of the file', async t => {
+  const { readTextChunkForPath } = load('src/main/services/WorkspaceFiles.ts')
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'zipply-search-'))
+  t.after(() => fs.promises.rm(dir, {recursive:true, force:true}))
+  const filename = path.join(dir,'large.log')
+  const offset = 1024 * 1024 + 30
+  await fs.promises.writeFile(filename, Buffer.concat([Buffer.alloc(offset, 65), Buffer.from(' sole-result')]))
+  const first = await readTextChunkForPath(filename, {offsetBytes:0, search:'sole-result'}, 1024 * 1024)
+  assert.equal(first.matchOffsetBytes, null)
+  assert.ok(first.searchNextOffsetBytes > 0)
+  const second = await readTextChunkForPath(filename, {offsetBytes:first.searchNextOffsetBytes, search:'sole-result'})
+  assert.equal(second.matchOffsetBytes, offset + 1)
+  const end = await readTextChunkForPath(filename, {offsetBytes:first.searchNextOffsetBytes, search:'missing'})
+  assert.equal(end.matchOffsetBytes, null)
+  assert.equal(end.searchNextOffsetBytes, undefined)
+})

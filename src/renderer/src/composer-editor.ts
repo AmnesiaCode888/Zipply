@@ -24,6 +24,7 @@ export interface ComposerAttachmentItem {
   attachment?: ChatAttachment
   status: 'uploading' | 'ready' | 'error'
   error?: string
+  warning?: string
   file?: File
   rawBytes?: Uint8Array
 }
@@ -68,6 +69,7 @@ function createBadgeIcon(name: string, kind: AttachmentKind, className: string):
 function formatShortMeta(item: ComposerAttachmentItem): string {
   if (item.status === 'uploading') return 'Загрузка…'
   if (item.status === 'error') return item.error || 'Ошибка'
+  if (item.warning) return item.warning
   const parts: string[] = []
   const dot = item.name.lastIndexOf('.')
   if (dot > 0 && dot < item.name.length - 1) {
@@ -266,6 +268,8 @@ export function createComposerEditor(options: ComposerEditorOptions) {
 
     leading.append(removeBtn)
     chip.append(leading, label)
+    const notice = item.error || item.warning
+    if (notice) chip.title = notice
     return chip
   }
 
@@ -273,6 +277,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     card.dataset.attachmentId = item.id
     card.dataset.kind = item.kind
     card.dataset.status = item.status
+    const notice = item.error || item.warning
 
     const body = card.querySelector<HTMLElement>('.composer-file-body') ?? document.createElement('div')
     body.className = 'composer-file-body'
@@ -302,6 +307,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       }
     } else {
       card.title = `${item.name} — клик: вставить в текст, 2× клик: открыть`
+      if (notice) card.title = item.name + ' — ' + notice
       const iconWrap = document.createElement('span')
       iconWrap.className = 'composer-file-icon-wrap'
       iconWrap.append(createBadgeIcon(item.name, item.kind, 'composer-file-icon'))
@@ -314,6 +320,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       const subEl = document.createElement('span')
       subEl.className = 'composer-file-sub'
       subEl.textContent = formatShortMeta(item)
+      if (notice) subEl.setAttribute('role', 'status')
       meta.append(nameEl, subEl)
       body.append(iconWrap, meta)
     }
@@ -382,7 +389,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       trayEl.append(card)
     } else {
       renderCardContent(card, item)
-      if (existing?.previewUrl !== item.previewUrl || existing?.status !== item.status) {
+      if (existing?.previewUrl !== item.previewUrl || existing?.status !== item.status || existing?.warning !== item.warning || existing?.error !== item.error) {
         refreshInlineChipsFor(item)
       }
     }

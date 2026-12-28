@@ -127,6 +127,12 @@ test('extractDocumentBytes extracts text from base-14 font PDF when pdf-parse fa
 
   const extracted = await extractDocumentBytes('pdf', pdfBytes, 'base14.pdf', '.zipply/uploads/12345678-1234-1234-1234-123456789012.pdf')
   assert.match(extracted, /Hello PDF/)
+  const { getPdfAttachmentWarning } = load('src/main/services/DocumentUploads.ts')
+  assert.equal(await getPdfAttachmentWarning(pdfBytes), undefined)
+  const scanned = Buffer.from(pdfBytes.toString('latin1')
+    .replace('/Kids [3 0 R] /Count 1', '/Kids [3 0 R 3 0 R] /Count 2')
+    .replace('(Hello PDF) Tj', '              '), 'latin1')
+  assert.match(await getPdfAttachmentWarning(scanned), /PDF.*предпросмотр/)
 })
 
 test('saveAttachment and readAttachmentProbe detect audio files by magic bytes and extension', async () => {

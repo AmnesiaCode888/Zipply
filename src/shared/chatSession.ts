@@ -62,3 +62,5 @@ export interface PersistedChatSession {
   messages: PersistedChatMessage[]
 }
 
+
+export type ChatSessionSummary = Omit<PersistedChatSession, 'messages'>

@@ -3,7 +3,8 @@
 declare const __APP_VERSION__: string | undefined
 declare function zipplyBootFailure(error: unknown, stage: string): void
 
-import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
+import { stageMacUpdate } from './services/macUpdate'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import iconAsset from '../../resources/icon.png?asset'
@@ -273,11 +274,25 @@ app.whenReady().then(async () => {
       isApiPresetId(payload.presetId) ? payload.presetId : undefined
     )
   })
+  if (process.platform === 'darwin') {
+    autoUpdater.on('error', () => {
+      // The update service reports errors for the current attempt.
+    })
+  }
   const updateService = new UpdateService({
     currentVersion: appVersion,
     isPackaged: app.isPackaged,
     storage,
     userDataDir: app.getPath('userData'),
+    executablePath: process.execPath,
+    relaunchAppImage: execPath => app.relaunch({ execPath }),
+    ...(process.platform === 'darwin' && app.isPackaged ? {
+      stageMacUpdate: (file: string, version: string) => stageMacUpdate(autoUpdater, file, version),
+      restartMacUpdate: () => {
+        windowManager.markQuitting(true)
+        autoUpdater.quitAndInstall()
+      }
+    } : {}),
     openExternal: safeOpenExternal,
     openPath: (target) => shell.openPath(target),
     showItemInFolder: (target) => shell.showItemInFolder(target),
@@ -635,7 +650,6 @@ app.whenReady().then(async () => {
     clearInterval(accountTimer)
     authService.dispose()
     appStatusService.dispose()
-    updateService.installOnQuitIfReady()
     updateService.dispose()
     localStt.dispose()
     telemetryService.dispose()
@@ -648,6 +662,7 @@ app.whenReady().then(async () => {
     workspaceChanges.closeAllWatchers()
     telegramIpc.dispose()
     await Promise.allSettled([telegramBot.stop(), mcpRuntime.disposeAll(), sessions.flush()])
+    await updateService.installOnQuitIfReady()
   }
 
   app.on('activate', () => {

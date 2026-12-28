@@ -10,11 +10,13 @@ import { saveImage, readImage } from '../services/ImageUploads'
 import {
   MAX_ATTACHMENT_BYTES,
   deleteUploadedFile,
+  getPdfAttachmentWarning,
   readWorkspaceAttachmentBytes,
   saveAttachment,
   saveDocument
 } from '../services/DocumentUploads'
 import { isSafeAttachmentRelativePath, isSafeUploadRelativePath } from '../../shared/attachments'
+import { recognizePdfPage } from '../services/PdfOcr'
 import { createChatArchive, restoreChatArchive } from '../services/ChatArchive'
 import { getDefaultProjectsDir, getDefaultWorkspacesDir, resolveNewProjectDir, resolveSessionWorkspaceDir } from '../services/PlatformPaths'
 import {
@@ -36,6 +38,7 @@ import {
   readWorkspaceTextChunk,
   renameWorkspaceEntry,
   resolveWorkspaceRevealPath,
+  WorkspaceTextConflict,
   writeWorkspaceText
 } from '../services/WorkspaceFiles'
 import { ExternalFileRegistry } from '../services/ExternalFileRegistry'
@@ -322,7 +325,10 @@ export class WorkspaceIpcHandler {
         this.notifyWorkspaceChanged(folderPath)
         return { data: true }
       }
-      catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
+      catch (error) {
+        if (error instanceof WorkspaceTextConflict) return { error: error.message, conflict: { diskText: error.diskText } }
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
     })
     ipcMain.handle('workspace:createFile', async (event, { folderPath, relativePath, content }) => {
       try {
@@ -378,6 +384,17 @@ export class WorkspaceIpcHandler {
       const origin = event.senderFrame?.url.startsWith('file:') ? 'desktop' : 'development'
       return this.sessionStore!.initialize(origin, legacy)
     })
+    ipcMain.handle('workspace:initializeSessionSummaries', async (event, legacy: unknown) => {
+      requireMainFrame(event)
+      if (legacy !== undefined && legacy !== null && typeof legacy !== 'string') throw new Error('Некорректная история чатов.')
+      const origin = event.senderFrame?.url.startsWith('file:') ? 'desktop' : 'development'
+      return this.sessionStore!.initializeSummaries(origin, legacy)
+    })
+    ipcMain.handle('workspace:readSession', async (event, sessionId: unknown) => {
+      requireMainFrame(event)
+      if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return null
+      return this.sessionStore!.loadSession(sessionId)
+    })
     ipcMain.handle('workspace:saveImage', async (event, { folderPath, name, bytes }) => {
       try {
         requireMainFrame(event)
@@ -399,7 +416,17 @@ export class WorkspaceIpcHandler {
     ipcMain.handle('workspace:saveAttachment', async (event, { folderPath, name, bytes }) => {
       try {
         requireMainFrame(event)
-        return { attachment: await saveAttachment(folderPath, name, bytes) }
+        const attachment = await saveAttachment(folderPath, name, bytes)
+        const warning = attachment.mime === 'application/pdf' ? await getPdfAttachmentWarning(bytes) : undefined
+        return { attachment, warning }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    })
+    ipcMain.handle('workspace:recognizePdfPage', async (event, { bytes, language }) => {
+      try {
+        requireMainFrame(event)
+        return { data: await recognizePdfPage(bytes, language) }
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) }
       }
@@ -411,6 +438,21 @@ export class WorkspaceIpcHandler {
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) }
       }
+    })
+    ipcMain.handle('workspace:availableDraftAttachments', async (event, input: unknown): Promise<string[]> => {
+      requireMainFrame(event)
+      if (!isPlainObject(input) || typeof input.folderPath !== 'string' || !Array.isArray(input.paths) ||
+          input.paths.length > 100 || !input.paths.every(isSafeUploadRelativePath)) return []
+      const folderPath = input.folderPath
+      const available = await Promise.all(input.paths.map(async (relativePath: string) => {
+        try {
+          const target = await resolveInsideRoot(folderPath, relativePath)
+          if (!(await fs.stat(target)).isFile()) return null
+          await fs.access(target, fs.constants.R_OK)
+          return relativePath
+        } catch { return null }
+      }))
+      return available.filter((item): item is string => item !== null)
     })
     ipcMain.handle('workspace:readAttachmentBytes', async (event, { folderPath, relativePath }) => {
       try {
@@ -490,7 +532,17 @@ export class WorkspaceIpcHandler {
     ipcMain.handle('workspace:exportArchive', async (event, sessions) => {
       try {
         requireMainFrame(event)
-        return { bytes: await createChatArchive(sessions) }
+        const bytes = await createChatArchive(sessions, async paths => {
+          const result = await dialog.showMessageBox({
+            type: 'warning',
+            message: 'Недоступных вложений: ' + paths.length,
+            detail: paths.join('\n'),
+            buttons: ['Отмена', 'Экспортировать с отметками о пропусках'],
+            defaultId: 0, cancelId: 0
+          })
+          return result.response === 1
+        })
+        return { bytes }
       } catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
     })
     ipcMain.handle('workspace:importArchive', async (event, bytes) => {
@@ -755,7 +807,7 @@ export class WorkspaceIpcHandler {
     unwatchChannel: string,
     updateChannel: string,
     watchers: Map<number, Map<string, SenderWatchEntry>>,
-    subscribe?: (folderPath: string, listener: (changedFolder: string) => void) => () => void
+    subscribe?: (folderPath: string, listener: (changedFolder: string, paths?: string[], mode?: 'live' | 'polling' | 'offline') => void) => () => void
   ): void {
     ipcMain.on(watchChannel, (event, rawPayload: unknown) => {
       if (!isMainFrame(event) || !subscribe || !isPlainObject(rawPayload)) return
@@ -780,11 +832,11 @@ export class WorkspaceIpcHandler {
         existing.refs += 1
         return
       }
-      const unwatch = subscribe(resolved, (changedFolder) => {
+      const unwatch = subscribe(resolved, (changedFolder, _paths, mode) => {
         const target = webContents.fromId(senderId)
         if (!target || target.isDestroyed()) return
         try {
-          target.send(updateChannel, { folderPath: changedFolder })
+          target.send(updateChannel, { folderPath: changedFolder, ...(mode ? { mode } : {}) })
         } catch {
           // ignore closed renderer
         }

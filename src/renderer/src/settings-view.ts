@@ -327,8 +327,12 @@ if (workspace && trigger) {
   for (const item of generalSwitchEls) {
     item.el?.addEventListener('click', () => {
       const nextValue = !appSettings[item.key]
-      appSettings = { ...appSettings, [item.key]: nextValue }
-      saveSettings(appSettings)
+      const next = { ...appSettings, [item.key]: nextValue }
+      if (!saveSettings(next)) {
+        showStatus('Не удалось сохранить настройки.', 'error')
+        return
+      }
+      appSettings = next
       syncGeneralControls()
       showStatus(nextValue ? item.onMessage : item.offMessage, 'neutral')
     })

@@ -13,7 +13,6 @@ import { countUtf8Bytes, MAX_USER_PROMPT_BYTES, type UserPromptState } from '../
 import {
   cacheUserPromptPath,
   loadUserPromptState,
-  removeTrustedFolder,
   saveSettings,
   saveUserPromptState,
   type AccessMode,
@@ -70,39 +69,43 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
   const cursorBlinkSwitch = root.querySelector<HTMLButtonElement>('[data-setting="terminalCursorBlink"]')
   const copyOnSelectSwitch = root.querySelector<HTMLButtonElement>('[data-setting="terminalCopyOnSelect"]')
 
+  const commitSettings = (next: AppSettings): boolean => {
+    if (!saveSettings(next)) {
+      showStatus('Не удалось сохранить настройки. Повторите изменение.', 'error')
+      return false
+    }
+    setAppSettings(next)
+    return true
+  }
+
   const shellSelect = bindCustomSelect(root.querySelector<HTMLElement>('#settings-terminal-shell-select'), value => {
     const next = { ...getAppSettings(), terminalShell: normalizeTerminalShell(value) }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     updateShellDescription()
     showStatus('Оболочка терминала сохранена', 'neutral')
   })
 
   const fontSelect = bindCustomSelect(root.querySelector<HTMLElement>('#settings-terminal-font-select'), value => {
     const next = { ...getAppSettings(), terminalFontPreset: normalizeTerminalFontPreset(value) }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     showStatus('Шрифт терминала обновлён', 'neutral')
   })
 
   const fontSizeSelect = bindCustomSelect(root.querySelector<HTMLElement>('#settings-terminal-font-size-select'), value => {
     const next = { ...getAppSettings(), terminalFontSize: normalizeTerminalFontSize(value) }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     showStatus('Размер шрифта обновлён', 'neutral')
   })
 
   const lineHeightSelect = bindCustomSelect(root.querySelector<HTMLElement>('#settings-terminal-line-height-select'), value => {
     const next = { ...getAppSettings(), terminalLineHeight: normalizeTerminalLineHeight(value) }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     showStatus('Межстрочный интервал обновлён', 'neutral')
   })
 
   const scrollbackSelect = bindCustomSelect(root.querySelector<HTMLElement>('#settings-terminal-scrollback-select'), value => {
     const next = { ...getAppSettings(), terminalScrollback: normalizeTerminalScrollback(value) }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     showStatus('Буфер прокрутки обновлён', 'neutral')
   })
 
@@ -243,8 +246,9 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
         removeBtn.className = 'settings-trusted-remove'
         removeBtn.textContent = 'Удалить'
         removeBtn.addEventListener('click', () => {
-          const nextFolders = removeTrustedFolder(folder)
-          setAppSettings({ ...getAppSettings(), trustedFolders: nextFolders })
+          const settings = getAppSettings()
+          const trustedFolders = settings.trustedFolders.filter(item => item !== folder)
+          if (!commitSettings({ ...settings, trustedFolders })) return
           renderTrustedFolders()
           showStatus('Папка удалена из доверенных', 'neutral')
         })
@@ -282,55 +286,51 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
   bindSegmentGroup(accessGroup, value => {
     if (!ACCESS_MODES.has(value as AccessMode)) return
     const next = { ...getAppSettings(), accessMode: value as AccessMode }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     sync()
     showStatus('Режим доступа сохранён', 'neutral')
   })
 
+  let customShellSaved = true
+  let shellArgsSaved = true
   customShellInput?.addEventListener('input', () => {
     const next = { ...getAppSettings(), terminalCustomShellPath: customShellInput.value.trim() }
-    setAppSettings(next)
-    saveSettings(next)
+    customShellSaved = commitSettings(next)
     updateShellDescription()
   })
 
   customShellInput?.addEventListener('change', () => {
-    showStatus('Путь к оболочке сохранён', 'neutral')
+    if (customShellSaved) showStatus('Путь к оболочке сохранён', 'neutral')
   })
 
   shellArgsInput?.addEventListener('input', () => {
     const next = { ...getAppSettings(), terminalShellArgs: shellArgsInput.value }
-    setAppSettings(next)
-    saveSettings(next)
+    shellArgsSaved = commitSettings(next)
   })
 
   shellArgsInput?.addEventListener('change', () => {
-    showStatus('Аргументы запуска сохранены', 'neutral')
+    if (shellArgsSaved) showStatus('Аргументы запуска сохранены', 'neutral')
   })
 
   loadProfileSwitch?.addEventListener('click', () => {
     const settings = getAppSettings()
     const nextFlag = !settings.terminalLoadProfile
     const next = { ...settings, terminalLoadProfile: nextFlag }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     sync()
     showStatus(nextFlag ? 'Профиль оболочки включён' : 'Профиль оболочки отключён', 'neutral')
   })
 
   bindSegmentGroup(cwdModeGroup, value => {
     const next = { ...getAppSettings(), terminalCwdMode: normalizeTerminalCwdMode(value) }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     sync()
     showStatus('Начальная папка сохранена', 'neutral')
   })
 
   bindSegmentGroup(cursorStyleGroup, value => {
     const next = { ...getAppSettings(), terminalCursorStyle: normalizeTerminalCursorStyle(value) }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     sync()
     showStatus('Стиль курсора обновлён', 'neutral')
   })
@@ -339,8 +339,7 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     const settings = getAppSettings()
     const nextFlag = !settings.terminalCursorBlink
     const next = { ...settings, terminalCursorBlink: nextFlag }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     sync()
     showStatus(nextFlag ? 'Мигание курсора включено' : 'Мигание курсора отключено', 'neutral')
   })
@@ -349,8 +348,7 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     const settings = getAppSettings()
     const nextFlag = !settings.terminalCopyOnSelect
     const next = { ...settings, terminalCopyOnSelect: nextFlag }
-    setAppSettings(next)
-    saveSettings(next)
+    if (!commitSettings(next)) { sync(); return }
     sync()
     showStatus(nextFlag ? 'Копирование при выделении включено' : 'Копирование при выделении отключено', 'neutral')
   })
@@ -359,18 +357,15 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     const value = promptField.value
     const bytes = countUtf8Bytes(value)
     applyUserPromptMeta(bytes, MAX_USER_PROMPT_BYTES, lastUserPromptPath)
-    if (!window.api?.userPrompt) {
-      const next = { ...getAppSettings(), systemPrompt: value }
-      setAppSettings(next)
-      saveSettings(next)
-      onStorageChanged()
-      if (bytes > MAX_USER_PROMPT_BYTES) {
-        showStatus(`Личный промпт превышает лимит (${bytes} из ${MAX_USER_PROMPT_BYTES} байт)`, 'error')
-      }
+    if (bytes > MAX_USER_PROMPT_BYTES) {
+      showStatus('Личный промпт превышает лимит в ' + MAX_USER_PROMPT_BYTES + ' байт', 'error')
       return
     }
-    if (bytes > MAX_USER_PROMPT_BYTES) {
-      showStatus(`Личный промпт превышает лимит (${bytes} из ${MAX_USER_PROMPT_BYTES} байт)`, 'error')
+    if (!window.api?.userPrompt) {
+      if (commitSettings({ ...getAppSettings(), systemPrompt: value })) {
+        onStorageChanged()
+        showStatus('Личный промпт сохранён', 'neutral')
+      }
       return
     }
     pendingUserPromptSaves++
@@ -380,6 +375,7 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
         lastUserPromptPath = saved.filePath
         if (pendingUserPromptSaves === 1 && promptField && promptField.value === value) {
           applyUserPromptMeta(saved.bytes, saved.maxBytes, saved.filePath)
+          showStatus('Личный промпт сохранён', 'neutral')
         }
       } catch (error) {
         showStatus(error instanceof Error ? error.message : 'Не удалось сохранить личный промпт', 'error')
@@ -388,12 +384,6 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
         onStorageChanged()
       }
     })
-  })
-
-  promptField?.addEventListener('change', () => {
-    if (countUtf8Bytes(promptField.value) <= MAX_USER_PROMPT_BYTES) {
-      showStatus('Личный промпт сохранён', 'neutral')
-    }
   })
 
   window.api?.userPrompt?.onChanged((state: UserPromptState) => {

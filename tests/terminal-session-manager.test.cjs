@@ -3,6 +3,8 @@ const assert = require('node:assert/strict')
 const { buildSync } = require('esbuild')
 const Module = require('node:module')
 const path = require('node:path')
+const fs = require('node:fs/promises')
+const os = require('node:os')
 const workspace = require('./sandbox-workspace.cjs').createSandboxWorkspace()
 
 function load(file) {
@@ -322,4 +324,19 @@ test('piped fish retains cwd, quotes, multiline input and exit status without cl
     assert.ok(next.output.includes(folder), next.output)
     assert.doesNotMatch(next.output, /__ZDONE_/)
   } finally { await mgr.shutdown() }
+})
+
+test('terminal log batches short writes, keeps the final line, and flushes before reading', async t => {
+  const { TerminalSessionManager } = load('src/main/agent/services/TerminalSessionManager.ts')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-log-buffer-'))
+  t.after(() => fs.rm(dir, {recursive:true, force:true}))
+  const manager = new TerminalSessionManager({logDir:dir})
+  const owner = { senderId: 1, sessionId: 'batch-log', workspace:dir }
+  for (let i=0;i<2000;i++) manager.appendAiLog(owner, 'строка\n')
+  manager.appendAiLog(owner, 'final\n')
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.equal(await manager.getAiLog(owner.sessionId,dir), 'строка\n'.repeat(2000)+'final\n')
+  manager.appendAiLog(owner, 'shutdown\n')
+  await manager.shutdown()
+  assert.match(await manager.getAiLog(owner.sessionId,dir), /final\nshutdown\n$/)
 })

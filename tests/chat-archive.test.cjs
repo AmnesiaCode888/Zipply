@@ -108,3 +108,49 @@ test('archive restores arbitrary code and archive attachments alongside segments
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('partial export asks once, preserves both chats and rejects undeclared loss', async t => {
+  const { createChatArchive, restoreChatArchive } = load('src/main/services/ChatArchive.ts')
+  const { saveImage } = load('src/main/services/ImageUploads.ts')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'partial-export-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const ok = await saveImage(root, 'photo.png', png)
+  const lost = await saveImage(root, 'lost.png', png)
+  await fs.unlink(path.join(root, lost.path))
+  const sessions = [ok, lost].map((file, i) => ({
+    id: 'chat' + i, title: 'Title' + i, createdAt: 1, updatedAt: 2, folderPath: root,
+    messages: [{ id: 'm', role: 'user', content: 'hello', attachments: [file] }]
+  }))
+  await assert.rejects(createChatArchive(sessions, async () => false))
+  const bytes = await createChatArchive(sessions, async paths => {
+    assert.equal(paths.length, 1)
+    assert.ok(paths[0].includes(lost.path))
+    return true
+  })
+  const restored = await restoreChatArchive(bytes, path.join(root, 'restore'))
+  assert.equal(restored.length, 2)
+  assert.equal(restored[1].messages[0].content, 'hello')
+  await fs.access(path.join(restored[0].folderPath, ok.path))
+  const files = require('fflate').unzipSync(bytes)
+  delete files[Object.keys(files).find(key => key.startsWith('images/'))]
+  await assert.rejects(restoreChatArchive(zipSync(files), root), /отсутствует/)
+})
+
+test('local PDF OCR passes selected language and rejects oversized and unsupported pages', async () => {
+  const { recognizePdfPage } = load('src/main/services/PdfOcr.ts')
+  const run = (binary, args, opts, done) => {
+    assert.equal(binary, 'tesseract')
+    assert.deepEqual(args, ['stdin', 'stdout', '-l', 'rus'])
+    assert.equal(opts.timeout, 30000)
+    return { stdin: { on() {}, end(bytes) { assert.deepEqual(bytes, png); done(null, ' Текст ') } } }
+  }
+  assert.equal(await recognizePdfPage(png, 'rus', run), 'Текст')
+  await assert.rejects(recognizePdfPage(png, 'unknown', run), /язык/)
+  const huge = Buffer.from(png)
+  huge.writeUInt32BE(9000000, 16)
+  await assert.rejects(recognizePdfPage(huge, 'eng', run), /размер/)
+  await assert.rejects(recognizePdfPage(png, 'eng', (...args) => {
+    args.at(-1)({ code: 'ENOENT' })
+    return {}
+  }), /Установите Tesseract/)
+})

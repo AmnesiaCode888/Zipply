@@ -78,6 +78,12 @@ Current version: **`v0.2.2`**. Pre-built packages for **Windows** (`.exe` NSIS i
 
 ---
 
+## Desktop updates
+
+Installed Windows builds and writable AppImages can apply verified updates on quit. Debian packages open in the system installer. Other Linux package formats and portable Windows builds can use the release page. Release notes support Markdown in “What's new” and Settings.
+
+On macOS, the installed app and its update ZIP must be signed with a compatible Developer ID identity. To publish macOS builds from the release workflow, configure `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` as repository secrets. The workflow retains an unsigned test artifact when signing is unavailable. Use the notarized DMG for a first install.
+
 ## Development & Build
 
 ### Prerequisites
@@ -124,3 +130,11 @@ npm run test:e2e        # Build app and run Playwright E2E tests
 This project is distributed under the **Business Source License 1.1 (BSL 1.1)** (see [LICENSE](LICENSE)):
 * **Non-Commercial & Evaluation Use**: Free for personal, academic, and evaluation purposes.
 * **Commercial Use**: Production, SaaS, or commercial deployment requires a commercial license from the author (`support@zipply.my` / [@zipplyai](https://t.me/zipplyai)).
+
+### Распознавание сканов PDF
+
+В предпросмотре PDF выберите страницу, язык и нажмите «Распознать страницу». Desktop запускает локальный Tesseract через PATH. Для русского и английского нужны языковые пакеты rus и eng. После установки перезапустите приложение. На обработку страницы отводится 30 секунд. Распознанный текст доступен для поиска и копирования до закрытия просмотра. Чтобы передать его агенту, вставьте текст в сообщение.
+
+### Экспорт сохранённых чатов
+
+В разделе «Система и данные» нажмите «Экспорт ZIP». В архив попадут сохранённые чаты и доступные вложения. Если файлы недоступны, приложение покажет список и запросит подтверждение. Архив с пропусками использует формат версии 2. Полные архивы сохраняют версию 1.

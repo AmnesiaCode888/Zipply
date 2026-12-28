@@ -81,6 +81,10 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   const scannedDirs = new Set<string>()
   const statusByPath = new Map<string, ChangeStatus>()
   let treeError = ''
+  const watcherNotice = document.createElement('div')
+  watcherNotice.className = 'ws-inline-notice'
+  watcherNotice.setAttribute('role', 'status')
+  watcherNotice.hidden = true
   let watchedFolder: string | undefined
   let refreshTimer: number | undefined
   let overlaySeq = 0
@@ -104,6 +108,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
       window.api?.workspace?.unwatch?.(watchedFolder)
       window.api?.changes?.unwatch?.(watchedFolder)
     }
+    watcherNotice.hidden = true
     watchedFolder = clean
     if (watchedFolder) {
       window.api?.workspace?.watch?.(watchedFolder)
@@ -424,7 +429,7 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
   changesHost.hidden = true
 
   contentHost.append(viewerPane, treePane, changesHost)
-  root.append(subHeader, contentHost)
+  root.append(subHeader, watcherNotice, contentHost)
 
   const syncSubTabBadge = (): void => {
     changesBadge.hidden = changesCount === 0
@@ -1231,6 +1236,12 @@ export function mountWorkspaceFilesView(container: HTMLElement): MountedViewHand
 
   const unsubWorkspaceUpdate = window.api?.workspace?.onUpdated?.(payload => {
     if (context.folderPath && payload.folderPath.toLowerCase() === context.folderPath.toLowerCase()) {
+      if (payload.mode) {
+        watcherNotice.hidden = payload.mode === 'live'
+        watcherNotice.textContent = payload.mode === 'offline'
+          ? 'Связь с папкой потеряна. Данные могут устареть. Повторяем подключение…'
+          : 'Проверяем файлы периодически. Изменения могут появляться с задержкой.'
+      }
       scheduleRefresh()
     }
   }) ?? (() => {})

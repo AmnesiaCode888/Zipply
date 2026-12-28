@@ -454,8 +454,9 @@
           </button>
         </header>
         <div class="update-dialog-body zipply-scroll">
-          <p class="update-dialog-notes" id="update-dialog-notes" hidden></p>
+          <div class="update-dialog-notes release-notes" id="update-dialog-notes" hidden></div>
           <div class="update-dialog-images" id="update-dialog-images" hidden></div>
+          <a class="update-dialog-manual" id="update-dialog-manual" target="_blank" rel="noopener noreferrer" hidden>Все файлы релиза</a>
         </div>
         <div class="update-dialog-actions">
           <button class="update-dialog-later" id="update-dialog-later" type="button">Позже</button>
@@ -1506,6 +1507,12 @@
                   </div>
                   <div class="settings-row">
                     <div class="settings-row-info">
+                      <span class="settings-row-label">Сохранённые чаты и вложения</span>
+                    </div>
+                    <button class="settings-action-btn" id="settings-export-archive" type="button">Экспорт ZIP</button>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-info">
                       <span class="settings-row-label">Сброс параметров</span>
                     </div>
                     <button class="settings-action-btn settings-action-danger" id="settings-reset" type="button" data-confirm-label="Подтвердить сброс">Сбросить всё</button>
@@ -1541,7 +1548,7 @@
                     <button class="settings-action-btn" id="settings-update-check" type="button">Проверить</button>
                   </div>
                   <div class="settings-update-details" id="settings-update-details" hidden>
-                    <p class="settings-update-notes" id="settings-update-notes"></p>
+                    <div class="settings-update-notes release-notes" id="settings-update-notes"></div>
                     <div class="settings-update-progress" id="settings-update-progress" hidden>
                       <span id="settings-update-progress-fill" style="width: 0%"></span>
                     </div>

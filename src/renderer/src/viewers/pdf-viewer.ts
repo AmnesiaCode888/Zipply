@@ -134,7 +134,55 @@ export function renderWorkspacePdfViewer(
   copyBtn.className = 'ws-btn ws-btn-subtle ws-pdf-copy-btn'
   copyBtn.textContent = 'Копировать текст'
 
+  const language = document.createElement('select')
+  language.ariaLabel = 'Язык распознавания'
+  language.append(new Option('RU + EN', 'rus+eng'), new Option('EN', 'eng'), new Option('RU', 'rus'))
+  const recognize = document.createElement('button')
+  recognize.type = 'button'
+  recognize.className = 'ws-btn ws-btn-subtle'
+  recognize.textContent = 'Распознать страницу'
+  const output = document.createElement('textarea')
+  output.hidden = true
+  output.readOnly = true
+  output.rows = 5
+  output.ariaLabel = 'Результат распознавания'
   toolbar.append(navGroup, zoomGroup, searchGroup, copyBtn)
+  if (window.api?.workspace?.recognizePdfPage) toolbar.append(language, recognize)
+  const recognized = new Map<number, string>()
+  recognize.addEventListener('click', async () => {
+    if (!pdfDoc || recognize.disabled || !window.api?.workspace?.recognizePdfPage) return
+    const number = currentPage
+    const lang = language.value
+    recognize.disabled = true
+    output.hidden = false
+    output.value = 'Распознаю страницу ' + number + '…'
+    try {
+      const page = await pdfDoc.getPage(number)
+      const base = page.getViewport({ scale: 1 })
+      const scale = Math.min(2.5, 2800 / Math.max(base.width, base.height))
+      const viewport = page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.ceil(viewport.width)
+      canvas.height = Math.ceil(viewport.height)
+      const canvasContext = canvas.getContext('2d')
+      if (!canvasContext) throw new Error('Не удалось подготовить страницу.')
+      await page.render({ canvasContext, viewport }).promise
+      if (isDead()) return
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+      if (!blob || isDead()) return
+      const result = await window.api.workspace.recognizePdfPage(new Uint8Array(await blob.arrayBuffer()), lang)
+      if (isDead()) return
+      if (result.error || !result.data) throw new Error(result.error || 'Текст не найден.')
+      recognized.set(number, result.data)
+      if (extractedPageTexts) extractedPageTexts[number - 1] = result.data
+      output.value = 'Страница ' + number + '\n' + result.data
+      if (searchInput.value) void runSearch()
+    } catch (error) {
+      if (!isDead()) output.value = error instanceof Error ? error.message : 'Ошибка распознавания'
+    } finally {
+      recognize.disabled = false
+    }
+  })
 
   const pagesViewport = document.createElement('div')
   pagesViewport.className = 'ws-pdf-pages zipply-scroll'
@@ -144,7 +192,7 @@ export function renderWorkspacePdfViewer(
   loadingState.textContent = `Открытие PDF (${formatByteSize(opts.size)})…`
   pagesViewport.append(loadingState)
 
-  root.append(toolbar, pagesViewport)
+  root.append(toolbar, output, pagesViewport)
   body.replaceChildren(root)
 
   const isDead = (): boolean => destroyed || opts.isDestroyed()
@@ -301,6 +349,7 @@ export function renderWorkspacePdfViewer(
           texts.push(str)
           page.cleanup()
         }
+        for (const [number, text] of recognized) texts[number - 1] = text
         if (!isDead()) extractedPageTexts = texts
         return texts
       } finally {

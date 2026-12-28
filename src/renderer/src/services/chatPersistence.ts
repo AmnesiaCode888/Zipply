@@ -2,7 +2,7 @@ import { readPlanSnapshot, showPlanSnapshot } from '../agent-plan'
 import type { AgentHistoryMessage } from '../../../shared/agentEvents'
 import { isValidChatSessions } from '../../../shared/chatValidation'
 import { CHAT_STORAGE_KEY } from '../../../shared/chatSession'
-import type { PersistedBlock, PersistedChatMessage, PersistedChatSession, PersistedToolBlock, PersistedToolType } from '../../../shared/chatSession'
+import type { ChatSessionSummary, PersistedBlock, PersistedChatMessage, PersistedChatSession, PersistedToolBlock, PersistedToolType } from '../../../shared/chatSession'
 export type { PersistedChatMessage, PersistedChatSession } from '../../../shared/chatSession'
 import type { ChatAttachment } from '../../../shared/attachments'
 import {
@@ -427,6 +427,23 @@ export function loadPersistedSessions(): Promise<{ sessions: PersistedChatSessio
   // Browser fixtures may supply the old bridge without Electron's session service.
   const result = workspace?.loadSessions?.()
   return Promise.resolve({ sessions: result?.sessions ?? [], errors: result?.errors ?? [] })
+}
+
+export function loadSessionSummaries(): Promise<{ sessions: Array<ChatSessionSummary | PersistedChatSession>; errors: string[] }> {
+  const workspace = window.api?.workspace
+  if (!workspace?.initializeSessionSummaries || !workspace.readSession) return loadPersistedSessions()
+  let legacy: string | null | undefined
+  try { legacy = localStorage.getItem(CHAT_STORAGE_KEY) }
+  catch (error) { console.warn('[chatPersistence] Failed to read legacy browser history:', error) }
+  return workspace.initializeSessionSummaries(legacy)
+}
+
+export async function readPersistedSession(id: string): Promise<PersistedChatSession> {
+  const record = await window.api?.workspace?.readSession?.(id)
+  if (!record || record.id !== id || !isValidChatSessions([record])) {
+    throw new Error('Не удалось прочитать сохранённый чат.')
+  }
+  return record
 }
 
 export async function savePersistedSession(session: PersistedChatSession): Promise<void> {

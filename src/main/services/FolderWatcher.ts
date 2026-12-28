@@ -11,8 +11,11 @@ interface WatchSubscription {
 interface WatchRecord {
   watcher: fsSync.FSWatcher | null
   folderPath: string
-  listeners: Map<(folderPath: string, changedRelPaths: string[]) => void, WatchSubscription>
+  listeners: Map<(folderPath: string, changedRelPaths: string[], mode: 'live' | 'polling' | 'offline') => void, WatchSubscription>
   timer: NodeJS.Timeout | null
+  healthTimer?: NodeJS.Timeout
+  identity?: string
+  recursive?: boolean
 }
 
 const MAX_TRACKED_CHANGED_PATHS = 48
@@ -21,6 +24,8 @@ export interface FolderWatcherOptions {
   shouldIgnore?: (filename: string | null) => boolean
   debounceMs?: number
   notifyDebounceMs?: number
+  healthIntervalMs?: number
+  watchDirectory?: typeof fsSync.watch
 }
 
 /**
@@ -32,14 +37,19 @@ export class FolderWatcher {
   private readonly shouldIgnore?: (filename: string | null) => boolean
   private readonly debounceMs: number
   private readonly notifyDebounceMs: number
+  private readonly healthIntervalMs: number
+  private readonly watchDirectory: typeof fsSync.watch
 
   constructor(options: FolderWatcherOptions = {}) {
     this.shouldIgnore = options.shouldIgnore
     this.debounceMs = options.debounceMs ?? 250
     this.notifyDebounceMs = options.notifyDebounceMs ?? 60
+    this.healthIntervalMs = options.healthIntervalMs ?? 5_000
+    this.watchDirectory = options.watchDirectory ?? fsSync.watch
   }
 
   private scheduleNotify(record: WatchRecord, delayMs: number): void {
+    if (record.timer && delayMs >= this.debounceMs) return
     if (record.timer) clearTimeout(record.timer)
     record.timer = setTimeout(() => {
       record.timer = null
@@ -49,14 +59,15 @@ export class FolderWatcher {
         subscription.pending = false
         subscription.fullRescan = false
         subscription.changedPaths.clear()
-        listener(record.folderPath, changedRelPaths)
+        const mode = !record.watcher ? 'offline' : record.recursive ? 'live' : 'polling'
+        listener(record.folderPath, changedRelPaths, mode)
       }
     }, delayMs)
   }
 
   watch(
     folderPath: string,
-    listener: (folderPath: string, changedRelPaths: string[]) => void,
+    listener: (folderPath: string, changedRelPaths: string[], mode: 'live' | 'polling' | 'offline') => void,
     shouldIgnore?: (filename: string | null) => boolean
   ): () => void {
     const resolved = path.resolve(folderPath)
@@ -86,36 +97,65 @@ export class FolderWatcher {
         }
         if (interested) this.scheduleNotify(current, this.debounceMs)
       }
-      let watcher: fsSync.FSWatcher | null = null
-      try {
-        watcher = fsSync.watch(resolved, { recursive: true }, (_, filename) => trigger(filename))
-      } catch {
+      const entry: WatchRecord = { watcher: null, folderPath: resolved, listeners, timer: null }
+      record = entry
+      this.watchers.set(resolved, entry)
+      const identity = (): string | undefined => {
         try {
-          watcher = fsSync.watch(resolved, (_, filename) => trigger(filename))
-        } catch {
-          watcher = null
-        }
+          const stat = fsSync.statSync(resolved)
+          if (stat.isDirectory()) return `${stat.dev}:${stat.ino}`
+        } catch { /* The folder may be on a disconnected drive. */ }
       }
-      watcher?.on('error', () => {
-        // Keep app resilient if folder is deleted or unmounted
-      })
-      record = { watcher, folderPath: resolved, listeners, timer: null }
-      this.watchers.set(resolved, record)
+      const attach = (): void => {
+        entry.watcher?.close()
+        entry.watcher = null
+        entry.identity = identity()
+        entry.recursive = false
+        if (!entry.identity) return
+        const receive: fsSync.WatchListener<string> = (_, filename) => trigger(filename)
+        try {
+          entry.watcher = this.watchDirectory(resolved, { recursive: true }, receive)
+          entry.recursive = true
+        } catch {
+          try { entry.watcher = this.watchDirectory(resolved, receive) } catch { /* Try again on the next health check. */ }
+        }
+        const watcher = entry.watcher
+        watcher?.on('error', () => {
+          if (entry.watcher !== watcher) return
+          entry.watcher = null
+          watcher.close()
+          this.notifyChanged(resolved)
+        })
+      }
+      attach()
+      entry.healthTimer = setInterval(() => {
+        if (this.watchers.get(resolved) !== entry) return
+        const currentIdentity = identity()
+        if (currentIdentity !== entry.identity || (!entry.watcher && currentIdentity)) {
+          attach()
+          this.notifyChanged(resolved)
+        } else if (entry.watcher && !entry.recursive) {
+          this.notifyChanged(resolved)
+        }
+      }, this.healthIntervalMs)
+      entry.healthTimer.unref?.()
     }
     if (!record.listeners.has(listener)) {
       record.listeners.set(listener, {
         shouldIgnore,
-        pending: false,
-        fullRescan: false,
+        pending: !record.recursive,
+        fullRescan: !record.recursive,
         changedPaths: new Set()
       })
     }
+    if (!record.recursive) this.scheduleNotify(record, this.notifyDebounceMs)
     return () => {
       const current = this.watchers.get(resolved)
       if (!current) return
       current.listeners.delete(listener)
       if (current.listeners.size === 0) {
         if (current.timer) clearTimeout(current.timer)
+        clearInterval(current.healthTimer)
         current.watcher?.close()
         this.watchers.delete(resolved)
       }
@@ -163,6 +203,7 @@ export class FolderWatcher {
   closeAll(): void {
     for (const record of this.watchers.values()) {
       if (record.timer) clearTimeout(record.timer)
+      clearInterval(record.healthTimer)
       record.watcher?.close()
     }
     this.watchers.clear()

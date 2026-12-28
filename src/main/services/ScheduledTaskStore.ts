@@ -8,6 +8,7 @@ interface StoredTask extends ScheduledTask {
   workspace: string
 }
 
+const RETRY_DELAY_MS = 30_000
 const taskIdPattern = /^[0-9a-f-]{36}$/
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
 
@@ -15,6 +16,7 @@ export class ScheduledTaskStore {
   private timer?: ReturnType<typeof setTimeout>
   private stopped = false
   private readonly announcedReminders = new Set<string>()
+  private readonly blocked = new Map<string, { retryAt: number; reason: string }>()
 
   constructor(private readonly directory: string, private readonly notify: () => void) {}
 
@@ -55,12 +57,12 @@ export class ScheduledTaskStore {
   }
 
   list(sessionId: string): ScheduledTask[] {
-    return this.pending().filter(task => task.sessionId === sessionId).map(this.publicTask)
+    return this.pending().filter(task => task.sessionId === sessionId).map(task => this.publicTask(task))
   }
 
   nextDue(sessionIds: ReadonlySet<string>): ScheduledTask | null {
     const now = Date.now()
-    const task = this.pending().find(item => item.runAt <= now && sessionIds.has(item.sessionId))
+    const task = this.pending().find(item => this.eligibleAt(item) <= now && sessionIds.has(item.sessionId))
     return task ? this.publicTask(task) : null
   }
 
@@ -69,11 +71,12 @@ export class ScheduledTaskStore {
     const reminders = this.pending().filter(task => task.kind === 'reminder' && task.runAt <= now
       && sessionIds.has(task.sessionId) && !this.announcedReminders.has(task.id))
     for (const reminder of reminders) this.announcedReminders.add(reminder.id)
-    return reminders.map(this.publicTask)
+    return reminders.map(task => this.publicTask(task))
   }
 
   private publicTask({ id, sessionId, prompt, runAt, kind }: StoredTask): ScheduledTask {
-    return { id, sessionId, prompt, runAt, ...(kind ? { kind } : {}) }
+    const reason = this.blocked.get(id)?.reason
+    return { id, sessionId, prompt, runAt, ...(kind ? { kind } : {}), ...(reason ? { blockedReason: reason } : {}) }
   }
 
   async create(sessionId: string, workspace: string, prompt: string, runAt: number, kind?: ScheduledTask['kind']): Promise<ScheduledTask> {
@@ -97,21 +100,39 @@ export class ScheduledTaskStore {
 
   claim(sessionId: string, id: string, workspace: string): ScheduledTask | null {
     const task = this.read(id)
-    if (task?.sessionId !== sessionId || task.runAt > Date.now() || !this.remove(id)) return null
-    // Removing the pending record is the claim. A retry cannot repeat an agent turn.
-    this.refresh()
-    if (task.kind === 'reminder') return this.publicTask(task)
-    let currentWorkspace: string
-    try { currentWorkspace = fs.realpathSync(workspace) }
-    catch { throw new Error('Рабочая папка отложенной задачи недоступна.') }
-    if (path.relative(task.workspace, currentWorkspace) !== '') {
-      throw new Error('Рабочая папка чата изменилась с момента планирования задачи.')
+    if (task?.sessionId !== sessionId || task.runAt > Date.now()) return null
+    if (task.kind !== 'reminder') {
+      let currentWorkspace: string
+      try {
+        currentWorkspace = fs.realpathSync(workspace)
+        if (!fs.statSync(currentWorkspace).isDirectory()) throw new Error('not a directory')
+      } catch {
+        return this.defer(task, 'Рабочая папка отложенной задачи недоступна.')
+      }
+      if (path.relative(task.workspace, currentWorkspace) !== '') {
+        return this.defer(task, 'Рабочая папка чата изменилась с момента планирования задачи.')
+      }
     }
+
+    // Only a valid launch claims the task. Repeated launches cannot run it twice.
+    if (!this.remove(id)) return null
+    this.refresh()
     return this.publicTask(task)
+  }
+
+  private defer(task: StoredTask, reason: string): never {
+    this.blocked.set(task.id, { retryAt: Date.now() + RETRY_DELAY_MS, reason })
+    this.refresh()
+    throw new Error(reason + ' Задача сохранена и будет проверена повторно.')
+  }
+
+  private eligibleAt(task: StoredTask): number {
+    return Math.max(task.runAt, this.blocked.get(task.id)?.retryAt ?? 0)
   }
 
   private remove(id: string): boolean {
     this.announcedReminders.delete(id)
+    this.blocked.delete(id)
     try { fs.unlinkSync(this.file(id)); return true }
     catch (error) {
       if (missing(error)) return false
@@ -125,10 +146,10 @@ export class ScheduledTaskStore {
     let delay: number | undefined
     try {
       const now = Date.now()
-      const tasks = this.pending()
-      const future = tasks.find(task => task.runAt > now)
-      if (future) delay = Math.min(future.runAt - now, 60_000)
-      if (tasks[0] && tasks[0].runAt <= now) this.notify()
+      const dueAt = this.pending().map(task => this.eligibleAt(task))
+      const future = dueAt.filter(time => time > now)
+      if (future.length) delay = future.reduce((next, time) => Math.min(next, time - now), 60_000)
+      if (dueAt.some(time => time <= now)) this.notify()
     } catch (error) {
       console.warn('[ScheduledTaskStore] Ошибка планировщика', error)
       delay = 60_000

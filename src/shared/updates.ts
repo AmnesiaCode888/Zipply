@@ -4,6 +4,7 @@ export type UpdateStatus =
   | 'checking'
   | 'available'
   | 'downloading'
+  | 'paused'
   | 'ready'
   | 'installing'
   | 'up-to-date'
@@ -30,6 +31,7 @@ export interface UpdateState {
   mandatory: boolean
   releaseAutoDownload?: boolean
   autoInstall: boolean
+  installMode?: 'restart' | 'external'
   minSupportedVersion: string | null
   progressPercent: number | null
   downloadedBytes: number
@@ -38,6 +40,7 @@ export interface UpdateState {
   autoInstallOnQuit: boolean
   publishedAt: string | null
   checkedAt: number | null
+  checkError?: string | null
   error: string | null
 }
 

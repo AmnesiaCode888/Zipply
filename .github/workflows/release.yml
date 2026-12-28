@@ -7,7 +7,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -23,6 +27,9 @@ jobs:
           - os: ubuntu-latest
             platform_args: --linux AppImage deb
             build_pacman: true
+          - os: macos-latest
+            platform_args: --mac --universal
+            build_pacman: false
 
     steps:
       - name: Checkout repository
@@ -31,7 +38,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install zstd (Linux)
@@ -45,28 +52,39 @@ jobs:
         run: npm run build
 
       - name: Build installers (tag release)
+        id: installers
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUIRE_MAC: ${{ vars.ZIPPLY_MAC_RELEASE_REQUIRED }}
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-            npx electron-builder ${{ matrix.platform_args }} --publish always -c.publish.releaseType=prerelease
-          else
-            npx electron-builder ${{ matrix.platform_args }} --publish always
+          if [[ "$RUNNER_OS" == macOS && ( -z "$CSC_LINK" || -z "$APPLE_ID" || -z "$APPLE_APP_SPECIFIC_PASSWORD" || -z "$APPLE_TEAM_ID" ) ]]; then
+            if [[ "${REQUIRE_MAC}" == true ]]; then
+              echo "::error::This release requires signed and notarized macOS packages."
+              exit 1
+            fi
+            echo "mac_unsigned=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::macOS signing and notarization are not configured. Building an unsigned test artifact only."
+            CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --universal --publish never
+            exit 0
           fi
+          npx electron-builder ${{ matrix.platform_args }} --publish never
 
       - name: Build installers (artifact only)
         if: "!startsWith(github.ref, 'refs/tags/v')"
         run: npx electron-builder ${{ matrix.platform_args }} --publish never
 
-      - name: Publish Windows ZIP for machines where NSIS cannot use TEMP
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+      - name: Build Windows ZIP for machines where NSIS cannot use TEMP
+        if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $archive = Join-Path $PWD "dist/Zipply-Windows-$env:GITHUB_REF_NAME-x64.zip"
+          $version = 'v' + (Get-Content package.json -Raw | ConvertFrom-Json).releaseVersion
+          $archive = Join-Path $PWD "dist/Zipply-Windows-$version-x64.zip"
           Push-Location dist/win-unpacked
           if (!(Test-Path Zipply.exe)) { throw "Missing Windows executable" }
           7z a -tzip -mx=5 $archive .\*
@@ -74,21 +92,66 @@ jobs:
           Pop-Location
           7z t $archive
           if ($LASTEXITCODE) { throw "Archive verification failed" }
-          gh release upload $env:GITHUB_REF_NAME $archive --clobber
 
       - name: Build Arch Linux package (.pkg.tar.zst)
         if: matrix.build_pacman == true
         run: node scripts/build-pacman.js
 
-      - name: Upload Arch Linux package to release
-        if: matrix.build_pacman == true && startsWith(github.ref, 'refs/tags/v')
+      - name: Build previous macOS package for isolated upgrade test
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release upload "$RELEASE_TAG" dist/*.pkg.tar.zst --clobber
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          baseline=$(gh release view --json tagName --jq .tagName)
+          git worktree add --detach "$RUNNER_TEMP/previous" "$baseline" || {
+            git fetch --depth=1 origin "refs/tags/$baseline:refs/tags/$baseline"
+            git worktree add --detach "$RUNNER_TEMP/previous" "$baseline"
+          }
+          cd "$RUNNER_TEMP/previous"
+          npm ci
+          npm run build
+          npx electron-builder --mac zip --universal --publish never --config.mac.artifactName="Zipply-mac-${baseline#v}-universal.zip"
+          echo "PREVIOUS_MAC_PACKAGE=$PWD/dist/Zipply-mac-${baseline#v}-universal.zip" >> "$GITHUB_ENV"
+
+      - name: Verify installed upgrade
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') && steps.installers.outputs.mac_unsigned != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          smoke=$(mktemp -d)
+          trap 'rm -rf -- "$smoke"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          case "$RUNNER_OS" in
+            Windows) export TMPDIR="$(cygpath -w "$smoke")" TMP="$(cygpath -w "$smoke")" TEMP="$(cygpath -w "$smoke")" ;;
+            *) export TMPDIR="$smoke" TMP="$smoke" TEMP="$smoke" ;;
+          esac
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node scripts/verify-installed-upgrade.cjs dist
+          else
+            node scripts/verify-installed-upgrade.cjs dist
+          fi
+
+      - name: Stage release assets
+        if: startsWith(github.ref, 'refs/tags/v') && steps.installers.outputs.mac_unsigned != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zipply-release-${{ matrix.os }}
+          path: |
+            dist/*.exe
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.pkg.tar.zst
+            dist/*.dmg
+            dist/*.zip
+            dist/latest*.yml
+            dist/*.blockmap
+          if-no-files-found: error
 
       - name: Upload build artifacts
-        if: "!startsWith(github.ref, 'refs/tags/v')"
+        if: "!startsWith(github.ref, 'refs/tags/v') || steps.installers.outputs.mac_unsigned == 'true'"
         uses: actions/upload-artifact@v4
         with:
           name: zipply-beta-${{ matrix.os }}
@@ -97,4 +160,28 @@ jobs:
             dist/*.deb
             dist/*.AppImage
             dist/*.pkg.tar.zst
+            dist/*.dmg
+            dist/*.zip
           if-no-files-found: error
+
+  publish:
+    name: Verify and publish draft
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: zipply-release-*
+          path: packages
+      - name: Verify assets and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUIRE_MAC: ${{ vars.ZIPPLY_MAC_RELEASE_REQUIRED }}
+        run: node scripts/release-gate.cjs packages "$GITHUB_REF_NAME"

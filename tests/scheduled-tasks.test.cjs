@@ -86,7 +86,14 @@ test('tool validates dates and delays, cancels a task by ID and refuses a change
   const differentWorkspace = await fs.mkdir(path.join(workspace, 'other'), { recursive: true })
   now += 1_000
   assert.throws(() => store.claim('chat-a', second.id, differentWorkspace), /папка чата изменилась/)
-  assert.deepEqual(store.list('chat-a'), [])
+  assert.match(store.list('chat-a')[0].blockedReason, /папка чата изменилась/)
+  assert.match((await call({ action: 'list' })).formattedContent, /Ожидает/)
+  assert.equal(store.nextDue(new Set(['chat-a'])), null)
+  assert.deepEqual(makeStore().list('chat-a'), [second])
+  now += 30_000
+  assert.equal(store.nextDue(new Set(['chat-a'])).id, second.id)
+  assert.deepEqual(store.claim('chat-a', second.id, workspace), second)
+  assert.equal(store.claim('chat-a', second.id, workspace), null)
   await call({ ...create, delay_seconds: 1 })
   store.discardSession('chat-a')
   assert.deepEqual(store.list('chat-a'), [])
@@ -101,4 +108,29 @@ test('tool validates dates and delays, cancels a task by ID and refuses a change
   assert.deepEqual(store.takeDueReminderAlerts(new Set(['chat-a'])), [reminder])
   assert.deepEqual(store.takeDueReminderAlerts(new Set(['chat-a'])), [])
   assert.deepEqual(store.claim('chat-a', reminder.id, path.join(workspace, 'missing')), reminder)
+})
+
+
+test('an unavailable workspace keeps the due task for retry across a restart', async t => {
+  const { workspace: root, makeStore } = await setup(t)
+  const workspace = path.join(root, 'project')
+  await fs.mkdir(workspace)
+  const store = makeStore()
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const task = await store.create('chat-a', workspace, 'Check build', now + 100)
+  now += 100
+  const renamed = workspace + '-offline'
+  await fs.rename(workspace, renamed)
+  try {
+    assert.throws(() => store.claim('chat-a', task.id, workspace), /Задача сохранена/)
+    assert.equal(store.nextDue(new Set(['chat-a'])), null)
+    assert.equal(makeStore().list('chat-a')[0].id, task.id)
+  } finally {
+    await fs.rename(renamed, workspace)
+  }
+  now += 30_000
+  assert.equal(store.nextDue(new Set(['chat-a'])).id, task.id)
+  assert.deepEqual(store.claim('chat-a', task.id, workspace), task)
+  assert.equal(store.claim('chat-a', task.id, workspace), null)
 })

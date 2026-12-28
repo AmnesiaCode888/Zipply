@@ -24,7 +24,7 @@ function parseRunAt(value: unknown): number {
 }
 
 function formatTask(task: ScheduledTask): string {
-  return `${task.id} · ${new Date(task.runAt).toISOString()} · ${task.prompt}`
+  return `${task.id} · ${new Date(task.runAt).toISOString()} · ${task.prompt}${task.blockedReason ? ` · Ожидает: ${task.blockedReason}` : ''}`
 }
 
 export class ScheduleTaskTool extends ToolBase {

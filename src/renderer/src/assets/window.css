@@ -1105,10 +1105,27 @@ body:is([data-section='voice'], [data-section='plugins'], [data-section='setting
   background: rgb(255 255 255 / 4%);
   color: #d8d8d8;
   font: 400 13.5px/20px Inter, system-ui, sans-serif;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
 }
+
+.release-notes > :first-child { margin-block-start: 0; }
+.release-notes > :last-child { margin-block-end: 0; }
+.release-notes :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 0.9em 0.35em;
+  font-size: 1.1em;
+  line-height: 1.35;
+}
+.release-notes :is(p, ul, ol, blockquote, pre) { margin-block: 0.5em; }
+.release-notes :is(ul, ol) { padding-inline-start: 1.45em; }
+.release-notes a, .update-dialog-manual { color: #b7cfff; text-decoration: underline; }
+.release-notes blockquote {
+  margin-inline: 0;
+  padding-inline-start: 0.8em;
+  border-inline-start: 2px solid rgb(255 255 255 / 22%);
+}
+.release-notes code { font-size: 0.92em; }
+.release-notes pre { white-space: pre-wrap; }
 
 .update-dialog-images {
   display: grid;
@@ -1186,4 +1203,27 @@ body:is([data-section='voice'], [data-section='plugins'], [data-section='setting
   .update-dialog-install {
     transition: none;
   }
+}
+
+.ws-conflict-dialog {
+  width: min(940px, 94vw);
+  max-height: 90vh;
+  background: var(--color-bg, #1d2027);
+  color: var(--color-text, #e8ebf2);
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  padding: 18px;
+}
+.ws-conflict-dialog::backdrop { background: #10121899; }
+.ws-conflict-dialog h2 { margin: 0 0 12px; font-size: 16px; }
+.ws-conflict-versions, .ws-conflict-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.ws-conflict-versions label { flex: 1 1 180px; }
+.ws-conflict-dialog textarea {
+  display: block;
+  width: 100%;
+  min-height: 105px;
+  margin: 4px 0 8px;
+  font: 12px monospace;
+  color: inherit;
+  background: #8882;
 }

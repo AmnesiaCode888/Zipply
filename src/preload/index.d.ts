@@ -1,4 +1,4 @@
-import type { PersistedChatSession } from '../shared/chatSession'
+import type { ChatSessionSummary, PersistedChatSession } from '../shared/chatSession'
 import type { TelegramBotState, TelegramSettingsActionResult } from '../shared/telegram'
 import type { AgentEvent, AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
 import type { ChatAttachment } from '../shared/attachments'
@@ -86,6 +86,7 @@ export interface WindowApi {
     getState: () => Promise<UpdateState>
     check: () => Promise<UpdateState>
     download?: () => Promise<UpdateState>
+    pause?: () => Promise<UpdateState>
     installAndRestart?: () => Promise<{ ok: boolean; error?: string }>
     setPreferences?: (patch: Partial<UpdatePreferences>) => Promise<UpdateState>
     openDownload: () => Promise<void>
@@ -212,7 +213,7 @@ export interface WindowApi {
       token: string
     ) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
     revealFile?: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
-    writeText: (folderPath: string, relativePath: string, expected: string, content: string, sessionId?: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<boolean>>
+    writeText: (folderPath: string, relativePath: string, expected: string, content: string, sessionId?: string) => Promise<import('../shared/workspaceFiles').WorkspaceTextWriteResult>
     createFile?: (folderPath: string, relativePath: string, content?: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
     createDir?: (folderPath: string, relativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
     renameEntry?: (folderPath: string, oldRelativePath: string, newRelativePath: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
@@ -224,7 +225,9 @@ export interface WindowApi {
     saveDocument: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: { name: string; path: string }; error?: string }>
     saveImage: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: { name: string; path: string }; error?: string }>
     readImage: (folderPath: string, imagePath: string) => Promise<{ dataUrl?: string; error?: string }>
-    saveAttachment?: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: ChatAttachment; error?: string }>
+    availableDraftAttachments?: (folderPath: string, paths: string[]) => Promise<string[]>
+    recognizePdfPage?: (bytes: Uint8Array, language: string) => Promise<import('../shared/workspaceFiles').WorkspaceFilesResult<string>>
+    saveAttachment?: (folderPath: string, name: string, bytes: Uint8Array) => Promise<{ attachment?: ChatAttachment; error?: string; warning?: string }>
     deleteAttachment?: (folderPath: string, relativePath: string) => Promise<{ deleted?: boolean; error?: string }>
     readAttachmentBytes?: (folderPath: string, relativePath: string) => Promise<{ bytes?: Uint8Array; mime?: string; error?: string }>
     openAttachment?: (folderPath: string, relativePath: string, mode?: 'open' | 'reveal') => Promise<{ opened?: boolean; revealed?: boolean; error?: string }>
@@ -232,6 +235,8 @@ export interface WindowApi {
     readClipboardText?: () => Promise<{ text: string; error?: string }>
     readClipboardFiles?: () => Promise<{ files?: Array<{ name: string; bytes: Uint8Array; mime?: string }>; error?: string }>
     initializeSessions?: (legacy?: string | null) => Promise<{ sessions: PersistedChatSession[]; errors: string[] }>
+    initializeSessionSummaries?: (legacy?: string | null) => Promise<{ sessions: ChatSessionSummary[]; errors: string[] }>
+    readSession?: (id: string) => Promise<PersistedChatSession | null>
     loadSessions?: () => { sessions: PersistedChatSession[]; errors: string[] }
     defaultDir: string
     defaultProjectsDir?: string
@@ -251,7 +256,7 @@ export interface WindowApi {
     getDefaultDir: () => Promise<string>
     watch?: (folderPath: string) => void
     unwatch?: (folderPath: string) => void
-    onUpdated?: (callback: (payload: { folderPath: string }) => void) => () => void
+    onUpdated?: (callback: (payload: { folderPath: string; mode?: 'live' | 'polling' | 'offline' }) => void) => () => void
   }
   terminal?: {
     detectShells?: (refresh?: boolean) => Promise<DetectedShellInfo[]>

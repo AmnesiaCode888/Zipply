@@ -4,6 +4,7 @@ export interface ScheduledTask {
   prompt: string
   runAt: number
   kind?: 'reminder'
+  blockedReason?: string
 }
 
 export interface ScheduledTaskCheck {

@@ -198,6 +198,8 @@ function renderChunkedTextViewer(
     gridHost.scrollTop = 0
   }
 
+  let searchContinuation: { term: string; offset: number } | null = null
+
   const load = async (req: TextChunkQueryRequest): Promise<void> => {
     if (!opts.readTextChunk || loading) return
     loading = true
@@ -210,8 +212,13 @@ function renderChunkedTextViewer(
         return
       }
       const d = res.data
+      searchContinuation = req.search && d.searchNextOffsetBytes !== undefined
+        ? { term: req.search, offset: d.searchNextOffsetBytes } : null
+      if (searchBtn) searchBtn.textContent = searchContinuation ? 'Продолжить поиск' : 'Найти'
       if (req.search && d.matchOffsetBytes === null) {
-        statusNote = `«${req.search}» не найдено`
+        statusNote = searchContinuation
+          ? `Проверено до ${formatByteSize(searchContinuation.offset)}. Можно продолжить поиск.`
+          : `«${req.search}» не найдено до конца файла`
         return
       }
       currentText = d.text
@@ -235,10 +242,14 @@ function renderChunkedTextViewer(
   const runSearch = (): void => {
     const term = searchInput?.value.trim()
     if (!term) return
-    const startFrom = chunkNextOffsetBytes < totalBytes ? chunkOffsetBytes : 0
+    const startFrom = searchContinuation?.term === term ? searchContinuation.offset : 0
     void load({ offsetBytes: startFrom, maxBytes: CHUNK_STEP_BYTES, search: term })
   }
   searchBtn?.addEventListener('click', runSearch)
+  searchInput?.addEventListener('input', () => {
+    searchContinuation = null
+    if (searchBtn) searchBtn.textContent = 'Найти'
+  })
   searchInput?.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
       e.preventDefault()

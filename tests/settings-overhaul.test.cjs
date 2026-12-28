@@ -864,3 +864,26 @@ test('mountProvidersModelsSection switches between API presets with isolated dra
   assert.equal(chatSeg.hidden, false)
   assert.equal(antSeg.hidden, false)
 })
+
+test('developer setting stays unchanged on failed write and retries successfully', t => {
+  const dom = createDomEnv(t)
+  const { mountSystemDataSection } = loadSettingsOverhaulBundle()
+  const toggle = dom.el('button', 'mode-toggle', '', { 'data-setting': 'developerMode', 'aria-checked': 'false' })
+  dom.body.append(toggle)
+  let settings = { developerMode: false }
+  const statuses = []
+  mountSystemDataSection({
+    root: dom.body, getAppSettings: () => settings, setAppSettings: next => { settings = next },
+    showStatus: (text, state) => statuses.push(state), onResetAll: () => {}
+  })
+  const write = dom.localStorageMock.setItem
+  dom.localStorageMock.setItem = () => { throw new Error('disk full') }
+  toggle.click()
+  assert.equal(settings.developerMode, false)
+  assert.equal(toggle.getAttribute('aria-checked'), 'false')
+  assert.equal(statuses.at(-1), 'error')
+  dom.localStorageMock.setItem = write
+  toggle.click()
+  assert.equal(settings.developerMode, true)
+  assert.equal(JSON.parse(dom.localStorageMock.getItem('zipply_app_settings_v1')).developerMode, true)
+})

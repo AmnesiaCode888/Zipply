@@ -1,3 +1,5 @@
+import { renderReleaseNotes } from './release-notes'
+
 function isValidHttpsUrl(raw: string | undefined): boolean {
   if (!raw) return false
   try {
@@ -17,6 +19,7 @@ function initUpdateBanner(): void {
   const dialog = document.getElementById('update-dialog') as HTMLDialogElement | null
   const dialogTitle = document.getElementById('update-dialog-title')
   const dialogNotes = document.getElementById('update-dialog-notes')
+  const dialogManual = document.getElementById('update-dialog-manual') as HTMLAnchorElement | null
   const dialogImages = document.getElementById('update-dialog-images')
   const dialogClose = document.getElementById('update-dialog-close') as HTMLButtonElement | null
   const dialogLater = document.getElementById('update-dialog-later') as HTMLButtonElement | null
@@ -39,17 +42,21 @@ function initUpdateBanner(): void {
     releaseNotes?: string | null
     releaseImages?: string[]
     progressPercent?: number | null
+    checkError?: string | null
     mandatory?: boolean
+    installMode?: 'restart' | 'external'
+    error?: string | null
   }): void => {
     const version = state.latestVersion?.trim() || null
     currentStatus = state.status
     hasDirectDownload = Boolean(state.downloadUrl)
     isMandatory = state.mandatory === true
-    const visibleStatuses = ['available', 'downloading', 'ready', 'installing']
+    const visibleStatuses = ['available', 'downloading', 'paused', 'ready', 'installing']
     const retry = state.status === 'error' && hasDirectDownload && Boolean(version)
     if (downloadBtn) {
-      downloadBtn.hidden = !hasDirectDownload || (state.status !== 'available' && !retry)
-      downloadBtn.textContent = retry ? 'Повторить' : 'Скачать'
+      const pause = state.status === 'downloading' && Boolean(updates.pause)
+      downloadBtn.hidden = !hasDirectDownload || (!['available', 'paused'].includes(state.status) && !retry && !pause)
+      downloadBtn.textContent = pause ? 'Пауза' : state.status === 'paused' ? 'Продолжить' : retry ? 'Повторить' : 'Скачать'
     }
     const canShow =
       (visibleStatuses.includes(state.status) || retry) &&
@@ -67,6 +74,9 @@ function initUpdateBanner(): void {
 
     if (retry) {
       titleEl.textContent = 'Ошибка загрузки'
+      if (subtitleEl) subtitleEl.textContent = state.error || version || ''
+    } else if (state.status === 'paused') {
+      titleEl.textContent = 'Загрузка приостановлена'
       if (subtitleEl) subtitleEl.textContent = version ?? ''
     } else if (state.status === 'downloading') {
       const pct = typeof state.progressPercent === 'number' ? `${state.progressPercent}%` : '…'
@@ -74,7 +84,9 @@ function initUpdateBanner(): void {
       if (subtitleEl) subtitleEl.textContent = `Скачивается (${pct})`
     } else if (state.status === 'ready') {
       titleEl.textContent = version ? `Готова версия ${version}` : 'Обновление готово'
-      if (subtitleEl) subtitleEl.textContent = 'Нажмите, чтобы установить и перезапустить'
+      if (subtitleEl) subtitleEl.textContent = state.error || state.checkError || (
+        state.installMode === 'external' ? 'Нажмите, чтобы открыть установщик' : 'Нажмите, чтобы установить и перезапустить'
+      )
     } else if (state.status === 'installing') {
       titleEl.textContent = 'Установка обновления…'
       if (subtitleEl) subtitleEl.textContent = 'Приложение скоро перезапустится'
@@ -98,17 +110,21 @@ function initUpdateBanner(): void {
           : version ? `Доступна версия ${version}` : 'Доступно обновление'
     }
     if (dialogInstall) {
-      dialogInstall.disabled = state.status === 'downloading' || state.status === 'installing'
-      dialogInstall.textContent = dialogInstall.disabled
-        ? (state.status === 'downloading' ? 'Загрузка…' : 'Установка…') :
-        state.status === 'ready'
-          ? 'Установить и перезапустить'
-          : hasDirectDownload
-            ? 'Скачать обновление'
-            : 'Открыть загрузку'
+      dialogInstall.disabled = state.status === 'installing' || (state.status === 'downloading' && !updates.pause)
+      if (state.status === 'installing') dialogInstall.textContent = 'Установка…'
+      else if (state.status === 'downloading') dialogInstall.textContent = updates.pause ? 'Пауза' : 'Загрузка…'
+      else if (state.status === 'paused') dialogInstall.textContent = 'Продолжить загрузку'
+      else if (state.status === 'ready') {
+        dialogInstall.textContent = state.installMode === 'external' ? 'Открыть установщик' : 'Установить и перезапустить'
+      } else dialogInstall.textContent = hasDirectDownload ? 'Скачать обновление' : 'Открыть загрузку'
+    }
+    if (dialogManual) {
+      dialogManual.hidden = !hasDirectDownload || !isValidHttpsUrl(state.releaseUrl)
+      if (!dialogManual.hidden) dialogManual.href = state.releaseUrl!
+      else dialogManual.removeAttribute('href')
     }
     if (dialogNotes) {
-      dialogNotes.textContent = notes
+      renderReleaseNotes(dialogNotes, notes)
       dialogNotes.hidden = !notes
     }
     if (dialogImages) {
@@ -133,20 +149,20 @@ function initUpdateBanner(): void {
       void updates.installAndRestart()
       return
     }
-    if ((currentStatus === 'available' || currentStatus === 'error') && hasDirectDownload && updates.download) {
+    if (currentStatus === 'downloading') {
+      void updates.pause?.()
+      return
+    }
+    if (['available', 'paused', 'error'].includes(currentStatus) && hasDirectDownload && updates.download) {
       void updates.download()
       return
     }
-    if (currentStatus === 'downloading' || currentStatus === 'installing') return
+    if (currentStatus === 'installing') return
     void updates.openDownload?.()
   }
 
   downloadBtn?.addEventListener('click', triggerPrimaryAction)
   actionBtn.addEventListener('click', () => {
-    if (currentStatus === 'ready') {
-      triggerPrimaryAction()
-      return
-    }
     if (hasDetails && dialog && typeof dialog.showModal === 'function') {
       dialog.showModal()
       return

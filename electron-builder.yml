@@ -31,9 +31,9 @@ extraResources:
   - from: scripts/local-stt-server.py
     to: scripts/local-stt-server.py
 
-buildVersion: "0.2.8.5"
+buildVersion: "0.2.9"
 extraMetadata:
-  version: 0.2.8.5
+  version: 0.2.9
   homepage: https://zipply.my
 
 publish:
@@ -89,6 +89,10 @@ deb:
   artifactName: zipply_${version}_amd64.${ext}
 
 mac:
+  artifactName: Zipply-mac-${version}-${arch}.${ext}
+  extendInfo:
+    NSAppTransportSecurity:
+      NSAllowsLocalNetworking: true
   icon: resources/icon.png
   category: public.app-category.developer-tools
   target:

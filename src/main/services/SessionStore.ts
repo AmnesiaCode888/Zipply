@@ -1,13 +1,22 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import { CHAT_STORAGE_KEY, type PersistedChatSession } from '../../shared/chatSession'
+import type { Stats } from 'node:fs'
+import { CHAT_STORAGE_KEY, type ChatSessionSummary, type PersistedChatSession } from '../../shared/chatSession'
 import { normalizeChatSession } from '../../shared/chatValidation'
 import { writeFileAtomic } from './pathUtils'
 import { sessionFilePath } from './SessionPaths'
 
 type MigrationSource = 'application' | 'desktop' | 'development'
 interface DeletedSession { id: string; deleted: true }
-interface SessionLoadResult { sessions: PersistedChatSession[]; errors: string[] }
+interface SessionLoadResult<T = PersistedChatSession> { sessions: T[]; errors: string[] }
+
+function snapshotStamp(stat: Stats): [number, number, number, number] {
+  return [stat.size, stat.ino, stat.mtimeMs, stat.ctimeMs]
+}
+
+function summaryOf({ id, title, createdAt, updatedAt, folderPath, contextStatus }: PersistedChatSession): ChatSessionSummary {
+  return { id, title, createdAt, updatedAt, folderPath, contextStatus }
+}
 
 export class SessionStore {
   private pending = new Map<string, Promise<void>>()
@@ -17,6 +26,24 @@ export class SessionStore {
   constructor(private userData: string) {}
 
   initialize(origin: Exclude<MigrationSource, 'application'>, legacy?: string | null): Promise<SessionLoadResult> {
+    return this.initializeWith(origin, legacy, async id => this.read(id))
+  }
+
+  initializeSummaries(origin: Exclude<MigrationSource, 'application'>, legacy?: string | null): Promise<SessionLoadResult<ChatSessionSummary>> {
+    return this.initializeWith(origin, legacy, async id => this.readSummary(id))
+  }
+
+  async loadSession(id: string): Promise<PersistedChatSession | null> {
+    await this.initialization
+    const record = await this.read(id)
+    return record && !('deleted' in record) ? record : null
+  }
+
+  private initializeWith<T extends ChatSessionSummary>(
+    origin: Exclude<MigrationSource, 'application'>,
+    legacy: string | null | undefined,
+    readEntry: (id: string) => Promise<T | DeletedSession | undefined>
+  ): Promise<SessionLoadResult<T>> {
     const current = this.initialization.then(async () => {
       const errors: string[] = []
       for (const source of ['application', origin] as const) {
@@ -26,7 +53,7 @@ export class SessionStore {
           errors.push(error instanceof Error ? error.message : String(error))
         }
       }
-      const result = await this.loadAll()
+      const result = await this.loadAll(readEntry)
       return { sessions: result.sessions, errors: [...errors, ...result.errors] }
     })
     // Only keep the barrier. Its caller owns the (potentially large) history.
@@ -34,9 +61,9 @@ export class SessionStore {
     return current
   }
 
-  private async loadAll(): Promise<SessionLoadResult> {
+  private async loadAll<T extends ChatSessionSummary>(readEntry: (id: string) => Promise<T | DeletedSession | undefined>): Promise<SessionLoadResult<T>> {
     const dir = path.join(this.userData, 'sessions')
-    const sessions: PersistedChatSession[] = []
+    const sessions: T[] = []
     const errors: string[] = []
     let entries: string[]
     try {
@@ -49,7 +76,7 @@ export class SessionStore {
       const id = entry.slice(0, -5)
       if (!entry.endsWith('.json') || !/^[a-zA-Z0-9_-]+$/.test(id)) continue
       try {
-        const record = await this.read(id)
+        const record = await readEntry(id)
         if (record && !('deleted' in record)) sessions.push(record)
       } catch {
         errors.push(`Не удалось прочитать чат ${id}.`)
@@ -57,6 +84,35 @@ export class SessionStore {
     }
     sessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
     return { sessions, errors }
+  }
+
+  private summaryPath(id: string): string {
+    return path.join(this.userData, 'sessions', 'index', id + '.json')
+  }
+
+  private async readSummary(id: string): Promise<ChatSessionSummary | DeletedSession | undefined> {
+    const file = sessionFilePath(this.userData, id)
+    const stat = await fs.stat(file)
+    try {
+      const raw = await this.readOptional(this.summaryPath(id))
+      if (raw !== null) {
+        const { stamp, summary } = JSON.parse(raw)
+        const record = summary?.id === id && JSON.stringify(stamp) === JSON.stringify(snapshotStamp(stat))
+          ? normalizeChatSession({ ...summary, messages: [] }) : undefined
+        if (record) return summaryOf(record)
+      }
+    } catch { /* The full chat is authoritative if its index is unavailable. */ }
+    const record = await this.read(id)
+    if (!record || 'deleted' in record) return record
+    // Older histories build their lightweight index once. The original file is untouched.
+    await this.indexSummary(record, stat).catch(() => {})
+    return summaryOf(record)
+  }
+
+  private async indexSummary(record: PersistedChatSession, stat: Stats): Promise<void> {
+    await writeFileAtomic(this.summaryPath(record.id), JSON.stringify({
+      stamp: snapshotStamp(stat), summary: summaryOf(record)
+    }), 0o600)
   }
 
   private async read(id: string): Promise<PersistedChatSession | DeletedSession | undefined> {
@@ -116,8 +172,14 @@ export class SessionStore {
     await writeFileAtomic(marker, 'done\n', 0o600)
   }
 
-  private write(session: PersistedChatSession | DeletedSession): Promise<string> {
-    return writeFileAtomic(sessionFilePath(this.userData, session.id), JSON.stringify(session), 0o600)
+  private async write(session: PersistedChatSession | DeletedSession): Promise<void> {
+    const file = sessionFilePath(this.userData, session.id)
+    await writeFileAtomic(file, JSON.stringify(session), 0o600)
+    if ('deleted' in session) {
+      await fs.rm(this.summaryPath(session.id), { force: true }).catch(() => {})
+    } else {
+      await fs.stat(file).then(stat => this.indexSummary(session, stat)).catch(() => {})
+    }
   }
 
   private enqueue(id: string, operation: () => Promise<void>): Promise<void> {

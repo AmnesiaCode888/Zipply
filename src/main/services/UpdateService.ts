@@ -1,10 +1,11 @@
-import { EventEmitter } from 'events'
+import { EventEmitter, once } from 'events'
 import * as fs from 'fs'
 import * as fsp from 'fs/promises'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { spawn } from 'child_process'
 import {
+  compareVersions,
   isPrereleaseVersion,
   isUpdateAvailable,
   normalizeVersion,
@@ -23,6 +24,19 @@ const REQUEST_TIMEOUT_MS = 10_000
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 const PREFS_STORAGE_KEY = 'zipply_update_prefs'
+
+type PartialDownload = { url: string; sha256: string; etag: string; total: number; paused?: boolean }
+
+function strongETag(value: string | null): value is string {
+  return typeof value === 'string' && /^"[\x21\x23-\x7e]*"$/.test(value) && value.length <= 256
+}
+
+function contentLength(response: Response): number | null {
+  const raw = response.headers.get('content-length')
+  const value = raw && /^\d+$/.test(raw) ? Number(raw) : null
+  return value !== null && Number.isSafeInteger(value) ? value : null
+}
+
 
 const DEFAULT_ALLOWED_DOWNLOAD_HOSTS = new Set([
   'api.zipply.my',
@@ -87,6 +101,12 @@ export interface UpdateServiceDeps {
   openPath?: (targetPath: string) => Promise<string>
   showItemInFolder?: (targetPath: string) => void
   onQuitForInstall?: () => void
+  relaunchAppImage?: (execPath: string) => void
+  stageMacUpdate?: (filePath: string, version: string) => Promise<void>
+  restartMacUpdate?: () => void
+  appImagePath?: string
+  linuxPackageManager?: 'deb' | 'other'
+  executablePath?: string
   storage?: UpdateStorageLike
   userDataDir?: string
   fetchFn?: typeof fetch
@@ -148,15 +168,23 @@ function isDirectInstallerUrl(raw: string | null | undefined, platform: string):
   }
 }
 
+const architectureAliases: Record<string, string> = {
+  x64: 'x64', x86_64: 'x64', amd64: 'x64',
+  arm64: 'arm64', aarch64: 'arm64', ia32: 'ia32', i386: 'ia32', x86: 'ia32',
+  armv7l: 'arm', armhf: 'arm', arm: 'arm', universal: 'universal'
+}
+
+function compatibleArchitecture(name: string, platform: string, arch: string): boolean {
+  const match = /(?:^|[-_.])(x86_64|x64|amd64|arm64|aarch64|ia32|i386|x86|armv7l|armhf|arm|universal)(?=$|[-_.])/i.exec(name)
+  const target = match ? architectureAliases[match[1].toLowerCase()] : platform === 'darwin' ? null : 'x64'
+  return target === arch || (target === 'universal' && platform === 'darwin' && ['x64', 'arm64'].includes(arch))
+}
+
 function sanitizeFilename(url: string, version: string, platform: string): string {
-  try {
-    const rawName = path.basename(new URL(url).pathname)
-    const cleaned = rawName.replace(/[^a-zA-Z0-9._-]/g, '_')
-    if (cleaned && cleaned.length <= 120 && !cleaned.startsWith('.')) return cleaned
-  } catch {
-    // Fall through to generated filename.
-  }
-  const ext = platform === 'win32' ? '.exe' : platform === 'linux' ? '.AppImage' : '.zip'
+  const rawName = path.basename(new URL(url).pathname)
+  const cleaned = rawName.replace(/[^a-zA-Z0-9._-]/g, '_')
+  if (cleaned && cleaned.length <= 120 && !cleaned.startsWith('.')) return cleaned
+  const ext = path.extname(cleaned) || (platform === 'win32' ? '.exe' : platform === 'linux' ? '.AppImage' : '.zip')
   return `Zipply-${version.replace(/[^a-zA-Z0-9.-]/g, '_')}${ext}`
 }
 
@@ -164,6 +192,8 @@ export class UpdateService extends EventEmitter {
   private state: UpdateState
   private inflightCheck: Promise<UpdateState> | null = null
   private inflightDownload: Promise<UpdateState> | null = null
+  private downloadController: AbortController | null = null
+  private pauseRequested = false
   private initialTimer: NodeJS.Timeout | null = null
   private intervalTimer: NodeJS.Timeout | null = null
   private readonly fetchFn: typeof fetch
@@ -177,7 +207,10 @@ export class UpdateService extends EventEmitter {
   private readonly allowedHosts: Set<string>
   private readonly devLocalOrigin: string | null
   private readonly spawnFn: typeof spawn
-  private installingOnQuit = false
+  private inflightInstall: Promise<{ ok: boolean; error?: string }> | null = null
+  private readonly appImagePath: string | undefined
+  private readonly linuxPackageManager: 'deb' | 'other'
+  private readonly portableWindows: boolean
 
   constructor(private readonly deps: UpdateServiceDeps) {
     super()
@@ -197,6 +230,12 @@ export class UpdateService extends EventEmitter {
     this.checkIntervalMs = deps.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS
     this.initialDelayMs = deps.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS
     this.spawnFn = deps.spawnFn ?? spawn
+    this.appImagePath = deps.appImagePath ?? process.env.APPIMAGE
+    this.linuxPackageManager = deps.linuxPackageManager ??
+      (this.platform === 'linux' && fs.existsSync('/var/lib/dpkg/status') ? 'deb' : 'other')
+    // An unpacked Windows ZIP has no NSIS installation to replace.
+    this.portableWindows = this.platform === 'win32' && Boolean(deps.executablePath) &&
+      !fs.existsSync(path.join(path.dirname(deps.executablePath!), 'Uninstall Zipply.exe'))
 
     this.allowedHosts = new Set(DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
     for (const extra of deps.allowedDownloadHosts ?? []) {
@@ -280,10 +319,12 @@ export class UpdateService extends EventEmitter {
   }
 
   public setPreferences(patch: Partial<UpdatePreferences>): UpdateState {
-    const channelChanged = patch.channel !== undefined && patch.channel !== this.state.channel
+    const channel = !this.inflightCheck && !this.inflightDownload && !this.inflightInstall &&
+      (patch.channel === 'beta' || patch.channel === 'stable') ? patch.channel : this.state.channel
+    const channelChanged = channel !== this.state.channel
     this.setState({
       ...this.state,
-      channel: patch.channel === 'beta' || patch.channel === 'stable' ? patch.channel : this.state.channel,
+      channel,
       autoDownload: typeof patch.autoDownload === 'boolean' ? patch.autoDownload : this.state.autoDownload,
       autoInstallOnQuit:
         typeof patch.autoInstallOnQuit === 'boolean' ? patch.autoInstallOnQuit : this.state.autoInstallOnQuit
@@ -339,6 +380,7 @@ export class UpdateService extends EventEmitter {
   }
 
   public async checkForUpdates(options: { manual?: boolean } = {}): Promise<UpdateState> {
+    if (this.inflightInstall || this.state.status === 'installing') return this.getState()
     if (this.inflightDownload) return this.inflightDownload
     if (this.inflightCheck) return this.inflightCheck
     const run = this.performCheck(options.manual === true).finally(() => {
@@ -349,6 +391,7 @@ export class UpdateService extends EventEmitter {
   }
 
   public async downloadUpdate(): Promise<UpdateState> {
+    if (this.inflightInstall || ['checking', 'installing', 'up-to-date'].includes(this.state.status)) return this.getState()
     if (this.inflightDownload) return this.inflightDownload
     if (this.state.status === 'ready' && this.state.downloadPath && fs.existsSync(this.state.downloadPath)) {
       return this.getState()
@@ -369,75 +412,114 @@ export class UpdateService extends EventEmitter {
       await this.openDownloadPage()
       return this.getState()
     }
-    const run = this.performDownload(targetUrl).finally(() => {
+    if (!this.state.sha256) {
+      await this.openDownloadPage()
+      return this.getState()
+    }
+    const controller = new AbortController()
+    this.downloadController = controller
+    this.pauseRequested = false
+    const run = this.performDownload(targetUrl, this.state.sha256, controller).finally(() => {
       this.inflightDownload = null
+      this.downloadController = null
+      this.pauseRequested = false
     })
     this.inflightDownload = run
     return run
   }
 
-  public async installAndRestart(options: { silentOnly?: boolean } = {}): Promise<{ ok: boolean; error?: string }> {
-    const filePath = this.state.downloadPath
-    if (this.state.status !== 'ready' || !filePath || !fs.existsSync(filePath)) {
-      return { ok: false, error: 'Файл обновления ещё не загружен.' }
-    }
-    const updatesRoot = this.deps.userDataDir ? path.resolve(this.deps.userDataDir, 'updates') : ''
-    const resolvedFile = path.resolve(filePath)
-    if (updatesRoot && !resolvedFile.startsWith(updatesRoot + path.sep)) {
-      return { ok: false, error: 'Недопустимый путь к файлу обновления.' }
-    }
-    if (this.state.sha256) {
-      const actual = await this.computeSha256(resolvedFile)
-      if (actual !== this.state.sha256) {
-        await fsp.rm(resolvedFile, { force: true }).catch(() => {})
-        this.setState({
-          ...this.state,
-          status: 'error',
-          downloadPath: null,
-          error: 'Контрольная сумма файла обновления не совпала.'
-        })
-        return { ok: false, error: 'Контрольная сумма файла обновления не совпала.' }
-      }
-    }
+  public async pauseDownload(): Promise<UpdateState> {
+    if (this.state.status !== 'downloading' || !this.downloadController) return this.getState()
+    this.pauseRequested = true
+    this.downloadController.abort()
+    return this.inflightDownload ?? this.getState()
+  }
 
+  private acceptsPackage(url: string | null | undefined, assetName?: string): url is string {
+    if (!url || !isDirectInstallerUrl(url, this.platform) || !this.isAllowedDownloadUrl(url)) return false
+    const filename = path.basename(new URL(url).pathname)
+    const name = assetName || filename
+    const compatible = compatibleArchitecture(filename, this.platform, this.arch) &&
+      compatibleArchitecture(name, this.platform, this.arch)
+    if (!compatible || this.portableWindows) return false
+    if (this.platform === 'linux') {
+      return this.appImagePath ? /\.appimage$/i.test(filename) :
+        this.linuxPackageManager === 'deb' && /\.deb$/i.test(filename)
+    }
+    return true
+  }
+
+  private canInstall(url: string | null): boolean {
+    if (!url || !this.deps.isPackaged) return false
+    const name = new URL(url).pathname.toLowerCase()
+    if (this.platform === 'win32') return name.endsWith('.exe') && !this.portableWindows
+    if (this.platform === 'linux') return name.endsWith('.appimage') &&
+      Boolean(this.appImagePath && path.isAbsolute(this.appImagePath) && this.deps.relaunchAppImage)
+    return this.platform === 'darwin' && name.endsWith('.zip') &&
+      Boolean(this.deps.stageMacUpdate && this.deps.restartMacUpdate)
+  }
+
+  public installAndRestart(options: { silentOnly?: boolean } = {}): Promise<{ ok: boolean; error?: string }> {
+    if (this.inflightInstall) return this.inflightInstall
+    const run = this.install(options.silentOnly === true).finally(() => { this.inflightInstall = null })
+    this.inflightInstall = run
+    return run
+  }
+
+  private async install(onQuit: boolean): Promise<{ ok: boolean; error?: string }> {
+    const { downloadPath, downloadUrl, sha256, latestVersion } = this.state
+    if (this.state.status !== 'ready' || !downloadPath || !sha256 || !fs.existsSync(downloadPath)) {
+      return { ok: false, error: 'Проверенный файл обновления ещё не загружен.' }
+    }
+    const managed = this.canInstall(downloadUrl)
+    if (onQuit && !managed) return { ok: false }
     this.setState({ ...this.state, status: 'installing', error: null })
     try {
-      if (this.platform === 'win32' && resolvedFile.toLowerCase().endsWith('.exe')) {
-        const child = this.spawnFn(resolvedFile, ['/S', '--force-run'], {
+      const resolved = await fsp.realpath(downloadPath)
+      const root = this.deps.userDataDir ? await fsp.realpath(path.join(this.deps.userDataDir, 'updates')) : null
+      if (!root || path.dirname(resolved) !== root) throw new Error('Недопустимый путь к файлу обновления.')
+      if (await this.computeSha256(resolved) !== sha256) {
+        await fsp.rm(resolved, { force: true }).catch(() => {})
+        const error = 'Контрольная сумма файла обновления не совпала.'
+        this.setState({ ...this.state, status: 'error', downloadPath: null, error })
+        return { ok: false, error }
+      }
+      if (!managed) {
+        const error = await this.deps.openPath?.(resolved)
+        if (!this.deps.openPath || error) {
+          this.deps.showItemInFolder?.(resolved)
+          if (error) throw new Error('Не удалось открыть установщик. Файл доступен в папке загрузки.')
+        }
+        this.setState({ ...this.state, status: 'ready' })
+        return { ok: true }
+      }
+      if (this.platform === 'win32') {
+        const child = this.spawnFn(resolved, onQuit ? ['/S'] : ['/S', '--force-run'], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true
         })
+        await once(child, 'spawn')
         child.unref()
-        if (!options.silentOnly) this.deps.onQuitForInstall?.()
-        return { ok: true }
-      }
-
-      if (this.platform === 'linux' && resolvedFile.toLowerCase().endsWith('.appimage')) {
-        const appImageTarget = process.env.APPIMAGE
-        if (appImageTarget && this.deps.isPackaged) {
-          const tempCopy = `${appImageTarget}.zipply-update.tmp`
-          await fsp.copyFile(resolvedFile, tempCopy)
+      } else if (this.platform === 'linux') {
+        const target = await fsp.realpath(this.appImagePath!)
+        const tempCopy = target + '.zipply-' + crypto.randomUUID() + '.tmp'
+        try {
+          await fsp.copyFile(resolved, tempCopy, fs.constants.COPYFILE_EXCL)
           await fsp.chmod(tempCopy, 0o755)
-          await fsp.rename(tempCopy, appImageTarget)
-          const child = this.spawnFn(appImageTarget, [], {
-            detached: true,
-            stdio: 'ignore'
-          })
-          child.unref()
-          if (!options.silentOnly) this.deps.onQuitForInstall?.()
+          await fsp.rename(tempCopy, target)
+        } finally {
+          await fsp.rm(tempCopy, { force: true }).catch(() => {})
+        }
+        if (!onQuit) this.deps.relaunchAppImage!(target)
+      } else {
+        await this.deps.stageMacUpdate!(resolved, latestVersion ?? '')
+        if (!onQuit) {
+          this.deps.restartMacUpdate!()
           return { ok: true }
         }
       }
-
-      if (this.deps.openPath) {
-        const err = await this.deps.openPath(resolvedFile)
-        if (err) {
-          this.deps.showItemInFolder?.(resolvedFile)
-        }
-      } else {
-        this.deps.showItemInFolder?.(resolvedFile)
-      }
+      if (!onQuit) this.deps.onQuitForInstall?.()
       return { ok: true }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Не удалось запустить установщик обновления.'
@@ -446,55 +528,65 @@ export class UpdateService extends EventEmitter {
     }
   }
 
-  public installOnQuitIfReady(): void {
-    if (this.installingOnQuit) return
+  public async installOnQuitIfReady(): Promise<void> {
+    if (this.inflightInstall) {
+      await this.inflightInstall
+      return
+    }
     if (!this.state.autoInstallOnQuit || !this.state.autoInstall) return
-    if (this.state.status !== 'ready' || !this.state.downloadPath) return
-    if (!fs.existsSync(this.state.downloadPath)) return
-    this.installingOnQuit = true
-    void this.installAndRestart({ silentOnly: true })
+    if (this.state.status === 'ready' && this.canInstall(this.state.downloadUrl)) {
+      await this.installAndRestart({ silentOnly: true })
+    }
   }
 
   private async performCheck(manual: boolean): Promise<UpdateState> {
-    this.setState({ ...this.state, status: 'checking', error: null })
+    const previousStatus = this.state.status
+    const knownUpdate = this.state.latestVersion && isUpdateAvailable(this.state.currentVersion, this.state.latestVersion, this.state.channel)
+    const readyPath = previousStatus === 'ready' && knownUpdate && this.state.sha256 && this.state.downloadPath
+    if (!readyPath || !fs.existsSync(readyPath)) this.setState({ ...this.state, status: 'checking', checkError: null })
     let backendFailure: string | null = null
+    let result: UpdateState | null = null
     try {
-      const result = await this.checkFromBackend()
-      if (result) {
-        const next = this.setState(result)
-        if (next.status === 'available' && next.autoDownload && next.releaseAutoDownload !== false && this.deps.isPackaged && next.downloadUrl) {
-          void this.downloadUpdate()
-        }
-        return next
-      }
+      result = await this.checkFromBackend()
     } catch (error) {
       backendFailure = error instanceof Error && error.name === 'AbortError'
         ? 'Таймаут проверки обновлений.'
         : 'Не удалось проверить обновления на сервере.'
     }
-
-    try {
-      const fallback = await this.checkFromGitHub()
-      if (fallback) {
-        const next = this.setState(fallback)
-        if (next.status === 'available' && next.autoDownload && next.releaseAutoDownload !== false && this.deps.isPackaged && next.downloadUrl) {
-          void this.downloadUpdate()
-        }
-        return next
+    if (!result) {
+      try {
+        result = await this.checkFromGitHub()
+      } catch {
+        // Keep the backend error as the primary message.
       }
-    } catch {
-      // Keep backend error as primary message.
     }
 
-    if (!manual && this.state.latestVersion && isUpdateAvailable(this.state.currentVersion, this.state.latestVersion, this.state.channel)) {
-      return this.setState({ ...this.state, status: 'available', checkedAt: Date.now() })
+    if (result?.status === 'available' && result.downloadUrl && result.sha256) {
+      const partial = this.deps.userDataDir ? await this.readPartial(result.downloadUrl, result.sha256) : null
+      const pausedHere = previousStatus === 'paused' && result.downloadUrl === this.state.downloadUrl &&
+        result.sha256 === this.state.sha256
+      if (partial?.paused || pausedHere) result = {
+        ...result, status: 'paused', downloadedBytes: partial?.size ?? 0, totalBytes: partial?.total ?? null,
+        progressPercent: partial ? Math.floor(100 * partial.size / partial.total) : null
+      }
     }
-    return this.setState({
-      ...this.state,
-      status: 'error',
-      checkedAt: Date.now(),
-      error: backendFailure ?? 'Не удалось проверить обновления.'
-    })
+    if (this.inflightInstall || this.state.status === 'installing') return this.getState()
+
+    if (result) {
+      const next = this.setState({ ...result, checkError: null })
+      if (next.status === 'available' && next.autoDownload && next.releaseAutoDownload !== false &&
+          this.deps.isPackaged && next.downloadUrl && next.sha256) void this.downloadUpdate()
+      return next
+    }
+
+    const checkError = backendFailure ?? 'Не удалось проверить обновления.'
+    if (readyPath && this.state.downloadPath === readyPath && fs.existsSync(readyPath)) {
+      return this.setState({ ...this.state, status: 'ready', checkError })
+    }
+    if (knownUpdate && (previousStatus === 'paused' || !manual)) {
+      return this.setState({ ...this.state, status: previousStatus === 'paused' ? 'paused' : 'available', checkError })
+    }
+    return this.setState({ ...this.state, status: 'error', checkError, error: checkError })
   }
 
   private async checkFromBackend(): Promise<UpdateState | null> {
@@ -518,23 +610,20 @@ export class UpdateService extends EventEmitter {
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
       const payload = (await response.json()) as ZipplyAppUpdateResponse
-      const effectiveChannel: UpdateChannel = payload.channel === 'beta' ? 'beta' : this.state.channel
       const latestVersion = payload.latestVersion ? normalizeVersion(payload.latestVersion) : this.state.currentVersion
-      const available =
-        Boolean(payload.hasUpdate) ||
-        (Boolean(payload.latestVersion) && isUpdateAvailable(this.state.currentVersion, latestVersion, effectiveChannel))
+      const available = isUpdateAvailable(this.state.currentVersion, latestVersion, this.state.channel)
 
       let directUrl: string | null = null
       let sha256: string | null = null
-      if (this.platform === 'win32') {
+      if (this.platform === 'win32' && !this.portableWindows) {
         directUrl = payload.downloadUrlWindows || null
         sha256 = parseSha256(payload.sha256Windows)
       } else if (this.platform === 'linux') {
-        if (payload.downloadUrlLinuxAppimage && (process.env.APPIMAGE || !payload.downloadUrlLinuxDeb)) {
-          directUrl = payload.downloadUrlLinuxAppimage
+        if (this.appImagePath) {
+          directUrl = payload.downloadUrlLinuxAppimage || payload.downloadUrlLinux || null
           sha256 = parseSha256(payload.sha256LinuxAppimage)
-        } else {
-          directUrl = payload.downloadUrlLinuxDeb || payload.downloadUrlLinux || null
+        } else if (this.linuxPackageManager === 'deb') {
+          directUrl = payload.downloadUrlLinuxDeb || (payload.downloadUrlLinux && /\.deb$/i.test(new URL(payload.downloadUrlLinux, this.downloadUrl).pathname) ? payload.downloadUrlLinux : null)
           sha256 = parseSha256(payload.sha256LinuxDeb)
         }
       } else if (this.platform === 'darwin') {
@@ -542,9 +631,7 @@ export class UpdateService extends EventEmitter {
         sha256 = parseSha256(payload.sha256Mac)
       }
 
-      const validDirect = directUrl && isDirectInstallerUrl(directUrl, this.platform) && this.isAllowedDownloadUrl(directUrl)
-        ? directUrl
-        : null
+      const validDirect = sha256 && this.acceptsPackage(directUrl) ? directUrl : null
 
       const cachedPath = this.state.downloadPath
       const reusable = available && validDirect && cachedPath && this.state.latestVersion === latestVersion &&
@@ -555,7 +642,7 @@ export class UpdateService extends EventEmitter {
         status: available ? (reusable ? 'ready' : 'available') : 'up-to-date',
         latestVersion,
         releaseName: payload.displayName?.trim() || null,
-        releaseUrl: safeHttpsUrl(directUrl || payload.downloadUrl, this.downloadUrl),
+        releaseUrl: safeHttpsUrl(payload.downloadUrl || validDirect || directUrl, this.downloadUrl),
         downloadUrl: validDirect,
         downloadPath: reusable ? cachedPath : null,
         sha256: reusable ? this.state.sha256 : sha256,
@@ -563,7 +650,8 @@ export class UpdateService extends EventEmitter {
         releaseImages: sanitizeHttpsImageUrls(payload.releaseImageUrls),
         mandatory: payload.mandatory === true,
         releaseAutoDownload: payload.autoDownload !== false,
-        autoInstall: payload.autoInstall !== false,
+        autoInstall: payload.autoInstall !== false && this.canInstall(validDirect),
+        installMode: this.canInstall(validDirect) ? 'restart' : 'external',
         minSupportedVersion: payload.minSupportedVersion ? normalizeVersion(payload.minSupportedVersion) : null,
         progressPercent: reusable ? this.state.progressPercent : null,
         downloadedBytes: reusable ? this.state.downloadedBytes : 0,
@@ -592,44 +680,48 @@ export class UpdateService extends EventEmitter {
       if (!response.ok) return null
       const releases = (await response.json()) as GitHubRelease[]
       if (!Array.isArray(releases)) return null
-      const eligible = releases.filter((r) => {
-        if (!r || r.draft || !r.tag_name) return false
-        if (this.state.channel !== 'beta' && r.prerelease) return false
-        return true
-      })
+      const eligible = releases.filter(r =>
+        r?.tag_name && !r.draft && (this.state.channel === 'beta' || !r.prerelease) &&
+        isUpdateAvailable('0.0.0', r.tag_name, this.state.channel)
+      ).sort((a, b) => compareVersions(b.tag_name!, a.tag_name!))
       if (!eligible.length) return null
-      const latest = eligible[0]
+      const ranked = eligible.map(release => {
+        const candidates = (Array.isArray(release.assets) ? release.assets : []).filter(a =>
+          parseSha256(a.digest) && this.acceptsPackage(a.browser_download_url, a.name)
+        )
+        const asset = this.platform === 'darwin'
+          ? candidates.find(a => /^Zipply-mac-.*\.zip$/i.test(a.name ?? '')) ??
+            candidates.find(a => /\.dmg$/i.test(a.name ?? ''))
+          : candidates[0]
+        return { release, asset }
+      })
+      const { release: latest, asset: matchAsset } = ranked.find(item => item.asset) ?? ranked[0]
       const latestVersion = normalizeVersion(latest.tag_name!)
       const available = isUpdateAvailable(this.state.currentVersion, latestVersion, this.state.channel)
-      const assets = Array.isArray(latest.assets) ? latest.assets : []
-      const matchAsset = assets.find((a) => {
-        const name = (a.name || '').toLowerCase()
-        if (this.platform === 'win32') return name.endsWith('.exe')
-        if (this.platform === 'linux') return process.env.APPIMAGE ? name.endsWith('.appimage') : name.endsWith('.appimage') || name.endsWith('.deb')
-        if (this.platform === 'darwin') return name.endsWith('.dmg') || name.endsWith('.zip')
-        return false
-      })
-      const assetUrl = matchAsset?.browser_download_url && this.isAllowedDownloadUrl(matchAsset.browser_download_url)
-        ? matchAsset.browser_download_url
-        : null
+      const assetUrl = matchAsset?.browser_download_url ?? null
+      const sha256 = parseSha256(matchAsset?.digest)
+      const cachedPath = this.state.downloadPath
+      const reusable = available && assetUrl && cachedPath && this.state.latestVersion === latestVersion &&
+        this.state.downloadUrl === assetUrl && this.state.sha256 === sha256 && fs.existsSync(cachedPath)
       return {
         ...this.state,
-        status: available ? 'available' : 'up-to-date',
+        status: available ? (reusable ? 'ready' : 'available') : 'up-to-date',
         latestVersion,
         releaseName: latest.name?.trim() || `Zipply ${latestVersion}`,
         releaseUrl: safeHttpsUrl(latest.html_url || assetUrl, this.downloadUrl),
         downloadUrl: assetUrl,
-        downloadPath: available && this.state.latestVersion === latestVersion ? this.state.downloadPath : null,
-        sha256: parseSha256(matchAsset?.digest),
+        downloadPath: reusable ? cachedPath : null,
+        sha256,
         releaseNotes: typeof latest.body === 'string' && latest.body.trim() ? latest.body.trim() : null,
         releaseImages: [],
         mandatory: false,
         releaseAutoDownload: true,
-        autoInstall: true,
+        autoInstall: this.canInstall(assetUrl),
+        installMode: this.canInstall(assetUrl) ? 'restart' : 'external',
         minSupportedVersion: null,
-        progressPercent: null,
-        downloadedBytes: 0,
-        totalBytes: null,
+        progressPercent: reusable ? this.state.progressPercent : null,
+        downloadedBytes: reusable ? this.state.downloadedBytes : 0,
+        totalBytes: reusable ? this.state.totalBytes : null,
         publishedAt: latest.published_at || null,
         checkedAt: Date.now(),
         error: null
@@ -639,120 +731,204 @@ export class UpdateService extends EventEmitter {
     }
   }
 
-  private async performDownload(targetUrl: string): Promise<UpdateState> {
-    const updatesDir = path.join(this.deps.userDataDir!, 'updates')
-    await fsp.mkdir(updatesDir, { recursive: true })
-    const fileName = sanitizeFilename(targetUrl, this.state.latestVersion || 'update', this.platform)
-    const finalPath = path.join(updatesDir, fileName)
-    const tempPath = `${finalPath}.part`
+  private partialPaths() {
+    const directory = path.join(this.deps.userDataDir!, 'updates')
+    return {
+      directory,
+      part: path.join(directory, '.partial-update.part'),
+      metadata: path.join(directory, '.partial-update.json')
+    }
+  }
 
-    this.setState({
-      ...this.state,
-      status: 'downloading',
-      progressPercent: 0,
-      downloadedBytes: 0,
-      totalBytes: null,
-      error: null
-    })
-
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS)
+  private async readPartial(url: string, sha256: string): Promise<(PartialDownload & { size: number }) | null> {
+    const { part, metadata } = this.partialPaths()
     try {
-      let currentUrl = targetUrl
-      let response: Response | null = null
-      for (let hops = 0; hops < 5; hops++) {
-        if (!this.isAllowedDownloadUrl(currentUrl)) {
-          throw new Error('Перенаправление загрузки на недоверенный домен отклонено.')
-        }
-        const res = await this.fetchFn(currentUrl, {
-          method: 'GET',
-          redirect: 'manual',
-          signal: controller.signal
-        })
-        if (res.status >= 300 && res.status < 400) {
-          const location = res.headers.get('location')
-          await res.body?.cancel().catch(() => {})
-          if (!location) throw new Error('Пустой redirect при загрузке обновления.')
-          currentUrl = new URL(location, currentUrl).toString()
-          continue
-        }
-        response = res
-        break
+      const [file, sidecar] = await Promise.all([fsp.lstat(part), fsp.lstat(metadata)])
+      if (!file.isFile() || !sidecar.isFile() || sidecar.size > 4096) return null
+      const record = JSON.parse(await fsp.readFile(metadata, 'utf8')) as PartialDownload | null
+      if (!record || record.url !== url || record.sha256 !== sha256 || !strongETag(record.etag) ||
+          !Number.isSafeInteger(record.total) || record.total > MAX_DOWNLOAD_BYTES ||
+          file.size <= 0 || file.size > record.total) return null
+      return { ...record, size: file.size }
+    } catch {
+      return null
+    }
+  }
+
+  private async writePartial(record: PartialDownload): Promise<void> {
+    const { metadata } = this.partialPaths()
+    const temp = metadata + '.' + crypto.randomUUID() + '.tmp'
+    try {
+      await fsp.writeFile(temp, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
+      await fsp.rename(temp, metadata)
+    } finally {
+      await fsp.rm(temp, { force: true }).catch(() => {})
+    }
+  }
+
+  private async discardPartial(): Promise<void> {
+    const { part, metadata } = this.partialPaths()
+    await Promise.all([fsp.rm(part, { force: true }), fsp.rm(metadata, { force: true })])
+  }
+
+  private async fetchDownload(targetUrl: string, signal: AbortSignal, partial?: PartialDownload & {size: number}): Promise<Response> {
+    let currentUrl = targetUrl
+    const headers: Record<string, string> = { 'Accept-Encoding': 'identity' }
+    if (partial) {
+      headers.Range = `bytes=${partial.size}-`
+      headers['If-Range'] = partial.etag
+    }
+    for (let hops = 0; hops < 5; hops++) {
+      if (!this.isAllowedDownloadUrl(currentUrl)) {
+        throw new Error('Перенаправление загрузки на недоверенный домен отклонено.')
       }
-      if (!response || !response.ok || !response.body) {
-        throw new Error(`Не удалось скачать обновление (HTTP ${response?.status ?? 0}).`)
+      const response = await this.fetchFn(currentUrl, { method: 'GET', redirect: 'manual', signal, headers })
+      if (response.status < 300 || response.status >= 400) return response
+      const location = response.headers.get('location')
+      await response.body?.cancel().catch(() => {})
+      if (!location) throw new Error('Пустой redirect при загрузке обновления.')
+      currentUrl = new URL(location, currentUrl).toString()
+    }
+    throw new Error('Слишком много перенаправлений при загрузке обновления.')
+  }
+
+  private async performDownload(targetUrl: string, expectedSha256: string, controller: AbortController): Promise<UpdateState> {
+    const { directory, part, metadata } = this.partialPaths()
+    const fileName = sanitizeFilename(targetUrl, this.state.latestVersion || 'update', this.platform)
+    const finalPath = path.join(directory, fileName)
+    const signal = controller.signal
+    const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS)
+    const report = (bytes: number, total: number | null) => this.setState({
+      ...this.state, status: 'downloading', error: null, downloadPath: null,
+      progressPercent: total ? Math.floor(100 * bytes / total) : null,
+      downloadedBytes: bytes, totalBytes: total
+    })
+    const ready = (bytes: number) => this.setState({
+      ...this.state, status: 'ready', downloadPath: finalPath, progressPercent: 100,
+      downloadedBytes: bytes, totalBytes: bytes, error: null
+    })
+    try {
+      report(0, null)
+      await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+      const cached = await fsp.lstat(finalPath).catch(() => null)
+      if (cached?.isFile() && cached.size > 0 && cached.size <= MAX_DOWNLOAD_BYTES &&
+          await this.computeSha256(finalPath) === expectedSha256) {
+        signal.throwIfAborted()
+        await this.discardPartial()
+        return ready(cached.size)
       }
 
-      const contentLenHeader = response.headers.get('content-length')
-      const totalBytes = contentLenHeader ? Number(contentLenHeader) : null
-      if (totalBytes && totalBytes > MAX_DOWNLOAD_BYTES) {
+      let partial = await this.readPartial(targetUrl, expectedSha256)
+      if (partial && partial.size === partial.total) {
+        if (await this.computeSha256(part) === expectedSha256) {
+          signal.throwIfAborted()
+          await fsp.rename(part, finalPath)
+          await fsp.rm(metadata, { force: true })
+          return ready(partial.total)
+        }
+        await this.discardPartial()
+        partial = null
+      }
+      if (partial) report(partial.size, partial.total)
+      else await this.discardPartial()
+      signal.throwIfAborted()
+      let response = await this.fetchDownload(targetUrl, signal, partial ?? undefined)
+      if (partial && (response.status === 416 || (response.status === 206 && (
+          response.headers.get('etag') !== partial.etag ||
+          response.headers.get('content-range') !== `bytes ${partial.size}-${partial.total - 1}/${partial.total}` ||
+          (contentLength(response) !== null && contentLength(response) !== partial.total - partial.size)
+        )))) {
+        await response.body?.cancel().catch(() => {})
+        await this.discardPartial()
+        partial = null
+        response = await this.fetchDownload(targetUrl, signal)
+      }
+
+      let total: number | null
+      if (response.status === 200) {
+        if (partial) await this.discardPartial()
+        partial = null
+        total = contentLength(response)
+      } else if (response.status === 206 && partial) {
+        total = partial.total
+      } else {
+        await response.body?.cancel().catch(() => {})
+        throw new Error(`Не удалось скачать обновление (HTTP ${response.status}).`)
+      }
+      if (!response.body) throw new Error('Сервер не вернул файл обновления.')
+      if (total !== null && (total <= 0 || total > MAX_DOWNLOAD_BYTES)) {
         await response.body.cancel().catch(() => {})
-        throw new Error('Размер файла обновления превышает лимит.')
+        throw new Error('Размер файла обновления недопустим.')
       }
 
-      const hash = crypto.createHash('sha256')
-      const handle = await fsp.open(tempPath, 'w')
-      let downloaded = 0
-      let lastEmit = 0
+      let downloaded = partial?.size ?? 0
+      const etag = response.headers.get('etag')
       const reader = response.body.getReader()
+      const cancelRead = () => { void reader.cancel().catch(() => {}) }
+      signal.addEventListener('abort', cancelRead, { once: true })
+      const handle = await fsp.open(part, partial ? 'a' : 'wx', 0o600).catch(async (error: unknown) => {
+        signal.removeEventListener('abort', cancelRead)
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
+        throw error
+      })
       try {
+        if (partial || (strongETag(etag) && total !== null)) {
+          await this.writePartial({
+            url: targetUrl, sha256: expectedSha256,
+            etag: (partial?.etag ?? etag)!, total: total!
+          })
+        }
+        let lastEmit = 0
         while (true) {
+          signal.throwIfAborted()
           const { done, value } = await reader.read()
+          signal.throwIfAborted()
           if (done) break
-          if (!value) continue
-          downloaded += value.byteLength
-          if (downloaded > MAX_DOWNLOAD_BYTES) {
-            throw new Error('Размер файла обновления превышает лимит.')
+          const next = downloaded + value.byteLength
+          if (next > MAX_DOWNLOAD_BYTES || (total !== null && next > total)) {
+            throw new Error('Размер файла обновления превышает объявленный.')
           }
-          hash.update(value)
-          await handle.write(value)
+          await handle.writeFile(value)
+          downloaded = next
           const now = Date.now()
-          if (now - lastEmit >= 120 || (totalBytes && downloaded >= totalBytes)) {
+          if (now - lastEmit >= 120 || downloaded === total) {
             lastEmit = now
-            const percent = totalBytes && totalBytes > 0 ? Math.min(100, Math.round((downloaded / totalBytes) * 100)) : null
-            this.setState({
-              ...this.state,
-              status: 'downloading',
-              downloadedBytes: downloaded,
-              totalBytes: totalBytes && Number.isFinite(totalBytes) ? totalBytes : null,
-              progressPercent: percent
-            })
+            report(downloaded, total)
           }
         }
       } finally {
+        signal.removeEventListener('abort', cancelRead)
+        void reader.cancel().catch(() => {})
         reader.releaseLock()
         await handle.close()
       }
 
-      const digest = hash.digest('hex')
-      if (this.state.sha256 && digest !== this.state.sha256) {
-        await fsp.rm(tempPath, { force: true }).catch(() => {})
+      if (!downloaded || (total !== null && downloaded !== total)) throw new Error('Файл обновления загружен не полностью.')
+      const digest = await this.computeSha256(part)
+      if (digest !== expectedSha256) {
+        await this.discardPartial()
         throw new Error('Контрольная сумма скачанного обновления не совпала.')
       }
-
-      await fsp.rename(tempPath, finalPath)
-      return this.setState({
-        ...this.state,
-        status: 'ready',
-        downloadPath: finalPath,
-        sha256: this.state.sha256 ?? digest,
-        downloadedBytes: downloaded,
-        totalBytes: totalBytes && Number.isFinite(totalBytes) ? totalBytes : downloaded,
-        progressPercent: 100,
-        error: null
-      })
+      signal.throwIfAborted()
+      await fsp.rename(part, finalPath)
+      await fsp.rm(metadata, { force: true })
+      return ready(downloaded)
     } catch (error) {
-      await fsp.rm(tempPath, { force: true }).catch(() => {})
+      const partial = await this.readPartial(targetUrl, expectedSha256)
+      if (partial && this.pauseRequested) {
+        const { size: _size, ...record } = partial
+        await this.writePartial({ ...record, paused: true }).catch(() => {})
+      } else if (!partial) {
+        await this.discardPartial().catch(() => {})
+      }
       const message = error instanceof Error
-        ? error.name === 'AbortError'
-          ? 'Таймаут загрузки обновления.'
-          : error.message
+        ? error.name === 'AbortError' ? 'Таймаут загрузки обновления.' : error.message
         : 'Не удалось скачать обновление.'
       return this.setState({
-        ...this.state,
-        status: 'error',
-        progressPercent: null,
-        error: message
+        ...this.state, status: this.pauseRequested ? 'paused' : 'error', error: this.pauseRequested ? null : message,
+        downloadedBytes: partial?.size ?? 0, totalBytes: partial?.total ?? null,
+        progressPercent: partial ? Math.floor(100 * partial.size / partial.total) : null
       })
     } finally {
       clearTimeout(timeout)

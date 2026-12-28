@@ -64,7 +64,7 @@ test('editing saves files and refuses to overwrite external changes or leave the
     await writeWorkspaceText(root, 'a.txt', original, '\ufeffsecond\r\n')
     assert.equal(await fs.readFile(file, 'utf8'), '\ufeffsecond\r\n')
     await fs.writeFile(file, 'external')
-    await assert.rejects(() => writeWorkspaceText(root, 'a.txt', '\ufeffsecond\r\n', 'mine'), /измен/i)
+    await assert.rejects(() => writeWorkspaceText(root, 'a.txt', '\ufeffsecond\r\n', 'mine'), error => error.diskText === 'external')
     assert.equal(await fs.readFile(file, 'utf8'), 'external')
     await assert.rejects(() => writeWorkspaceText(root, '../outside.txt', '', 'mine'))
     const concurrent = await Promise.allSettled([writeWorkspaceText(root, 'a.txt', 'external', 'one'), writeWorkspaceText(root, 'a.txt', 'external', 'two')])
@@ -180,4 +180,12 @@ test('external file links keep drive roots, POSIX roots and network shares intac
   assert.deepEqual(splitAbsoluteFile('\\\\host\\share\\two words.jpg'), { folderPath: '//host/share', filePath: 'two words.jpg' })
   assert.equal(splitAbsoluteFile('images/shot.png'), undefined)
   assert.equal(splitAbsoluteFile('../outside.png'), undefined)
+})
+
+test('three-way text merge keeps independent edits and leaves overlaps for review', () => {
+  const { mergeWorkspaceText } = load('src/renderer/src/services/mergeWorkspaceText.ts')
+  const base = 'a\nb\nc\nd\n'
+  assert.equal(mergeWorkspaceText(base, 'A\nb\nc\nD\n', 'a\nB\nc\nd\n'), 'A\nB\nc\nD\n')
+  assert.equal(mergeWorkspaceText(base, 'A\nb\nc\nD\n', 'X\nb\nc\nd\n'), null)
+  assert.equal(mergeWorkspaceText(base, 'A\nb\nc\nd\n', 'A\nb\nc\nD\n'), 'A\nb\nc\nD\n')
 })

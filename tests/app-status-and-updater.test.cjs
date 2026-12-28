@@ -177,7 +177,10 @@ test('UpdateService supports beta channel from backend, verifies SHA-256, reject
       onQuitForInstall: () => { quitCalled = true },
       spawnFn: (cmd, args, opts) => {
         spawned = { cmd, args, opts }
-        return { unref() {} }
+        const child = new (require('node:events').EventEmitter)()
+        child.unref = () => {}
+        queueMicrotask(() => child.emit('spawn'))
+        return child
       },
       fetchFn: async (url) => {
         const s = String(url)
@@ -194,7 +197,7 @@ test('UpdateService supports beta channel from backend, verifies SHA-256, reject
           })
         }
         if (s.endsWith('.exe')) {
-          return new Response(serveCorrupt ? Buffer.from('CORRUPTED') : payloadBytes, {
+          return new Response(serveCorrupt ? Buffer.alloc(payloadBytes.length, 0x78) : payloadBytes, {
             status: 200,
             headers: { 'content-length': String(payloadBytes.length) }
           })
@@ -241,7 +244,7 @@ test('release policy and user preference independently control automatic downloa
       openExternal: async () => {},
       fetchFn: async () => Response.json({
         latestVersion: '1.1.0', autoDownload: policy,
-        downloadUrlWindows: 'https://zipply.my/setup.exe'
+        downloadUrlWindows: 'https://zipply.my/setup.exe', sha256Windows: 'a'.repeat(64)
       })
     })
     service.downloadUpdate = async () => { calls++; return service.getState() }
@@ -260,7 +263,8 @@ test('status poll reports the release revision and a replacement installer inval
   try {
     const payload = {
       latestVersion: '1.2.0', updatedAtUtc: '2026-01-01T10:00:00Z',
-      downloadUrlWindows: 'https://zipply.my/first.exe', autoDownload: false
+      downloadUrlWindows: 'https://zipply.my/first.exe', autoDownload: false,
+      sha256Windows: crypto.createHash('sha256').update('test installer').digest('hex')
     }
     const seen = []
     const status = new AppStatusService({

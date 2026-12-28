@@ -19,6 +19,10 @@ export class UpdateIpcHandler {
       requireMainFrame(event)
       return this.updateService.downloadUpdate()
     })
+    ipcMain.handle('updates:pause', (event) => {
+      requireMainFrame(event)
+      return this.updateService.pauseDownload()
+    })
     ipcMain.handle('updates:installAndRestart', (event) => {
       requireMainFrame(event)
       return this.updateService.installAndRestart()

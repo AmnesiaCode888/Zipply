@@ -1,3 +1,4 @@
+import { mergeWorkspaceText } from './services/mergeWorkspaceText'
 import hljs from 'highlight.js/lib/common'
 import type { WorkspaceChangeEntry, WorkspaceFileDiff } from '../../shared/workspaceChanges'
 import type { WorkspaceDiagnostic, WorkspaceDiagnostics, WorkspaceFilePreview } from '../../shared/workspaceFiles'
@@ -288,6 +289,86 @@ export function mountWorkspaceFileViewer(
     updateDiagUi()
   })
 
+  let conflictDialog: HTMLDialogElement | undefined
+  const showFileConflict = (local: string, disk: string): void => {
+    conflictDialog?.close()
+    const base = diskSnapshot
+    const merged = mergeWorkspaceText(base, local, disk)
+    const panel = document.createElement('dialog')
+    conflictDialog = panel
+    panel.className = 'ws-conflict-dialog'
+    panel.ariaLabel = 'Конфликт сохранения'
+    panel.addEventListener('close', () => panel.remove(), { once: true })
+    const title = document.createElement('h2')
+    title.textContent = 'Файл изменился на диске'
+    const versions = document.createElement('div')
+    versions.className = 'ws-conflict-versions'
+    const addVersion = (parent: HTMLElement, label: string, text: string, readOnly = true): HTMLTextAreaElement => {
+      const field = document.createElement('label')
+      field.textContent = label
+      const input = document.createElement('textarea')
+      input.value = text
+      input.readOnly = readOnly
+      input.spellcheck = false
+      field.append(input)
+      parent.append(field)
+      return input
+    }
+    addVersion(versions, 'Исходный текст', base)
+    addVersion(versions, 'Ваши исправления', local)
+    addVersion(versions, 'Версия на диске', disk)
+    panel.append(title, versions)
+    const draft = addVersion(panel, merged === null ? 'Объедините правки вручную' : 'Предложенное объединение', merged ?? local, false)
+    const controls = document.createElement('div')
+    controls.className = 'ws-conflict-controls'
+    const message = document.createElement('span')
+    message.setAttribute('role', 'status')
+    const button = (label: string, action: () => void): HTMLButtonElement => {
+      const result = document.createElement('button')
+      result.type = 'button'
+      result.className = 'ws-btn'
+      result.textContent = label
+      result.addEventListener('click', action)
+      controls.append(result)
+      return result
+    }
+    button('Закрыть', () => panel.close())
+    const copy = button('Сохранить копию правок', () => {
+      const createFile = window.api?.workspace?.createFile
+      if (!createFile || !opts.folderPath) return
+      copy.disabled = true
+      const relative = opts.filePath.replace(/\\/g, '/')
+      const extension = relative.lastIndexOf('.')
+      const suffix = '.zipply-copy-' + Date.now()
+      const name = extension > relative.lastIndexOf('/') + 1
+        ? relative.slice(0, extension) + suffix + relative.slice(extension)
+        : relative + suffix
+      void createFile(opts.folderPath, name, local).then(result => {
+        if (result.error) {
+          message.textContent = result.error
+          return
+        }
+        panel.close()
+        setNotice('Копия сохранена: ' + name)
+      }).catch(() => { message.textContent = 'Не удалось сохранить копию.' })
+        .finally(() => { copy.disabled = false })
+    })
+    button('Применить как черновик', () => {
+      diskSnapshot = disk
+      previewData = { kind: 'text', text: disk, size: new Blob([disk]).size }
+      if (!editorEl) { mode = 'edit'; renderBody() }
+      if (editorEl) {
+        editorEl.value = draft.value
+        editorEl.dispatchEvent(new Event('input'))
+      }
+      panel.close()
+      setNotice('Проверьте черновик и сохраните файл.')
+    })
+    panel.append(controls, message)
+    root.append(panel)
+    panel.showModal()
+  }
+
   const saveEditor = async (): Promise<void> => {
     if (!editorEl || saving) return
     const nextText = editorEl.value
@@ -336,6 +417,7 @@ export function mountWorkspaceFileViewer(
       if (destroyed) return
       if (res.error) {
         setNotice(res.error, 'error')
+        if (res.conflict) showFileConflict(editorEl?.value ?? nextText, res.conflict.diskText)
       } else {
         diskSnapshot = nextText
         previewData = { kind: 'text', text: nextText, size: new Blob([nextText]).size }
@@ -442,6 +524,7 @@ export function mountWorkspaceFileViewer(
           )
           if (res.error) {
             setNotice(res.error, 'error')
+            if (res.conflict) showFileConflict(nextText, res.conflict.diskText)
             throw new Error(res.error)
           }
           setNotice('')
@@ -871,6 +954,7 @@ export function mountWorkspaceFileViewer(
   return {
     destroy: () => {
       destroyed = true
+      conflictDialog?.close()
       if (liveStreamTimer !== undefined) window.clearTimeout(liveStreamTimer)
       unsubLive()
       unsubUserPrompt()

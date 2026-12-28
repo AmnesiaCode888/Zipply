@@ -576,7 +576,8 @@ async function readChunkWindow(
 
 export async function readTextChunkForPath(
   absPath: string,
-  req: TextChunkQueryRequest
+  req: TextChunkQueryRequest,
+  scanLimit = MAX_SEARCH_SCAN_BYTES
 ): Promise<TextChunkQueryResult> {
   const handle = await fs.open(absPath, 'r')
   try {
@@ -592,8 +593,9 @@ export async function readTextChunkForPath(
       const overlap = Math.min(4096, Buffer.byteLength(search, 'utf8') * 4)
       let pos = Math.max(0, Math.min(totalBytes, Math.floor(req.offsetBytes || 0)))
       let scanned = 0
+      let complete = pos >= totalBytes
 
-      while (pos < totalBytes && scanned < MAX_SEARCH_SCAN_BYTES) {
+      while (pos < totalBytes && scanned < scanLimit) {
         const readLen = Math.min(scanBlockSize, totalBytes - pos)
         const buf = await readExactRange(handle, pos, readLen)
         if (buf.length === 0) break
@@ -611,12 +613,12 @@ export async function readTextChunkForPath(
           return { ...win, matchOffsetBytes: matchByte }
         }
         scanned += buf.length
-        if (pos + buf.length >= totalBytes) break
+        if (pos + buf.length >= totalBytes) { complete = true; break }
         pos += Math.max(1, buf.length - overlap)
       }
 
       const fallback = await readChunkWindow(handle, req.offsetBytes || 0, maxBytes, totalBytes, 'forward')
-      return { ...fallback, matchOffsetBytes: null }
+      return { ...fallback, matchOffsetBytes: null, ...(!complete && scanned > 0 ? { searchNextOffsetBytes: pos } : {}) }
     }
 
     return await readChunkWindow(
@@ -658,19 +660,28 @@ export async function readWorkspaceText(root: string, relative: string): Promise
   } finally { await handle.close() }
 }
 
+export class WorkspaceTextConflict extends Error {
+  constructor(readonly diskText: string) {
+    super('Файл изменился на диске.')
+  }
+}
+
 const pendingWrites = new Map<string, Promise<void>>()
 export async function writeWorkspaceText(root: string, relative: string, expected: string, content: string): Promise<void> {
   if (typeof expected !== 'string' || typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_FILE_SIZE) throw new Error('Недопустимое содержимое или размер файла больше 2 МБ.')
   const file = await resolveInside(root, relative)
   const previous = pendingWrites.get(file) || Promise.resolve()
   const operation = previous.catch(() => {}).then(async () => {
-    if (await readWorkspaceText(root, relative) !== expected) throw new Error('Файл изменился на диске. Сохранение отменено; скопируйте свои изменения и откройте файл заново.')
+    const original = await readWorkspaceText(root, relative)
+    if (original !== expected) throw new WorkspaceTextConflict(original)
     const stat = await fs.stat(file)
     const temporary = path.join(path.dirname(file), `.zipply-${randomUUID()}.tmp`)
     let created = false
     try {
       await fs.writeFile(temporary, content, { encoding: 'utf8', flag: 'wx', mode: stat.mode }); created = true
-      if (await resolveInside(root, relative) !== file || await readWorkspaceText(root, relative) !== expected) throw new Error('Файл изменился на диске. Сохранение отменено.')
+      if (await resolveInside(root, relative) !== file) throw new Error('Путь файла изменился. Сохранение отменено.')
+      const current = await readWorkspaceText(root, relative)
+      if (current !== expected) throw new WorkspaceTextConflict(current)
       await fs.rename(temporary, file); created = false
     } finally { if (created) await fs.unlink(temporary).catch(() => {}) }
   })

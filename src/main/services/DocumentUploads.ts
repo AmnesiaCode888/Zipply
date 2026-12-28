@@ -620,6 +620,44 @@ async function withQuietPdfConsole<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
+async function readPdfTextLayer(bytes: Buffer): Promise<{ text: string; lastError: unknown }> {
+  let text = ''
+  let lastError: unknown = null
+  try {
+    const parse = require('pdf-parse') as (input: Buffer, opts?: { version?: string }) => Promise<{ text: string }>
+    const runQuietParse = (version?: string): Promise<string> =>
+      withQuietPdfConsole(async () => {
+        const parsed = await (version ? parse(bytes, { version }) : parse(bytes))
+        return parsed.text || ''
+      })
+    try {
+      text = await runQuietParse()
+    } catch (err) {
+      lastError = err
+      try {
+        text = await runQuietParse('v2.0.550')
+        lastError = null
+      } catch (err2) {
+        lastError = err2
+      }
+    }
+  } catch (err) {
+    lastError = err
+  }
+  if (!text.trim()) {
+    text = extractPdfTextFallback(bytes)
+  }
+  return { text, lastError }
+}
+
+export async function getPdfAttachmentWarning(bytes: Uint8Array): Promise<string | undefined> {
+  const { text, lastError } = await readPdfTextLayer(Buffer.from(bytes))
+  if (text.trim()) return undefined
+  return lastError
+    ? 'Не удалось прочитать текст PDF. Проверьте документ в предпросмотре перед отправкой.'
+    : 'В PDF нет текстового слоя. Текст со страниц можно распознать в предпросмотре.'
+}
+
 export async function extractDocumentBytes(
   extInput: string,
   bytes: Buffer,
@@ -631,31 +669,7 @@ export async function extractDocumentBytes(
   let text = ''
 
   if (ext === 'pdf') {
-    let lastError: unknown = null
-    try {
-      const parse = require('pdf-parse') as (input: Buffer, opts?: { version?: string }) => Promise<{ text: string }>
-      const runQuietParse = (version?: string): Promise<string> =>
-        withQuietPdfConsole(async () => {
-          const parsed = await (version ? parse(bytes, { version }) : parse(bytes))
-          return parsed.text || ''
-        })
-      try {
-        text = await runQuietParse()
-      } catch (err) {
-        lastError = err
-        try {
-          text = await runQuietParse('v2.0.550')
-          lastError = null
-        } catch (err2) {
-          lastError = err2
-        }
-      }
-    } catch (err) {
-      lastError = err
-    }
-    if (!text.trim()) {
-      text = extractPdfTextFallback(bytes)
-    }
+    const { text, lastError } = await readPdfTextLayer(bytes)
     if (!text.trim()) {
       if (lastError) {
         return `${formatBinaryMetadata(label, bytes, 'application/pdf', relativePath)}\nПримечание: не удалось извлечь текст PDF (${lastError instanceof Error ? lastError.message : String(lastError)}).`

@@ -208,7 +208,13 @@ export class TerminalSessionManager extends EventEmitter {
   private readonly forceSpawnFallback: boolean
   private readonly sandbox: ProcessSandbox
   private logDir: string | null = null
-  private logQueues = new Map<string, Promise<void>>()
+  private logQueues = new Map<string, {
+    filePath: string
+    text: string
+    dropped: boolean
+    timer?: NodeJS.Timeout
+    writing?: Promise<void>
+  }>()
 
   constructor(options?: { forceSpawnFallback?: boolean; logDir?: string; sandbox?: ProcessSandbox }) {
     super()
@@ -240,29 +246,53 @@ export class TerminalSessionManager extends EventEmitter {
     const filePath = this.aiLogPath(owner.sessionId, owner.workspace)
     if (!filePath || !chunk) return
     const queueKey = this.aiLogQueueKey(owner)
-    const prev = this.logQueues.get(queueKey) || Promise.resolve()
-    const next = prev
-      .catch(() => {})
-      .then(async () => {
-        await fs.mkdir(path.dirname(filePath), { recursive: true })
-        await fs.appendFile(filePath, chunk, 'utf8')
-        const stat = await fs.stat(filePath).catch(() => null)
-        if (stat && stat.size > 2 * 1024 * 1024) {
-          const content = await fs.readFile(filePath, 'utf8')
-          await fs.writeFile(filePath, content.slice(-1024 * 1024), 'utf8')
+    const pending = this.logQueues.get(queueKey) ?? { filePath, text: '', dropped: false }
+    this.logQueues.set(queueKey, pending)
+    pending.text += chunk
+    if (pending.text.length > 256 * 1024) {
+      pending.text = pending.text.slice(-256 * 1024).replace(/^[\uDC00-\uDFFF]/u, '')
+      pending.dropped = true
+    }
+    if (!pending.timer && !pending.writing) {
+      pending.timer = setTimeout(() => { void this.flushAiLog(queueKey) }, 50)
+      pending.timer.unref?.()
+    }
+  }
+
+  private async flushAiLog(key: string): Promise<void> {
+    const pending = this.logQueues.get(key)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    pending.timer = undefined
+    while (pending.writing || pending.text) {
+      if (pending.writing) {
+        await pending.writing
+        continue
+      }
+      const text = (pending.dropped ? '[Часть вывода пропущена]\n' : '') + pending.text
+      pending.text = ''
+      pending.dropped = false
+      pending.writing = (async () => {
+        await fs.mkdir(path.dirname(pending.filePath), { recursive: true })
+        await fs.appendFile(pending.filePath, text, 'utf8')
+        const stat = await fs.stat(pending.filePath)
+        if (stat.size > 2 * 1024 * 1024) {
+          const content = await fs.readFile(pending.filePath)
+          let start = content.length - 1024 * 1024
+          while ((content[start] & 0xC0) === 0x80) start++
+          await fs.writeFile(pending.filePath, content.subarray(start))
         }
-      })
-      .catch(() => {})
-    this.logQueues.set(queueKey, next)
-    void next.finally(() => {
-      if (this.logQueues.get(queueKey) === next) this.logQueues.delete(queueKey)
-    })
+      })().catch(() => {
+        pending.dropped = true
+      }).finally(() => { pending.writing = undefined })
+      await pending.writing
+    }
+    if (!pending.dropped && this.logQueues.get(key) === pending) this.logQueues.delete(key)
   }
 
   async getAiLog(sessionId: string, workspace?: string): Promise<string> {
     if (workspace?.trim()) {
-      const pending = this.logQueues.get(`${sessionId}::${path.resolve(workspace)}`)
-      if (pending) await pending
+      await this.flushAiLog(`${sessionId}::${path.resolve(workspace)}`)
       const scopedPath = this.aiLogPath(sessionId, workspace)
       if (scopedPath) {
         try {
@@ -270,10 +300,9 @@ export class TerminalSessionManager extends EventEmitter {
         } catch { /* fall through to legacy or memory */ }
       }
     } else {
-      const matchingPending = [...this.logQueues.entries()]
-        .filter(([key]) => key === sessionId || key.startsWith(`${sessionId}::`))
-        .map(([, p]) => p)
-      if (matchingPending.length) await Promise.allSettled(matchingPending)
+      await Promise.all([...this.logQueues.keys()]
+        .filter(key => key === sessionId || key.startsWith(`${sessionId}::`))
+        .map(key => this.flushAiLog(key)))
       if (this.logDir) {
         try {
           const safe = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -1422,7 +1451,8 @@ export class TerminalSessionManager extends EventEmitter {
     await Promise.allSettled(targets.map((e) => this.sendSignal(e.owner, e.id, 'SIGKILL')))
     const cleanups = [...this.entries.values()].map((e) => e.cleanupPromise).filter(Boolean)
     await Promise.allSettled(cleanups)
-    await Promise.allSettled([...this.logQueues.values()])
+    await Promise.allSettled([...this.logQueues.keys()].map(key => this.flushAiLog(key)))
+    this.logQueues.clear()
     this.entries.clear()
   }
 }

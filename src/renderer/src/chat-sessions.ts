@@ -10,12 +10,14 @@ import { animateListReorder } from './list-reorder'
 import {
   deletePersistedSession,
   isSessionPersistenceAvailable,
-  loadPersistedSessions,
+  loadSessionSummaries,
+  readPersistedSession,
   restoreMessagesToContainer,
   savePersistedSession,
   serializeContainerToMessages,
   type PersistedChatSession
 } from './services/chatPersistence'
+import type { ComposerDraftChat } from './services/composerDrafts'
 import { createFeedSaves } from './services/feedSaves'
 import { loadSettings } from './services/settingsService'
 import { registerStartupTask } from './startup-loader'
@@ -39,6 +41,7 @@ export interface DemoChatSession {
   activeTurn?: ChatTurnHandle
   storage: HTMLElement
   unopenedMessages?: PersistedChatSession['messages']
+  loadFromDisk?: boolean
   row?: HTMLLIElement
 }
 
@@ -55,6 +58,8 @@ interface ChatSessionsOptions {
   onSessionsChange?: () => void
   onActiveChange: () => void
   onFocusInput: () => void
+  restoreUnsentDrafts?: () => ComposerDraftChat[]
+  shouldRestorePreviousChat?: () => boolean
 }
 
 const temporaryTitle = 'Новый чат'
@@ -115,7 +120,9 @@ export function bindDemoChatSessions({
   onDeleteChat,
   onSessionsChange,
   onActiveChange,
-  onFocusInput
+  onFocusInput,
+  restoreUnsentDrafts,
+  shouldRestorePreviousChat
 }: ChatSessionsOptions) {
   const chats: DemoChatSession[] = []
   const deleting = new Set<string>()
@@ -346,7 +353,21 @@ export function bindDemoChatSessions({
     trimDetached()
   }
 
+  const pendingHistory = new WeakMap<DemoChatSession, Promise<void>>()
+  const loadHistory = (chat: DemoChatSession): Promise<void> => {
+    if (!chat.loadFromDisk) return Promise.resolve()
+    const pending = pendingHistory.get(chat)
+    if (pending) return pending
+    const load = readPersistedSession(chat.id).then(record => {
+      chat.unopenedMessages = record.messages
+      chat.loadFromDisk = false
+    }).finally(() => pendingHistory.delete(chat))
+    pendingHistory.set(chat, load)
+    return load
+  }
+
   const getMessageContainer = (chat: DemoChatSession): HTMLElement => {
+    if (chat.loadFromDisk) throw new Error('Переписку ещё нужно загрузить.')
     if (chat === activeChat) return feedList
     if (chat.unopenedMessages) {
       chat.history = restoreMessagesToContainer(chat.storage, chat.unopenedMessages, chat.folderPath)
@@ -355,8 +376,22 @@ export function bindDemoChatSessions({
     return chat.storage
   }
 
-  const switchFeedTo = (next: DemoChatSession): void => {
-    if (next === activeChat) return
+  let switchVersion = 0
+  const switchFeedTo = async (next: DemoChatSession): Promise<boolean> => {
+    const version = ++switchVersion
+    if (next === activeChat) return true
+    if (next.loadFromDisk) {
+      next.row?.setAttribute('aria-busy', 'true')
+      try {
+        await loadHistory(next)
+      } catch (error) {
+        if (version === switchVersion) showPersistenceError('Не удалось открыть историю чата. Попробуйте открыть его снова.', error)
+        return false
+      } finally {
+        next.row?.removeAttribute('aria-busy')
+      }
+      if (version !== switchVersion || deleting.has(next.id) || !chats.includes(next)) return false
+    }
     const previous = activeChat
     previous.scrollTop = feed.scrollTop
     markSettled(feedList)
@@ -388,6 +423,7 @@ export function bindDemoChatSessions({
     }
     renderList()
     onActiveChange()
+    return true
   }
 
   const leaveSettingsIfOpen = (): void => {
@@ -400,15 +436,12 @@ export function bindDemoChatSessions({
     window.dispatchEvent(new CustomEvent('zipply:chat-selected'))
   }
 
-  const selectChat = (chat: DemoChatSession): void => {
+  const selectChat = async (chat: DemoChatSession): Promise<boolean> => {
     leaveSettingsIfOpen()
     notifyChatSelected()
-    if (chat === activeChat) {
-      onFocusInput()
-      return
-    }
-    switchFeedTo(chat)
-    onFocusInput()
+    const switched = await switchFeedTo(chat)
+    if (switched) onFocusInput()
+    return switched
   }
 
   const toPersistedSession = (chat: DemoChatSession): PersistedChatSession => {
@@ -431,6 +464,8 @@ export function bindDemoChatSessions({
 
   const saves = createFeedSaves<DemoChatSession>(
     async chat => {
+      if (deleting.has(chat.id) || !chats.includes(chat)) return
+      if (chat.loadFromDisk) await loadHistory(chat)
       if (deleting.has(chat.id) || !chats.includes(chat)) return
       await savePersistedSession(toPersistedSession(chat))
       unsaved.delete(chat)
@@ -477,9 +512,7 @@ export function bindDemoChatSessions({
         ? chats.find(c => normalizeProjectFolderKey(c.folderPath) === chatFolderKey)
         : undefined
       const fallback = sameFolder ?? chats[index] ?? chats[index - 1]
-      if (fallback) {
-        switchFeedTo(fallback)
-      } else {
+      if (!fallback || fallback.loadFromDisk) {
         const projectFolder = resolveNewChatFolder(chat.folderPath, hasProjectFolder)
         const fresh: DemoChatSession = {
           id: crypto.randomUUID(),
@@ -491,14 +524,16 @@ export function bindDemoChatSessions({
           history: [],
           storage: document.createElement('div')
         }
-        switchFeedTo(fresh)
+        void switchFeedTo(fresh)
       }
+      if (fallback) void switchFeedTo(fallback)
     } else {
       renderList()
     }
   }
 
   const createChatInFolder = (folderPath?: string): void => {
+    ++switchVersion
     leaveSettingsIfOpen()
     notifyChatSelected()
     const cleanFolder = folderPath?.trim() || undefined
@@ -533,7 +568,7 @@ export function bindDemoChatSessions({
       storage: document.createElement('div')
     }
     if (!chats.includes(draft)) chats.unshift(draft)
-    switchFeedTo(draft)
+    void switchFeedTo(draft)
     onFocusInput()
   }
 
@@ -570,6 +605,7 @@ export function bindDemoChatSessions({
     const chat = activeChat
     const wasDraft = chat.isDraft
     if (wasDraft) {
+      switchVersion++
       chat.isDraft = false
       chat.createdAt = chat.createdAt ?? Date.now()
       if (!chat.customTitle) chat.title = temporaryTitle
@@ -595,8 +631,17 @@ export function bindDemoChatSessions({
   }
 
   if (isSessionPersistenceAvailable()) {
-    const restoreTask = loadPersistedSessions().then(({ sessions: saved, errors }) => {
-      const canSelectRestoredChat = activeChat.isDraft && !chats.includes(activeChat)
+    const restoreTask = loadSessionSummaries().then(({ sessions: saved, errors }) => {
+      const canSelectRestoredChat = activeChat.isDraft && !chats.includes(activeChat) &&
+        (shouldRestorePreviousChat?.() ?? true)
+      const seen = new Set([...saved.map(item => item.id), ...chats.map(chat => chat.id), activeChat.id])
+      for (const draft of restoreUnsentDrafts?.() ?? []) {
+        if (seen.has(draft.id)) continue
+        chats.push({
+          ...draft, title: temporaryTitle, customTitle: false, scrollTop: 0,
+          history: [], storage: document.createElement('div')
+        })
+      }
       for (const item of saved) {
         chats.push({
           id: item.id,
@@ -610,11 +655,11 @@ export function bindDemoChatSessions({
           history: [],
           contextStatus: item.contextStatus,
           storage: document.createElement('div'),
-          unopenedMessages: item.messages
+          ...('messages' in item ? { unopenedMessages: item.messages } : { loadFromDisk: true })
         })
       }
-      if (canSelectRestoredChat && saved.length) switchFeedTo(chats[0])
-      else renderList()
+      renderList()
+      if (canSelectRestoredChat && chats.length) void switchFeedTo(chats[0])
       if (errors.length) showPersistenceError('Часть истории чатов не удалось загрузить.', errors)
     }).catch(error => showPersistenceError('Не удалось загрузить историю чатов.', error))
     registerStartupTask(restoreTask)
@@ -650,6 +695,7 @@ export function bindDemoChatSessions({
     getChats: () => chats,
     getPersistedChats: () => chats.filter(chat => !chat.isDraft && !deleting.has(chat.id)),
     getMessageContainer,
+    loadHistory,
     getOrCreateRow: (chat: DemoChatSession) => chat.row ?? createRow(chat),
     selectChat,
     createChatInFolder,

@@ -27,6 +27,8 @@ import { initSttOnboarding } from './voice/stt-onboarding'
 import { initChatStatusPill } from './chatStatusPill'
 import { initMessageActions } from './message-actions'
 import { createProjectsController } from './projects'
+import { chunkedDraftAttachmentPaths, createPersistedComposerDrafts, markMissingDraftAttachments } from './services/composerDrafts'
+import { appStorage } from './services/appStorage'
 import { setActiveWorkspaceContext } from './services/workspaceContext'
 import { getChatLiveStatus, subscribeChatStatus } from './services/chatStatusStore'
 import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AccessMode } from './services/settingsService'
@@ -76,6 +78,7 @@ if (form && input && tray && send && field && header && feed && list) {
   let fallbackSessionId = ''
   let fallbackWorkspacePath: string | undefined
   const draftStore = createComposerDraftStore<ComposerAttachmentItem>()
+  const persistedDrafts = createPersistedComposerDrafts(appStorage)
   const pendingWorkspaceCreates = new Map<string, Promise<string | undefined>>()
   const ensureWorkspaceFolder = (sessionId: string, title?: string): Promise<string | undefined> => {
     const createFn = typeof window !== 'undefined' ? window.api?.workspace?.create : undefined
@@ -108,6 +111,7 @@ if (form && input && tray && send && field && header && feed && list) {
       syncSendButton()
       draftRevision++
       syncModelHint()
+      scheduleDraftSave()
     },
     onOpenImage: itemId => {
       const media = composerEditor.getItems().filter(item => (item.kind === 'image' || item.kind === 'video') && item.previewUrl)
@@ -443,6 +447,20 @@ if (form && input && tray && send && field && header && feed && list) {
 
   let sessions: ReturnType<typeof bindDemoChatSessions> | undefined
   let currentDraftSessionId = ''
+  let currentDraftChat: DemoChatSession | undefined
+  let draftSaveTimer: number | undefined
+  let switchingDraft = false
+  const flushDraft = (): void => {
+    window.clearTimeout(draftSaveTimer)
+    draftSaveTimer = undefined
+    if (currentDraftChat) persistedDrafts.save(currentDraftChat, composerEditor.snapshotDraft())
+  }
+  function scheduleDraftSave(): void {
+    if (switchingDraft || !currentDraftChat) return
+    window.clearTimeout(draftSaveTimer)
+    draftSaveTimer = window.setTimeout(flushDraft, 350)
+  }
+  window.addEventListener('beforeunload', flushDraft)
   let requestScheduledTasks = (): void => {}
   getActiveFolderPath = () => (sessions ? sessions.getActiveChat().folderPath : fallbackWorkspacePath)
   const syncActiveWorkspace = (): void => {
@@ -475,15 +493,40 @@ if (form && input && tray && send && field && header && feed && list) {
   }
 
   const syncDraftForActiveSession = (): void => {
-    const nextId = sessions ? sessions.getActiveChat().id : fallbackSessionId
-    currentDraftSessionId = syncDraftSessionTransition({
-      mode: 'switch',
-      currentSessionId: currentDraftSessionId,
-      nextSessionId: nextId,
-      draftStore,
-      snapshotActiveDraft: () => composerEditor.snapshotDraft(),
-      clearEditor: () => composerEditor.clear(false),
-      restoreEditor: draft => composerEditor.restoreDraft(draft, false)
+    const next = sessions?.getActiveChat()
+    const nextId = next?.id ?? fallbackSessionId
+    if (nextId === currentDraftSessionId) return
+    flushDraft()
+    const persisted = draftStore.peek(nextId) ?? persistedDrafts.get(nextId)
+    if (persisted) draftStore.set(nextId, persisted)
+    switchingDraft = true
+    try {
+      currentDraftSessionId = syncDraftSessionTransition({
+        mode: 'switch',
+        currentSessionId: currentDraftSessionId,
+        nextSessionId: nextId,
+        draftStore,
+        snapshotActiveDraft: () => composerEditor.snapshotDraft(),
+        clearEditor: () => composerEditor.clear(false),
+        restoreEditor: draft => composerEditor.restoreDraft(draft, false)
+      })
+      currentDraftChat = next
+    } finally { switchingDraft = false }
+
+    if (!persisted?.items.length || !next) return
+    const candidates = persisted.items.filter(item => item.attachment && !item.rawBytes && !item.file)
+    const check = window.api?.workspace?.availableDraftAttachments
+    if (!candidates.length || !check) return
+    const folder = next.folderPath
+    const verify = folder
+      ? Promise.all(chunkedDraftAttachmentPaths(candidates).map(paths => check(folder, paths))).then(results => results.flat())
+      : Promise.resolve([])
+    void verify.catch(() => []).then(available => {
+      if (currentDraftChat !== next || next.folderPath !== folder) return
+      for (const item of markMissingDraftAttachments(candidates, available)) {
+        const original = candidates.find(candidate => candidate.id === item.id)
+        if (composerEditor.getItem(item.id) === original) composerEditor.upsertAttachmentItem(item)
+      }
     })
   }
 
@@ -497,7 +540,14 @@ if (form && input && tray && send && field && header && feed && list) {
         standaloneNewChatButton: standaloneNewChatButton ?? undefined,
         hasProjectFolder: projects.hasFolder,
         onCreateChatInProject: folderPath => projects.expandFolder(folderPath),
+        restoreUnsentDrafts: persistedDrafts.unsentChats,
+        shouldRestorePreviousChat: () => !composerEditor.snapshotDraft().segments.length && !composerEditor.getItems().length,
         onDeleteChat: deletedChat => {
+          persistedDrafts.remove(deletedChat.id)
+          if (currentDraftChat?.id === deletedChat.id) {
+            window.clearTimeout(draftSaveTimer)
+            currentDraftChat = undefined
+          }
           currentDraftSessionId = syncDraftSessionTransition({
             mode: 'delete-active',
             deletedSessionId: deletedChat.id,
@@ -530,7 +580,8 @@ if (form && input && tray && send && field && header && feed && list) {
         onFocusInput: () => input.focus({ preventScroll: true })
       })
     : undefined
-  currentDraftSessionId = sessions ? sessions.getActiveChat().id : fallbackSessionId
+  currentDraftChat = sessions?.getActiveChat()
+  currentDraftSessionId = currentDraftChat?.id ?? fallbackSessionId
   if (sessions) projects.attachSessions(sessions)
   const liveTurnOptions = (chat: DemoChatSession, list: HTMLElement, workspacePath?: string) => ({
     list,
@@ -581,6 +632,17 @@ if (form && input && tray && send && field && header && feed && list) {
       })
   }
 
+  function setResumeNotice(turn: HTMLElement, message: string): void {
+    let notice = turn.querySelector<HTMLElement>('.resume-warning')
+    if (!notice) {
+      notice = document.createElement('div')
+      notice.className = 'composer-image-warning resume-warning'
+      notice.role = 'status'
+      turn.append(notice)
+    }
+    notice.textContent = message
+  }
+
   async function continueStopped(): Promise<void> {
     const chat = sessions?.getActiveChat()
     const turn = stoppedTurn()
@@ -600,35 +662,48 @@ if (form && input && tray && send && field && header && feed && list) {
       }
       const api = window.api?.agent
       if (!api?.getJournal || !api.resume) throw new Error('Resume unavailable')
-      const record = await readJournal(chat, turn)
+      const record = await readJournal(chat, turn, {
+        requestId,
+        isCurrent: current,
+        onWaiting: () => setResumeNotice(turn, 'Сохраняем остановленный запрос…')
+      })
       if (!current()) return
-      if (record?.requestId !== requestId || !record.canResume || !record.runId || record.active) {
-        throw new Error('Stopped request unavailable')
+      if (record?.requestId === requestId && record.active) {
+        setResumeNotice(turn, 'Сохранение ещё идёт. Нажмите «Продолжить» чуть позже.')
+        return
       }
+      if (record?.requestId !== requestId || !record.canResume || !record.runId) {
+        setResumeNotice(turn, 'Сохранённое состояние этой задачи недоступно. Можно написать новый запрос.')
+        return
+      }
+      turn.querySelector('.resume-warning')?.remove()
       trackChatTurn(chat, startLiveTurn({
         ...liveTurnOptions(chat, turn.parentElement!, chat.folderPath),
         retryTurn: turn, resumeRunId: record.runId, planMode: record.planMode,
         continueStopped: true, partialText: record.partialText
       }))
     } catch {
-      if (!current()) return
-      const warning = document.createElement('div')
-      warning.className = 'composer-image-warning resume-warning'
-      warning.role = 'status'
-      warning.textContent = 'Не удалось восстановить задачу. Попробуйте продолжить ещё раз.'
-      turn.append(warning)
+      if (current()) setResumeNotice(turn, 'Не удалось прочитать состояние задачи. Попробуйте продолжить ещё раз.')
     } finally {
       delete turn.dataset.resuming
       syncSendButton()
     }
   }
 
-  async function readJournal(chat: DemoChatSession, turn: HTMLElement) {
+  async function readJournal(chat: DemoChatSession, turn: HTMLElement, options?: {
+    requestId: string
+    isCurrent: () => boolean
+    onWaiting: () => void
+  }) {
     const getJournal = window.api?.agent?.getJournal
     if (!getJournal) return
+    const isCurrent = () => !chat.activeTurn && turn.isConnected && (options?.isCurrent() ?? true)
     let record = await getJournal(chat.id)
-    for (let i = 0; record?.active && i < 10 && !chat.activeTurn && turn.isConnected; i++) {
+    for (let i = 0; i < 10 && record?.active && isCurrent(); i++) {
+      if (options && record.requestId !== options.requestId) break
+      if (i === 0) options?.onWaiting()
       await new Promise(resolve => window.setTimeout(resolve, 300))
+      if (!isCurrent()) return
       record = await getJournal(chat.id)
     }
     return record
@@ -642,7 +717,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const turn = container.querySelector<HTMLElement>('.chat-turn:last-child')
     if (!turn || turn.dataset.stoppedRequestId || turn.querySelector('.chat-restart-row')) return
     const record = await readJournal(chat, turn)
-    if (!record?.canResume || !record.runId || chat.activeTurn || sessions?.getActiveChat() !== chat ||
+    if (!record?.canResume || !record.runId || record.active || chat.activeTurn || sessions?.getActiveChat() !== chat ||
         !turn.isConnected || turn.nextElementSibling || turn.querySelector('.chat-restart-row')) return
     if (turn.dataset.latestRequestId && turn.dataset.latestRequestId !== record.requestId) return
     if (record.manualStop) {
@@ -732,7 +807,7 @@ if (form && input && tray && send && field && header && feed && list) {
         syncComposer()
         scheduleTrayStateSync()
       },
-      handleVoiceCodingCommand: (command) => {
+      handleVoiceCodingCommand: async (command) => {
         const chats = sessions!.getChats()
         const projList = projects.listProjects()
         const q = (command.targetQuery || '').trim().toLowerCase()
@@ -765,7 +840,9 @@ if (form && input && tray && send && field && header && feed && list) {
           if (!target) {
             return { correlationId: command.correlationId, ok: false, op: 'open_chat', message: 'Чатов пока нет.' }
           }
-          sessions!.selectChat(target)
+          if (!await sessions!.selectChat(target)) {
+            return { correlationId: command.correlationId, ok: false, op: 'open_chat', message: 'Не удалось открыть чат.' }
+          }
           return {
             correlationId: command.correlationId,
             ok: true,
@@ -842,7 +919,9 @@ if (form && input && tray && send && field && header && feed && list) {
           targetChat = sessions!.getActiveChat()
         } else {
           if (targetChat !== sessions!.getActiveChat()) {
-            sessions!.selectChat(targetChat)
+            if (!await sessions!.selectChat(targetChat)) {
+              return { correlationId: command.correlationId, ok: false, op: command.op, message: 'Не удалось открыть чат.' }
+            }
           }
           if (targetChat.activeTurn && command.newChat) {
             sessions!.createChatInFolder(targetChat.folderPath)
@@ -884,6 +963,8 @@ if (form && input && tray && send && field && header && feed && list) {
       if (!task) return
       const chat = chats.getPersistedChats().find(candidate => candidate.id === task.sessionId)
       if (!chat || chat.activeTurn) return
+      if (chat.loadFromDisk) await chats.loadHistory(chat)
+      if (chat.activeTurn || !chats.getPersistedChats().includes(chat)) return
       const container = chats.getMessageContainer(chat)
       trackChatTurn(chat, startLiveTurn({ ...liveTurnOptions(chat, container, chat.folderPath), scheduledTaskId: task.id }))
     }
@@ -1019,6 +1100,8 @@ if (form && input && tray && send && field && header && feed && list) {
     if (idx !== -1) {
       stored.items[idx] = updated
       draftStore.set(sessionId, stored)
+      const chat = sessions?.getChats().find(candidate => candidate.id === sessionId)
+      if (chat) persistedDrafts.save(chat, stored)
     }
   }
 
@@ -1196,6 +1279,7 @@ if (form && input && tray && send && field && header && feed && list) {
           mime: savedAttachment.mime,
           size: savedAttachment.size ?? item.size,
           attachment: savedAttachment,
+          warning: res.warning,
           status: 'ready'
         })
       } catch (err) {
@@ -1474,6 +1558,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const planMode = planningChats.delete(draftKey())
     syncPlan(false)
     composerEditor.clear(false)
+    persistedDrafts.remove(key)
     send.disabled = true
     feed.scrollTop = 0
 

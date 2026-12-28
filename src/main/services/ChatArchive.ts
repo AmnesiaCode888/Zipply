@@ -35,11 +35,13 @@ function attachmentPaths(session: ArchiveSession): Set<string> {
   return found
 }
 
-export async function createChatArchive(sessions: ArchiveSession[]): Promise<Uint8Array> {
+export async function createChatArchive(sessions: ArchiveSession[], confirmMissing?: (paths: string[]) => Promise<boolean>): Promise<Uint8Array> {
   if (!isValidChatSessions(sessions)) throw new Error('Неверный формат истории чатов.')
   const portableSessions = sessions.map(({ folderPath: _folderPath, ...session }) => session)
   const images: Record<string, string> = {}
   const files: Record<string, Uint8Array> = {}
+  const omitted: string[] = []
+  const missing: string[] = []
   let size = 0
   for (const [index, session] of sessions.entries()) {
     for (const relPath of attachmentPaths(session)) {
@@ -49,17 +51,24 @@ export async function createChatArchive(sessions: ArchiveSession[]): Promise<Uin
           ? Buffer.from((await readImage(session.folderPath || '', relPath)).split(',')[1], 'base64')
           : (await readUploadedFileBytes(session.folderPath || '', relPath)).bytes
       } catch {
-        // The importer requires every attachment referenced by the manifest.
-        throw new Error(`Не удалось добавить вложение в архив: ${relPath}`)
+        omitted.push('images/' + index + '/' + path.posix.basename(relPath))
+        missing.push((index + 1) + '. ' + session.title + ' — ' + relPath)
+        continue
       }
       size += bytes.length
-      if (size > MAX_CONTENT || Object.keys(files).length >= MAX_ENTRIES) throw new Error('История слишком велика для экспорта.')
+      if (size > MAX_CONTENT || Object.keys(files).length >= MAX_ENTRIES - 1) throw new Error('История слишком велика для экспорта.')
       const key = `images/${index}/${path.posix.basename(relPath)}`
       files[key] = bytes
       images[key] = createHash('sha256').update(bytes).digest('hex')
     }
   }
-  files['manifest.json'] = strToU8(JSON.stringify({ version: 1, sessions: portableSessions, images }))
+  if (missing.length && !await confirmMissing?.(missing)) {
+    throw new Error('Экспорт отменён. Недоступные вложения:\n' + missing.join('\n'))
+  }
+  files['manifest.json'] = strToU8(JSON.stringify({
+    version: omitted.length ? 2 : 1, sessions: portableSessions, images,
+    ...(omitted.length ? { omitted } : {})
+  }))
   if (files['manifest.json'].length > 20 * 1024 * 1024 || size + files['manifest.json'].length > MAX_CONTENT) {
     throw new Error('История слишком велика для экспорта.')
   }
@@ -92,14 +101,22 @@ export async function restoreChatArchive(data: Uint8Array, root: string): Promis
   for (const [name, bytes] of Object.entries(files)) {
     if (bytes.length !== sizes.get(name)) throw new Error('Архив повреждён.')
   }
-  let manifest: { version?: unknown; sessions?: unknown; images?: Record<string, string> }
+  let manifest: { omitted?: unknown; version?: unknown; sessions?: unknown; images?: Record<string, string> }
   try { manifest = JSON.parse(strFromU8(files['manifest.json'])) } catch { throw new Error('Не удалось прочитать описание архива.') }
-  if (!manifest || manifest.version !== 1 || !isValidChatSessions(manifest.sessions)) throw new Error('Неверный формат истории чатов.')
+  if (!manifest || (manifest.version !== 1 && manifest.version !== 2) || !isValidChatSessions(manifest.sessions)) throw new Error('Неверный формат истории чатов.')
   const sessions = manifest.sessions as ArchiveSession[]
+  const omissions = manifest.version === 2 ? manifest.omitted : []
+  if (!Array.isArray(omissions) || omissions.some(key => typeof key !== 'string')) throw new Error('Неверные отметки пропусков.')
+  const missing = new Set<string>(omissions)
+  if (missing.size !== omissions.length) throw new Error('Повторяющиеся отметки пропусков.')
   const expected = new Set(['manifest.json'])
   for (const [index, session] of sessions.entries()) {
     for (const relPath of attachmentPaths(session)) {
       const key = `images/${index}/${path.posix.basename(relPath)}`
+      if (missing.delete(key)) {
+        if (files[key] || manifest.images?.[key]) throw new Error('Противоречивое описание вложения.')
+        continue
+      }
       expected.add(key)
       if (!files[key]) throw new Error(`В архиве отсутствует изображение или вложение: ${relPath}`)
       if (!manifest.images || manifest.images[key] !== createHash('sha256').update(files[key]).digest('hex')) {
@@ -107,6 +124,7 @@ export async function restoreChatArchive(data: Uint8Array, root: string): Promis
       }
     }
   }
+  if (missing.size) throw new Error("Неизвестный пропуск вложения.")
   if ([...names].some(name => !expected.has(name))) throw new Error('Архив содержит лишние файлы.')
   const transaction = path.join(root, randomUUID())
   try {

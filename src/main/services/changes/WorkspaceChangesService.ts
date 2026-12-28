@@ -228,7 +228,7 @@ export class WorkspaceChangesService {
 
   watchWorkspaceFiles(
     folderPath: string,
-    listener: (folderPath: string) => void,
+    listener: (folderPath: string, paths: string[], mode: 'live' | 'polling' | 'offline') => void,
     shouldIgnore: (filename: string | null) => boolean
   ): () => void {
     return this.folderWatcher.watch(folderPath, listener, shouldIgnore)

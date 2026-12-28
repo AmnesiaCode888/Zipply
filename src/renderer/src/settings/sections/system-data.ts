@@ -1,3 +1,4 @@
+import { renderReleaseNotes } from '../../release-notes'
 import {
   calculateAppStorageBytes,
   calculateStorageSize,
@@ -60,6 +61,28 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   const debugClearBtn = root.querySelector<HTMLButtonElement>('#settings-debug-clear')
   const debugDevToolsBtn = root.querySelector<HTMLButtonElement>('#settings-debug-devtools')
 
+  const exportButton = root.querySelector<HTMLButtonElement>('#settings-export-archive')
+  exportButton?.addEventListener('click', async () => {
+    exportButton.disabled = true
+    try {
+      const { loadPersistedSessions } = await import('../../services/chatPersistence')
+      const { sessions, errors } = await loadPersistedSessions()
+      if (errors.length) throw new Error(errors.join('\n'))
+      if (!sessions.length) throw new Error('Нет сохранённых чатов для экспорта.')
+      const result = await window.api?.workspace?.exportArchive?.(sessions)
+      if (!result?.bytes) throw new Error(result?.error || 'Экспорт недоступен.')
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([new Uint8Array(result.bytes)], { type: 'application/zip' }))
+      link.download = 'zipply-chats-' + new Date().toISOString().slice(0, 10) + '.zip'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+    } catch (error) {
+      showStatus(error instanceof Error ? error.message : 'Ошибка экспорта.', 'error')
+    } finally {
+      exportButton.disabled = false
+    }
+  })
+
   const refreshStorageSize = (): void => {
     const appBytes = calculateAppStorageBytes()
     if (storageSize) storageSize.textContent = calculateStorageSize()
@@ -91,8 +114,11 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   developerModeSwitch?.addEventListener('click', () => {
     const settings = getAppSettings()
     const next = { ...settings, developerMode: !settings.developerMode }
+    if (!saveSettings(next)) {
+      showStatus('Не удалось сохранить настройки.', 'error')
+      return
+    }
     setAppSettings(next)
-    saveSettings(next)
     developerModeSwitch.setAttribute('aria-checked', String(next.developerMode))
     void refreshDebugStatus()
     showStatus(next.developerMode ? 'Режим разработчика включён' : 'Режим разработчика отключён', 'neutral')
@@ -118,7 +144,12 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   })
 
   bindConfirmButton(resetButton, () => {
-    setAppSettings(resetAppSettings())
+    const defaults = resetAppSettings()
+    if (!defaults) {
+      showStatus('Не удалось сбросить настройки.', 'error')
+      return
+    }
+    setAppSettings(defaults)
     onResetAll()
     showStatus('Параметры интерфейса и агента сброшены по умолчанию', 'neutral')
   })
@@ -137,6 +168,9 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     progressPercent?: number | null
     autoDownload?: boolean
     autoInstallOnQuit?: boolean
+    installMode?: 'restart' | 'external'
+    checkedAt?: number | null
+    checkError?: string | null
     error?: string | null
   }): void => {
     activeUpdateStatus = state.status
@@ -154,10 +188,12 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       autoDownloadSwitch.setAttribute('aria-checked', String(state.autoDownload))
     }
     if (autoInstallSwitch && typeof state.autoInstallOnQuit === 'boolean') {
+      autoInstallSwitch.disabled = state.installMode === 'external'
+      autoInstallSwitch.title = state.installMode === 'external' ? 'Этот пакет устанавливается средствами системы' : ''
       autoInstallSwitch.setAttribute('aria-checked', String(state.autoInstallOnQuit))
     }
     if (updateProgressWrap && updateProgressFill) {
-      const showProg = state.status === 'downloading'
+      const showProg = state.status === 'downloading' || state.status === 'paused'
       updateProgressWrap.hidden = !showProg
       if (showProg) {
         updateProgressFill.style.width = `${Math.max(4, state.progressPercent ?? 0)}%`
@@ -169,8 +205,11 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       } else if (state.status === 'downloading') {
         const pct = typeof state.progressPercent === 'number' ? `${state.progressPercent}%` : '…'
         appVersionStatusEl.textContent = `Загрузка версии ${state.latestVersion || ''} (${pct})`.trim()
+      } else if (state.status === 'paused') {
+        const pct = typeof state.progressPercent === 'number' ? ` (${state.progressPercent}%)` : ''
+        appVersionStatusEl.textContent = 'Загрузка приостановлена' + pct
       } else if (state.status === 'ready') {
-        appVersionStatusEl.textContent = `Версия ${state.latestVersion || ''} загружена и готова к установке`.trim()
+        appVersionStatusEl.textContent = state.error || `Версия ${state.latestVersion || ''} загружена и готова к установке`.trim()
       } else if (state.status === 'installing') {
         appVersionStatusEl.textContent = 'Установка обновления и перезапуск…'
       } else if (state.status === 'available') {
@@ -182,13 +221,21 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       } else {
         appVersionStatusEl.textContent = window.api?.updates ? 'Нажмите «Проверить» для поиска обновлений' : 'Веб-предпросмотр'
       }
+      if (state.checkError && state.checkError !== appVersionStatusEl.textContent) {
+        appVersionStatusEl.append(' ' + state.checkError)
+      }
+      if (state.checkedAt && Number.isFinite(state.checkedAt)) {
+        const time = new Date(state.checkedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
+        appVersionStatusEl.append(' Последняя успешная проверка ' + time + '.')
+      }
     }
 
-    if (state.status === 'available' || state.status === 'downloading' || state.status === 'ready' || state.status === 'installing') {
+    const retry = state.status === 'error' && activeHasDirectDownload
+    if (['available', 'downloading', 'paused', 'ready', 'installing'].includes(state.status) || retry) {
       const notes = state.releaseNotes?.trim() || ''
       if (updateDetailsEl) updateDetailsEl.hidden = false
       if (updateNotesEl) {
-        updateNotesEl.textContent = notes || `Доступна новая сборка ${state.latestVersion || ''}`.trim()
+        renderReleaseNotes(updateNotesEl, notes || `Доступна новая сборка ${state.latestVersion || ''}`.trim())
       }
       if (updateImagesEl) {
         updateImagesEl.replaceChildren()
@@ -218,15 +265,17 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
           validHttps = false
         }
         if (state.status === 'ready') {
-          updateDownloadBtn.textContent = 'Установить и перезапустить'
+          updateDownloadBtn.textContent = state.installMode === 'external' ? 'Открыть установщик' : 'Установить и перезапустить'
           updateDownloadBtn.disabled = false
           updateDownloadBtn.hidden = false
         } else if (state.status === 'downloading' || state.status === 'installing') {
-          updateDownloadBtn.textContent = state.status === 'installing' ? 'Установка…' : 'Загрузка…'
-          updateDownloadBtn.disabled = true
+          const canPause = state.status === 'downloading' && Boolean(window.api?.updates?.pause)
+          updateDownloadBtn.textContent = state.status === 'installing' ? 'Установка…' : canPause ? 'Пауза' : 'Загрузка…'
+          updateDownloadBtn.disabled = !canPause
           updateDownloadBtn.hidden = false
         } else {
-          updateDownloadBtn.textContent = activeHasDirectDownload ? 'Скачать и обновить' : 'Скачать обновление'
+          updateDownloadBtn.textContent = state.status === 'paused' ? 'Продолжить загрузку' :
+            retry ? 'Повторить загрузку' : 'Скачать обновление'
           updateDownloadBtn.disabled = false
           updateDownloadBtn.hidden = !activeHasDirectDownload && !validHttps
         }
@@ -234,7 +283,7 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       return
     }
     if (updateDetailsEl) updateDetailsEl.hidden = true
-    if (updateNotesEl) updateNotesEl.textContent = ''
+    if (updateNotesEl) renderReleaseNotes(updateNotesEl, '')
     if (updateImagesEl) {
       updateImagesEl.replaceChildren()
       updateImagesEl.hidden = true
@@ -251,7 +300,11 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       void updater.installAndRestart()
       return
     }
-    if (activeUpdateStatus === 'available' && activeHasDirectDownload && updater.download) {
+    if (activeUpdateStatus === 'downloading') {
+      void updater.pause?.()
+      return
+    }
+    if (['available', 'paused', 'error'].includes(activeUpdateStatus) && activeHasDirectDownload && updater.download) {
       void updater.download()
       return
     }
@@ -319,12 +372,16 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     try {
       const state = await updater.check()
       applyUpdateState(state)
-      if (state.status === 'available') {
+      if (state.checkError || state.status === 'error') {
+        showStatus(state.checkError || state.error || 'Не удалось проверить обновления', 'error')
+      } else if (state.status === 'available') {
         showStatus(`Доступна версия ${state.latestVersion || 'новая'}`, 'success')
-      } else if (state.status === 'error') {
-        showStatus(state.error || 'Не удалось проверить обновления', 'error')
-      } else {
+      } else if (state.status === 'ready') {
+        showStatus(`Версия ${state.latestVersion || ''} готова к установке`.trim(), 'success')
+      } else if (state.status === 'up-to-date') {
         showStatus(`Установлена актуальная версия ${state.currentVersion || FALLBACK_APP_VERSION}`, 'success')
+      } else {
+        showStatus(appVersionStatusEl?.textContent || 'Проверка обновлений завершена', 'neutral')
       }
     } catch (error) {
       showStatus(error instanceof Error ? error.message : 'Не удалось проверить обновления', 'error')

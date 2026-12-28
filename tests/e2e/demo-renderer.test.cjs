@@ -4028,10 +4028,19 @@ rendererTest('manual stop resumes the same reply only for the matching journal',
   await send.click()
   await page.locator('.resume-warning').waitFor()
   assert.equal(await page.evaluate(() => window.__resumes.length), 0)
-  await page.evaluate(() => { window.__journal.requestId = window.__chatCalls[0].requestId })
+  await page.evaluate(() => {
+    window.__journal.requestId = window.__chatCalls[0].requestId
+    window.__journal.active = true
+    window.__journalReads = 0
+    window.api.agent.getJournal = async () => {
+      window.__journalReads++
+      return { ...window.__journal, active: window.__journalReads <= 2 }
+    }
+  })
   await send.click()
   await page.waitForFunction(() => window.__resumes.length === 1)
   assert.equal(await send.getAttribute('data-stop'), 'true')
+  assert.ok(await page.evaluate(() => window.__journalReads >= 3))
   assert.equal(await page.evaluate(() => window.__resumes[0].expectedRunId), 'run-1')
   await page.evaluate(() => {
     const requestId = window.__resumes[0].requestId
@@ -7585,4 +7594,73 @@ rendererTest('model handoff works on restart and keeps the full history if reque
   await page.waitForFunction(() => window.__chatCalls.length === 2)
   const calls = await page.evaluate(() => window.__chatCalls)
   assert.deepEqual(calls[0].history, calls[1].history)
+})
+
+rendererTest('release notes render safe Markdown in the update dialog', async page => {
+  await page.addInitScript(() => {
+    window.api = { updates: {
+      getState: async () => ({
+        status: 'ready', latestVersion: '0.3.0', downloadUrl: 'https://zipply.my/file.deb', installMode: 'external',
+        releaseNotes: [
+          '## Что изменилось', '', '- **Быстрее**', '- Убрали `лишнее`', '',
+          '[Подробнее](https://zipply.my/) [Опасная](javascript:alert(1))',
+          '<img src=x onerror=alert(1)>',
+        ].join('\n'),
+      }),
+    } }
+  })
+  await page.goto(rendererUrl)
+  await page.locator('#update-banner-action').click()
+  const notes = page.locator('#update-dialog-notes')
+  assert.equal(await notes.locator('h2').textContent(), 'Что изменилось')
+  assert.equal(await notes.locator('li strong').textContent(), 'Быстрее')
+  assert.equal(await notes.locator('li code').textContent(), 'лишнее')
+  assert.equal(await notes.locator('a').count(), 1)
+  assert.equal(await notes.locator('a').getAttribute('target'), '_blank')
+  assert.equal(await notes.locator('img').count(), 0)
+  assert.equal(await page.locator('#update-dialog-install').textContent(), 'Открыть установщик')
+})
+
+rendererTest('update banner pauses and resumes the package download', async page => {
+  await page.addInitScript(() => {
+    const base = { latestVersion:'0.3.0', downloadUrl:'https://zipply.my/file.deb', progressPercent:40 }
+    let emit
+    window.api = { updates:{
+      getState:async () => ({ ...base, status:'downloading' }),
+      onStateChanged:listener => { emit=listener },
+      pause:async () => emit({ ...base, status:'paused' }),
+      download:async () => emit({ ...base, status:'downloading' }),
+    } }
+  })
+  await page.goto(rendererUrl)
+  const action = page.locator('#update-banner-download')
+  await action.filter({ hasText:'Пауза' }).click()
+  await action.filter({ hasText:'Продолжить' }).click()
+  await action.filter({ hasText:'Пауза' }).waitFor()
+})
+
+rendererTest('offline update checks keep install available and show the last successful check', async page => {
+  await page.addInitScript(() => {
+    const ready = {
+      currentVersion: '0.2.8', latestVersion: '0.3.0', status: 'ready',
+      downloadUrl: 'https://zipply.my/file.deb', checkedAt: Date.UTC(2026, 11, 1, 16), installMode: 'external'
+    }
+    window.__installerOpens = 0
+    window.api = { updates: {
+      getState: async () => ready,
+      check: async () => ({ ...ready, checkError: 'Не удалось проверить обновления на сервере.' }),
+      installAndRestart: async () => { window.__installerOpens++; return { ok: true } }
+    } }
+  })
+  await page.goto(rendererUrl)
+  await page.locator('#sidebar-profile').click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
+  const checkError = 'Не удалось проверить обновления на сервере.'
+  await page.locator('#settings-update-check').click()
+  const status = page.locator('#settings-app-version-status')
+  await status.filter({ hasText: checkError }).waitFor()
+  assert.match(await status.textContent(), /Последняя успешная проверка/)
+  assert.equal(await page.locator('.settings-status').textContent(), checkError)
+  await page.locator('#settings-update-download').click()
+  assert.equal(await page.evaluate(() => window.__installerOpens), 1)
 })

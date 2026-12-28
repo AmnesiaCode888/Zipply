@@ -1,4 +1,4 @@
-import type { PersistedChatSession } from '../shared/chatSession'
+import type { ChatSessionSummary, PersistedChatSession } from '../shared/chatSession'
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { TELEGRAM_CHANNELS, type TelegramBotState, type TelegramSettingsActionResult } from '../shared/telegram'
 import type { AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
@@ -136,6 +136,7 @@ const api = {
     getState: (): Promise<UpdateState> => ipcRenderer.invoke('updates:getState'),
     check: (): Promise<UpdateState> => ipcRenderer.invoke('updates:check'),
     download: (): Promise<UpdateState> => ipcRenderer.invoke('updates:download'),
+    pause: (): Promise<UpdateState> => ipcRenderer.invoke('updates:pause'),
     installAndRestart: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('updates:installAndRestart'),
     setPreferences: (patch: Partial<UpdatePreferences>): Promise<UpdateState> => ipcRenderer.invoke('updates:setPreferences', patch),
     openDownload: (): Promise<void> => ipcRenderer.invoke('updates:openDownload'),
@@ -281,10 +282,13 @@ const api = {
       ipcRenderer.invoke('workspace:saveImage', { folderPath, name, bytes }),
     readImage: (folderPath: string, imagePath: string): Promise<{ dataUrl?: string; error?: string }> =>
       ipcRenderer.invoke('workspace:readImage', { folderPath, imagePath }),
-    saveAttachment: (folderPath: string, name: string, bytes: Uint8Array): Promise<{ attachment?: ChatAttachment; error?: string }> =>
+    recognizePdfPage: (bytes: Uint8Array, language: string) => ipcRenderer.invoke('workspace:recognizePdfPage', { bytes, language }),
+    saveAttachment: (folderPath: string, name: string, bytes: Uint8Array): Promise<{ attachment?: ChatAttachment; error?: string; warning?: string }> =>
       ipcRenderer.invoke('workspace:saveAttachment', { folderPath, name, bytes }),
     deleteAttachment: (folderPath: string, relativePath: string): Promise<{ deleted?: boolean; error?: string }> =>
       ipcRenderer.invoke('workspace:deleteAttachment', { folderPath, relativePath }),
+    availableDraftAttachments: (folderPath: string, paths: string[]): Promise<string[]> =>
+      ipcRenderer.invoke('workspace:availableDraftAttachments', { folderPath, paths }),
     readAttachmentBytes: (folderPath: string, relativePath: string): Promise<{ bytes?: Uint8Array; mime?: string; error?: string }> =>
       ipcRenderer.invoke('workspace:readAttachmentBytes', { folderPath, relativePath }),
     openAttachment: (folderPath: string, relativePath: string, mode?: 'open' | 'reveal'): Promise<{ opened?: boolean; revealed?: boolean; error?: string }> =>
@@ -297,6 +301,10 @@ const api = {
       ipcRenderer.invoke('workspace:readClipboardFiles'),
     initializeSessions: (legacy?: string | null): Promise<{ sessions: PersistedChatSession[]; errors: string[] }> =>
       ipcRenderer.invoke('workspace:initializeSessions', legacy),
+    initializeSessionSummaries: (legacy?: string | null): Promise<{ sessions: ChatSessionSummary[]; errors: string[] }> =>
+      ipcRenderer.invoke('workspace:initializeSessionSummaries', legacy),
+    readSession: (id: string): Promise<PersistedChatSession | null> =>
+      ipcRenderer.invoke('workspace:readSession', id),
     defaultDir: ipcRenderer.sendSync('workspace:defaultDir') as string,
     defaultProjectsDir: ipcRenderer.sendSync('workspace:defaultProjectsDir') as string,
     create: (sessionId: string, title?: string, customPath?: string): Promise<{ success: boolean; folderPath?: string; error?: string }> =>
@@ -315,8 +323,8 @@ const api = {
       ipcRenderer.invoke('workspace:getDefaultDir'),
     watch: (folderPath: string): void => ipcRenderer.send('workspace:watch', { folderPath }),
     unwatch: (folderPath: string): void => ipcRenderer.send('workspace:unwatch', { folderPath }),
-    onUpdated: (callback: (payload: { folderPath: string }) => void): (() => void) => {
-      const listener = (_: unknown, payload: { folderPath: string }) => callback(payload)
+    onUpdated: (callback: (payload: { folderPath: string; mode?: 'live' | 'polling' | 'offline' }) => void): (() => void) => {
+      const listener = (_: unknown, payload: { folderPath: string; mode?: 'live' | 'polling' | 'offline' }) => callback(payload)
       ipcRenderer.on('workspace:updated', listener)
       return () => ipcRenderer.removeListener('workspace:updated', listener)
     }

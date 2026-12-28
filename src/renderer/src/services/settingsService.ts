@@ -215,10 +215,9 @@ export function saveSettings(settings: AppSettings): boolean {
   }
 }
 
-export function resetAppSettings(): AppSettings {
+export function resetAppSettings(): AppSettings | null {
   const defaults: AppSettings = { ...DEFAULT_SETTINGS }
-  saveSettings(defaults)
-  return defaults
+  return saveSettings(defaults) ? defaults : null
 }
 
 let cachedUserPromptPath = ''
