@@ -8,21 +8,20 @@
 
   # Zipply
 
-  **Автономная десктопная AI-среда разработки**
+  **ИИ-агент для программирования на Windows и Linux**
 
-  [![Website](https://img.shields.io/badge/Сайт-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my)
-  [![Version](https://img.shields.io/badge/Версия-0.2.2-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
+  [![Website](https://img.shields.io/badge/Сайт-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my/ru?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)
+  [![Version](https://img.shields.io/github/v/release/AmnesiaCode888/Zipply?color=1E293B&style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
   [![Telegram](https://img.shields.io/badge/Telegram-@zipplyai-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/zipplyai)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Electron](https://img.shields.io/badge/Electron-33-1E293B?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 
   <p>
-    Десктопный AI-ассистент разработчика с оркестрацией субагентов, гибкими уровнями доступа,<br/>
-    встроенным терминалом и просмотром изменений.
+    Откройте папку проекта, поручите агенту правку и проверьте изменения по строкам.<br/>Запускайте тесты в терминале, подключайте OpenRouter и управляйте задачами через Telegram.
   </p>
 
   <p>
-    <a href="https://zipply.my">
+    <a href="https://zipply.my/ru?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_ru">
       <img src="https://img.shields.io/badge/Скачать_на-zipply.my-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Скачать на zipply.my" />
     </a>
     &nbsp;
@@ -34,6 +33,19 @@
 </div>
 
 ---
+
+## Первая правка с Zipply
+
+1. Установите [Zipply Desktop](https://zipply.my/ru?utm_source=github&utm_medium=referral&utm_campaign=readme_ru), выберите модель и откройте копию папки [examples/first-edit](examples/first-edit). Для проверки нужен Node.js 22.
+2. Отправьте агенту задание «В greeting.mjs убери пробелы по краям имени. Для пустого имени используй Guest. Добавь тест для строки из пробелов и запусти node --test».
+3. В панели изменений проверьте правку и новый тест. Все тесты должны пройти. Чтобы вернуться к исходному примеру, откатите изменения только этих двух файлов.
+
+[Telegram](https://zipply.my/ru/guides/telegram-coding-agent?utm_source=github&utm_medium=referral&utm_campaign=readme_ru) · [OpenRouter](https://zipply.my/ru/guides/openrouter-coding-agent?utm_source=github&utm_medium=referral&utm_campaign=readme_ru) · [MCP](https://zipply.my/ru/guides/mcp?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)
+
+[Последний релиз](https://github.com/AmnesiaCode888/Zipply/releases/latest)
+
+<details>
+<summary>Предыдущие обновления</summary>
 
 ## Что нового в v0.2.2
 
@@ -54,7 +66,7 @@
 - **Встроенные просмотрщики файлов и чекпоинты.** Просмотр PDF, DOCX, PPTX, XLSX/CSV, ZIP-архивов, Jupyter-ноутбуков, аудио, SVG и SQLite прямо в приложении, а также чекпоинты рабочей папки и откат изменений.
 - **Обновлённый интерфейс и настройки.** Переработанный лёгкий интерфейс на TypeScript + CSS, полноэкранные настройки с поиском, темы оформления, live steer, сетки вложений и баннер обновлений.
 
----
+</details>
 
 ## Возможности
 
@@ -69,9 +81,9 @@
 
 ## Скачивание
 
-Текущая версия: **`v0.2.2`**. Готовые сборки для **Windows** (установщик `.exe` NSIS) и **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) доступны на официальных страницах:
+Готовые сборки для **Windows** (установщик `.exe` NSIS) и **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) доступны на официальных страницах:
 
-* **Официальный сайт**: [zipply.my](https://zipply.my)
+* **Официальный сайт**: [zipply.my](https://zipply.my/ru?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)
 * **GitHub Releases**: [github.com/AmnesiaCode888/Zipply/releases](https://github.com/AmnesiaCode888/Zipply/releases)
 
 > [!NOTE]
@@ -114,7 +126,7 @@ npm run test:e2e        # Сборка и запуск E2E-тестов (Playwri
 
 ## Сообщество и контакты
 
-* **Сайт**: [zipply.my](https://zipply.my)
+* **Сайт**: [zipply.my](https://zipply.my/ru?utm_source=github&utm_medium=referral&utm_campaign=readme_ru)
 * **Telegram**: [@zipplyai](https://t.me/zipplyai)
 * **Email**: [support@zipply.my](mailto:support@zipply.my)
 

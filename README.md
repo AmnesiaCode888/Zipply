@@ -8,20 +8,20 @@
 
   # Zipply
 
-  **Autonomous Desktop AI Coding Workspace**
+  **Desktop AI coding agent for Windows and Linux**
 
-  [![Website](https://img.shields.io/badge/Website-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my)
-  [![Version](https://img.shields.io/badge/Version-0.2.2-1E293B?style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
+  [![Website](https://img.shields.io/badge/Website-zipply.my-2563EB?style=flat-square&logo=googlechrome&logoColor=white)](https://zipply.my?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
+  [![Version](https://img.shields.io/github/v/release/AmnesiaCode888/Zipply?color=1E293B&style=flat-square&logo=github&logoColor=white)](https://github.com/AmnesiaCode888/Zipply/releases)
   [![Telegram](https://img.shields.io/badge/Telegram-@zipplyai-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/zipplyai)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Electron](https://img.shields.io/badge/Electron-33-1E293B?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 
   <p>
-    Desktop AI coding workspace with file tools, command approvals, an integrated terminal, and a changes panel.
+    Open a project folder, ask the agent to edit a file and review the diff line by line.<br/>Run tests in the terminal, connect OpenRouter and manage tasks from Telegram.
   </p>
 
   <p>
-    <a href="https://zipply.my">
+    <a href="https://zipply.my?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">
       <img src="https://img.shields.io/badge/Download_at-zipply.my-2563EB?style=for-the-badge&logo=windows&logoColor=white" alt="Download at zipply.my" />
     </a>
     &nbsp;
@@ -33,6 +33,19 @@
 </div>
 
 ---
+
+## Your first edit
+
+1. Install [Zipply Desktop](https://zipply.my?utm_source=github&utm_medium=referral&utm_campaign=readme_en), choose a model and open a copy of [examples/first-edit](examples/first-edit). Use Node.js 22 for the tests.
+2. Ask the agent “In greeting.mjs, trim the name and use Guest for an empty name. Add a test for a whitespace-only string and run node --test.”
+3. Review the diff and the new test in the changes panel. All tests should pass. To reset the example, discard changes to just those two files.
+
+[Telegram](https://zipply.my/guides/telegram-coding-agent?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [OpenRouter](https://zipply.my/guides/openrouter-coding-agent?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [MCP](https://zipply.my/guides/mcp?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
+
+[Latest release](https://github.com/AmnesiaCode888/Zipply/releases/latest)
+
+<details>
+<summary>Earlier updates</summary>
 
 ## What's New in v0.2.2
 
@@ -53,7 +66,7 @@
 - **In-App File Viewers & Checkpoints.** Built-in viewers for PDF, DOCX, PPTX, XLSX/CSV, ZIP archives, Jupyter notebooks, audio, SVG, and SQLite, plus workspace checkpoints and message revert.
 - **Refreshed UI & Settings.** Clean TypeScript + CSS interface, full-page searchable settings view, appearance themes, live steer, attachment grids, and an in-app update banner.
 
----
+</details>
 
 ## Capabilities
 
@@ -68,9 +81,9 @@
 
 ## Downloads
 
-Current version: **`v0.2.2`**. Pre-built packages for **Windows** (`.exe` NSIS installer) and **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) are distributed via:
+Pre-built packages for **Windows** (`.exe` NSIS installer) and **Linux** (`.AppImage`, `.deb`, `.pkg.tar.zst`) are distributed via:
 
-* **Official Website**: [zipply.my](https://zipply.my)
+* **Official Website**: [zipply.my](https://zipply.my?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
 * **GitHub Releases**: [github.com/AmnesiaCode888/Zipply/releases](https://github.com/AmnesiaCode888/Zipply/releases)
 
 > [!NOTE]
@@ -119,7 +132,7 @@ npm run test:e2e        # Build app and run Playwright E2E tests
 
 ## Community & Contacts
 
-* **Website**: [zipply.my](https://zipply.my)
+* **Website**: [zipply.my](https://zipply.my?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
 * **Telegram**: [@zipplyai](https://t.me/zipplyai)
 * **Email**: [support@zipply.my](mailto:support@zipply.my)
 
@@ -131,10 +144,10 @@ This project is distributed under the **Business Source License 1.1 (BSL 1.1)** 
 * **Non-Commercial & Evaluation Use**: Free for personal, academic, and evaluation purposes.
 * **Commercial Use**: Production, SaaS, or commercial deployment requires a commercial license from the author (`support@zipply.my` / [@zipplyai](https://t.me/zipplyai)).
 
-### Распознавание сканов PDF
+### OCR for scanned PDFs
 
-В предпросмотре PDF выберите страницу, язык и нажмите «Распознать страницу». Desktop запускает локальный Tesseract через PATH. Для русского и английского нужны языковые пакеты rus и eng. После установки перезапустите приложение. На обработку страницы отводится 30 секунд. Распознанный текст доступен для поиска и копирования до закрытия просмотра. Чтобы передать его агенту, вставьте текст в сообщение.
+Choose a page and language in the PDF preview and start text recognition. Zipply runs Tesseract locally from PATH. Install the rus and eng language packs for Russian and English, then restart Zipply. Each page has a 30-second limit. You can search or copy recognized text until you close the preview. Paste the text into a message to share it with the agent.
 
-### Экспорт сохранённых чатов
+### Export saved chats
 
-В разделе «Система и данные» нажмите «Экспорт ZIP». В архив попадут сохранённые чаты и доступные вложения. Если файлы недоступны, приложение покажет список и запросит подтверждение. Архив с пропусками использует формат версии 2. Полные архивы сохраняют версию 1.
+Open System and data and choose Export ZIP. The archive includes saved chats and available attachments. If any files are unavailable, Zipply lists them and asks for confirmation. Partial archives use format version 2. Complete archives retain version 1.
