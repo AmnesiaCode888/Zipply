@@ -61,13 +61,24 @@ jobs:
             "BUILD_NUMBER=$($Matches[1])" >> $env:GITHUB_ENV
           }
 
-      - name: Test Windows candidate
+      - name: Use canonical paths for Windows test workspaces
+        id: windows_tests
         if: github.ref == 'refs/heads/release/desktop-0.2.9.5' && runner.os == 'Windows'
         shell: pwsh
         run: |
-          npm test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test --test-concurrency=1 tests/e2e/*.test.cjs
+          # os.tmpdir() can otherwise return an 8.3 alias while realpath returns the long path.
+          $tempPath = node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())"
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $tempPath -PathType Container)) { throw "Invalid temp path" }
+          "TEMP=$tempPath" >> $env:GITHUB_ENV
+          "TMP=$tempPath" >> $env:GITHUB_ENV
+
+      - name: Test Windows candidate
+        if: steps.windows_tests.outcome == 'success'
+        run: npm test
+
+      - name: Test Windows user interface
+        if: "!cancelled() && steps.windows_tests.outcome == 'success'"
+        run: node --test --test-concurrency=1 tests/e2e/*.test.cjs
 
       - name: Build installers (tag release)
         id: installers
