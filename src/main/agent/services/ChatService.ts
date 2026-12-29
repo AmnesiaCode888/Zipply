@@ -152,6 +152,12 @@ export class ChatService {
     let visible = ''
     let outputStarted = false
     let attempts = 0
+    // A managed GET may still recover the same paid generation. Hold its
+    // interrupted usage until we know whether the caller receives an answer.
+    let interrupted: ChatResponse | undefined
+    const requestConfig = dispatch ? {
+      ...config, onDiscardedGeneration: (partial: ChatResponse) => { interrupted = partial }
+    } : config
     const deliver = dispatch ? (chunk: string) => {
       visible += chunk
       onContentChunk?.(chunk)
@@ -168,15 +174,17 @@ export class ChatService {
       async lastAttempt => {
         attempts++
         const result = await this._sendRequest(
-          config, messages, tools, deliver, reasoning, toolChunk, abortSignal, false, dispatch
+          requestConfig, messages, tools, deliver, reasoning, toolChunk, abortSignal, false, dispatch
         )
         // Only a missing terminal marker is a transport failure. Keep the final
         // partial result for history, but never execute its tool calls.
         if (result.status === 'truncated_stream' && !managed && !lastAttempt) {
+          requestConfig.onDiscardedGeneration?.(result)
           throw new Error('Поток ответа модели оборвался до завершения.')
         }
-        if (result.status === 'completed' && !result.content.trim() && !result.toolCalls.length &&
+        if (result.status === 'completed' && !result.content.trim() && !result.toolCalls.length && !result.messageItems?.some(item => item.text.trim()) &&
             (config.requireVisibleOutput || !result.reasoningContent?.trim())) {
+          requestConfig.onDiscardedGeneration?.(result)
           throw Object.assign(new Error('Провайдер вернул пустой ответ.'), { permanent: managed })
         }
         return result
@@ -201,6 +209,7 @@ export class ChatService {
         const result = await attempt()
         if (!config.billing || result.status !== 'truncated_stream') return result
         partial = result
+        interrupted = result
       } catch (error) {
         if (!dispatch.pending || abortSignal?.aborted) throw error
         failure = (error instanceof Error ? error : new Error(String(error))) as ApiHttpError
@@ -212,7 +221,7 @@ export class ChatService {
       }
       try {
         const saved = await dispatch.recover(abortSignal, onContentChunk, partial?.content ?? visible)
-        if (saved) return saved
+        if (saved) return !saved.usage && interrupted?.usage ? { ...saved, usage: interrupted.usage } : saved
       } catch (error) {
         abortSignal?.throwIfAborted()
         // Only a closed, explicitly declined operation with no output earns
@@ -225,6 +234,7 @@ export class ChatService {
             await sleep(error.retryAfterMs, undefined, { signal: abortSignal })
           }
           if (!await dispatch.restartDeclined()) throw error
+          interrupted = undefined
           return execute()
         }
         if (!partial || config.recoverSummary) {
@@ -237,10 +247,17 @@ export class ChatService {
       if (partial) return partial
       throw failure
     }
-    if (!managed || !config.backgroundRequest) return execute()
+    const run = async (): Promise<ChatResponse> => {
+      try { return await execute() }
+      catch (error) {
+        if (interrupted) config.onDiscardedGeneration?.(interrupted)
+        throw error
+      }
+    }
+    if (!managed || !config.backgroundRequest) return run()
     const owner = config.cacheAccount || 'default'
     const previous = background.get(owner)
-    const result = (previous ?? Promise.resolve()).then(execute)
+    const result = (previous ?? Promise.resolve()).then(run)
     const tail = result.then(() => {}, () => {})
     background.set(owner, tail)
     void tail.then(() => {
@@ -414,6 +431,9 @@ export class ChatService {
           signal
         }))
       }
+      const outputLimit = wireBody.max_tokens ?? wireBody.max_output_tokens
+      signal.throwIfAborted()
+      config.beforeGeneration?.(dispatch ? 'admission' : 'dispatch', typeof outputLimit === 'number' ? outputLimit : undefined)
       const response = await (dispatch ? dispatch.post(post, signal) : post())
       if (!response.ok) {
         const recovery = response.status >= 500 ? dispatch?.recovery : undefined
@@ -496,23 +516,35 @@ export class ChatService {
 
       // Some routers return a regular JSON response (including errors) for stream:true.
       const readStream = isStreaming && !response.headers?.get('content-type')?.toLowerCase().includes('application/json')
+      // JSON gives us the whole batch. Let the runner decide how to display
+      // text accompanying a hidden stage proposal before it reaches the UI.
+      const liveContent = readStream ? onContentChunk : undefined
+      const onInterrupted = (partial: ChatResponse): void => {
+        if (partial.usage || partial.content || partial.reasoningContent || partial.toolCalls.length) {
+          config.onDiscardedGeneration?.(partial)
+        }
+      }
       const result = useAnthropicApi
         ? (readStream
-            ? await parseAnthropicStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, deadline)
-            : parseAnthropicJson(await deadline.wait(response.json()), onContentChunk, onReasoningChunk))
+            ? await parseAnthropicStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, deadline, onInterrupted)
+            : parseAnthropicJson(await deadline.wait(response.json()), liveContent, onReasoningChunk))
         : useResponsesApi
           ? (readStream
-              ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, deadline)
-              : await parseResponsesJson(response, onContentChunk, onReasoningChunk, deadline))
+              ? await parseResponsesStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, deadline, onInterrupted)
+              : await parseResponsesJson(response, liveContent, onReasoningChunk, deadline))
           : await parseCompletionsResponse(
               response,
               readStream,
-              onContentChunk,
+              liveContent,
               onReasoningChunk,
               onToolCallChunk,
               config.authMode === 'zipply',
-              deadline
+              deadline,
+              onInterrupted
             )
+      if (!readStream && result.content && !result.toolCalls.some(call => call.name === 'stage_message')) {
+        onContentChunk?.(result.content)
+      }
 
       debugLogger.log('llm', 'response_done', {
         model: cleanModel,
@@ -521,7 +553,7 @@ export class ChatService {
         usage: result.usage,
         contentLength: result.content?.length ?? 0,
         reasoningLength: result.reasoningContent?.length ?? 0,
-        toolCalls: result.toolCalls?.map(c => ({ id: c.id, name: c.name, argumentsJson: c.argumentsJson }))
+        toolCalls: result.toolCalls?.map(c => ({ id: c.id, name: c.name, argumentLength: c.argumentsJson?.length }))
       }, { sessionId, level: 'debug' })
 
       return result

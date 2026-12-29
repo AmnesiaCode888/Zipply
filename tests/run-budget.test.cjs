@@ -30,7 +30,8 @@ test('RunBudget enforces hard per-child token cap and frees unspent reserve on r
 
   first.release()
   assert.equal(parent.remainingTokens(), 8_500)
-  assert.deepEqual(parent.getTreeUsage(), { promptTokens: 900, completionTokens: 600, totalTokens: 1_500, complete: true })
+  assert.deepEqual(parent.getTreeUsage(), { promptTokens: 900, completionTokens: 600, totalTokens: 1_500,
+    childTokens: 1_500, complete: true })
 })
 
 test('RunBudget enforces child hard cap even when parent has no total limit and tracks estimated usage', () => {

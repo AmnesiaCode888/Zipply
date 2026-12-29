@@ -40,8 +40,12 @@ export function fitRejectedHistory(
   const last = messages.findLastIndex(isUser)
   if (last < 1) return undefined
   const older = messages.slice(1, last)
-  const prefix = shortHistory(older) ?? older
-  let changed = prefix !== older
+  // An in-flight correction moves the user boundary past runtime instructions.
+  // They must survive a 413 even when the previous dialogue is shortened.
+  const pinned = older.filter(m => m.name === 'zipply_runtime_context' || m.name === 'zipply_resume_context_v1')
+  const shortened = shortHistory(older.filter(m => !pinned.includes(m)))
+  const prefix = shortened ? [...shortened, ...pinned] : older
+  let changed = !!shortened
   const tail = messages.slice(last).map(message => {
     if (message.role !== 'tool' || typeof message.content !== 'string' || message.content.length <= 8192) return message
     changed = true

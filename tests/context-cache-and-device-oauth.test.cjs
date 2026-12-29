@@ -325,7 +325,7 @@ test('finished text survives delayed settlement or release without a second POST
 test('an explicit uncharged refusal can be replaced once, with a new journaled key and no output', async () => {
   const {ChatService} = load('src/main/agent/services/ChatService.ts')
   const closed = {status:'released', charge_nano:0, settled:12345, retrySafe:true}
-  for (const scenario of ['lost', '409', 'twice', 'uncertain', 'charged', 'partial', 'tool', 'one-attempt']) {
+  for (const scenario of ['lost', '409', 'twice', 'uncertain', 'consent', 'charged', 'partial', 'tool', 'one-attempt']) {
     const calls = [], journal = []
     const result = ChatService.chat({
       authMode:'zipply', model:'test', billing:{id:'task', source:'balance'}, retryBaseDelayMs:0,
@@ -334,7 +334,8 @@ test('an explicit uncharged refusal can be replaced once, with a new journaled k
         const key = init.headers['Idempotency-Key']
         calls.push([init.method, key])
         if (init.method === 'GET') return Response.json({
-          ...closed, ...(scenario === 'uncertain' ? {retrySafe:undefined} : scenario === 'charged' ? {charge_nano:1} : {})
+          ...closed, ...(scenario === 'consent' ? {next_action:'ask_before_retry'} : {}),
+          ...(scenario === 'uncertain' ? {retrySafe:undefined} : scenario === 'charged' ? {charge_nano:1} : {})
         })
         if (calls.length > 1 && scenario !== 'twice') return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
         if (scenario === '409') return Response.json({error:{code:'request_released'}},{status:409})
@@ -353,8 +354,7 @@ test('an explicit uncharged refusal can be replaced once, with a new journaled k
       replaced ? ['POST','GET','POST','GET'] : ['POST','GET'], scenario)
     assert.equal(calls[0][1], calls[1][1])
     if (replaced) assert.notEqual(calls[0][1], calls[2][1])
-    assert.deepEqual(journal, [calls[0][1], ...(scenario === 'charged' ? [] : [null]),
-      ...(replaced ? [calls[2][1]] : []), ...(scenario === 'twice' ? [null] : [])])
+    assert.deepEqual(journal, [calls[0][1], ...(replaced ? [null, calls[2][1]] : [])], scenario)
   }
 })
 

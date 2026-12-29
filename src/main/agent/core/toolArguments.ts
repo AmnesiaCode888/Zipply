@@ -7,3 +7,13 @@ export function executionArgumentKey(raw: string): string {
     return JSON.stringify(args)
   } catch { return raw }
 }
+
+// For no-progress detection only. Do not reorder actual arguments or alter cache keys.
+export function progressArgumentKey(raw: string): string {
+  const key = executionArgumentKey(raw)
+  try {
+    const args = JSON.parse(key)
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return key
+    return JSON.stringify(Object.keys(args).sort().map(k => [k, args[k]]))
+  } catch { return key }
+}

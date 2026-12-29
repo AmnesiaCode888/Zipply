@@ -2,6 +2,7 @@ import { zipplyFundingFailure } from '../../shared/apiError'
 import { RENDERER_INTERRUPTED, stopByUser, wasStoppedByUser } from '../agent/core/runTelemetry'
 import { checkOperation, hasSavedAnswer } from './operationStatus'
 import { validSummary } from '../agent/core/CompactionSummary'
+import { TurnMessages } from '../agent/core/TurnMessages'
 import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
@@ -16,11 +17,15 @@ import type { ChatConfig } from '../agent/services/chat/types'
 import type { SandboxAccessMode } from '../../shared/sandbox'
 import { isAgentProfileId } from '../../shared/agentProfiles'
 import { repeatsPendingTurn } from '../agent/core/journalHistory'
+import { newSteer, steerPayload, versionSteer, type JournalSteer } from '../agent/core/journalSteers'
 import type { JournalReconciliation, RunJournalRecord, RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from './changes/WorkspaceChangesService'
 import type { AgentEventSink, AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
 import type { ScheduledTaskStore } from './ScheduledTaskStore'
 import { SubagentManager, TeamControlTool } from '../agent/services/SubagentManager'
+import { updateAccessMode } from '../agent/core/RunAccess'
+import { restoreWorkerChanges } from '../agent/core/TeamExecution'
+import { harnessExperiments } from '../agent/core/HarnessExperiments'
 import type { ToolBase } from '../agent/core/ToolBase'
 import type { UserPromptStore } from './UserPromptStore'
 import type { McpConfigStore } from './mcp/McpConfigStore'
@@ -66,6 +71,8 @@ export class AgentRunService {
     runId: string
     controller: AbortController
     queue: AgentSteerPayload[]
+    sealed?: boolean
+    persist: (entry: JournalSteer) => void
     steerListeners: Set<() => void>
   }>()
   private watchedSenders = new Set<number>()
@@ -168,7 +175,8 @@ export class AgentRunService {
           .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
           .map((item) => path.resolve(item.trim()))
       : []
-    const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig, trustedFolders: runTrustedFolders }
+    const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig, trustedFolders: runTrustedFolders,
+      harnessExperiments: harnessExperiments() }
     if (resume?.record.taskState.planMode) runSettings.planMode = true
     if (scheduled) {
       if (runSettings.accessMode !== 'read-only') runSettings.accessMode = 'confirm'
@@ -198,10 +206,22 @@ export class AgentRunService {
       }
     }
     this.activeControllers.set(requestKey, controller)
+    this.activeRunConfigs.set(requestKey, { senderId: sender.id, config: runSettings, scheduled })
     const steerQueue: AgentSteerPayload[] = []
     const steerListeners = new Set<() => void>()
+    const startupSteers: JournalSteer[] = []
+    let journalReady = false
+    const persist = (entry: JournalSteer): void => {
+      if (!sessionId || !this.journal) return
+      if (!journalReady) { startupSteers.push(entry); return }
+      // appendSteer and checkpoint share the same per-session queue. The
+      // matching checkpoint must commit before steer_applied is emitted.
+      void this.journal.appendSteer(sessionId, entry, runId).catch(() => {
+        send({ type: 'assistant_commentary', content: 'Не удалось сохранить уточнение. Проверьте его перед продолжением.' })
+      })
+    }
     if (sessionKey && sessionId) {
-      this.activeSessionSteers.set(sessionKey, { sessionId, requestId, runId, controller, queue: steerQueue, steerListeners })
+      this.activeSessionSteers.set(sessionKey, { sessionId, requestId, runId, controller, queue: steerQueue, persist, steerListeners })
     }
     try { previous?.abort() } catch {}
     try { previousSession?.controller.abort() } catch {}
@@ -300,18 +320,23 @@ export class AgentRunService {
           const last = previousUser((history ?? []).slice(0, -1))
           // A resubmitted identical history can arrive through chat(), e.g.
           // after a renderer restart. Check the original operation first.
-          const sameRequest = managedTurn && prior?.pendingOperation && history && repeatsPendingTurn(prior.history, history)
+          // Older clients sometimes cleared the operation key on a partial reply.
+          const interruptedReply = prior && (prior.pendingOperation ||
+            (managedTurn && prior.status !== 'completed' && prior.partialText))
+          const sameRequest = managedTurn && interruptedReply && history && repeatsPendingTurn(prior.history, history)
+          const unfinished = prior && (interruptedReply || prior.pendingSteers.length ||
+            prior.status === 'running' || prior.status === 'interrupted')
           if (prior && prior.agentId === selectedAgent && prior.workspacePath === workspacePath &&
-            (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted' ||
-              prior.taskState.plan?.some(s => s.status !== 'completed')) &&
+            (unfinished || prior.taskState.plan?.some(s => s.status !== 'completed')) &&
             (sameRequest || (continueRequest && last && previousUser(prior.history) === last)) &&
             !!prior.taskState.planMode === !!runSettings.planMode) {
-            if (prior.pendingOperation || prior.status === 'running' || prior.status === 'interrupted') history = prior.history
+            if (unfinished) history = prior.history
             runSettings.taskState = prior.taskState
             resume = { record: prior, reconciliation: await journal.reconcileDiskState(prior) }
           }
         }
         const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
+          (runSettings.authMode === 'zipply' && resume.record.partialText) || resume.record.pendingSteers.length ||
           resume.record.status === 'running' || resume.record.status === 'interrupted')
         record = await journal.startRun({
           runId,
@@ -327,8 +352,11 @@ export class AgentRunService {
           resumeRunId: resumeInterrupted ? resume?.record.runId : params.resume?.record.runId,
           continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
           recoverCompaction: managedTurn,
+          recall: runSettings.harnessExperiments?.recall,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
+        journalReady = true
+        for (const entry of startupSteers.splice(0)) persist(entry)
         if (record.pendingSummary || record.compactionSummaries) history = record.history
       }
       if (controller.signal.aborted) return
@@ -341,12 +369,18 @@ export class AgentRunService {
         }
       }
       if (controller.signal.aborted) return
-      const tools: ToolBase[] = [new TeamControlTool(team)]
+      const teamMode = runSettings.harnessExperiments?.team
+      const tools: ToolBase[] = teamMode === 'solo' ? [] : [new TeamControlTool(team, false, false, teamMode)]
+      if (runSettings.harnessExperiments?.recall && sessionId) {
+        const { RecallReadTool } = await import('../agent/tools/RecallReadTool')
+        tools.push(new RecallReadTool(sessionId, workspacePath, record?.taskState.readIndex))
+      }
       if (this.changes && sessionId) {
         const { WorkspaceDiffTool } = await import('../agent/tools/WorkspaceDiffTool')
         tools.push(new WorkspaceDiffTool(this.changes, sessionId, workspacePath))
       }
-      if (runSettings.enableCodeMode === true) {
+      if (runSettings.harnessExperiments?.batch === 'code' ||
+          (!runSettings.harnessExperiments?.batch && runSettings.enableCodeMode === true)) {
         const { CodeModeTool } = await import('../agent/tools/CodeModeTool')
         tools.push(new CodeModeTool())
       }
@@ -378,28 +412,39 @@ export class AgentRunService {
       if (journal && sessionId && record) {
         // Starting a resume preserves the key, even if checking its status fails.
         // This keeps the retry button tied to the current request without losing the previous charge.
-        if (record.pendingOperation) {
+        if (record.pendingOperation || (runSettings.authMode === 'zipply' && record.partialText)) {
           if (runSettings.authMode !== 'zipply' || !runSettings.requestTransport || !runSettings.baseUrl) {
             throw new Error('Войдите в Zipply, чтобы проверить оплату предыдущего запроса.')
           }
-          const previous = await checkOperation(runSettings.requestTransport, runSettings.baseUrl,
+          const previous = record.pendingOperation ? await checkOperation(runSettings.requestTransport, runSettings.baseUrl,
             record.pendingOperation, controller.signal, undefined, {
               onPending: () => send({ type: 'operation_wait', summary: !!record.pendingSummary })
-            })
+            }) : undefined
           controller.signal.throwIfAborted()
           if (hasSavedAnswer(previous) && !record.pendingSummary) {
             const partial = record.partialText ?? ''
-            const streamed = previous.answer.startsWith(partial) ? partial : partial.slice(record.operationOffset ?? 0)
-            if (!previous.answer.startsWith(streamed)) {
+            // The provider saves raw text. The journal tracks what the user
+            // actually saw, which may exclude previously delivered paragraphs.
+            const reports = new TurnMessages()
+            reports.restore(record.taskState?.stageSnapshot?.reports)
+            const safe = reports.safeReply(previous.answer)
+            const visible = partial && safe.startsWith(partial) ? safe : reports.visibleReply(safe)
+            const streamed = visible.startsWith(partial) ? partial : partial.slice(record.operationOffset ?? 0)
+            if (!visible.startsWith(streamed)) {
               throw new Error('Сохранённый ответ отличается от показанного текста. Новый запрос не отправлен.')
             }
-            const suffix = previous.answer.slice(streamed.length)
-            const answer: AgentHistoryMessage = { role: 'assistant', content: partial + suffix }
+            const suffix = visible.slice(streamed.length)
+            const answer: AgentHistoryMessage = { role: 'assistant', content: partial + suffix || safe }
             await journal.updateProgress(sessionId, { history: [...record.history, answer], pendingOperation: null, partialText: null }, runId)
             if (suffix) send({ type: 'token', content: suffix })
             send({ type: 'history', messages: [
               { role: 'assistant', name: 'zipply_context_snapshot', content: JSON.stringify(record.history) }, answer
             ] })
+            if (record.pendingSteers.length || steerQueue.length) {
+              // Deliver the already paid answer first. The follow-up remains
+              // resumable without silently starting another paid generation.
+              send({ type: 'assistant_commentary', content: 'Ответ восстановлен. В очереди осталось уточнение. Нажмите «Продолжить», чтобы применить его.' })
+            }
             terminalEvent = { type: 'done' }
             return
           }
@@ -407,10 +452,13 @@ export class AgentRunService {
             record.compactionSummaries = {
               ...record.compactionSummaries, [record.pendingSummary]: previous.answer.trim()
             }
-          } else if (previous?.status !== 'released') {
+          } else {
+            // Resume is not consent to buy another generation, even after a release.
             const proceed = 'Отправить новый запрос'
             const reason = record.pendingSummary && hasSavedAnswer(previous)
               ? 'Сохранённое резюме неполное.'
+              : previous?.status === 'released'
+              ? 'Ответ не завершён или недоступен. Резерв снят.'
               : previous?.status === 'confirmed'
               ? 'Прошлый запрос уже учтён, но ответ не сохранился.'
               : 'На сервере нет сведений об оплате прошлого запроса.'
@@ -418,19 +466,25 @@ export class AgentRunService {
               question: reason + ' Продолжить с последнего сохранённого шага? Новый запрос оплачивается отдельно.',
               options: ['Остановиться', proceed]
             })
+            controller.signal.throwIfAborted()
             if (answer !== proceed) throw new Error('Новый запрос не отправлен. Сохранённый шаг доступен для продолжения.')
           }
           await journal.updateProgress(sessionId, {
             pendingOperation: null, compactionSummaries: record.compactionSummaries
           }, runId)
         }
-        steerQueue.unshift(...record.pendingSteers.map(steer => steer.content))
+        const restored: AgentSteerPayload[] = []
+        for (const steer of record.pendingSteers) {
+          restored.push(steerPayload(await versionSteer(workspacePath, steer, true)))
+        }
+        steerQueue.unshift(...restored)
       }
       const liveConfig: ChatConfig = {
         ...runSettings,
         sessionId,
         backgroundRequest: scheduled,
         compactionSummaries: record?.compactionSummaries,
+        compactionChunkTokens: record?.compactionChunkTokens,
         compactionHistoryLength: record?.compactionHistoryLength,
         onOperationPending: summary => send({ type: 'operation_wait', summary }),
         resumePartialText: record?.partialText,
@@ -441,9 +495,12 @@ export class AgentRunService {
               : '')
           : undefined,
         resumeHasAppliedMutation: resume?.reconciliation.hasAppliedMutation,
+        resumeMutatedPaths: resume?.reconciliation.mutatedPaths,
         workspacePath,
         ...(mcpServersSummary ? { mcpServersSummary } : {}),
         consumeAgentMessages: () => team.consumeParentMessages(),
+        hasRunningTeam: () => team.hasRunning(),
+        closeTeam: () => team.close(),
         beforeTeamFinal: async () => {
           const steer = new AbortController()
           const onSteer = (): void => steer.abort()
@@ -490,6 +547,7 @@ export class AgentRunService {
         confirmAction: this.interactions.createConfirmAction(interactionCtx)
       }
       if (controller.signal.aborted) return
+      if (resume && record) restoreWorkerChanges(liveConfig, record.tools)
       this.activeRunConfigs.set(requestKey, { senderId: sender.id, config: liveConfig, scheduled })
       await runAgent(
         selectedAgent,
@@ -544,20 +602,25 @@ export class AgentRunService {
       if (this.teams.get(requestKey) === team) this.teams.delete(requestKey)
       const finalStatus = lastSummary?.reason === 'cancelled' || controller.signal.aborted
         ? 'cancelled'
-        : lastSummary?.reason === 'incomplete'
-          ? 'incomplete'
-          : lastSummary?.reason === 'completed'
-            ? 'completed'
-            : hadError || lastSummary?.reason === 'error'
-              ? 'error'
-              : 'completed'
+        : lastSummary?.reason === 'error' || (!lastSummary && hadError)
+          ? 'error'
+          : lastSummary && (lastSummary.reason !== 'completed' || lastSummary.taskOutcome === 'unverified')
+            ? 'incomplete'
+            : 'completed'
       if (journal && sessionId) {
+        // A steer accepted before this point is queued ahead of finishRun.
+        // A later submission would otherwise acknowledge an already closed journal.
+        const active = sessionKey && this.activeSessionSteers.get(sessionKey)
+        if (active && active.runId === runId) active.sealed = true
         const journalStatus = controller.signal.reason === RENDERER_INTERRUPTED ? 'interrupted' : finalStatus
         const manualStop = wasStoppedByUser(controller.signal) && lastSummary?.reason !== 'completed'
         const saved = await journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId, manualStop).catch(() => {
           send({ type: 'assistant_commentary', content: 'Не удалось сохранить итог запуска. При возобновлении проверьте состояние файлов.' })
         })
         if (saved?.pending && terminalEvent?.type === 'error') terminalEvent = { ...terminalEvent, pendingOperation: true }
+        if (saved?.pendingSteers && terminalEvent?.type === 'done') {
+          terminalEvent = { ...terminalEvent, pendingSteers: saved.pendingSteers }
+        }
       }
       sender.removeListener('destroyed', onSenderDestroyed)
       try {
@@ -575,8 +638,10 @@ export class AgentRunService {
         if (finalStatus === 'cancelled') send({ type: 'done' })
         else if (terminalEvent) send(terminalEvent)
       }
-      this.activeRunConfigs.delete(requestKey)
-      if (this.activeControllers.get(requestKey) === controller) this.activeControllers.delete(requestKey)
+      if (this.activeControllers.get(requestKey) === controller) {
+        this.activeRunConfigs.delete(requestKey)
+        this.activeControllers.delete(requestKey)
+      }
       if (sessionKey && this.activeSessionSteers.get(sessionKey)?.runId === runId) {
         this.activeSessionSteers.delete(sessionKey)
       }
@@ -590,7 +655,7 @@ export class AgentRunService {
   setAccessMode(senderId: number, accessMode: SandboxAccessMode): void {
     for (const entry of this.activeRunConfigs.values()) {
       if (entry.senderId === senderId && !entry.scheduled) {
-        entry.config.accessMode = accessMode
+        updateAccessMode(entry.config, accessMode)
       }
     }
   }
@@ -601,10 +666,10 @@ export class AgentRunService {
 
   steer(senderId: number, sessionId: string, requestId: string, payload: AgentSteerPayload): boolean {
     const active = this.activeSessionSteers.get(`${senderId}:${sessionId}`)
-    if (!active || active.requestId !== requestId || active.controller.signal.aborted) return false
-    active.queue.push(payload)
-    const journalText = typeof payload === 'string' ? payload : (payload.text || '[Вложение]')
-    void this.journal?.appendSteer(sessionId, journalText, active.runId).catch(() => {})
+    if (!active || active.sealed || active.requestId !== requestId || active.controller.signal.aborted) return false
+    const entry = newSteer(payload)
+    active.persist(entry)
+    active.queue.push(steerPayload(entry))
     this.interactions.rejectApprovalsForRequest(senderId, requestId)
     this.interactions.rejectQuestionsForRequest(senderId, requestId)
     for (const listener of [...active.steerListeners]) {

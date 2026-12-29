@@ -1,4 +1,4 @@
-import { isAgentPlan } from './agentPlan'
+import { isAgentPlan, isPlanTotals } from './agentPlan'
 import type { PersistedChatSession } from './chatSession'
 import { isAgentProfileId } from './agentProfiles'
 import type { AgentContextStatus } from './agentEvents'
@@ -57,6 +57,15 @@ function isAgentUsage(value: unknown): boolean {
     isCount(value.promptTokens) &&
     isCount(value.completionTokens) &&
     isCount(value.totalTokens) &&
+    ['reportedTokens', 'estimatedMissingTokens', 'summaryTokens', 'toolSchemaTokens', 'cumulativeSchemaTokens', 'childTokens']
+      .every(key => value[key] === undefined || isCount(value[key])) &&
+    (value.generationCounts === undefined || (isRecord(value.generationCounts) &&
+      Object.entries(value.generationCounts).every(([key, n]) =>
+        ['primary', 'fallback', 'summary', 'discarded'].includes(key) && isCount(n)))) &&
+    (value.compaction === undefined || (isRecord(value.compaction) &&
+      Object.entries(value.compaction).every(([key, n]) =>
+        ['requests', 'context', 'history', 'forced', 'background', 'beforeTokens', 'afterTokens',
+          'applied', 'local', 'blockedCount', 'blockedTokens'].includes(key) && isCount(n)))) &&
     (value.cachedTokens === undefined || isCount(value.cachedTokens)) &&
     optionalType(value.complete, 'boolean') &&
     optionalType(value.estimated, 'boolean') &&
@@ -77,7 +86,8 @@ function isSubagentMailboxMessage(value: unknown): boolean {
 function isBlock(value: unknown): boolean {
   if (!isRecord(value)) return false
   if (!optionalType(value.roundId, 'string') || !optionalType(value.isActivity, 'boolean') ||
-    !optionalType(value.autoStage, 'boolean') || (value.plan !== undefined && !isAgentPlan(value.plan))) return false
+    !optionalType(value.autoStage, 'boolean') || (value.plan !== undefined && !isAgentPlan(value.plan)) ||
+    (value.planTotals !== undefined && (!value.plan || !isPlanTotals(value.planTotals, value.plan)))) return false
   if (value.type === 'subagent') {
     const a = value.agent
     return isRecord(a) && typeof a.id === 'string' && typeof a.name === 'string' && typeof a.task === 'string' &&

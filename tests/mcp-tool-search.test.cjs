@@ -75,6 +75,38 @@ test('McpToolSearchTool lazily ranks top-5 tools, registers them once, and isola
   assert.equal(registered.length, beforeCount)
 })
 
+test('MCP admission filters read-only, empty matches and bounds the active catalog across noisy searches', async () => {
+  const { McpToolSearchTool } = loadModule('src/main/agent/mcp/McpToolSearchTool.ts')
+  const { Blackboard } = loadModule('src/main/agent/core/Blackboard.ts')
+  const board = new Blackboard()
+  const catalog = new Map()
+  board.setArtifact('registerTools', tools => tools.forEach(t => catalog.set(t.name, t)))
+  board.setArtifact('unregisterTools', tools => tools.forEach(t => catalog.delete(t.name)))
+  let readonly = true
+  board.setArtifact('canExposeTool', t => !readonly || !t.getExecutionPolicy().mutates)
+  const tools = Array.from({ length: 41 }, (_, i) => ({
+    serverId: 'demo', serverName: 'Demo', name: i === 0 ? 'remove_record' : 'query_record_' + i,
+    description: 'fixture', inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: i !== 0 }
+  }))
+  const search = new McpToolSearchTool({ runtime: { listAllEnabledTools: async () => ({ tools, errors: [] }) },
+    getTrustPolicy: () => 'read_only_auto' })
+  const run = query => search.execute(JSON.stringify({ query, limit: 1 }), board)
+  assert.equal((await run('unknownzz')).data.matchedCount, 0)
+  assert.doesNotMatch((await run('remove_record')).formattedContent, /mcp__demo__remove_record/)
+  readonly = false
+  assert.match((await run('remove_record')).formattedContent, /mcp__demo__remove_record/)
+  readonly = true
+  for (let i = 1; i <= 40; i++) {
+    const result = await run('query_record_' + i)
+    assert.ok(catalog.has('mcp__demo__query_record_' + i), result.formattedContent)
+    assert.ok(!catalog.has('mcp__demo__remove_record') && catalog.size <= 15)
+  }
+  assert.ok(!catalog.has('mcp__demo__query_record_1'))
+  await run('query_record_1')
+  assert.ok(catalog.has('mcp__demo__query_record_1'))
+})
+
 test('AgentRunner + AvailablePluginsProvider preserves KV-cache Zone 1A and exposes MCP tools dynamically after tool_search', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zipply-mcp-runner-'))
   const llmRequests = []

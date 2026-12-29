@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import { isSafeAttachmentRelativePath, type ChatAttachment } from '../../../shared/attachments'
+import { isSafeAttachmentRelativePath, isSafeUploadRelativePath, type ChatAttachment } from '../../../shared/attachments'
 import { MAX_ATTACHMENT_BYTES, readAttachmentProbe, saveAttachment } from '../../services/DocumentUploads'
+import { sha256Buffer } from '../../services/pathUtils'
 import { isPathWithinFolder } from '../core/CommandPolicy'
 import type { Blackboard } from '../core/Blackboard'
 import { cleanProgress } from '../core/PlanProgress'
+import { captureAccess } from '../core/RunAccess'
+import type { ChatConfig } from '../services/chat/types'
 import { ToolBase, type ToolApprovalRequest, type ToolExecutionPolicy, type ToolParameterDef, type ToolResult } from '../core/ToolBase'
 import { resolveAndInspectPath } from './fs/fsShared'
 
@@ -16,12 +21,91 @@ export interface StageControlPayload {
   message: string
   previousResult?: string
   attachments?: ChatAttachment[]
+  /** Private, non-enumerable source hints for RunStages deduplication, in attachment order. */
+  attachmentVersions?: string[]
   target?: StageAttachmentTarget
 }
 
 const MAX_STAGE_TEXT_LENGTH = 500
 const MAX_MESSAGE_TEXT_LENGTH = 4000
 const MAX_STAGE_ATTACHMENTS = 10
+const MAX_SAVED_IMPORTS = 16
+
+type SavedImport = { attachment: ChatAttachment; stamp: string; version: string }
+// Never serialize the cache, inherit it from parent boards, or retain file contents.
+const imports = new WeakMap<Blackboard, Map<string, SavedImport>>()
+
+function uploadIdentity(stat: BigIntStats): string | undefined {
+  if (!stat.isFile() || !stat.ino || stat.nlink !== 1n) return undefined
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/')
+}
+
+async function uploadStamp(
+  root: string, attachment: ChatAttachment, signal: AbortSignal, knownDigest?: string
+): Promise<string | undefined> {
+  if (!isSafeUploadRelativePath(attachment.path)) return undefined
+  const file = path.join(root, attachment.path)
+  try {
+    if (await fs.realpath(file) !== file) return undefined
+    const stat = await fs.lstat(file, { bigint: true })
+    const identity = uploadIdentity(stat)
+    if (!identity || Number(stat.size) !== attachment.size || stat.size > MAX_ATTACHMENT_BYTES) return undefined
+    if (knownDigest) return identity + '/' + knownDigest
+
+    signal.throwIfAborted()
+    const flags = process.platform === 'win32' ? 'r' : fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    const handle = await fs.open(file, flags)
+    try {
+      if (uploadIdentity(await handle.stat({ bigint: true })) !== identity || await fs.realpath(file) !== file) return undefined
+      const digest = createHash('sha256')
+      const buffer = Buffer.allocUnsafe(64 * 1024)
+      for (let left = Number(stat.size); left > 0;) {
+        signal.throwIfAborted()
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, left), null)
+        if (!bytesRead) return undefined
+        digest.update(buffer.subarray(0, bytesRead))
+        left -= bytesRead
+      }
+      if (uploadIdentity(await handle.stat({ bigint: true })) !== identity ||
+          uploadIdentity(await fs.lstat(file, { bigint: true })) !== identity ||
+          await fs.realpath(file) !== file) return undefined
+      return identity + '/' + digest.digest('hex')
+    } finally { await handle.close() }
+  } catch {
+    // Missing, replaced or inaccessible copies cannot serve as cached imports.
+    return undefined
+  }
+}
+
+async function importAttachment(
+  board: Blackboard, root: string, source: string, sourceVersion: string, access: ReturnType<typeof captureAccess>
+): Promise<{ attachment: ChatAttachment; version: string }> {
+  if (await fs.realpath(source) !== source) throw new Error('Файл изменился во время прикрепления.')
+  const bytes = await fs.readFile(source, { signal: access.signal })
+  if (access.signal.aborted || access.outdated()) throw new Error('Прикрепление файлов отменено.')
+  if (bytes.length > MAX_ATTACHMENT_BYTES || await fs.realpath(source) !== source) {
+    throw new Error('Файл изменился во время прикрепления.')
+  }
+  const digest = sha256Buffer(bytes)
+  const key = sha256Buffer(JSON.stringify([root, sourceVersion, digest]))
+  const cache = imports.get(board) ?? new Map<string, SavedImport>()
+  const prior = cache.get(key)
+  if (prior && await uploadStamp(root, prior.attachment, access.signal) === prior.stamp) {
+    return { attachment: { ...prior.attachment }, version: prior.version }
+  }
+  if (access.signal.aborted || access.outdated()) throw new Error('Прикрепление файлов отменено.')
+  const attachment = await saveAttachment(root, path.basename(source), bytes)
+  // A repaired link must be deliverable even if the original source is unchanged.
+  const version = prior ? sha256Buffer(key + attachment.id) : key
+  // saveAttachment can normalize images. Fingerprint those after normalization.
+  const stamp = await uploadStamp(root, attachment, access.signal, attachment.kind === 'image' ? undefined : digest)
+  if (stamp && !access.signal.aborted && !access.outdated()) {
+    cache.set(key, { attachment: { ...attachment }, version, stamp })
+    if (cache.size > MAX_SAVED_IMPORTS) cache.delete(cache.keys().next().value!)
+    imports.set(board, cache)
+  }
+  return { attachment, version }
+}
 
 function normalizeStageText(value: unknown): string {
   if (typeof value !== 'string') return ''
@@ -79,12 +163,14 @@ function getTrustedFolders(blackboard: Blackboard, rawConfigFolders: unknown): s
 async function ensurePermittedExternalPath(
   blackboard: Blackboard,
   actualPath: string,
-  workspaceRoot: string
+  workspaceRoot: string,
+  access: ReturnType<typeof captureAccess>,
+  pendingGrants: string[]
 ): Promise<boolean> {
   const config = blackboard.getArtifact('config') as {
     accessMode?: string
     trustedFolders?: unknown
-    confirmAction?: (req: ToolApprovalRequest) => Promise<boolean>
+    confirmAction?: (req: ToolApprovalRequest, signal?: AbortSignal) => Promise<boolean>
   } | undefined
 
   if (config?.accessMode === 'unrestricted') {
@@ -106,19 +192,18 @@ async function ensurePermittedExternalPath(
     }
   }
 
-  if (!config?.confirmAction) return false
-  const approved = await config.confirmAction({
+  const confirm = config?.confirmAction
+  if (!confirm) return false
+  const approved = await access.confirm(signal => confirm({
     kind: 'file',
     command: 'Прикрепление внешнего файла',
     target: actualPath,
     cwd: workspaceRoot,
     details: 'Файл за пределами рабочей папки будет скопирован во вложения чата.'
-  })
-  if (!approved) return false
+  }, signal))
+  if (!approved || access.signal.aborted || access.outdated()) return false
 
-  const nextAllowed = allowedPaths ?? new Set<string>()
-  nextAllowed.add(actualPath)
-  blackboard.setArtifact('allowedExternalReadPaths', nextAllowed)
+  pendingGrants.push(actualPath)
   return true
 }
 
@@ -132,7 +217,7 @@ export class StageMessageTool extends ToolBase {
   }
 
   get description(): string {
-    return 'start/message close prior phase. finish optional.'
+    return 'start: title. message: chat update. finish: optional outcome. attach: paths.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -144,7 +229,7 @@ export class StageMessageTool extends ToolBase {
       },
       message: {
         type: 'string',
-        description: 'Title/outcome <=500, message <=4000.',
+        description: 'Title/result ≤500. Update ≤4000.',
         maxLength: MAX_MESSAGE_TEXT_LENGTH
       },
       previous_result: {
@@ -153,7 +238,6 @@ export class StageMessageTool extends ToolBase {
       },
       attachments: {
         type: 'array',
-        description: 'Paths.',
         items: { type: 'string' },
         maxItems: MAX_STAGE_ATTACHMENTS
       },
@@ -239,7 +323,7 @@ export class StageMessageTool extends ToolBase {
     return null
   }
 
-  async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
+  async execute(argumentsJson: string, blackboard: Blackboard, signal?: AbortSignal): Promise<ToolResult> {
     const validationError = this.validate(argumentsJson)
     const args = parseStageArgs(argumentsJson)
     if (!args || validationError) {
@@ -255,15 +339,21 @@ export class StageMessageTool extends ToolBase {
       : ''
     const rawAttachments = Array.isArray(args.attachments) ? (args.attachments as string[]) : []
 
-    let resolvedAttachments: ChatAttachment[] | undefined
+    const resolvedAttachments: ChatAttachment[] = []
+    const versions: string[] = []
     if (rawAttachments.length > 0) {
+      const access = captureAccess(blackboard.getArtifact<ChatConfig>('config'), signal)
+      const stopped = () => access.signal.aborted || access.outdated()
+      const cancelled = { formattedContent: 'Прикрепление файлов отменено.', error: true }
+      if (stopped()) return cancelled
+      const pendingGrants: string[] = []
       const seenPaths = new Set<string>()
-      const collected: ChatAttachment[] = []
       for (const rawPath of rawAttachments) {
         const trimmed = rawPath.trim()
         let target
         try {
           target = await resolveAndInspectPath(blackboard, trimmed)
+          if (stopped()) return cancelled
         } catch (err) {
           return {
             formattedContent: `Ошибка вложения "${trimmed}": ${err instanceof Error ? err.message : String(err)}`,
@@ -277,7 +367,8 @@ export class StageMessageTool extends ToolBase {
 
         const isWorkspaceAttachment = !target.external && isSafeAttachmentRelativePath(target.relPath)
         if (!isWorkspaceAttachment) {
-          const permitted = await ensurePermittedExternalPath(blackboard, target.actualPath, target.workspaceRoot)
+          const permitted = await ensurePermittedExternalPath(blackboard, target.actualPath, target.workspaceRoot, access, pendingGrants)
+          if (stopped()) return cancelled
           if (!permitted) {
             return {
               formattedContent: `Ошибка вложения "${trimmed}": доступ к файлу вне рабочей папки отклонён.`,
@@ -289,6 +380,7 @@ export class StageMessageTool extends ToolBase {
         let stat
         try {
           stat = await fs.stat(target.actualPath)
+          if (stopped()) return cancelled
         } catch {
           return {
             formattedContent: `Ошибка вложения "${trimmed}": файл не найден.`,
@@ -308,27 +400,38 @@ export class StageMessageTool extends ToolBase {
           }
         }
 
-        if (isWorkspaceAttachment) {
-          collected.push(await readAttachmentProbe(target.actualPath, stat.size, target.relPath))
-        } else {
-          try {
-            const bytes = await fs.readFile(target.actualPath)
-            const imported = await saveAttachment(target.workspaceRoot, path.basename(target.actualPath), bytes)
-            collected.push(imported)
-          } catch (err) {
-            return {
-              formattedContent: `Ошибка вложения "${trimmed}": ${err instanceof Error ? err.message : String(err)}`,
-              error: true
-            }
+        const sourceVersion = sha256Buffer(JSON.stringify([
+          dedupKey, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs
+        ]))
+        try {
+          if (isWorkspaceAttachment) {
+            resolvedAttachments.push(await readAttachmentProbe(target.actualPath, stat.size, target.relPath))
+            versions.push(sourceVersion)
+          } else {
+            const imported = await importAttachment(blackboard, target.workspaceRoot, target.actualPath, sourceVersion, access)
+            resolvedAttachments.push(imported.attachment)
+            versions.push(imported.version)
+          }
+          if (stopped()) return cancelled
+        } catch (err) {
+          if (stopped()) return cancelled
+          return {
+            formattedContent: `Ошибка вложения "${trimmed}": ${err instanceof Error ? err.message : String(err)}`,
+            error: true
           }
         }
       }
-      resolvedAttachments = collected
+      // A cancelled or failed import must not leave new permissions on the shared board.
+      if (pendingGrants.length) {
+        const allowed = blackboard.getArtifact<Set<string>>('allowedExternalReadPaths') ?? new Set<string>()
+        for (const grant of pendingGrants) allowed.add(grant)
+        blackboard.setArtifact('allowedExternalReadPaths', allowed)
+      }
     }
 
     const resolvedTarget: StageAttachmentTarget | undefined = action === 'message'
       ? 'new_message'
-      : resolvedAttachments?.length
+      : resolvedAttachments.length
         ? (explicitTarget ?? (action === 'start' ? 'stage' : 'reply'))
         : undefined
 
@@ -336,12 +439,13 @@ export class StageMessageTool extends ToolBase {
       action,
       message: cleanProgress(message),
       ...(previousResult ? { previousResult: cleanProgress(previousResult) } : {}),
-      ...(resolvedAttachments?.length ? { attachments: resolvedAttachments } : {}),
+      ...(resolvedAttachments.length ? { attachments: resolvedAttachments } : {}),
       ...(resolvedTarget ? { target: resolvedTarget } : {})
     }
+    if (versions.length) Object.defineProperty(stageControl, 'attachmentVersions', { value: versions })
 
     return {
-      formattedContent: resolvedAttachments?.length ? `ok (+${resolvedAttachments.length} влож.)` : 'ok',
+      formattedContent: resolvedAttachments.length ? `ok (+${resolvedAttachments.length} влож.)` : 'ok',
       success: true,
       data: { stageControl }
     }

@@ -86,6 +86,7 @@ export abstract class ToolBase {
 
   getInputSchema?(): Record<string, unknown> | undefined
   getReadOnlyDefinition?(): { description: string; parameters: Record<string, ToolParameterDef> }
+  getPlanningDefinition?(): { description: string; parameters: Record<string, ToolParameterDef> }
   getDefinitionForMode?(mode: 'hybrid' | 'hashline' | 'string'): { description: string; parameters: Record<string, ToolParameterDef> }
 
   get parameters(): Record<string, ToolParameterDef> {
@@ -114,4 +115,7 @@ export abstract class ToolBase {
   validate(_argumentsJson: string): string | null {
     return null
   }
+
+  /** Attach structured recovery details without running a rejected call. */
+  validationFailure?(raw: string, board: Blackboard, reason: string): ToolResult
 }

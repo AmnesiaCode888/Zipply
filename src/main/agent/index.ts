@@ -9,6 +9,8 @@ import { AgentRunner } from './core/AgentRunner'
 import { OpenAiMessage } from './core/ContextCompactor'
 import type { ToolBase } from './core/ToolBase'
 import { ChatConfig } from './services/ChatService'
+import { DiscoverToolsTool } from './tools/DiscoverToolsTool'
+import { AggregateMatchesTool } from './tools/AggregateMatchesTool'
 
 function createRunAgent(baseAgent: AgentBase, tools: readonly ToolBase[]): AgentBase {
   if (tools.length === 0) return baseAgent
@@ -42,13 +44,17 @@ export async function runAgent(
     await fs.mkdir(settings.workspacePath, { recursive: true })
   }
   const baseAgent = agentRegistry.getAgent(agentId || 'zipply')
-  const agent = createRunAgent(baseAgent, tools)
+  const enabled = [...tools]
+  if (settings.harnessExperiments?.deferredTools) enabled.push(new DiscoverToolsTool())
+  if (settings.harnessExperiments?.batch === 'aggregate') enabled.push(new AggregateMatchesTool())
+  const agent = createRunAgent(baseAgent, enabled)
   await AgentRunner.run(agent, history, settings, onEvent, abortSignal)
 }
 
 export const runZipply = runAgent
 
 export * from './core/AgentBase'
+export { harnessExperiments } from './core/HarnessExperiments'
 export * from './core/AgentRegistry'
 export * from './core/AgentRunner'
 export * from './core/Blackboard'

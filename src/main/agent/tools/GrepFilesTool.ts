@@ -28,14 +28,13 @@ export class GrepFilesTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Regex or literal search. Use output_mode=files for broad searches.'
+    return 'Regex/literal, max_results≤200. New cursor, offset=0.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       pattern: {
         type: 'string',
-        description: 'Regex or literal.',
         minLength: 1,
         required: true
       },
@@ -43,10 +42,7 @@ export class GrepFilesTool extends ToolBase {
         type: 'string',
         default: '.'
       },
-      glob: {
-        type: 'string',
-        description: 'e.g. "*.ts".'
-      },
+      glob: { type: 'string' },
       case_sensitive: {
         type: 'boolean',
         default: false
@@ -56,7 +52,7 @@ export class GrepFilesTool extends ToolBase {
         default: false
       },
       context_lines: {
-        type: 'number',
+        type: 'integer',
         minimum: 0,
         maximum: 5,
         default: 0
@@ -67,13 +63,14 @@ export class GrepFilesTool extends ToolBase {
         default: 'content'
       },
       max_results: {
-        type: 'number',
+        type: 'integer',
         minimum: 1,
         maximum: 200,
         default: 80
       },
+      cursor: { type: 'string' },
       offset: {
-        type: 'number',
+        type: 'integer',
         minimum: 0,
         default: 0
       }
@@ -123,6 +120,9 @@ export class GrepFilesTool extends ToolBase {
     }
     if (args.max_results !== undefined && (typeof args.max_results !== 'number' || !Number.isInteger(args.max_results) || args.max_results < 1 || args.max_results > 200)) {
       return 'Ошибка: max_results должен быть целым числом от 1 до 200.'
+    }
+    if (args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor || args.cursor.length > 100)) {
+      return 'Ошибка: неверный cursor.'
     }
     if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isInteger(args.offset) || args.offset < 0)) {
       return 'Ошибка: offset должен быть целым числом >= 0.'
@@ -176,6 +176,7 @@ export class GrepFilesTool extends ToolBase {
           contextLines,
           outputMode,
           maxResults,
+          cursor: args.cursor as string | undefined,
           offset
         },
         abortSignal
@@ -187,7 +188,7 @@ export class GrepFilesTool extends ToolBase {
       }
     }
 
-    if (result.totalMatches === 0) {
+    if (result.totalMatches === 0 && !result.truncated && !args.cursor) {
       const hints: string[] = []
       if (globArg && !globArg.includes('*') && !globArg.includes('?')) {
         const ext = globArg.startsWith('.') ? `*${globArg}` : `*.${globArg}`
@@ -243,16 +244,19 @@ export class GrepFilesTool extends ToolBase {
       }
     }
     const truncated = result.truncated || clipped
-    const nextOffset = truncated && emitted ? offset + emitted : undefined
+    const nextOffset = clipped ? offset + emitted : result.nextOffset
+    const nextCursor = nextOffset === undefined ? result.nextCursor : undefined
     const note = nextOffset !== undefined
       ? `\n\n[Вывод усечён. Продолжение с теми же параметрами: offset=${nextOffset}]`
-      : truncated ? '\n[Обход неполный. Уточните path или glob.]' : ''
+      : nextCursor ? `\n[Обход неполный. Просмотрено путей в окне: ${result.visited}. Продолжите с cursor=${nextCursor}, offset=0]` : ''
     return {
       formattedContent: `Показано: ${emitted} (${fileCount} файл(ов))\n\n${blocks.join('\n')}${note}`,
       success: true,
       noTruncate: true,
       data: { toolIcon: 'search', pattern, totalMatches: result.totalMatches, fileCount, emitted,
-        ...(nextOffset !== undefined ? { nextOffset } : {}), ...(truncated ? { truncated } : {}) }
+        visited: result.visited, ...(nextCursor ? { nextCursor, reason: 'walk_limit' } : {}),
+        ...(nextOffset !== undefined ? { nextOffset, reason: 'output_limit' } : {}),
+        ...(truncated ? { truncated, partial: true } : {}) }
     }
   }
 }

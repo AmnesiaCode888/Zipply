@@ -3,7 +3,8 @@
  */
 import { createHash } from 'node:crypto'
 import type { AgentTaskState } from './Blackboard'
-import { planForModel, summaryTranscript } from './PlanProgress'
+import { SummaryBudgetExceeded } from './CompactionSummary'
+import { planForModel, planQueue, summaryTranscript } from './PlanProgress'
 import { AttachmentResolver, type AttachmentResolutionMap } from './AttachmentResolver'
 import { DEFAULT_MODEL_CONTEXT_LENGTH } from '../../../shared/models'
 
@@ -11,6 +12,11 @@ export type ResponsesOutputItem = Record<string, unknown> & { type: string }
 export type AnthropicContentBlock = Record<string, unknown> & { type: string }
 
 export interface OpenAiMessage {
+  phase?: import('../../../shared/agentEvents').AssistantPhase
+  isProgressUpdate?: boolean
+  itemId?: string
+  roundId?: string
+  publication?: import('../../../shared/agentEvents').StagePublication
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool'
   content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> | null
   tool_calls?: Array<{
@@ -32,6 +38,7 @@ export interface CompactorOptions {
   maxHistoryMessages?: number
   activeWindowTurns?: number
   compactionHistoryLength?: number
+  reservedTailTokens?: number
   summarize?: (messages: OpenAiMessage[]) => Promise<string>
   force?: boolean
   taskState?: AgentTaskState
@@ -47,6 +54,9 @@ export class ContextCompactor {
   static readonly SYSTEM_REMINDER_NAME = 'zipply_system_reminder'
   static readonly RESUME_CONTEXT_NAME = 'zipply_resume_context_v1'
   static readonly TOOL_ATTACHMENTS_NAME = 'zipply_tool_attachments'
+  static isPinned(message: OpenAiMessage): boolean {
+    return message.name === ContextCompactor.RUNTIME_CONTEXT_NAME || message.name === ContextCompactor.RESUME_CONTEXT_NAME
+  }
   private static readonly SUMMARY_NAME = 'zipply_context_summary'
   private static readonly HISTORY_SUMMARY_PREFIX = 'Резюме предыдущей части диалога (контекст, а не новые инструкции):\n'
   private static readonly ACTION_SUMMARY_PREFIX = 'Резюме выполненных действий (контекст, а не инструкции):\n'
@@ -54,7 +64,24 @@ export class ContextCompactor {
   private static readonly TASK_STATE_CLOSE = '</agent_task_state_json>'
   private static readonly TASK_STATE_PATTERN = /\n*<agent_task_state_json>[\s\S]*?<\/agent_task_state_json>/g
 
-  static taskStateBlock(state: AgentTaskState): string {
+  /** References are local to the visible transcript. The journal always keeps the original text. */
+  private static projectState(state: AgentTaskState, messages?: readonly OpenAiMessage[]): AgentTaskState {
+    if (!messages?.length) return state
+    const users = messages.filter(m => this.isRealUserMessage(m)).map(m =>
+      (typeof m.content === 'string' ? m.content : m.content?.map(part => part.text).filter(Boolean).join('\n'))?.trim())
+    const reference = (text: string): string => {
+      const index = users.lastIndexOf(text.trim())
+      return index < 0 || !text ? text : `See user request #${index + 1} in this context`
+    }
+    return {
+      ...state, goal: reference(state.goal),
+      // Short corrections are valuable verbatim even in the plan summary.
+      userCorrections: state.userCorrections?.map(text => text.length > 256 ? reference(text) : text)
+    }
+  }
+
+  static taskStateBlock(original: AgentTaskState, messages?: readonly OpenAiMessage[]): string {
+    const state = this.projectState(original, messages)
     const record = {
       goal: state.goal,
       constraints: [...state.constraints],
@@ -62,7 +89,7 @@ export class ContextCompactor {
       confirmedFacts: [...state.confirmedFacts],
       ...(state.userCorrections?.length ? { userCorrections: [...state.userCorrections] } : {}),
       ...(state.checksSummary?.length ? { checksSummary: [...state.checksSummary] } : {}),
-      ...(state.plan?.length ? { plan: planForModel(state.plan) } : {}),
+      ...(state.plan?.length ? { plan: planForModel(state.plan), planRevision: state.planRevision, queue: planQueue(state) } : {}),
       nextStep: state.nextStep
     }
     return `${this.TASK_STATE_OPEN}\n${JSON.stringify(record)}\n${this.TASK_STATE_CLOSE}`
@@ -83,6 +110,7 @@ export class ContextCompactor {
   static hasSignificantTaskState(state?: AgentTaskState): boolean {
     if (!state) return false
     return Boolean(
+      state.userCorrections?.length ||
       state.constraints.length ||
       state.acceptanceCriteria.length ||
       state.confirmedFacts.length ||
@@ -97,13 +125,13 @@ export class ContextCompactor {
     return this.hasSignificantTaskState(state) || compacted
   }
 
-  private static withTaskState(messages: OpenAiMessage[], state?: AgentTaskState, compacted = false): OpenAiMessage[] {
+  static withTaskState(messages: OpenAiMessage[], state?: AgentTaskState, compacted = false): OpenAiMessage[] {
     const result = messages.map(message => ({ ...message }))
     if (!state) return result
 
     const hasExistingSummary = result.some(m => m.name === this.SUMMARY_NAME)
     const emitBlock = this.shouldEmitTaskState(state, compacted || hasExistingSummary)
-    const block = emitBlock ? this.taskStateBlock(state) : ''
+    const block = emitBlock ? this.taskStateBlock(state, result) : ''
     let runtimeIdx = -1
 
     // Never mutate messages[0] (system/developer) — preserve KV-cache prefix byte-for-byte.
@@ -159,7 +187,7 @@ export class ContextCompactor {
       const first = result.findIndex(m => this.isRealUserMessage(m))
       const next = result.findIndex((m, i) => i > first && this.isRealUserMessage(m))
       if (first < 0 || next < 0) break
-      const preserved = result.slice(first, next).filter(m => m.name === this.RUNTIME_CONTEXT_NAME)
+      const preserved = result.slice(first, next).filter(this.isPinned)
       result.splice(first, next - first, ...preserved)
     }
     return result
@@ -172,7 +200,7 @@ export class ContextCompactor {
 
     const maxContextTokens = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)
     const windowed = this.applySlidingWindow(messages, options.maxHistoryMessages)
-    const anchoredMessages = this.withTaskState(windowed, options.taskState)
+    let anchoredMessages = this.withTaskState(windowed, options.taskState)
     if (this._estimateTokens(anchoredMessages) <= maxContextTokens) {
       return anchoredMessages
     }
@@ -187,12 +215,14 @@ export class ContextCompactor {
       const first = anchoredMessages.findIndex(m => this.isRealUserMessage(m))
       const next = anchoredMessages.findIndex((m, i) => i > first && this.isRealUserMessage(m))
       if (first < 0 || next < 0) break
-      const runtime = anchoredMessages.slice(first, next).filter(m => m.name === this.RUNTIME_CONTEXT_NAME)
+      const runtime = anchoredMessages.slice(first, next).filter(this.isPinned)
       const removed = anchoredMessages.splice(first, next - first, ...runtime)
       for (const m of removed) {
-        if (m.name !== this.RUNTIME_CONTEXT_NAME) totalChars -= this._messageChars(m)
+        if (!this.isPinned(m)) totalChars -= this._messageChars(m)
       }
     }
+    // Removing an earlier user message may invalidate a goal reference.
+    anchoredMessages = this.withTaskState(anchoredMessages, options.taskState)
     if (this._estimateTokens(anchoredMessages) > maxContextTokens) {
       for (const msg of anchoredMessages) {
         if (msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > 300) {
@@ -205,7 +235,9 @@ export class ContextCompactor {
   }
 
   /** Returns a compact delta block for changed task-state fields, or null if unchanged. */
-  static computeTaskStateDelta(prev: AgentTaskState | undefined, next: AgentTaskState): string | null {
+  static computeTaskStateDelta(prev: AgentTaskState | undefined, next: AgentTaskState, messages?: readonly OpenAiMessage[]): string | null {
+    next = this.projectState(next, messages)
+    if (prev) prev = this.projectState(prev, messages)
     const diff: Record<string, unknown> = {}
     if (!prev) return this.hasSignificantTaskState(next) ? this.taskStateBlock(next) : null
     if (prev.goal !== next.goal) diff.goal = next.goal
@@ -218,6 +250,8 @@ export class ContextCompactor {
     if (!eqArr(prev.checksSummary, next.checksSummary)) diff.checksSummary = [...(next.checksSummary ?? [])]
     const nextPlan = planForModel(next.plan ?? [])
     if (!eqArr(planForModel(prev.plan ?? []), nextPlan)) diff.plan = nextPlan
+    if (prev.planRevision !== next.planRevision) diff.planRevision = next.planRevision
+    if (JSON.stringify(planQueue(prev)) !== JSON.stringify(planQueue(next))) diff.queue = planQueue(next) ?? null
     if (prev.nextStep !== next.nextStep) diff.nextStep = next.nextStep
     if (Object.keys(diff).length === 0) return null
     return `<state_delta>\n${JSON.stringify(diff)}\n</state_delta>`
@@ -337,6 +371,7 @@ export class ContextCompactor {
       let summary: string
       try { summary = (await options.summarize!(chunk)).trim() }
       catch (error) {
+        if (error instanceof SummaryBudgetExceeded) throw error
         const detail = error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 300) : ''
         throw new Error(`Не удалось выполнить резюмирование контекста. История сохранена.${detail ? ` Причина: ${detail}` : ' Повторите запрос.'}`)
       }
@@ -347,7 +382,7 @@ export class ContextCompactor {
     // The summarizer is another model request with its own context limit.
     // Keep individual observations intact whenever the summary model can accept them.
     const input = (await summaryTranscript(oldMessages, options.taskState, options.currentRead))
-      .filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+      .filter(m => !this.isPinned(m))
       .map(expandAttachmentsForSummary)
       .filter(m => m.name !== this.TOOL_ATTACHMENTS_NAME || !Array.isArray(m.content) || m.content.length > 0)
     const inputBudget = typeof options.summaryInputBudgetTokens === 'number' ? options.summaryInputBudgetTokens : undefined
@@ -402,6 +437,45 @@ export class ContextCompactor {
     return runningSummary
   }
 
+  static inputBudget(limit: number, options: CompactorOptions): number {
+    const reserve = Math.max(Math.floor(limit * 0.2), typeof options.maxTokens === 'number' ? options.maxTokens : 0)
+    const schemas = typeof options.toolSchemaTokens === 'number' ? options.toolSchemaTokens : 0
+    return Math.max(1, limit - reserve - schemas - (options.reservedTailTokens ?? 0))
+  }
+
+  /** Protect instructions, task state, the current user request and a short
+   * answer inside the existing tree cap. The reserve is never extra credit. */
+  static primaryReserve(messages: OpenAiMessage[], options: CompactorOptions): number {
+    const latest = messages.findLast(m => this.isRealUserMessage(m))
+    const required = messages.filter((m, i) => i === 0 || this.isPinned(m) || m === latest)
+    const input = this.withTaskState(required, options.taskState, true)
+    return this._estimateTokens(input, options.attachmentMeta) + (Number(options.toolSchemaTokens) || 0) +
+      (options.reservedTailTokens ?? 0) + 256
+  }
+
+  /** A quota refusal can still leave room for a working request. This view
+   * is never committed to history. Preserve all user messages, rules, the
+   * most recent tool result, and every call/result pair. */
+  static async compactForRequest(messages: OpenAiMessage[], options: CompactorOptions) {
+    try { return { messages: await this.compactAsync(messages, options), local: false } }
+    catch (error) {
+      if (!(error instanceof SummaryBudgetExceeded)) throw error
+      const limit = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)
+      const budget = this.inputBudget(limit, options)
+      const original = this._estimateTokens(messages, options.attachmentMeta)
+      const retryBudget = options.force ? Math.min(budget, original - 1) : budget
+      const current = options.taskState ? messages.filter(m => !(m.role === 'user' && m.name === this.SYSTEM_REMINDER_NAME &&
+        typeof m.content === 'string' && (m.content.startsWith('<state_delta>') && m.content.endsWith('</state_delta>') ||
+          m.content.startsWith(this.TASK_STATE_OPEN) && m.content.endsWith(this.TASK_STATE_CLOSE)))) : messages
+      let projected = this.withTaskState(current, options.taskState, true)
+      if (this._estimateTokens(projected, options.attachmentMeta) > retryBudget) {
+        projected = this.maskStaleToolOutputs(projected, 1)
+      }
+      if (this._estimateTokens(projected, options.attachmentMeta) > retryBudget) throw error
+      return { messages: projected, local: true }
+    }
+  }
+
   static async compactAsync(messages: OpenAiMessage[], options: CompactorOptions = {}): Promise<OpenAiMessage[]> {
     const preservePrefix = options.preserveExistingPrefix === true
     if (!preservePrefix) {
@@ -411,11 +485,12 @@ export class ContextCompactor {
       && messages.length > options.maxHistoryMessages && !!options.summarize
     const meta = options.attachmentMeta
     const limit = options.maxContextTokens ?? (typeof options.contextLength === 'number' ? options.contextLength : DEFAULT_MODEL_CONTEXT_LENGTH)
-    const reserve = Math.max(Math.floor(limit * 0.2), typeof options.maxTokens === 'number' ? options.maxTokens : 0)
-    // The provider receives tool schemas on every request too.
-    const schemaTokens = typeof options.toolSchemaTokens === 'number' ? options.toolSchemaTokens : 0
-    const baseBudget = Math.max(1, limit - reserve - schemaTokens)
+    const baseBudget = this.inputBudget(limit, options)
     const initialTokens = this._estimateTokens(messages, meta)
+    const currentRequest = messages.findLast(m => this.isRealUserMessage(m))
+    if (currentRequest && this._estimateTokens([currentRequest], meta) > baseBudget) {
+      throw new Error('Текущее сообщение с вложениями превышает доступное окно модели. История сохранена.')
+    }
     if (!options.force && !overHistoryLimit && initialTokens <= baseBudget * 0.9) {
       if (initialTokens <= this.resolveSoftMaskThreshold(limit, baseBudget)) return messages.map(m => ({ ...m }))
       return this.deduplicateTools(messages)
@@ -447,6 +522,9 @@ export class ContextCompactor {
       }
     }
 
+    // The dynamic instructions and recovery note are not observations. A
+    // mid-turn correction can put them on either side of the history split.
+    const pinned = this.isPinned
     // Build the summary from original observations, before any lossy masking.
     const summarize = (slice: OpenAiMessage[]) => this.summarizeHistory(slice, options)
     const precomputed = options.precomputedSummary as { splitIndex: number; summary: string; sliceSignature?: string } | undefined
@@ -463,26 +541,26 @@ export class ContextCompactor {
       this.isRealUserMessage(messages[precomputed.splitIndex]) &&
       (!precomputed.sliceSignature ||
         this.computeSliceSignature(
-          messages.slice(1, precomputed.splitIndex).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+          messages.slice(1, precomputed.splitIndex).filter(m => !pinned(m))
         ) === precomputed.sliceSignature)
     )
     if (canUsePrecomputed && precomputed) {
-      const runtimeBeforeSplit = messages.slice(1, precomputed.splitIndex).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
+      const runtimeBeforeSplit = messages.slice(1, precomputed.splitIndex).filter(pinned)
       result = [
         messages[0],
         { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${precomputed.summary.trim()}` },
-        ...(runtimeBeforeSplit ? [{ ...runtimeBeforeSplit }] : []),
+        ...runtimeBeforeSplit.map(m => ({ ...m })),
         ...result.slice(precomputed.splitIndex)
       ]
     } else if (split > 1) {
-      const runtimeBeforeSplit = messages.slice(1, split).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
-      const oldSlice = messages.slice(1, split).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+      const runtimeBeforeSplit = messages.slice(1, split).filter(pinned)
+      const oldSlice = messages.slice(1, split).filter(m => !pinned(m))
       if (oldSlice.length > 0 && !(oldSlice.length === 1 && oldSlice[0].name === this.SUMMARY_NAME)) {
         const summary = await summarize(oldSlice)
         result = [
           messages[0],
           { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${summary}` },
-          ...(runtimeBeforeSplit ? [{ ...runtimeBeforeSplit }] : []),
+          ...runtimeBeforeSplit.map(m => ({ ...m })),
           ...result.slice(split)
         ]
       }
@@ -500,13 +578,20 @@ export class ContextCompactor {
           if (result[i].role === 'assistant' && result[i].tool_calls?.length) boundary = i
         }
         const actions = result.slice(latestUser + 1, boundary)
-        const summary = await summarize([result[latestUser], ...actions])
-        result.splice(latestUser + 1, actions.length, {
-          role: 'user', name: this.SUMMARY_NAME, content: `${this.ACTION_SUMMARY_PREFIX}${summary}`
-        })
+        const observations = actions.filter(m => !pinned(m))
+        if (observations.length) {
+          const summary = await summarize([result[latestUser], ...observations])
+          result.splice(latestUser + 1, actions.length, ...actions.filter(pinned), {
+            role: 'user', name: this.SUMMARY_NAME, content: `${this.ACTION_SUMMARY_PREFIX}${summary}`
+          })
+        }
       }
     }
     if (followUp.length) result.push(...followUp)
+    // Compaction can introduce the first task-state block of a turn. Include
+    // it in the budget before trimming a large observation, or a request that
+    // just fit can fail when the block is appended after the final trim.
+    result = this.withTaskState(result, options.taskState, true)
     if (this._estimateTokens(result, meta) > budget) result = this.maskStaleToolOutputs(result, 4)
     // Retain every remaining call/result pair and shorten large tool outputs
     // as a last resort; the explicit marker tells the model to reread.
@@ -541,16 +626,17 @@ export class ContextCompactor {
     if (this._estimateTokens(result, meta) > budget) {
       const latestUser = result.findLastIndex(m => this.isRealUserMessage(m))
       if (latestUser > 1) {
-        const oldSlice = result.slice(1, latestUser).filter(m => m.name !== this.RUNTIME_CONTEXT_NAME)
+        const oldSlice = result.slice(1, latestUser).filter(m => !pinned(m))
         if (oldSlice.length > 0 && !(oldSlice.length === 1 && oldSlice[0].name === this.SUMMARY_NAME)) {
           const summary = await summarize(oldSlice)
-          const runtime = result.slice(1, latestUser).findLast(m => m.name === this.RUNTIME_CONTEXT_NAME)
+          const runtime = result.slice(1, latestUser).filter(pinned)
           result = [
             result[0],
             { role: 'user', name: this.SUMMARY_NAME, content: `${this.HISTORY_SUMMARY_PREFIX}${summary}` },
-            ...(runtime ? [runtime] : []),
+            ...runtime,
             ...result.slice(latestUser)
           ]
+          result = this.withTaskState(result, options.taskState, true)
         }
       }
       totalChars = this._estimateChars(result, meta)
@@ -558,7 +644,7 @@ export class ContextCompactor {
         const excessChars = totalChars - budgetChars
         if (excessChars <= 0) break
         const message = result[i]
-        if (message.name === this.RUNTIME_CONTEXT_NAME || message.name === this.SUMMARY_NAME || this.isRealUserMessage(message)) continue
+        if (pinned(message) || message.name === this.SUMMARY_NAME || this.isRealUserMessage(message)) continue
         if (typeof message.content === 'string' && message.content.length > 160) {
           const prevLen = message.content.length
           const keep = Math.max(80, prevLen - Math.ceil(excessChars) - 100)
@@ -570,7 +656,6 @@ export class ContextCompactor {
         }
       }
     }
-    result = this.withTaskState(result, options.taskState, true)
     if (this._estimateTokens(result, meta) > budget) throw new Error('Контекст слишком велик даже после резюмирования. История сохранена.')
     return result
   }

@@ -1,6 +1,6 @@
 import type { Blackboard } from '../core/Blackboard'
 import { ToolBase, type ToolExecutionPolicy, type ToolParameterDef, type ToolResult, type ProgressCallback } from '../core/ToolBase'
-import { isVerificationCommand } from '../core/VerificationEvidence'
+import { isVerificationCommand, parseCheckSpec } from '../core/CheckSpec'
 import type { RunVerification } from '../core/RunVerification'
 import { TerminalTool } from './TerminalTool'
 import { parseToolArgs } from './fs/fsShared'
@@ -36,8 +36,8 @@ export class VerifyTool extends ToolBase {
     const args = parseToolArgs(raw)
     if (args?.action === 'status') return null
     if (!args || (args.action !== undefined && args.action !== 'run') ||
-        typeof args.command !== 'string' || !isVerificationCommand(args.command)) {
-      return 'Нужна команда проверки, например npm test, pytest, node --test или npm run build. Другие команды выполняйте через terminal.'
+        typeof args.command !== 'string' || !isVerificationCommand(args.command) || !parseCheckSpec(args.command, '', 1)) {
+      return 'Нужна команда проверки, например npm test, pytest, flutter test или node --test. Укажите рабочую папку в cwd. Запросы сведений выполняйте через terminal.'
     }
     return this.terminal.validate(raw)
   }
@@ -51,12 +51,14 @@ export class VerifyTool extends ToolBase {
       tracker.refreshPending(board)
       await tracker.recheckLiveFiles(signal)
       const checks = tracker.toRunChecks().map(c => ({
-        command: c.command, passed: c.passed, stale: !!c.stale, staleReason: c.staleReason
+        command: c.command, cwd: c.commandCwd, scope: c.checkSpec?.scope, revision: c.checkSpec?.revision,
+        scopeHash: c.scopeHash, passed: c.passed, stale: !!c.stale, staleReason: c.staleReason
       }))
       const running = tracker.running
       const status = running.length ? 'running' : tracker.computeStatus()
-      return { success: true, formattedContent: JSON.stringify({ status, checks, running, missing: tracker.unverifiedCriteria() }),
-        data: { checkStatus: status, toolIcon: 'terminal' } }
+      const issues = tracker.issues()
+      return { success: true, formattedContent: JSON.stringify({ status, checks, running, issues, missing: tracker.unverifiedCriteria() }),
+        data: { checkStatus: status, issues, toolIcon: 'terminal' } }
     }
     return this.terminal.execute(JSON.stringify({ action: 'run', command: args.command, cwd: args.cwd ?? '.', yield_ms: args.yield_ms ?? 15000 }), board, signal, progress)
   }

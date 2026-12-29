@@ -13,6 +13,7 @@ import { isBinaryFile, writeFileAtomic } from '../../services/pathUtils'
 import { isPersonalPromptTarget } from '../core/agentWorkspacePath'
 import { MAX_USER_PROMPT_BYTES } from '../../../shared/userPrompt'
 import { buildFileDiff } from './fs/diffBuilder'
+import { validateJsonEdit } from './fs/jsonEditValidation'
 import { applyStringEdits, type StringEditInput } from './fs/fuzzyEdit'
 import { applyAnchorEdits, type AnchorEditInput } from './fs/hashline'
 import {
@@ -85,14 +86,8 @@ export class EditFileTool extends ToolBase {
         minLength: 1,
         required: true
       },
-      old_string: {
-        type: 'string',
-        description: 'Target text.'
-      },
-      new_string: {
-        type: 'string',
-        description: 'Replacement.'
-      },
+      old_string: { type: 'string' },
+      new_string: { type: 'string' },
       replace_all: {
         type: 'boolean',
         default: false
@@ -112,12 +107,11 @@ export class EditFileTool extends ToolBase {
       },
       anchor_edits: {
         type: 'array',
-        description: 'Hashline edits from read_file.',
         items: {
           type: 'object',
           properties: {
             start_anchor: { type: 'string', description: 'e.g. 12#K9.' },
-            end_anchor: { type: 'string', description: 'Inclusive end for replace/delete (omit for insert_*).' },
+            end_anchor: { type: 'string', description: 'Inclusive, omit on insert.' },
             mode: {
               type: 'string',
               enum: ['replace', 'insert_before', 'insert_after', 'delete'],
@@ -294,6 +288,7 @@ export class EditFileTool extends ToolBase {
       appliedNote = `замен: ${res.replacements}${fuzzyUsed.length ? ` (fuzzy: ${fuzzyUsed.join(', ')})` : ''}`
     }
 
+    if (decoded.bom && nextLf.startsWith('\uFEFF')) nextLf = nextLf.slice(1)
     if (nextLf === decoded.text) {
       return {
         formattedContent: `Файл '${target.displayPath}' не изменился после применения правки.`,
@@ -315,12 +310,15 @@ export class EditFileTool extends ToolBase {
         error: true
       }
     }
+    const json = validateJsonEdit(target.relPath, decoded.text, outBuffer)
+    if (json?.error) return json.error
     abortSignal?.throwIfAborted()
     const newSha = await writeFileAtomic(target.actualPath, outBuffer)
     await markFileRead(blackboard, target.actualPath, newSha)
 
     const diff = buildFileDiff(target.displayPath, decoded.text, nextLf)
-    const diag = isPersonalPrompt ? null : await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
+    const diag = isPersonalPrompt ? null : json ? json.diagnostics
+      : await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
     const diagNote = formatDiagnosticsNote(diag)
 
     return {

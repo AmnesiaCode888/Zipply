@@ -27,14 +27,13 @@ export class FindFilesTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Glob files, newest first. Respects .gitignore.'
+    return 'Glob scans ≤5000 paths, limit≤500 files.'
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
       pattern: {
         type: 'string',
-        description: 'Glob (e.g. "**/*.ts").',
         minLength: 1,
         required: true
       },
@@ -43,11 +42,12 @@ export class FindFilesTool extends ToolBase {
         default: '.'
       },
       limit: {
-        type: 'number',
+        type: 'integer',
         minimum: 1,
         maximum: 500,
         default: 100
       },
+      cursor: { type: 'string' },
       sort_by: {
         type: 'string',
         enum: ['mtime', 'name'],
@@ -89,6 +89,9 @@ export class FindFilesTool extends ToolBase {
     }
     if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)) {
       return 'Ошибка: limit должен быть целым числом от 1 до 500.'
+    }
+    if (args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor || args.cursor.length > 100)) {
+      return 'Ошибка: неверный cursor.'
     }
     if (args.sort_by !== undefined && args.sort_by !== 'mtime' && args.sort_by !== 'name') {
       return 'Ошибка: sort_by должен быть "mtime" или "name".'
@@ -134,30 +137,25 @@ export class FindFilesTool extends ToolBase {
     }
 
     let usedPattern = cleanPattern
-    let result = await findWorkspaceFiles(
-      target.actualPath,
-      target.workspaceRoot,
-      cleanPattern,
-      { sortBy, limit },
-      abortSignal
-    )
+    const search = (glob: string) => findWorkspaceFiles(target.actualPath, target.workspaceRoot,
+      glob, { sortBy, limit, cursor: args.cursor as string | undefined }, abortSignal)
+    let result
+    try {
+      result = await search(cleanPattern)
+    } catch (error) {
+      return { error: true, formattedContent: error instanceof Error ? error.message : String(error) }
+    }
 
-    if (result.files.length === 0 && cleanPattern.includes('/') && !cleanPattern.startsWith('**/')) {
+    if (!args.cursor && !result.truncated && !result.skippedMatches && result.files.length === 0 && cleanPattern.includes('/') && !cleanPattern.startsWith('**/')) {
       const nestedPattern = `**/${cleanPattern.replace(/^\/+/, '')}`
-      const fallback = await findWorkspaceFiles(
-        target.actualPath,
-        target.workspaceRoot,
-        nestedPattern,
-        { sortBy, limit },
-        abortSignal
-      )
+      const fallback = await search(nestedPattern)
       if (fallback.files.length > 0) {
         result = fallback
         usedPattern = nestedPattern
       }
     }
 
-    if (result.files.length === 0) {
+    if (result.files.length === 0 && !result.truncated && !result.skippedMatches && !args.cursor) {
       const probe = cleanPattern.replace(/[*?{}[\]]/g, '').trim()
       const suggestions = probe && !target.external
         ? await findSimilarPaths(target.workspaceRoot, target.actualPath, probe, 4, { kind: 'file' })
@@ -183,6 +181,10 @@ export class FindFilesTool extends ToolBase {
     }
 
     const lines = result.files.map(file => file.relativePath)
+    // A final cursor page can look complete even though it omits earlier files.
+    // External results use paths relative to their own root, not the workspace.
+    const complete = !args.cursor && !result.truncated && !result.incompleteWalk && !result.skippedMatches &&
+      !target.external && usedPattern === cleanPattern && lines.length > 0 && result.totalMatched === lines.length
     const fallbackNote = usedPattern !== cleanPattern
       ? ` (авторасширение '${cleanPattern}' → '${usedPattern}')`
       : ''
@@ -190,17 +192,22 @@ export class FindFilesTool extends ToolBase {
       ? `${result.files.length} из ${result.totalMatched}`
       : `${result.files.length}`
     const truncationNote = result.truncated
-      ? `\n\n[Показано ${countLabel} по ${sortBy}; сузьте pattern или path]`
-      : ''
+      ? `\n\n[Результат неполный. Просмотрено путей в окне: ${result.visited}. Продолжите с pattern='${usedPattern}', cursor=${result.nextCursor}]`
+      : result.skippedMatches ? `\n\n[Результат неполный. Пропущено недоступных файлов: ${result.skippedMatches}. Повторите поиск.]` : ''
     return {
-      formattedContent: `Найдено файлов (${countLabel}) по шаблону '${usedPattern}'${fallbackNote}:\n${lines.join('\n')}${truncationNote}`,
+      formattedContent: `Найдено файлов${args.cursor || result.incompleteWalk ? ' в этой части' : ''} (${countLabel}) по шаблону '${usedPattern}'${fallbackNote}:\n${lines.join('\n')}${truncationNote}`,
+      noTruncate: true,
       success: true,
       data: {
         toolIcon: 'search',
         pattern: usedPattern,
         count: result.files.length,
         totalMatched: result.totalMatched,
-        ...(result.truncated ? { truncated: true } : {})
+        visited: result.visited,
+        ...(complete && { planScope: { root: target.displayPath, files: lines } }),
+        ...(result.skippedMatches && { partial: true, skippedMatches: result.skippedMatches }),
+        ...(result.truncated ? { truncated: true, partial: true, nextCursor: result.nextCursor,
+          reason: result.incompleteWalk ? 'walk_limit' : 'output_limit' } : {})
       }
     }
   }

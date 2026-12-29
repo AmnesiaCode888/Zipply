@@ -1,4 +1,4 @@
-import type { PlanStep } from './agentPlan'
+import type { PlanStep, PlanTotals } from './agentPlan'
 import type { AgentContextStatus, AgentHistoryMessage } from './agentEvents'
 import type { ChatAttachment, UserMessageSegment } from './attachments'
 import type { SubagentSnapshot } from './subagents'
@@ -31,6 +31,7 @@ export interface PersistedTextBlock {
   isActivity?: boolean
   autoStage?: boolean
   plan?: PlanStep[]
+  planTotals?: PlanTotals
   roundId?: string
   attachments?: ChatAttachment[]
 }

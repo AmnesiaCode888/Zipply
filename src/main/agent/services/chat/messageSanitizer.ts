@@ -96,6 +96,8 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
       const keepReasoning = lastRealUserPos === -1 || i > lastRealUserPos
       const reasoning = keepReasoning ? rawMsg.reasoning_content : undefined
       const responsesOutput = keepResponsesOutput && rawMsg.responsesOutput?.length ? rawMsg.responsesOutput : undefined
+      const phase = keepResponsesOutput && (rawMsg.phase === 'commentary' || rawMsg.phase === 'partial_answer' || rawMsg.phase === 'final_answer')
+        ? rawMsg.phase : undefined
       const anthropicBlocks = keepAnthropicBlocks && rawMsg.anthropicBlocks?.length ? rawMsg.anthropicBlocks : undefined
       const hasToolCalls = Array.isArray(rawMsg.tool_calls) && rawMsg.tool_calls.length > 0
       let content = rawMsg.content
@@ -121,6 +123,7 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
           role: 'assistant',
           content: content || null,
           tool_calls: validToolCalls,
+          ...(phase && { phase }),
           ...(reasoning ? { reasoning_content: reasoning } : {}),
           ...(responsesOutput ? { responsesOutput } : {}),
           ...(anthropicBlocks ? { anthropicBlocks } : {})
@@ -132,6 +135,7 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
         if (
           prev?.role === 'assistant' &&
           !prev.tool_calls &&
+          !phase && !prev.phase &&
           !prev.responsesOutput &&
           !responsesOutput &&
           !prev.anthropicBlocks &&
@@ -148,6 +152,7 @@ export function sanitizeMessages(messages: OpenAiMessage[], config?: ChatConfig)
           result.push({
             role: 'assistant',
             content: safeContent,
+            ...(phase && { phase }),
             ...(reasoning ? { reasoning_content: reasoning } : {}),
             ...(responsesOutput ? { responsesOutput } : {}),
             ...(anthropicBlocks ? { anthropicBlocks } : {})

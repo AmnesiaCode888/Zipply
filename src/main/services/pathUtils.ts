@@ -73,14 +73,28 @@ export async function writeFileAtomic(absPath: string, data: string | Buffer, mo
 const ignoredDirNames = new Set(['.git', 'node_modules', 'dist', 'build', 'out', 'coverage'])
 export const MAX_WALK_VISITED = 5000
 
+// Each page is a deterministic window of the same filtered path list. A cursor
+// is never used as a path. Revalidate the prefix before skipping any entries.
+export interface WalkWindow {
+  query: string
+  cursor?: string
+}
+
 /** Walk without following symlinks; nested .gitignore rules are scoped to their directory. */
 export async function walkProject(
   root: string,
   workspace: string,
   glob: string | undefined,
   signal: AbortSignal | undefined,
-  visit: (absolute: string, relative: string) => Promise<boolean>
-): Promise<{ truncated: boolean; cancelled: boolean }> {
+  visit: (absolute: string, relative: string) => Promise<boolean>,
+  window?: WalkWindow
+): Promise<{ truncated: boolean; cancelled: boolean; visited: number; nextCursor?: string }> {
+  const parsed = window?.cursor?.match(/^([1-9]\d{0,9})\.([0-9a-f]{24})$/)
+  const skip = parsed ? Number(parsed[1]) : 0
+  const stale = () => new Error('Курсор поиска устарел или изменились параметры. Начните поиск заново.')
+  if (window?.cursor && (!parsed || skip % MAX_WALK_VISITED)) throw stale()
+  const prefix = window && createHash('sha256').update(JSON.stringify([root, workspace, glob, window.query]))
+  const version = () => prefix?.copy().digest('hex').slice(0, 24)
   const match = glob ? picomatch(glob, { dot: true, basename: !glob.includes('/') }) : () => true
   let visited = 0
   let stopped = false
@@ -114,9 +128,15 @@ export async function walkProject(
         await walk(full, item, rules)
         continue
       }
-      if (++visited > MAX_WALK_VISITED) {
+      if (visited >= skip + MAX_WALK_VISITED) {
         stopped = true
         break
+      }
+      visited++
+      prefix?.update(item).update('\0')
+      if (visited <= skip) {
+        if (visited === skip && parsed?.[2] !== version()) throw stale()
+        continue
       }
       if (match(item) && await visit(full, item)) stopped = true
     }
@@ -140,5 +160,7 @@ export async function walkProject(
   }
 
   await walk(actualRoot, '', inherited)
-  return { truncated: stopped, cancelled: Boolean(signal?.aborted) }
+  if (visited < skip && !signal?.aborted) throw stale()
+  return { truncated: stopped, cancelled: Boolean(signal?.aborted), visited: Math.max(0, visited - skip),
+    ...(prefix && stopped && visited === skip + MAX_WALK_VISITED ? { nextCursor: visited + '.' + version() } : {}) }
 }

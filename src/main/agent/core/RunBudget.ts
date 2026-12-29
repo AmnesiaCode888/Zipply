@@ -1,22 +1,15 @@
-import type { AgentUsage } from '../../../shared/agentEvents'
+import type { AgentUsage, CompactionUsage, SummaryTrigger } from '../../../shared/agentEvents'
 import type { ChatResponseUsage } from '../services/ChatService'
+import { SummaryBudgetExceeded } from './CompactionSummary'
 
 interface RootBudgetState {
   startedAt: number
   maxTokens?: number
   maxTimeMs?: number
   deadlineMs?: number
+  summaryGenerationLimit?: number
   reservedOutstanding: number
-  treeBudgetTokens: number
-  treeComplete: boolean
-  treeEstimated: boolean
-  treeUsage: {
-    promptTokens: number
-    completionTokens: number
-    totalTokens: number
-    cachedTokens?: number
-    reasoningTokens?: number
-  }
+  treeUsage: AgentUsage
 }
 
 export interface RunBudgetReservation {
@@ -30,22 +23,13 @@ export class RunBudget {
   private readonly parent: RunBudget | null
   private readonly maxOwnTokens?: number
   private unspentReserve: number
-  private ownBudgetTokens = 0
-  private ownEstimatedPromptTokens = 0
-  private ownEstimatedCompletionTokens = 0
-  private ownComplete = true
-  private ownEstimated = false
-  private ownUsage: {
-    promptTokens: number
-    completionTokens: number
-    totalTokens: number
-    cachedTokens?: number
-    reasoningTokens?: number
-  } = { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+  private pendingSummary = 0
+  private readonly ownUsage: AgentUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, complete: true }
 
   constructor(options: {
     maxTokens?: number
     maxTimeMs?: number
+    summaryGenerationLimit?: number
     startedAt?: number
     parent?: RunBudget
     reservedTokens?: number
@@ -68,12 +52,12 @@ export class RunBudget {
         startedAt,
         maxTokens,
         maxTimeMs,
+        summaryGenerationLimit: options.summaryGenerationLimit !== undefined &&
+          Number.isSafeInteger(options.summaryGenerationLimit) && options.summaryGenerationLimit >= 0
+          ? options.summaryGenerationLimit : undefined,
         deadlineMs: maxTimeMs !== undefined ? startedAt + maxTimeMs : undefined,
         reservedOutstanding: 0,
-        treeBudgetTokens: 0,
-        treeComplete: true,
-        treeEstimated: false,
-        treeUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+        treeUsage: { complete: true, promptTokens: 0, completionTokens: 0, totalTokens: 0 }
       }
     }
   }
@@ -104,141 +88,168 @@ export class RunBudget {
 
   isOwnTokenLimitExceeded(): boolean {
     if (this.maxOwnTokens === undefined) return false
-    return Math.max(this.ownUsage.totalTokens, this.ownBudgetTokens) >= this.maxOwnTokens
+    return this.ownUsage.totalTokens >= this.maxOwnTokens
   }
 
   remainingOwnTokens(): number {
     if (this.maxOwnTokens === undefined) return Number.POSITIVE_INFINITY
-    return Math.max(0, this.maxOwnTokens - Math.max(this.ownUsage.totalTokens, this.ownBudgetTokens))
+    return Math.max(0, this.maxOwnTokens - this.ownUsage.totalTokens)
   }
 
   isTokenLimitExceeded(): boolean {
     if (this.isOwnTokenLimitExceeded()) return true
     const limit = this.root.maxTokens
     if (typeof limit !== 'number' || limit <= 0) return false
-    return Math.max(this.root.treeUsage.totalTokens, this.root.treeBudgetTokens) >= limit
+    return this.root.treeUsage.totalTokens >= limit
   }
 
   remainingTokens(): number {
     const limit = this.root.maxTokens
     if (typeof limit !== 'number' || limit <= 0) return this.remainingOwnTokens()
-    const used = Math.max(this.root.treeUsage.totalTokens, this.root.treeBudgetTokens)
+    const used = this.root.treeUsage.totalTokens
     const rootRemaining = Math.max(0, limit - used - this.root.reservedOutstanding)
     return Math.min(rootRemaining, this.remainingOwnTokens())
   }
 
   isTreeEstimated(): boolean {
-    return this.root.treeEstimated
+    return this.root.treeUsage.estimated === true
   }
 
-  recordUsage(usage?: ChatResponseUsage, estimate?: ChatResponseUsage): void {
-    let addPrompt = 0
-    let addCompletion = 0
-    let addTotal = 0
-    let addCached: number | undefined
-    let addReasoning: number | undefined
-    let complete = true
-    let estimated = false
-    let addBudget = 0
-    let addEstPrompt = 0
-    let addEstCompletion = 0
+  /** A reservation is available to its owner, never to concurrent siblings. */
+  limitReason(): 'limit_time' | 'limit_tokens' | undefined {
+    if (this.isTimeLimitExceeded()) return 'limit_time'
+    if (this.isTokenLimitExceeded() || (this.remainingTokens() <= 0 && !this.unspentReserve)) return 'limit_tokens'
+    for (let ancestor = this.parent; ancestor; ancestor = ancestor.parent) {
+      if (ancestor.isOwnTokenLimitExceeded()) return 'limit_tokens'
+    }
+    return undefined
+  }
 
-    if (!usage || usage.complete === false) {
-      complete = false
-      estimated = true
-      if (usage) {
-        addPrompt = usage.promptTokens || 0
-        addCompletion = usage.completionTokens || 0
-        addTotal = usage.totalTokens || addPrompt + addCompletion
-        if (typeof usage.cachedTokens === 'number') addCached = usage.cachedTokens
-        if (typeof usage.reasoningTokens === 'number') addReasoning = usage.reasoningTokens
+  assertCanGenerate(): void {
+    const reason = this.limitReason()
+    if (reason) throw Object.assign(new Error(reason === 'limit_time'
+      ? 'Достигнут лимит времени. Новый запрос не отправлен.'
+      : 'Исчерпан доступный бюджет токенов. Новый запрос не отправлен.'), { permanent: true })
+  }
+
+  private countCompaction(key: keyof CompactionUsage, amount = 1): void {
+    const add = (usage: AgentUsage): void => {
+      const counters = usage.compaction ??= {}
+      counters[key] = (counters[key] ?? 0) + amount
+    }
+    for (let cursor: RunBudget | null = this; cursor; cursor = cursor.parent) add(cursor.ownUsage)
+    add(this.root.treeUsage)
+  }
+
+  recordCompaction(before: number, after: number, local = false): void {
+    this.countCompaction(local ? 'local' : 'applied')
+    this.countCompaction('beforeTokens', before)
+    this.countCompaction('afterTokens', after)
+  }
+
+  get canSummarize(): boolean {
+    return (this.root.treeUsage.compaction?.requests ?? 0) < (this.root.summaryGenerationLimit ?? Infinity)
+  }
+
+  /** A child may spend its own reservation but never a sibling's. */
+  summaryRoom(primaryReserve: number): number {
+    let remaining = (this.root.maxTokens ?? Infinity) - this.root.treeUsage.totalTokens -
+      this.root.reservedOutstanding + this.unspentReserve
+    for (let cursor: RunBudget | null = this; cursor; cursor = cursor.parent) {
+      remaining = Math.min(remaining, cursor.remainingOwnTokens() - cursor.pendingSummary)
+    }
+    return Math.max(0, Math.floor(remaining - primaryReserve))
+  }
+
+  /** Hold the estimated cost only while the request is in flight. Managed
+   * admission and status polling do not buy a second generation. */
+  summaryRequest(trigger: SummaryTrigger, input: number, output: number, primaryReserve: number) {
+    let held = false
+    let extra = 0
+    let cost = input + output
+    const release = (): void => {
+      if (!held) return
+      held = false
+      this.root.reservedOutstanding -= extra
+      for (let cursor: RunBudget | null = this; cursor; cursor = cursor.parent) cursor.pendingSummary -= cost
+    }
+    const beforeGeneration = (phase: 'admission' | 'dispatch', outputLimit?: number): void => {
+      release()
+      this.assertCanGenerate()
+      // Some providers increase the output cap to cover thinking tokens.
+      if (outputLimit !== undefined) cost = input + Math.max(output, outputLimit)
+      const refused = !this.canSummarize ? 'blockedCount' : cost > this.summaryRoom(primaryReserve) ? 'blockedTokens' : undefined
+      if (refused) {
+        this.countCompaction(refused)
+        throw new SummaryBudgetExceeded(refused)
       }
-      addBudget = usage?.totalTokens || estimate?.totalTokens || 0
-      addEstPrompt = usage?.promptTokens || estimate?.promptTokens || 0
-      addEstCompletion = usage?.completionTokens || estimate?.completionTokens || Math.max(0, addBudget - addEstPrompt)
-    } else {
-      addPrompt = usage.promptTokens
-      addCompletion = usage.completionTokens
-      addTotal = usage.totalTokens
-      if (typeof usage.cachedTokens === 'number') addCached = usage.cachedTokens
-      if (typeof usage.reasoningTokens === 'number') addReasoning = usage.reasoningTokens
-      addBudget = usage.totalTokens
-      addEstPrompt = addPrompt
-      addEstCompletion = addCompletion
+      if (phase === 'admission') return
+      this.countCompaction('requests')
+      this.countCompaction(trigger)
+      held = true
+      extra = Math.max(0, cost - this.unspentReserve)
+      this.root.reservedOutstanding += extra
+      for (let cursor: RunBudget | null = this; cursor; cursor = cursor.parent) cursor.pendingSummary += cost
     }
+    return { beforeGeneration, release }
+  }
 
-    const addToTotals = (
-      target: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number; reasoningTokens?: number }
-    ): void => {
-      target.promptTokens += addPrompt
-      target.completionTokens += addCompletion
-      target.totalTokens += addTotal
-      if (addCached !== undefined || target.cachedTokens !== undefined) {
-        target.cachedTokens = (target.cachedTokens || 0) + (addCached || 0)
+  recordUsage(usage?: ChatResponseUsage, estimate?: ChatResponseUsage,
+    kind?: keyof NonNullable<AgentUsage['generationCounts']>, schemaTokens = 0, summary = kind === 'summary'): void {
+    const partial = !usage || usage.complete === false
+    const reported = usage?.totalTokens || (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0)
+    // An authoritative total always wins, even if the provider omitted its breakdown.
+    const fill = partial && (!usage?.totalTokens || usage.hasPrompt === false || usage.hasCompletion === false)
+    const prompt = usage?.promptTokens || (fill && !usage?.hasPrompt ? estimate?.promptTokens ?? 0 : 0)
+    const completion = usage?.completionTokens || (fill && !usage?.hasCompletion ? estimate?.completionTokens ?? 0 : 0)
+    const accounted = fill ? prompt + completion : reported
+    const missing = Math.max(0, accounted - reported)
+
+    const add = (target: AgentUsage, descendant: boolean): void => {
+      target.promptTokens += prompt
+      target.completionTokens += completion
+      target.totalTokens += accounted
+      if (descendant) target.childTokens = (target.childTokens ?? 0) + accounted
+      if (schemaTokens > 0) target.cumulativeSchemaTokens = (target.cumulativeSchemaTokens ?? 0) + schemaTokens
+      if (usage?.cachedTokens !== undefined) target.cachedTokens = (target.cachedTokens ?? 0) + usage.cachedTokens
+      if (usage?.reasoningTokens !== undefined) target.reasoningTokens = (target.reasoningTokens ?? 0) + usage.reasoningTokens
+      if (partial) target.complete = false
+      if (missing > 0) {
+        target.estimated = true
+        target.estimatedMissingTokens = (target.estimatedMissingTokens ?? 0) + missing
+        target.estimateMethod = 'serialized characters ÷ 3.2'
       }
-      if (addReasoning !== undefined || target.reasoningTokens !== undefined) {
-        target.reasoningTokens = (target.reasoningTokens || 0) + (addReasoning || 0)
+      if (kind) {
+        const counts = target.generationCounts ??= {}
+        counts[kind] = (counts[kind] ?? 0) + 1
+        if (summary) target.summaryTokens = (target.summaryTokens ?? 0) + accounted
       }
     }
-
-    let cursor: RunBudget | null = this
-    while (cursor) {
-      addToTotals(cursor.ownUsage)
-      cursor.ownBudgetTokens += addBudget
-      cursor.ownEstimatedPromptTokens += addEstPrompt
-      cursor.ownEstimatedCompletionTokens += addEstCompletion
-      if (!complete) cursor.ownComplete = false
-      if (estimated) cursor.ownEstimated = true
-      if (cursor.unspentReserve > 0 && addBudget > 0) {
-        const consume = Math.min(cursor.unspentReserve, addBudget)
-        cursor.unspentReserve -= consume
-        this.root.reservedOutstanding = Math.max(0, this.root.reservedOutstanding - consume)
-      }
-      cursor = cursor.parent
+    let outstanding = accounted
+    for (let cursor: RunBudget | null = this; cursor; cursor = cursor.parent) {
+      add(cursor.ownUsage, cursor !== this)
+      const consumed = Math.min(outstanding, cursor.unspentReserve)
+      cursor.unspentReserve -= consumed
+      this.root.reservedOutstanding -= consumed
+      outstanding -= consumed
     }
-
-    addToTotals(this.root.treeUsage)
-    this.root.treeBudgetTokens += addBudget
-    if (!complete) this.root.treeComplete = false
-    if (estimated) this.root.treeEstimated = true
+    add(this.root.treeUsage, !!this.parent)
   }
 
-  private formatUsage(
-    source: { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number; reasoningTokens?: number },
-    complete: boolean,
-    estimated: boolean
-  ): AgentUsage {
-    const cacheHitRate = source.promptTokens > 0 && typeof source.cachedTokens === 'number'
-      ? Number(Math.min(1, Math.max(0, source.cachedTokens / source.promptTokens)).toFixed(4))
-      : undefined
-    return {
-      ...source,
-      ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
-      complete,
-      ...(estimated ? { estimated: true, estimateMethod: 'serialized characters ÷ 3.2' } : {})
+  private formatUsage(source: AgentUsage): AgentUsage {
+    const result = { ...source }
+    if (source.generationCounts) result.generationCounts = { ...source.generationCounts }
+    if (source.compaction) result.compaction = { ...source.compaction }
+    if (source.estimated) result.reportedTokens = source.totalTokens - (source.estimatedMissingTokens ?? 0)
+    if (source.promptTokens > 0 && source.cachedTokens !== undefined) {
+      result.cacheHitRate = Number(Math.min(1, Math.max(0, source.cachedTokens / source.promptTokens)).toFixed(4))
     }
+    return result
   }
 
-  getUsage(): AgentUsage {
-    return this.formatUsage(this.ownUsage, this.ownComplete, this.ownEstimated)
-  }
-
-  /** Returns exact usage when reported, or falls back to serialized character estimates for UI display. */
-  getDisplayUsage(): AgentUsage {
-    if (this.ownUsage.totalTokens > 0 || this.ownBudgetTokens === 0) return this.getUsage()
-    return {
-      promptTokens: this.ownEstimatedPromptTokens,
-      completionTokens: this.ownEstimatedCompletionTokens,
-      totalTokens: this.ownBudgetTokens,
-      complete: false,
-      estimated: true,
-      estimateMethod: 'serialized characters ÷ 3.2'
-    }
-  }
-
-  getTreeUsage(): AgentUsage {
-    return this.formatUsage(this.root.treeUsage, this.root.treeComplete, this.root.treeEstimated)
-  }
+  getUsage(): AgentUsage { return this.formatUsage(this.ownUsage) }
+  getDisplayUsage(): AgentUsage { return this.getUsage() }
+  getTreeUsage(): AgentUsage { return this.formatUsage(this.root.treeUsage) }
 
   tryReserveChild(requestedReserve?: number, childHardLimitTokens?: number): RunBudgetReservation | null {
     if (this.isTimeLimitExceeded() || this.isTokenLimitExceeded()) return null

@@ -61,10 +61,13 @@ export class ManagedOperation {
     if (this.inFlight) throw Object.assign(new Error('Предыдущий запрос требует проверки.'), { permanent: true })
     signal.throwIfAborted()
     await this.checkpoint(this.key)
-    if (signal.aborted) {
-      // Stop arrived during the disk write. Nothing has reached the gateway.
-      await this.checkpoint(null)
+    try {
+      // Stop or a budget change may have arrived while persisting the key.
       signal.throwIfAborted()
+      this.config.beforeGeneration?.('dispatch')
+    } catch (error) {
+      await this.checkpoint(null)
+      throw error
     }
     this.inFlight = true
     const response = await send()
@@ -114,10 +117,13 @@ export class ManagedOperation {
       return { status:'completed', content:prior.answer, reasoningContent:'', toolCalls:[], finishReason:'stop' }
     }
     if (prior.status === 'released') {
-      await this.declined()
+      // Keep the key for consent on resume. Only restartDeclined clears it
+      // when the live request actually takes a proven safe replacement.
       const noDebit = prior.charge_nano === 0 && typeof prior.settled === 'number' && prior.settled > 0
       const delay = prior.retryAfterMs ?? 0
-      const safe = prior.retrySafe === true && noDebit && Number.isSafeInteger(delay) && delay >= 0 && delay <= 30_000
+      const safe = prior.retrySafe === true && noDebit &&
+        (prior.next_action === undefined || prior.next_action === 'retry_after') &&
+        Number.isSafeInteger(delay) && delay >= 0 && delay <= 30_000
       throw new ReleasedOperationError(safe, noDebit, delay)
     }
     throw Object.assign(new Error('Запрос уже оплачен. Автоматический повтор остановлен.'), { permanent:true })

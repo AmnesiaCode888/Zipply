@@ -22,6 +22,7 @@ import { McpToolAdapter } from './McpToolAdapter'
 
 const DEFAULT_MATCH_LIMIT = 5
 const MAX_MATCH_LIMIT = 5
+const MAX_ACTIVE = 15
 
 export interface McpToolSearchToolDeps {
   runtime: Pick<McpRuntimeService, 'listAllEnabledTools' | 'callTool'>
@@ -154,7 +155,7 @@ export class McpToolSearchTool extends ToolBase {
     return {
       domain: 'meta',
       mutates: false,
-      parallelSafe: true,
+      parallelSafe: false,
       cacheable: false,
       skipApproval: true
     }
@@ -241,17 +242,26 @@ export class McpToolSearchTool extends ToolBase {
         return sCmp !== 0 ? sCmp : a.descriptor.name.localeCompare(b.descriptor.name)
       })
 
-    const positive = scored.filter((item) => item.score > 0)
-    const fallbackUsed = positive.length === 0 && filtered.length > 0
-    const selected = positive.length > 0
-      ? positive.slice(0, limit)
-      : scored.slice(0, Math.min(limit, 3))
-
+    const selected = scored.filter(item => item.score > 0)
+    const allowed = blackboard.getArtifact<(tool: ToolBase) => boolean>('canExposeTool') ?? (() => true)
     const registerTools = blackboard.getArtifact<(newTools: ToolBase[]) => void>('registerTools')
+    const unregister = blackboard.getArtifact<(oldTools: ToolBase[]) => void>('unregisterTools')
+    const drop = (key: string) => {
+      const old = this.activatedAdapters.get(key)
+      if (!old) return
+      unregister?.([old])
+      this.activatedAdapters.delete(key)
+      this.usedNames.delete(old.name)
+    }
+    const enabled = new Set(tools.map(t => t.serverId + '\0' + t.name))
+    for (const [key, active] of this.activatedAdapters) {
+      if (!allowed(active) || !enabled.has(key)) drop(key)
+    }
     const newlyRegistered: McpToolAdapter[] = []
     const activeEntries: McpToolAdapter[] = []
 
     for (const item of selected) {
+      if (activeEntries.length >= limit || !registerTools) break
       const desc = item.descriptor
       const cacheKey = `${desc.serverId}\0${desc.name}`
       const existing = this.activatedAdapters.get(cacheKey)
@@ -265,6 +275,8 @@ export class McpToolSearchTool extends ToolBase {
       )
 
       if (existing && existing.fingerprint === nextFingerprint) {
+        this.activatedAdapters.delete(cacheKey)
+        this.activatedAdapters.set(cacheKey, existing)
         activeEntries.push(existing)
         continue
       }
@@ -277,6 +289,13 @@ export class McpToolSearchTool extends ToolBase {
         runtime: this.deps.runtime,
         trustStore: this.deps.trustStore
       })
+      if (!allowed(adapter)) {
+        if (existing) drop(cacheKey)
+        else this.usedNames.delete(qualifiedName)
+        continue
+      }
+      this.activatedAdapters.delete(cacheKey)
+      if (this.activatedAdapters.size >= MAX_ACTIVE) drop(this.activatedAdapters.keys().next().value!)
       this.activatedAdapters.set(cacheKey, adapter)
       newlyRegistered.push(adapter)
       activeEntries.push(adapter)
@@ -291,14 +310,10 @@ export class McpToolSearchTool extends ToolBase {
       lines.push(
         serverFilter
           ? `Подходящих MCP-инструментов для сервера "${args.server}" не найдено.`
-          : 'Включённые MCP-серверы не вернули доступных инструментов.'
+          : 'Нет подходящих инструментов с текущими правами. Для обзора используйте query="*".'
       )
     } else {
-      lines.push(
-        fallbackUsed
-          ? `Точных совпадений не найдено; показаны доступные MCP-инструменты (${activeEntries.length}):`
-          : `Доступные MCP-инструменты (${activeEntries.length}, готовы к вызову со следующего шага):`
-      )
+      lines.push(`Доступные MCP-инструменты (${activeEntries.length}, готовы к вызову со следующего шага):`)
       for (const adapter of activeEntries) {
         const roTag = adapter.descriptor.annotations?.readOnlyHint === true
           && adapter.descriptor.annotations?.destructiveHint !== true

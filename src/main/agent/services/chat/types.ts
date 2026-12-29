@@ -10,6 +10,11 @@ import type { TerminalShellPreference } from '../../../../shared/terminal'
 import type { SandboxPolicyConfigLike } from '../../../../shared/sandbox'
 
 export interface ChatConfig extends SandboxPolicyConfigLike {
+  harnessExperiments?: import('../../core/HarnessExperiments').HarnessExperiments
+  beforeGeneration?: (phase: 'admission' | 'dispatch', outputLimit?: number) => void
+  /** Internal run-wide cap on summary requests, independent of user-facing rounds. */
+  summaryGenerationLimit?: number
+  onDiscardedGeneration?: (response: ChatResponse) => void
   authMode?: AuthMode
   cacheAccount?: string
   billing?: { id: string; source: 'plan' | 'balance' | `overage:${string}` }
@@ -18,6 +23,7 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   backgroundRequest?: boolean
   recoverSummary?: boolean
   compactionSummaries?: Record<string, string>
+  compactionChunkTokens?: number
   compactionHistoryLength?: number
   /** Unauthenticated transport for the Zipply Worker's public /health endpoint. */
   healthTransport?: typeof fetch
@@ -66,10 +72,14 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   subscribeSteer?: (listener: () => void) => () => void
   consumeAgentMessages?: () => string[]
   beforeTeamFinal?: () => Promise<string | undefined>
+  hasRunningTeam?: () => boolean
+  closeTeam?: () => Promise<void>
   onFinalizing?: (finalizing: boolean) => void
   resumeContext?: string
   resumePartialText?: string
   resumeHasAppliedMutation?: boolean
+  /** Confirmed files relative to the resumed workspace, with slash separators. */
+  resumeMutatedPaths?: string[]
   onRunCheckpoint?: (checkpoint: RunJournalCheckpoint) => Promise<void>
   onMutationStart?: (call: JournalToolStart, checkpoint?: RunJournalCheckpoint) => Promise<string | undefined>
   onMutationResult?: (result: JournalToolResult, checkpoint?: RunJournalCheckpoint) => Promise<void>
@@ -89,6 +99,8 @@ export interface ToolCallChunk {
 }
 
 export interface ChatResponseUsage {
+  hasPrompt?: boolean
+  hasCompletion?: boolean
   promptTokens: number
   completionTokens: number
   totalTokens: number
@@ -101,6 +113,16 @@ export interface ChatResponseUsage {
 export type ChatResponseStatus = 'completed' | 'incomplete' | 'truncated_stream'
 
 export interface ChatResponse {
+  /** Ordered public Responses items. Native reasoning and signatures stay in the provider adapter. */
+  messageItems?: Array<{
+    type: 'message'
+    itemId: string
+    phase?: import('../../../../shared/agentEvents').AssistantPhase
+    text: string
+    index: number
+    complete: boolean
+  }>
+  toolProtocolError?: string
   content: string
   reasoningContent: string
   toolCalls: ToolCallChunk[]
@@ -161,6 +183,7 @@ export function normalizeUsage(usage: any): ChatResponseUsage | undefined {
     ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(!isCount(usage.total_tokens) ? { hasPrompt, hasCompletion } : {}),
     complete: hasPrompt && hasCompletion && isCount(usage.total_tokens)
   }
 }

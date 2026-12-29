@@ -1,6 +1,8 @@
 import * as fs from 'fs/promises'
+import type { BigIntStats } from 'fs'
 import * as path from 'path'
 import type { Blackboard } from '../core/Blackboard'
+import { STANDARD_READ_BATCH, SMALL_TEXT_BATCH } from '../core/ReadLimits'
 import { AttachmentResolver, type AttachmentResolutionMap } from '../core/AttachmentResolver'
 import {
   ToolBase,
@@ -22,6 +24,7 @@ import { MAX_IMAGE_BYTES as MAX_UPLOAD_IMAGE_BYTES } from '../../services/ImageU
 import { isBinaryFile, sha256Buffer } from '../../services/pathUtils'
 import { formatHashlinedLines } from './fs/hashline'
 import type { ReadRange } from '../core/ExplorationProgress'
+import { isPersonalPromptTarget, resolveWorkspacePath } from '../core/agentWorkspacePath'
 import {
   detectLineEndingAndBom,
   extractIpynbText,
@@ -29,7 +32,9 @@ import {
   markFileRead,
   parseToolArgs,
   peekDirectoryCompact,
-  resolveAndInspectPath
+  resolveAndInspectPath,
+  type DecodedTextContent,
+  type ResolvedFileTarget
 } from './fs/fsShared'
 
 const DEFAULT_LIMIT = 180
@@ -38,6 +43,12 @@ const MAX_LINE_CHARS = 2000
 const MAX_PAGE_CHARS = 30_000
 const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
 const MAX_IMAGE_BYTES = MAX_UPLOAD_IMAGE_BYTES
+const SMALL_FILE_BYTES = 16 * 1024
+const SMALL_BATCH_BYTES = 64 * 1024
+const SPLIT_HINT = `Разбейте пути на несколько вызовов read_file до ${STANDARD_READ_BATCH} файлов в одном раунде.`
+const BATCH_SEPARATOR = '\n\n---\n\n'
+// Reserving this notice costs less space than the smallest possible file section.
+const batchFull = (index: number) => `[Пропущено с пути №${index}]`
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -61,6 +72,80 @@ const AUDIO_MIME_BY_EXT: Record<string, string> = {
   '.weba': 'audio/webm'
 }
 const SQLITE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db', '.s3db', '.db3'])
+const NON_TEXT_EXTENSIONS = new Set([
+  ...Object.keys(IMAGE_MIME_BY_EXT), ...Object.keys(AUDIO_MIME_BY_EXT), ...DOC_EXTENSIONS, ...SQLITE_EXTENSIONS,
+  '.ipynb', '.zip', '.rar', '.7z', '.tar', '.gz', '.mp4', '.webm', '.avi', '.mov', '.mkv', '.avif', '.heic', '.tiff'
+])
+
+interface TextInput {
+  target: ResolvedFileTarget
+  bytes: Buffer
+  decoded: DecodedTextContent
+}
+
+interface ReadPathError {
+  path: string
+  errorCode: 'EISDIR' | 'ENOENT'
+}
+
+function sameFileVersion(a: BigIntStats, b: BigIntStats): boolean {
+  return b.isFile() && a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+}
+
+/** Validate the entire batch before recording any reads or resolving attachments. */
+async function prepareSmallTexts(paths: string[], board: Blackboard, pathErrors: ReadPathError[], signal?: AbortSignal): Promise<TextInput[] | null> {
+  const candidates: Array<{ target: ResolvedFileTarget; stat: BigIntStats }> = []
+  let total = 0
+  try {
+    for (const raw of paths) {
+      signal?.throwIfAborted()
+      const { relPath } = resolveWorkspacePath(board, raw)
+      if (relPath === '..' || relPath.startsWith('../') || path.isAbsolute(relPath) ||
+        (process.platform === 'win32' && relPath.includes(':'))) continue
+      const target = await resolveAndInspectPath(board, raw)
+      if (target.external || isPersonalPromptTarget(board, target.actualPath)) continue
+      const stat = await fs.lstat(target.absPath, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return null
+        throw err
+      })
+      if (!stat || stat.isDirectory()) {
+        pathErrors.push({ path: raw, errorCode: stat ? 'EISDIR' : 'ENOENT' })
+        continue
+      }
+      if (!stat.isFile() || stat.size > SMALL_FILE_BYTES ||
+        NON_TEXT_EXTENSIONS.has(path.extname(target.actualPath).toLowerCase())) continue
+      total += Number(stat.size)
+      candidates.push({ target, stat })
+    }
+    if (candidates.length !== paths.length || total > SMALL_BATCH_BYTES) return null
+
+    // Bind the checked size and identity to the descriptor. A replacement or growing
+    // file must never turn this into an unbounded read or a stale version stamp.
+    const inputs: TextInput[] = []
+    const flags = process.platform === 'win32' ? 'r' : fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    for (const { target, stat } of candidates) {
+      signal?.throwIfAborted()
+      const file = await fs.open(target.actualPath, flags)
+      try {
+        if (!sameFileVersion(stat, await file.stat({ bigint: true })) ||
+          await fs.realpath(target.absPath) !== target.actualPath) return null
+        const bytes = Buffer.alloc(Number(stat.size))
+        const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
+        if (bytesRead !== bytes.length || bytes.includes(0) ||
+          !sameFileVersion(stat, await file.stat({ bigint: true }))) return null
+        inputs.push({ target, bytes, decoded: detectLineEndingAndBom(bytes) })
+      } finally {
+        await file.close()
+      }
+    }
+    signal?.throwIfAborted()
+    return inputs
+  } catch {
+    signal?.throwIfAborted()
+    return null
+  }
+}
 
 function probeCsvStructure(ext: string, lines: readonly string[]): string | null {
   const firstLine = lines.find(l => l.trim().length > 0)
@@ -125,19 +210,17 @@ export class ReadFileTool extends ToolBase {
   }
 
   get description(): string {
-    return 'Read relevant ranges of path or paths[] with LINE#HASH|. Images, audio, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP.'
+    return `path or paths[]. >${STANDARD_READ_BATCH} only local UTF-8 ≤16 KiB each, ≤64 KiB total. LINE#HASH|, media, PDF, DOCX/ODT/RTF/DOC, XLSX/XLSM/ODS, PPTX, CSV/TSV, IPYNB, SQLite, ZIP.`
   }
 
   get parameters(): Record<string, ToolParameterDef> {
     return {
-      path: {
-        type: 'string',
-        description: 'File path (required on EVERY call unless paths[] is given).'
-      },
+      path: { type: 'string' },
       paths: {
         type: 'array',
-        description: '1-6 file paths.',
-        items: { type: 'string' }
+        minItems: 1,
+        maxItems: SMALL_TEXT_BATCH,
+        items: { type: 'string', minLength: 1 }
       },
       offset: {
         type: 'number',
@@ -147,22 +230,22 @@ export class ReadFileTool extends ToolBase {
       },
       limit: {
         type: 'number',
-        description: 'Max lines (<=1000).',
         minimum: 1,
         maximum: MAX_LIMIT,
         default: DEFAULT_LIMIT
       },
-      column: { type: 'integer', minimum: 1, description: 'Single text line at offset, starting column (1-based).' },
+      column: { type: 'integer', minimum: 1, description: 'Single line, 1-based.' },
       char_limit: { type: 'integer', minimum: 1, maximum: MAX_LINE_CHARS }
     }
   }
 
-  getExecutionPolicy(): ToolExecutionPolicy {
+  getExecutionPolicy(args: Record<string, unknown> = {}): ToolExecutionPolicy {
     return {
       domain: 'read',
       mutates: false,
       parallelSafe: true,
-      cacheable: true
+      // Recheck the extended batch with bounded reads, including after a symlink change.
+      cacheable: !Array.isArray(args.paths) || args.paths.length <= STANDARD_READ_BATCH
     }
   }
 
@@ -204,12 +287,12 @@ export class ReadFileTool extends ToolBase {
     const hasPaths = Array.isArray(args.paths)
     if (!hasPath && !hasPaths) {
       const received = argumentsJson.trim() || '{}'
-      return `Ошибка: укажите обязательный параметр path (строка) или paths (массив из 1-6 путей). Получено: ${received.slice(0, 120)}. В каждом вызове read_file (включая пагинацию offset/limit) передавайте path, например: {"path": "src/file.ts", "offset": 1, "limit": 180}.`
+      return `Ошибка: укажите обязательный параметр path (строка) или paths (массив из 1–${SMALL_TEXT_BATCH} путей). Получено: ${received.slice(0, 120)}. В каждом вызове read_file (включая пагинацию offset/limit) передавайте path, например: {"path": "src/file.ts", "offset": 1, "limit": 180}.`
     }
     if (hasPaths) {
       const list = args.paths as unknown[]
-      if (list.length === 0 || list.length > 6 || !list.every(item => typeof item === 'string' && item.trim().length > 0)) {
-        return 'Ошибка: paths должен быть массивом от 1 до 6 непустых путей.'
+      if (list.length === 0 || list.length > SMALL_TEXT_BATCH || !list.every(item => typeof item === 'string' && item.trim().length > 0)) {
+        return `Ошибка: paths должен быть массивом от 1 до ${SMALL_TEXT_BATCH} непустых путей.${list.length > STANDARD_READ_BATCH ? ' ' + SPLIT_HINT : ''}`
       }
     }
     if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isInteger(args.offset) || args.offset < 1)) {
@@ -229,7 +312,7 @@ export class ReadFileTool extends ToolBase {
     return null
   }
 
-  async execute(argumentsJson: string, blackboard: Blackboard): Promise<ToolResult> {
+  async execute(argumentsJson: string, blackboard: Blackboard, signal?: AbortSignal): Promise<ToolResult> {
     const valErr = this.validate(argumentsJson)
     const args = parseToolArgs(argumentsJson)
     if (!args || valErr) {
@@ -256,22 +339,44 @@ export class ReadFileTool extends ToolBase {
       if (cleanPaths.length === 1) {
         return await this.readSingleFile(cleanPaths[0], offset, limit, blackboard)
       }
+      const pathErrors: ReadPathError[] = []
+      const smallTexts = cleanPaths.length > STANDARD_READ_BATCH
+        ? await prepareSmallTexts(cleanPaths, blackboard, pathErrors, signal) : undefined
+      if (smallTexts === null) {
+        return {
+          error: true,
+          ...(pathErrors.length && { data: { batch: true, pathErrors } }),
+          formattedContent: `Ошибка: для ${STANDARD_READ_BATCH + 1}–${SMALL_TEXT_BATCH} путей нужны доступные обычные UTF-8 файлы проекта до 16 КиБ каждый и 64 КиБ суммарно. ${SPLIT_HINT}`
+        }
+      }
       const perFileLimit = Math.min(limit, 90)
       const sections: string[] = []
       const ranges: ReadRange[] = []
+      const failedPaths: string[] = []
       const images: string[] = []
       const imagePaths: string[] = []
       let usedChars = 0
       let hadError = false
       const readVersions: NonNullable<ToolResult['readVersions']> = []
-      for (const p of cleanPaths) {
-        const remaining = MAX_PAGE_CHARS - usedChars
-        if (sections.length > 0 && remaining < 300) {
+      for (const [index, p] of cleanPaths.entries()) {
+        const reserve = smallTexts && index + 1 < cleanPaths.length ? batchFull(index + 2).length + BATCH_SEPARATOR.length : 0
+        const remaining = MAX_PAGE_CHARS - usedChars - reserve
+        if (!smallTexts && sections.length > 0 && remaining < 300) {
           sections.push(`[Пропущено '${p}' из-за лимита размера; вызовите read_file отдельно]`)
+          failedPaths.push(p)
           hadError = true
           continue
         }
-        const res = await this.readSingleFile(p, offset, perFileLimit, blackboard, undefined, false)
+        const res = smallTexts
+          ? await this.renderText(smallTexts[index], offset, perFileLimit, blackboard, undefined, false, remaining)
+          : await this.readSingleFile(p, offset, perFileLimit, blackboard, undefined, false, remaining)
+        if (smallTexts && res.formattedContent.length > remaining) {
+          const notice = batchFull(index + 1)
+          sections.push(notice + (usedChars + notice.length + 1 + SPLIT_HINT.length <= MAX_PAGE_CHARS ? ' ' + SPLIT_HINT : ''))
+          failedPaths.push(...cleanPaths.slice(index))
+          hadError = true
+          break
+        }
         if (res.images?.length) {
           images.push(...res.images)
           const data = res.data as { filePath?: string }
@@ -281,8 +386,10 @@ export class ReadFileTool extends ToolBase {
         const chunk = res.formattedContent.length > remaining
           ? `${res.formattedContent.slice(0, Math.max(200, remaining - 40))}\n… [файл усечён в пакете]`
           : res.formattedContent
-        const range = (res.data as { range?: ReadRange } | undefined)?.range
-        if (range && chunk === res.formattedContent) ranges.push(range)
+        const { range, errorCode } = (res.data ?? {}) as { range?: ReadRange; errorCode?: string }
+        if (res.error && (errorCode === 'EISDIR' || errorCode === 'ENOENT')) pathErrors.push({ path: p, errorCode })
+        if (res.error || chunk !== res.formattedContent) failedPaths.push(p)
+        else if (range) ranges.push(range)
         if (!res.error && chunk === res.formattedContent && res.readVersions) {
           for (const version of res.readVersions) {
             await markFileRead(blackboard, version.path, version.sha256)
@@ -290,15 +397,17 @@ export class ReadFileTool extends ToolBase {
           }
         } else if (chunk !== res.formattedContent) hadError = true
         sections.push(chunk)
-        usedChars += chunk.length + 12
+        usedChars += chunk.length + (smallTexts ? BATCH_SEPARATOR.length : 12)
       }
       return {
-        formattedContent: sections.join('\n\n---\n\n'),
+        formattedContent: sections.join(BATCH_SEPARATOR),
         ...(hadError && sections.length === cleanPaths.length && sections.every(s => s.startsWith('Ошибка')) ? { error: true } : { success: true }),
         noTruncate: true,
         ...(!hadError && readVersions.length === cleanPaths.length ? { readVersions } : {}),
         ...(images.length ? { images } : {}),
-        data: { toolIcon: 'document', batch: true, count: cleanPaths.length, ranges, ...(imagePaths.length ? { imagePaths } : {}) }
+        data: { toolIcon: 'document', batch: true, count: cleanPaths.length, ranges,
+          ...(hadError && { partial: true, failedPaths }), ...(pathErrors.length && { pathErrors }),
+          ...(imagePaths.length ? { imagePaths } : {}) }
       }
     }
 
@@ -308,7 +417,7 @@ export class ReadFileTool extends ToolBase {
   }
 
   private async readSingleFile(rawPath: string, offset: number, limit: number, blackboard: Blackboard,
-    range?: { column: number; length: number }, record = true): Promise<ToolResult> {
+    range?: { column: number; length: number }, record = true, remaining = Infinity): Promise<ToolResult> {
 
     const target = await resolveAndInspectPath(blackboard, rawPath)
     let stat
@@ -318,6 +427,7 @@ export class ReadFileTool extends ToolBase {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return {
           formattedContent: await formatMissingPathError('файл', target, rawPath, { kind: 'file' }),
+          data: { errorCode: 'ENOENT', filePath: target.displayPath },
           error: true
         }
       }
@@ -328,7 +438,8 @@ export class ReadFileTool extends ToolBase {
       const peek = await peekDirectoryCompact(target.actualPath, 8)
       const peekNote = peek && peek.total > 0 ? ` Внутри (${peek.total}): ${peek.summary}.` : ''
       return {
-        formattedContent: `Ошибка: '${target.displayPath}' является директорией.${peekNote} Используйте list_dir или read_file для конкретного файла.`,
+        formattedContent: `Ошибка: '${target.displayPath}' является директорией.${peekNote} Укажите путь к конкретному файлу в read_file.`,
+        data: { errorCode: 'EISDIR', filePath: target.displayPath },
         error: true
       }
     }
@@ -490,6 +601,12 @@ export class ReadFileTool extends ToolBase {
       }
     }
 
+    return this.renderText({ target, bytes, decoded }, offset, limit, blackboard, range, record, remaining)
+  }
+
+  private async renderText({ target, bytes, decoded }: TextInput, offset: number, limit: number, blackboard: Blackboard,
+    range: { column: number; length: number } | undefined, record: boolean, remaining: number): Promise<ToolResult> {
+    const ext = path.extname(target.actualPath).toLowerCase()
     const sha = sha256Buffer(bytes)
     const readVersions = [{ path: target.actualPath, sha256: sha, size: bytes.length }]
 
@@ -500,7 +617,8 @@ export class ReadFileTool extends ToolBase {
         formattedContent: `Файл: ${target.displayPath} (пустой, 0 строк)`,
         success: true,
         noTruncate: true,
-        data: { toolIcon: 'document', filePath: target.displayPath, totalLines: 0, startLine: 1, endLine: 0 }
+        data: { toolIcon: 'document', filePath: target.displayPath, totalLines: 0, startLine: 1, endLine: 0,
+          range: { path: target.displayPath, version: sha, start: 1, end: 0, complete: !range && offset === 1 } satisfies ReadRange }
       }
     }
 
@@ -532,7 +650,7 @@ export class ReadFileTool extends ToolBase {
         success: true, noTruncate: true, readVersions,
         formattedContent: `Fragment ${target.displayPath}, line ${offset}, cols ${range.column}-${end} of ${line.length}${useHashlines ? ' (anchor covers full line)' : ''}.\n${fragment}${hint}`,
         data: { toolIcon: 'document', filePath: target.displayPath, startLine: offset, endLine: offset,
-          range: { path: target.displayPath, version: sha, start: offset, end: offset } satisfies ReadRange,
+          range: { path: target.displayPath, version: sha, start: offset, end: offset, complete: false } satisfies ReadRange,
           ...(next ? { nextColumn: next } : {}) }
       }
     }
@@ -553,9 +671,17 @@ export class ReadFileTool extends ToolBase {
       ? `\n\n[Показана часть файла. Если нужны следующие строки: offset=${page.nextOffset}]`
       : ''
 
+    const formattedContent = `${headerWithHint}\n${page.rendered.join('\n')}${minifiedHint}${footer}`
+    const readRange: ReadRange = { path: target.displayPath, version: sha, start: offset, end: page.endLine,
+      complete: offset === 1 && !page.hasMore && lines.every(line => line.length <= MAX_LINE_CHARS) }
+    const recall = blackboard.getArtifact<import('./RecallReadTool').RecallReadTool>('recallRead')
+    if (recall && !target.external && !isPersonalPromptTarget(blackboard, target.actualPath) &&
+        formattedContent.length <= remaining && !lines.slice(offset - 1, page.endLine).some(line => line.length > MAX_LINE_CHARS)) {
+      recall.remember(readRange, bytes.length)
+    }
     return {
       readVersions,
-      formattedContent: `${headerWithHint}\n${page.rendered.join('\n')}${minifiedHint}${footer}`,
+      formattedContent,
       success: true,
       noTruncate: true,
       data: {
@@ -564,7 +690,7 @@ export class ReadFileTool extends ToolBase {
         totalLines: lines.length,
         startLine: offset,
         endLine: page.endLine,
-        range: { path: target.displayPath, version: sha, start: offset, end: page.endLine } satisfies ReadRange,
+        range: readRange,
         ...(page.nextOffset ? { nextOffset: page.nextOffset } : {})
       }
     }

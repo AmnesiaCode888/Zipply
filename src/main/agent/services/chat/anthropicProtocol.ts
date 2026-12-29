@@ -35,6 +35,8 @@ function normalizeAnthropicUsage(raw: unknown): ChatResponseUsage | undefined {
     promptTokens,
     completionTokens: outputTokens,
     totalTokens: promptTokens + outputTokens,
+    ...(u.input_tokens === undefined || u.output_tokens === undefined
+      ? { hasPrompt: u.input_tokens !== undefined, hasCompletion: u.output_tokens !== undefined } : {}),
     ...(cacheReadTokens > 0 ? { cachedTokens: cacheReadTokens } : {}),
     ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
     complete: u.input_tokens !== undefined && u.output_tokens !== undefined
@@ -235,7 +237,7 @@ export function parseAnthropicJson(
       textParts.push(block.text)
     } else if (block.type === 'tool_use') {
       toolCalls.push({
-        id: typeof block.id === 'string' && block.id ? block.id : `toolu_${Math.random().toString(36).slice(2)}`,
+        id: typeof block.id === 'string' ? block.id : '',
         name: typeof block.name === 'string' ? block.name : '',
         argumentsJson: JSON.stringify(block.input && typeof block.input === 'object' ? block.input : {})
       })
@@ -267,7 +269,8 @@ export async function parseAnthropicStream(
   onContentChunk?: (chunk: string) => void,
   onReasoningChunk?: (reasoningChunk: string) => void,
   onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
-  deadline?: RequestDeadline
+  deadline?: RequestDeadline,
+  onInterrupted?: (partial: ChatResponse) => void
 ): Promise<ChatResponse> {
   let contentBuf = ''
   let reasoningBuf = ''
@@ -279,6 +282,8 @@ export async function parseAnthropicStream(
   let cacheReadTokens = 0
   let outputTokens = 0
   let hasUsage = false
+  let hasPrompt = false
+  let hasCompletion = false
 
   type BlockSlot =
     | { type: 'text'; text: string }
@@ -303,6 +308,8 @@ export async function parseAnthropicStream(
       const u = event.message?.usage
       if (u && typeof u === 'object') {
         hasUsage = true
+        hasPrompt ||= u.input_tokens !== undefined
+        hasCompletion ||= u.output_tokens !== undefined
         inputTokens = asCount(u.input_tokens)
         cacheCreationTokens = asCount(u.cache_creation_input_tokens)
         cacheReadTokens = asCount(u.cache_read_input_tokens)
@@ -333,7 +340,10 @@ export async function parseAnthropicStream(
           onContentChunk?.(initial)
         }
       } else if (cb?.type === 'tool_use') {
-        const id = typeof cb.id === 'string' && cb.id ? cb.id : `toolu_${Math.random().toString(36).slice(2)}`
+        const id = typeof cb.id === 'string' ? cb.id : ''
+        const previous = blockSlots.get(idx)
+        if (previous?.type === 'tool_use' && id && previous.id === id && previous.name === cb.name &&
+            JSON.stringify(previous.initialInput ?? {}) === JSON.stringify(cb.input ?? {})) return false
         const name = typeof cb.name === 'string' ? cb.name : ''
         const initialObj = cb.input && typeof cb.input === 'object' && !Array.isArray(cb.input) && Object.keys(cb.input).length > 0
           ? cb.input as Record<string, unknown>
@@ -379,6 +389,8 @@ export async function parseAnthropicStream(
       }
       if (event.usage && typeof event.usage === 'object') {
         hasUsage = true
+        hasPrompt ||= event.usage.input_tokens !== undefined
+        hasCompletion ||= event.usage.output_tokens !== undefined
         if (event.usage.input_tokens !== undefined) inputTokens = asCount(event.usage.input_tokens)
         if (event.usage.cache_creation_input_tokens !== undefined) cacheCreationTokens = asCount(event.usage.cache_creation_input_tokens)
         if (event.usage.cache_read_input_tokens !== undefined) cacheReadTokens = asCount(event.usage.cache_read_input_tokens)
@@ -395,7 +407,31 @@ export async function parseAnthropicStream(
     return false
   }
 
-  await readProviderStream(response, processDataLine, { deadline })
+  const usageSnapshot = (): ChatResponseUsage | undefined => {
+    if (!hasUsage) return
+    const promptTokens = inputTokens + cacheCreationTokens + cacheReadTokens
+    return {
+      promptTokens, completionTokens: outputTokens, totalTokens: promptTokens + outputTokens,
+      ...(cacheReadTokens > 0 ? { cachedTokens: cacheReadTokens } : {}),
+      ...(!hasPrompt || !hasCompletion ? { hasPrompt, hasCompletion } : {}),
+      complete: seenMessageStop && hasPrompt && hasCompletion
+    }
+  }
+  const toolSnapshot = (): ToolCallChunk[] => orderedToolIndices
+    .map(idx => blockSlots.get(idx))
+    .filter((slot): slot is Extract<BlockSlot, { type: 'tool_use' }> => slot?.type === 'tool_use')
+    .map(slot => ({
+      id: slot.id,
+      name: slot.name,
+      argumentsJson: slot.inputJson || (slot.initialInput ? JSON.stringify(slot.initialInput) : '{}')
+    }))
+  try {
+    await readProviderStream(response, processDataLine, { deadline })
+  } catch (error) {
+    onInterrupted?.({ content: contentBuf, reasoningContent: reasoningBuf,
+      toolCalls: toolSnapshot(), usage: usageSnapshot(), status: 'truncated_stream' })
+    throw error
+  }
 
   const sortedEntries = [...blockSlots.entries()].sort(([a], [b]) => a - b)
   const anthropicBlocks: AnthropicContentBlock[] = []
@@ -423,35 +459,15 @@ export async function parseAnthropicStream(
     }
   }
 
-  const toolCalls: ToolCallChunk[] = orderedToolIndices
-    .map(idx => blockSlots.get(idx))
-    .filter((slot): slot is Extract<BlockSlot, { type: 'tool_use' }> => slot?.type === 'tool_use')
-    .map(slot => ({
-      id: slot.id,
-      name: slot.name,
-      argumentsJson: slot.inputJson || (slot.initialInput ? JSON.stringify(slot.initialInput) : '{}')
-    }))
-
   const { status: stopStatus, incompleteReason } = mapStopStatus(stopReason)
   const status: ChatResponseStatus = seenMessageStop ? stopStatus : 'truncated_stream'
-
-  const promptTokens = inputTokens + cacheCreationTokens + cacheReadTokens
-  const usage: ChatResponseUsage | undefined = hasUsage
-    ? {
-        promptTokens,
-        completionTokens: outputTokens,
-        totalTokens: promptTokens + outputTokens,
-        ...(cacheReadTokens > 0 ? { cachedTokens: cacheReadTokens } : {}),
-        complete: seenMessageStop
-      }
-    : undefined
 
   return {
     content: contentBuf,
     reasoningContent: reasoningBuf,
-    toolCalls,
+    toolCalls: toolSnapshot(),
     ...(anthropicBlocks.length > 0 ? { anthropicBlocks } : {}),
-    usage,
+    usage: usageSnapshot(),
     status,
     ...(stopReason ? { finishReason: stopReason } : {}),
     ...(incompleteReason ? { incompleteReason } : {})

@@ -2,6 +2,7 @@ import * as fs from 'fs/promises'
 import * as path from 'path'
 import ignore, { Ignore } from 'ignore'
 import picomatch from 'picomatch'
+import { createHash } from 'node:crypto'
 import { isBinaryFile, walkProject } from '../../../services/pathUtils'
 
 export interface TreeEntry {
@@ -26,6 +27,10 @@ export interface FoundFileEntry {
 }
 
 export interface FindFilesResult {
+  visited: number
+  nextCursor?: string
+  incompleteWalk: boolean
+  skippedMatches?: number
   files: FoundFileEntry[]
   totalMatched: number
   truncated: boolean
@@ -45,6 +50,9 @@ export interface GrepFileMatches {
 }
 
 export interface GrepResult {
+  visited?: number
+  nextCursor?: string
+  incompleteWalk?: boolean
   files: GrepFileMatches[]
   totalMatches: number
   scannedFiles: number
@@ -195,7 +203,7 @@ export async function findWorkspaceFiles(
   searchRoot: string,
   workspaceRoot: string,
   pattern: string,
-  options: { sortBy?: 'mtime' | 'name'; limit?: number } = {},
+  options: { sortBy?: 'mtime' | 'name'; limit?: number; cursor?: string } = {},
   signal?: AbortSignal
 ): Promise<FindFilesResult> {
   const limit = Math.min(500, Math.max(1, options.limit ?? 100))
@@ -208,11 +216,19 @@ export async function findWorkspaceFiles(
   })()
 
   const collected: FoundFileEntry[] = []
-  let walkTruncated = false
+  let skippedMatches = 0
+  const [walkCursor, indexText, pageHash, ...extra] = (options.cursor ?? '').split(':')
+  const offset = Number(indexText ?? 0)
+  if (extra.length || !Number.isSafeInteger(offset) || offset < 0 || (indexText !== undefined && !pageHash)) {
+    throw new Error('Некорректный курсор поиска.')
+  }
 
   const walkResult = await walkProject(searchRoot, workspaceRoot, pattern, signal, async (absolute, relFromRoot) => {
     const stat = await fs.stat(absolute).catch(() => null)
-    if (!stat || !stat.isFile()) return false
+    if (!stat || !stat.isFile()) {
+      skippedMatches++
+      return false
+    }
     const relDisplay = insideWorkspace
       ? path.relative(actualWorkspace, absolute).replace(/\\/g, '/')
       : relFromRoot
@@ -222,9 +238,8 @@ export async function findWorkspaceFiles(
       mtimeMs: stat.mtimeMs
     })
     return false
-  })
-
-  if (walkResult.truncated) walkTruncated = true
+  }, { query: sortBy, cursor: walkCursor })
+  signal?.throwIfAborted()
 
   if (sortBy === 'mtime') {
     collected.sort((a, b) => b.mtimeMs - a.mtimeMs || a.relativePath.localeCompare(b.relativePath))
@@ -232,11 +247,24 @@ export async function findWorkspaceFiles(
     collected.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
   }
 
-  const sliced = collected.slice(0, limit)
+  const version = createHash('sha256').update(JSON.stringify([actualSearchRoot, pattern, sortBy,
+    collected.map(file => file.relativePath)])).digest('hex').slice(0, 24)
+  if ((pageHash && version !== pageHash) || offset > collected.length) throw new Error('Изменилась выдача поиска. Начните поиск заново.')
+  const sliced: FoundFileEntry[] = []
+  let length = 0
+  for (const file of collected.slice(offset, offset + limit)) {
+    if (sliced.length && length + file.relativePath.length > 24000) break
+    sliced.push(file)
+    length += file.relativePath.length + 1
+  }
+  const end = offset + sliced.length
+  const nextCursor = end < collected.length ? [walkCursor, end, version].join(':') : walkResult.nextCursor
   return {
     files: sliced,
     totalMatched: collected.length,
-    truncated: walkTruncated || collected.length > limit
+    ...(skippedMatches && { skippedMatches }),
+    visited: walkResult.visited, incompleteWalk: walkResult.truncated,
+    truncated: !!nextCursor, nextCursor
   }
 }
 
@@ -258,6 +286,7 @@ export async function grepWorkspaceFiles(
     outputMode?: 'content' | 'files' | 'count'
     maxResults?: number
     offset?: number
+    cursor?: string
   } = {},
   signal?: AbortSignal
 ): Promise<GrepResult> {
@@ -293,8 +322,11 @@ export async function grepWorkspaceFiles(
 
   const candidateFiles: Array<{ absPath: string; relPath: string }> = []
   let truncated = false
+  let nextCursor: string | undefined
+  let visited = 1
 
   if (targetStat.isFile()) {
+    if (options.cursor) throw new Error('Для поиска в одном файле используйте offset без cursor.')
     const rel = insideWorkspace
       ? path.relative(actualWorkspace, actualTarget).replace(/\\/g, '/')
       : path.basename(actualTarget)
@@ -307,8 +339,9 @@ export async function grepWorkspaceFiles(
         : relFromRoot
       candidateFiles.push({ absPath: absolute, relPath: relDisplay })
       return false
-    })
-    if (walkRes.truncated) truncated = true
+    }, { query: JSON.stringify([pattern, options.glob, caseSensitive, literal, outputMode, contextLines]), cursor: options.cursor })
+    nextCursor = walkRes.nextCursor
+    visited = walkRes.visited
   } else {
     throw new Error('Указанный путь не является файлом или директорией.')
   }
@@ -321,11 +354,6 @@ export async function grepWorkspaceFiles(
 
   for (const file of candidateFiles) {
     if (signal?.aborted) break
-    if (returnedUnits >= maxResults) {
-      truncated = true
-      break
-    }
-
     const stat = await fs.stat(file.absPath).catch(() => null)
     if (!stat || !stat.isFile() || stat.size > MAX_GREP_FILE_BYTES) continue
     if (await isBinaryFile(file.absPath)) continue
@@ -390,13 +418,16 @@ export async function grepWorkspaceFiles(
           totalInFile
         })
       }
-      if (returnedUnits >= maxResults) {
+      if (seenUnits > offset + returnedUnits) {
         truncated = true
         break
       }
     }
   }
 
-  const nextOffset = truncated ? offset + returnedUnits : undefined
-  return { files, totalMatches, scannedFiles, candidateFiles: candidateFiles.length, truncated, ...(nextOffset !== undefined ? { nextOffset } : {}) }
+  signal?.throwIfAborted()
+  const nextOffset = truncated && returnedUnits ? offset + returnedUnits : undefined
+  return { files, totalMatches, scannedFiles, candidateFiles: candidateFiles.length, visited,
+    truncated: truncated || !!nextCursor, incompleteWalk: !!nextCursor,
+    ...(nextOffset !== undefined ? { nextOffset } : { nextCursor }) }
 }

@@ -1,6 +1,6 @@
 import { formatDisplayErrorMessage } from '../../../../shared/apiError'
 
-export function parseProviderChunk(payload: string): any {
+export function parseProviderChunk(payload: string, onUsage?: (usage: unknown) => void): any {
   let event: unknown
   try {
     event = JSON.parse(payload)
@@ -9,6 +9,12 @@ export function parseProviderChunk(payload: string): any {
   }
   if (!event || typeof event !== 'object' || Array.isArray(event)) {
     throw new Error('Неверный формат фрагмента ответа провайдера.')
+  }
+  // Some gateways attach final token counts to the error event itself.
+  if (onUsage) {
+    const frame = event as { usage?: unknown; response?: { usage?: unknown } }
+    const usage = frame.usage ?? frame.response?.usage
+    if (usage) onUsage(usage)
   }
   checkProviderError(event)
   return event

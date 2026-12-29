@@ -2,6 +2,7 @@ import * as fs from 'fs/promises'
 import * as path from 'path'
 import { AgentBase } from './AgentBase'
 import { Blackboard } from './Blackboard'
+import { STANDARD_READ_BATCH } from './ReadLimits'
 import { ContextCompactor, type OpenAiMessage } from './ContextCompactor'
 import { AttachmentResolver } from './AttachmentResolver'
 import { OutputTruncator } from './OutputTruncator'
@@ -15,11 +16,16 @@ import { executionArgumentKey } from './toolArguments'
 import { extractToolTargetPaths } from './ToolPathExtractor'
 import { resolveSandboxPolicy, type SandboxPolicy } from '../../../shared/sandbox'
 import type { JournalToolStart, JournalToolResult } from './RunJournal'
+import type { ChatConfig } from '../services/chat/types'
+import { ACCESS_CHANGED, captureAccess } from './RunAccess'
+import { writerConflict } from './TeamExecution'
+import { normalizePathKey } from './VerificationEvidence'
 import { areFileVersionsFresh, invalidateToolCache, type CachedToolResult } from './ToolResultCache'
 export type { CachedToolResult } from './ToolResultCache'
 
 interface ToolExecutionHooks {
   shouldYield: () => boolean
+  rejectedInitialPlan?: () => boolean
   onBeforeExecution?: (callId: string, toolName: string, args: Record<string, unknown>) => Promise<void>
   onMutationStart?: (call: JournalToolStart) => Promise<string | undefined>
   onMutationResult?: (result: JournalToolResult) => Promise<void>
@@ -199,6 +205,9 @@ function modelToolContent(content: string, error: boolean, data?: unknown): stri
 }
 
 export class ToolExecutor {
+  static canExpose(tool: ToolBase, readOnly: boolean): boolean {
+    return !readOnly || !!tool.getReadOnlyDefinition || !tool.getExecutionPolicy().mutates
+  }
   static safeEmit(onEvent: (evt: AgentEvent) => void, evt: AgentEvent): void {
     try {
       onEvent(evt)
@@ -217,9 +226,9 @@ export class ToolExecutor {
     agent: AgentBase,
     extraTools: ToolBase[] = [],
     readOnly = false,
-    options?: { editMode?: 'hybrid' | 'hashline' | 'string' }
+    options?: { editMode?: 'hybrid' | 'hashline' | 'string'; planMode?: boolean }
   ): OpenAiToolDefinition[] {
-    const allTools = [...agent.getTools(), ...extraTools].filter((tool) => !readOnly || tool.getReadOnlyDefinition || !tool.getExecutionPolicy().mutates)
+    const allTools = [...agent.getTools(), ...extraTools].filter(tool => ToolExecutor.canExpose(tool, readOnly))
     const serializeSchemaProperties = (props: Record<string, ToolParameterDef> | undefined): Record<string, unknown> => {
       const result: Record<string, unknown> = {}
       if (!props) return result
@@ -249,7 +258,7 @@ export class ToolExecutor {
       const modeDef = options?.editMode && tool.getDefinitionForMode
         ? tool.getDefinitionForMode(options.editMode)
         : undefined
-      const definition = modeDef ?? baseDef
+      const definition = (options?.planMode && readOnly ? tool.getPlanningDefinition?.() : undefined) ?? modeDef ?? baseDef
       const paramEntries = Object.entries(definition.parameters || {}) as Array<[string, ToolParameterDef]>
       const properties = serializeSchemaProperties(definition.parameters)
       const required = paramEntries
@@ -308,6 +317,15 @@ export class ToolExecutor {
     let index = 0
     while (index < toolCalls.length) {
       if (abortSignal?.aborted || hooks?.shouldYield()) return stop()
+      // update_plan is a serial barrier. Do not run dependent calls from
+      // the same response when creation failed before the first revision.
+      if (hooks?.rejectedInitialPlan?.()) {
+        const call = toolCalls[index++]
+        const result = 'Вызов пропущен. Исправь ошибку начального плана перед продолжением.'
+        messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: result })
+        this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true, data: { skippedAfterPlanRejection: true } })
+        continue
+      }
       const group: AgentToolCall[] = []
       while (index < toolCalls.length && group.length < 8) {
         const call = toolCalls[index]
@@ -430,8 +448,13 @@ export class ToolExecutor {
         continue
       }
 
-      const accessConfig = blackboard.getArtifact('config') as { accessMode?: string } | undefined
-      if (tool && (blackboard.getArtifact('planMode') || accessConfig?.accessMode === 'read-only') && tool.getExecutionPolicy(parsedArgs).mutates) {
+      const accessConfig = blackboard.getArtifact<ChatConfig>('config')
+      const access = captureAccess(accessConfig, abortSignal)
+      const deny = (result: string) => {
+        messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: result })
+        this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true })
+      }
+      if (tool && (blackboard.getArtifact('planMode') || !access.canWrite()) && tool.getExecutionPolicy(parsedArgs).mutates) {
         const result = blackboard.getArtifact('planMode')
           ? 'Ошибка: инструмент недоступен в режиме планирования.'
           : 'Ошибка: инструмент недоступен в режиме только для чтения.'
@@ -471,16 +494,19 @@ export class ToolExecutor {
             valErr += ` Последний прочитанный файл: "${hintPath}" — укажите его в path.`
           }
         }
+        const failure = tool.validationFailure?.(executionArguments, blackboard, valErr)
+        const result = failure?.formattedContent ?? valErr
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
           name: tool.name,
-          content: valErr
+          content: result
         })
         this.safeEmit(onEvent, {
           type: 'tool_result',
           callId: call.id,
-          result: valErr,
+          result: failure?.displayContent ?? result,
+          ...(failure?.data !== undefined && { data: failure.data }),
           error: true
         })
         continue
@@ -498,7 +524,7 @@ export class ToolExecutor {
         workspacePath?: string
         trustedFolders?: string[]
         confirmCommand?: (command: string) => Promise<boolean>
-        confirmAction?: (action: ToolApprovalRequest) => Promise<boolean>
+        confirmAction?: (action: ToolApprovalRequest, signal?: AbortSignal) => Promise<boolean>
         onBeforeMutate?: (targets: string[]) => Promise<void>
         onUserPromptUpdated?: () => void
       } | undefined
@@ -536,12 +562,22 @@ export class ToolExecutor {
         external = true
         actualTarget = commandAssessment.externalPaths[0]
       }
-      if (declaredTargets && declaredTargets.length > 1) {
+      if (tool.name === 'aggregate_matches') {
+        // The aggregator rejects external members individually, even in unrestricted mode.
+        // Never ask for a grant that this tool cannot use.
+        resolvedBatchTargets = []
+      } else if (declaredTargets && declaredTargets.length > 1) {
         resolvedBatchTargets = []
         let denied = false
         try {
           for (const entry of declaredTargets) {
             const inspected = await inspectWorkspacePath(blackboard, entry.path)
+            // The extended batch reader never accepts an external file.
+            // Do not request approval for a grant it cannot use.
+            if (tool.name === 'read_file' && declaredTargets.length > STANDARD_READ_BATCH &&
+                (inspected.external || isPersonalPromptTarget(blackboard, inspected.actualPath))) {
+              throw new Error(`Большой пакет допускает только файлы проекта. Разбейте запрос на группы до ${STANDARD_READ_BATCH} путей.`)
+            }
             if (config?.accessMode !== 'unrestricted' && inspected.external && !isTrustedExternalPath(trustedFolders, inspected.actualPath) && !isAllowedSpillRead(inspected.actualPath) && !isAllowedPersonalPromptTool(blackboard, inspected.actualPath, tool.name)) {
               const trustFolder = await resolveTrustFolder(inspected.actualPath, workspaceRoot)
               const action = {
@@ -552,7 +588,8 @@ export class ToolExecutor {
                 details: 'За пределами рабочей папки в пакетном запросе',
                 ...(trustFolder ? { trustFolder } : {})
               }
-              if (!config?.confirmAction || !await config.confirmAction(action) || abortSignal?.aborted) { denied = true; break }
+              const confirm = config?.confirmAction
+              if (!confirm || !await access.confirm(signal => confirm(action, signal)) || abortSignal?.aborted) { denied = true; break }
             }
             resolvedBatchTargets.push(inspected.actualPath)
           }
@@ -613,12 +650,11 @@ export class ToolExecutor {
           ...(details ? { details } : {}),
           ...(trustFolder ? { trustFolder } : {})
         }
-        const approved = config?.confirmAction ? await config.confirmAction(action) : isCommand && config?.confirmCommand ? await config.confirmCommand(commandText) : false
+        const approved = await access.confirm(signal => config?.confirmAction ? config.confirmAction(action, signal)
+          : isCommand && config?.confirmCommand ? config.confirmCommand(commandText) : Promise.resolve(false))
         askedEscalation = true
         if (!approved || abortSignal?.aborted) {
-          const result = 'Операция отклонена пользователем или подтверждение недоступно.'
-          messages.push({ role: 'tool', tool_call_id: call.id, name: tool.name, content: result })
-          this.safeEmit(onEvent, { type: 'tool_result', callId: call.id, result, error: true })
+          deny(access.outdated() ? ACCESS_CHANGED : 'Операция отклонена пользователем или подтверждение недоступно.')
           continue
         }
         if (isCommand && (external || networkRequired)) {
@@ -635,6 +671,7 @@ export class ToolExecutor {
       if (cacheKey && resultCache.has(cacheKey)) {
         const cached = resultCache.get(cacheKey)!
         if (await areFileVersionsFresh(cached.fileVersions)) {
+          if (isFileTool && access.outdated()) { deny(ACCESS_CHANGED); continue }
           if (cached.images) images.push(...cached.images)
           messages.push({
             role: 'tool',
@@ -670,12 +707,20 @@ export class ToolExecutor {
         }
       }
       const targets = (hooks?.onMutationStart || config?.onBeforeMutate) ? workspaceTargetFiles : []
+      const accessDenied = () => (policy.mutates && !access.canWrite()) || ((isFileTool || askedEscalation) && access.outdated())
+      if (accessDenied()) { deny(ACCESS_CHANGED); continue }
+      if (policy.mutates && policy.modifiesFiles !== false) {
+        const conflict = await writerConflict(accessConfig, declaredTargetFiles)
+          .catch(() => 'Не удалось проверить область записи. Проверьте путь и повторите действие.')
+        if (conflict) { deny(conflict); continue }
+      }
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
       if (targets.length && config?.onBeforeMutate) await config.onBeforeMutate(targets).catch(() => {
         this.safeEmit(onEvent, { type: 'assistant_commentary', content: 'Не удалось сохранить копию до правки. Откат может быть неполным.' })
       })
       if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, tool.name, toolArgs)
       if (abortSignal?.aborted || hooks?.shouldYield()) return false
+      if (accessDenied()) { deny(ACCESS_CHANGED); continue }
       const startMutation = policy.mutates && (declaredTargetFiles.length === 0 || workspaceTargetFiles.length > 0)
         ? hooks?.onMutationStart
         : undefined
@@ -692,6 +737,21 @@ export class ToolExecutor {
         }
       }
 
+      if (policy.mutates && !isPersonalPrompt) {
+        try {
+          await blackboard.getArtifact<(targets: string[]) => Promise<void>>('recheckWriteRules')?.(workspaceTargetFiles)
+        } catch (error) {
+          if (startMutation) await hooks?.onMutationResult?.({ callId: call.id, error: true, result: '', notStarted: true })
+          deny(error instanceof Error ? error.message : String(error))
+          continue
+        }
+      }
+      if (accessDenied()) {
+        if (startMutation) await hooks?.onMutationResult?.({ callId: call.id, error: true, result: '', notStarted: true })
+        deny(ACCESS_CHANGED)
+        continue
+      }
+      const executionSignal = policy.mutates || askedEscalation ? access.signal : abortSignal
       let toolRes: ToolResult
       const preExecuted = hooks?.getPreExecutedResult?.(call.id)
       if (preExecuted) {
@@ -703,7 +763,7 @@ export class ToolExecutor {
         toolRes = await tool.execute(
           executionArgs,
           execBoard,
-          abortSignal,
+          executionSignal,
           (progress) => {
             this.safeEmit(onEvent, {
               type: 'tool_progress',
@@ -722,24 +782,26 @@ export class ToolExecutor {
           config?.confirmAction &&
           /\b(?:EPERM|EROFS|EACCES)\b|permission denied|operation not permitted|отказано в доступе|read-only|readonly/i.test(toolRes.formattedContent)
         ) {
-          const retryApproved = await config.confirmAction({
+          const confirm = config.confirmAction
+          const retryApproved = await access.confirm(signal => confirm({
             kind: 'command',
             command: commandText,
             target: commandAssessment?.externalPaths?.[0] || workspaceRoot,
             cwd: resolveWorkspacePath(blackboard, String(rawCwd || '.')).absPath,
             details: 'Команда ограничена OS sandbox. Разрешить однократный запуск без изоляции?'
-          })
+          }, signal))
           if (retryApproved && !abortSignal?.aborted && !hooks?.shouldYield()) {
             const escalatedBoard = createScopedBlackboard(blackboard, {
               ...(config || {}),
               sandbox: { profile: 'unrestricted', network: 'on', writableRoots: [workspaceRoot] }
             })
             if (hooks?.onBeforeExecution) await hooks.onBeforeExecution(call.id, tool.name, toolArgs)
-            if (!abortSignal?.aborted && !hooks?.shouldYield()) {
+            await blackboard.getArtifact<(targets: string[]) => Promise<void>>('recheckWriteRules')?.(workspaceTargetFiles)
+            if (!abortSignal?.aborted && !hooks?.shouldYield() && access.canWrite()) {
               toolRes = await tool.execute(
                 executionArgs,
                 escalatedBoard,
-                abortSignal,
+                executionSignal,
                 (progress) => {
                   this.safeEmit(onEvent, {
                     type: 'tool_progress',
@@ -759,7 +821,7 @@ export class ToolExecutor {
         }
       }
 
-      if (abortSignal?.aborted && policy.mutates && toolRes.error) {
+      if (executionSignal?.aborted && policy.mutates && toolRes.error) {
         toolRes = { formattedContent: `Операция прервана во время выполнения; результат неизвестен, проверьте файл или состояние перед повтором.\n${toolRes.formattedContent}`, error: true }
       }
 
@@ -809,8 +871,13 @@ export class ToolExecutor {
         config?.onUserPromptUpdated?.()
       }
       if (startMutation) {
+        const writtenVersion = !isError && policy.domain === 'edit' && workspaceTargetFiles.length === 1 &&
+          (toolRes.data as { changed?: boolean } | undefined)?.changed === true
+          ? blackboard.getArtifact<Map<string, string>>('readFileHashes')?.get(normalizePathKey(await canonicalPath(workspaceTargetFiles[0]).catch(() => workspaceTargetFiles[0])))
+          : undefined
         await hooks?.onMutationResult?.({
-          callId: call.id, result: outputContent, error: isError, interrupted: Boolean(abortSignal?.aborted && isError)
+          callId: call.id, result: outputContent, error: isError, interrupted: Boolean(executionSignal?.aborted && isError),
+          ...(writtenVersion ? { writtenVersion } : {})
         })
       }
       this.safeEmit(onEvent, {

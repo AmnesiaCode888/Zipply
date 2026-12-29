@@ -38,7 +38,8 @@ test('Telegram retries roll back only the interrupted round', async t => {
   })
   t.after(() => bridge.destroy())
   for (const event of [
-    { type: 'token', content: 'first ' }, { type: 'round_end', roundId: 'r1', hasToolCalls: true },
+    { type: 'token', content: 'first ' }, { type: 'round_end', roundId: 'r1', hasToolCalls: false },
+    { type: 'token', content: 'Reading now.' }, { type: 'round_end', roundId: 'tools', hasToolCalls: true },
     { type: 'token', content: 'bad' }, { type: 'reasoning', content: 'bad' },
     { type: 'round_retry', roundId: 'r2', attempt: 2, maxAttempts: 5, delayMs: 0 },
     { type: 'token', content: 'second' }
@@ -46,6 +47,35 @@ test('Telegram retries roll back only the interrupted round', async t => {
   await bridge.finalize()
   assert.equal(final.replyText, 'first second')
   assert.equal(final.thinkingText, '')
+})
+
+test('Telegram commits the accepted reply once and stores only published commentary', async t => {
+  const { TelegramRunBridge } = load('src/main/services/telegram/TelegramRunBridge.ts')
+  const saved = [], sent = []
+  const bridge = new TelegramRunBridge({
+    client: {
+      sendChatAction: async () => true,
+      sendMessageDraft: async () => true,
+      sendMessage: async msg => { sent.push(msg.text); return { message_id: sent.length } },
+      editMessageText: async msg => { sent.push(msg.text); return true }
+    },
+    userId: 1, chatId: 1, requestId: 'published', sessionId: 's',
+    onFinalized: result => saved.push(result)
+  })
+  t.after(() => bridge.destroy())
+  const note = { type: 'assistant_commentary', content: 'Порт проверен.', itemId: 'r1:note' }
+  for (const event of [note, note, { type: 'reasoning', content: 'PRIVATE' },
+    { type: 'token', content: 'Ранний ответ' }, { type: 'round_end', roundId: 'r1', hasToolCalls: false, discardDraft: true },
+    { type: 'token', content: 'Сокращённый ответ' }, { type: 'round_end', roundId: 'r2', hasToolCalls: false },
+    { type: 'answer_committed', roundId: 'r2', itemId: 'r2:answer', content: 'Полный ответ.' }
+  ]) bridge.send('agent:event', event)
+  await bridge.toggleToolkit()
+  await bridge.finalize()
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].thinkingText, note.content)
+  assert.equal(saved[0].replyText, 'Полный ответ.')
+  assert.equal(sent.filter(msg => msg === 'Полный ответ.').length, 1)
+  assert.doesNotMatch(JSON.stringify({ saved, sent }), /PRIVATE|Ранний ответ|Сокращённый ответ/)
 })
 
 test('Telegram delivery errors still finalize a recovered answer exactly once', async t => {

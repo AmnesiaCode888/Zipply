@@ -221,7 +221,8 @@ test('step ids survive reorder, blocked dependencies are skipped and untrusted e
   assert.equal(board.getTaskState().plan[0].status, 'in_progress')
   assert.equal(board.getTaskState().plan[0].evidence, undefined)
   await tool('update_plan', { steps: [a, b] })
-  assert.equal(board.getTaskState().nextStep, '')
+  assert.equal(board.getTaskState().nextStep, 'Inspect')
+  assert.equal(board.getTaskState().plan[2].id, id)
   assert.ok((await tool('update_plan', { steps: [{ ...a, dependsOn: ['b'] }, b] })).error)
   await tool('update_plan', { steps: [c, c] })
   assert.notEqual(board.getTaskState().plan[0].id, board.getTaskState().plan[1].id)
@@ -276,7 +277,9 @@ test('phase fallback follows actual work, preserves explicit titles and records 
     e => { if (e.type === 'stage_start') titles.push(e.message) })
   assert.deepEqual(titles, ['Reading two files', 'Inspect third'])
   assert.deepEqual(state.plan.map(s => s.files), [['a.ts','b.ts'],['c.ts']])
-  assert.match(requests[0].messages.at(-1).content, /before any reads/)
+  assert.match(requests[0].messages[0].content, /Work directly for a single objective/)
+  assert.match(requests[0].messages[0].content, /Use update_plan for distinct deliverables/)
+  assert.doesNotMatch(requests[0].messages.at(-1).content, /before any reads/)
   assert.match(requests[2].messages.at(-1).content, /Evidence recorded for a only/)
 })
 
@@ -872,12 +875,55 @@ test('Desktop run registers five tools and completes cleanly without code contex
   for (const name of ['verify', 'workspace_diff', 'load_skill', 'code_intel', 'update_plan']) assert.ok(tools.includes(name), name)
 })
 
+for (const legacy of ['history', 'partialText']) {
+  test('typing the same request after a legacy interruption requires consent with '+legacy, async t => {
+    const { dir } = await fixture(t)
+    const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
+    const journal = new RunJournalStore(dir)
+    const prompt = { role: 'user', content: 'Say hello' }
+    const history = legacy === 'history' ? [prompt, { role: 'assistant', content: 'Hel' }] : [prompt]
+    await journal.startRun({ runId: 'old', requestId: 'old', sessionId: 'chat', agentId: 'zipply', workspacePath: dir,
+      history, taskState: { goal: prompt.content, constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' } })
+    const progress = legacy === 'history' ? { pendingOperation: 'old' } : { partialText: 'Hel' }
+    await journal.updateProgress('chat', progress, 'old')
+    await journal.finishRun('chat', 'incomplete', undefined, undefined, 'old')
+    const broker = new AgentInteractionBroker()
+    const questions = [], calls = []
+    const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) {
+      if (event.type !== 'question_request') return
+      questions.push(event.question)
+      broker.resolveQuestion(event.questionId, null)
+    } }
+    const service = new AgentRunService(broker, { getChatConfig: () => ({
+      model: 'test', authMode: 'zipply', baseUrl: 'https://example.test',
+      requestTransport: async (_, init) => {
+        calls.push(init.method)
+        return Response.json({ status: 'released', charge_nano: 0, next_action: 'ask_before_retry' })
+      }
+    }) }, journal)
+    await service.execute(sender, { sessionId: 'chat', requestId: 'repeat', history: [...history, prompt],
+      settings: { workspacePath: dir } })
+    assert.deepEqual(calls, legacy === 'history' ? ['GET'] : [])
+    assert.equal(questions.length, 1)
+    assert.match(questions[0], /оплачивается отдельно/)
+    const final = await journal.load('chat')
+    assert.deepEqual(final.history, history)
+    assert.equal(final.pendingOperation, progress.pendingOperation)
+    assert.equal(final.partialText, progress.partialText)
+    assert.notEqual(final.status, 'completed')
+  })
+}
+
 test('manual stop preserves visible text, repeated pauses and one complete assistant reply', async t => {
   const { dir } = await fixture(t)
   const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
   const journal = new RunJournalStore(dir)
   const events = [], requests = [], checks = []
-  const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) { events.push(event) } }
+  const broker = new AgentInteractionBroker()
+  const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) {
+    events.push(event)
+    if (event.type === 'question_request') broker.resolveQuestion(event.questionId, 'Отправить новый запрос')
+  } }
   const provider = { getChatConfig: () => ({
     model: 'test', authMode: 'zipply', baseUrl: 'https://example.test',
     requestTransport: async (_, options) => {
@@ -886,7 +932,7 @@ test('manual stop preserves visible text, repeated pauses and one complete assis
       return Response.json(key === 'first' ? { status: 'released' } : { status: 'confirmed', answer: 'вет, мир!' })
     }
   }) }
-  const service = new AgentRunService(new AgentInteractionBroker(), provider, journal)
+  const service = new AgentRunService(broker, provider, journal)
   const execute = async (requestId, record) => service.execute(sender, {
     sessionId: 'chat', requestId, settings: { accessMode: 'automatic', workspacePath: dir },
     history: record?.history ?? [{ role: 'user', content: 'Say hello' }],
@@ -917,6 +963,7 @@ test('manual stop preserves visible text, repeated pauses and one complete assis
   await execute('third', second)
   const final = await journal.load('chat')
   assert.deepEqual(checks, ['first', 'second'])
+  assert.equal(events.filter(e => e.type === 'question_request').length, 1)
   assert.equal(requests.length, 2)
   assert.equal(final.partialText, undefined)
   assert.equal(final.pendingOperation, undefined)

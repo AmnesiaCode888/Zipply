@@ -1,5 +1,6 @@
 import type { AgentEvent, QuestionItem } from '../../../shared/agentEvents'
 import type { AgentEventSink } from '../../ipc/AgentInteractionBroker'
+import { TurnMessages } from '../../agent/core/TurnMessages'
 import type {
   TelegramBotClient,
   TelegramInlineKeyboardButton,
@@ -55,9 +56,13 @@ export class TelegramRunBridge implements AgentEventSink {
   private readonly draftId: number
   private draftSupported = true
   private draftText = ''
+  // Persistence and network delivery can succeed independently. Check their
+  // receipts inside the ordered queue, not when the commit event arrives.
+  private readonly savedReports = new TurnMessages()
+  private readonly deliveredReports = new TurnMessages()
+  private readonly receivedEvents = new Set<string>()
   private thinkingText = ''
   private committedTextLength = 0
-  private committedThinkingLength = 0
   private currentStage = 'Обработка запроса…'
   private tools: ToolLogEntry[] = []
   private toolkitExpanded = false
@@ -166,6 +171,10 @@ export class TelegramRunBridge implements AgentEventSink {
   send(_channel: string, payload: unknown): void {
     if (this.destroyed || this.finished || !payload || typeof payload !== 'object') return
     const event = payload as AgentEvent
+    if ('eventId' in event && event.eventId) {
+      if (this.receivedEvents.has(event.eventId)) return
+      this.receivedEvents.add(event.eventId)
+    }
     const mirror = this.opts.mirrorSink?.()
     if (mirror && !mirror.isDestroyed()) {
       try { mirror.send('agent:event', payload) } catch {}
@@ -173,12 +182,20 @@ export class TelegramRunBridge implements AgentEventSink {
 
     switch (event.type) {
       case 'steer_applied':
-        void this.enqueue(() => this.opts.onConversation?.('user', event.content))
+        void this.enqueue(() => {
+          this.savedReports.restore()
+          this.deliveredReports.restore()
+          return this.opts.onConversation?.('user', event.content)
+        })
         break
       case 'assistant_message': {
         const text = event.message?.trim()
         if (!text) break
-        void this.enqueue(() => this.opts.onConversation?.('assistant', text))
+        void this.enqueue(async () => {
+          if (!this.opts.onConversation) return
+          await this.opts.onConversation('assistant', text)
+          this.savedReports.remember(text)
+        })
         void this.enqueue(async () => {
           for (const chunk of splitTelegramMessage(markdownToTelegramHtml(text), 4096)) {
             await this.opts.client.sendMessage({
@@ -187,24 +204,34 @@ export class TelegramRunBridge implements AgentEventSink {
               chat_id: this.opts.chatId, text: chunk, disable_web_page_preview: true
             }))
           }
+          this.deliveredReports.remember(text)
         })
         break
       }
       case 'round_end':
+        if (event.hasToolCalls || event.discardDraft) {
+          this.draftText = this.draftText.slice(0, this.committedTextLength)
+          this.lastDraftSent = ''
+          break
+        }
         this.committedTextLength = this.draftText.length
-        this.committedThinkingLength = this.thinkingText.length
+        break
+      case 'answer_committed':
+        this.draftText = event.content
         break
       case 'round_retry': {
         this.draftText = this.draftText.slice(0, this.committedTextLength)
-        this.thinkingText = this.thinkingText.slice(0, this.committedThinkingLength)
         this.lastDraftSent = ''
         this.scheduleStatusUpdate()
         this.scheduleDraftFlush()
         break
       }
-      case 'reasoning': {
-        if (event.content) {
-          this.thinkingText += event.content
+      case 'assistant_commentary': {
+        // Only published commentary may enter the public toolkit and session.
+        if (event.itemId && this.receivedEvents.has(event.itemId)) break
+        if (event.itemId) this.receivedEvents.add(event.itemId)
+        if (event.content?.trim()) {
+          this.thinkingText += (this.thinkingText ? '\n' : '') + event.content.trim()
           this.scheduleStatusUpdate()
         }
         break
@@ -290,7 +317,7 @@ export class TelegramRunBridge implements AgentEventSink {
     if (this.toolkitExpanded) {
       const logLines: string[] = []
       if (this.thinkingText.trim()) {
-        logLines.push(`Размышления:\n${this.thinkingText.trim().slice(-1200)}`)
+        logLines.push(`Ход работы:\n${this.thinkingText.trim().slice(-1200)}`)
       }
       for (const tool of this.tools.slice(-20)) {
         const mark = tool.status === 'running' ? '[…]' : tool.status === 'error' ? '[!]' : '[ok]'
@@ -515,8 +542,9 @@ export class TelegramRunBridge implements AgentEventSink {
     this.finished = true
     this.stopTimers()
 
-    const finalRaw = this.draftText.trim()
+    const committed = this.draftText.trim()
     void this.enqueue(async () => {
+      const finalRaw = this.deliveredReports.visibleReply(committed).trim()
       const hasToolkitOrError = this.tools.length > 0 || this.thinkingText.trim().length > 0 || Boolean(this.errorMessage)
       if (this.statusMessageId && !hasToolkitOrError) {
         // Delete ephemeral status message when no tools/thinking were used so chat stays clean.
@@ -573,7 +601,7 @@ export class TelegramRunBridge implements AgentEventSink {
       }
     })
     this.finalization = this.enqueue(() => this.opts.onFinalized({
-      replyText: finalRaw,
+      replyText: this.savedReports.visibleReply(committed).trim(),
       thinkingText: this.thinkingText.trim(),
       error: this.errorMessage
     }))

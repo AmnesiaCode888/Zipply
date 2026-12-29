@@ -103,7 +103,8 @@ export async function parseCompletionsResponse(
   onReasoningChunk?: (reasoningChunk: string) => void,
   onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
   paidStream = false,
-  deadline?: RequestDeadline
+  deadline?: RequestDeadline,
+  onInterrupted?: (partial: ChatResponse) => void
 ): Promise<ChatResponse> {
   if (!isStreaming) {
     const json = await (deadline ? deadline.wait(response.json()) : response.json())
@@ -135,7 +136,7 @@ export async function parseCompletionsResponse(
     const toolCallsRaw = choice?.message?.tool_calls
     const toolCalls = Array.isArray(toolCallsRaw)
       ? toolCallsRaw.map((tc: any) => ({
-          id: tc.id || `call_${Math.random().toString(36).slice(2)}`,
+          id: typeof tc.id === 'string' ? tc.id : '',
           name: tc.function?.name || '',
           argumentsJson: typeof tc.function?.arguments === 'string' ? tc.function.arguments : ''
         }))
@@ -158,7 +159,7 @@ export async function parseCompletionsResponse(
     }
   }
 
-  return parseCompletionsStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, paidStream, deadline)
+  return parseCompletionsStream(response, onContentChunk, onReasoningChunk, onToolCallChunk, paidStream, deadline, onInterrupted)
 }
 
 export async function parseCompletionsStream(
@@ -167,7 +168,8 @@ export async function parseCompletionsStream(
   onReasoningChunk?: (reasoningChunk: string) => void,
   onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
   paidStream = false,
-  deadline?: RequestDeadline
+  deadline?: RequestDeadline,
+  onInterrupted?: (partial: ChatResponse) => void
 ): Promise<ChatResponse> {
   let contentBuf = ''
   let reasoningBuf = ''
@@ -178,6 +180,7 @@ export async function parseCompletionsStream(
   const hasTerminalChoice = (): boolean => finishReason === 'stop' || finishReason === 'tool_calls' ||
     finishReason === 'function_call' || finishReason === 'length' || finishReason === 'content_filter'
   const toolCallsBuf: Record<number, { id: string; streamId: string; name: string; argumentsJson: string }> = {}
+  let toolProtocolError: string | undefined
   let usage: ChatResponseUsage | undefined = undefined
 
   const emitThinkText = (text: string): void => {
@@ -200,11 +203,7 @@ export async function parseCompletionsStream(
       seenDone = true
       return true
     }
-    const chunk = parseProviderChunk(payload)
-
-    if (chunk.usage) {
-      usage = normalizeUsage(chunk.usage)
-    }
+    const chunk = parseProviderChunk(payload, value => { usage = normalizeUsage(value) ?? usage })
 
     const choice = chunk.choices?.[0]
     // After finish_reason only usage is allowed to update this response.
@@ -256,16 +255,22 @@ export async function parseCompletionsStream(
         const idx = typeof tc.index === 'number' ? tc.index : 0
         let argsDelta = ''
         if (!toolCallsBuf[idx]) {
-          const id = tc.id || `call_${Math.random().toString(36).slice(2)}`
+          const id = typeof tc.id === 'string' ? tc.id : ''
           argsDelta = tc.function?.arguments || ''
           toolCallsBuf[idx] = {
             id,
-            streamId: id,
+            streamId: id || 'stream_' + idx,
             name: tc.function?.name || '',
             argumentsJson: argsDelta
           }
         } else {
-          if (tc.id) toolCallsBuf[idx].id = tc.id
+          if (typeof tc.id === 'string' && tc.id) {
+            const prior = toolCallsBuf[idx]
+            if (prior.id && prior.id !== tc.id && prior.argumentsJson.trim()) {
+              toolProtocolError = 'Вызов инструмента изменил ID во время передачи аргументов.'
+            }
+            prior.id = tc.id
+          }
           if (tc.function?.name) {
             const namePart = tc.function.name as string
             const currentName = toolCallsBuf[idx].name
@@ -311,12 +316,16 @@ export async function parseCompletionsStream(
         ? error instanceof TypeError && error.message === 'terminated'
         : paidStream
     })
+  } catch (error) {
+    onInterrupted?.({ content: contentBuf + pendingThink, reasoningContent: reasoningBuf,
+      toolCalls: Object.values(toolCallsBuf), usage, status: 'truncated_stream' })
+    throw error
   } finally {
     if (!deadline?.signal.aborted) emitThinkText(pendingThink)
   }
 
   const toolCalls: ToolCallChunk[] = Object.values(toolCallsBuf).map((tc) => ({
-    id: tc.id || `call_${Math.random().toString(36).slice(2)}`,
+    id: tc.id,
     name: tc.name,
     argumentsJson: tc.argumentsJson,
     ...(tc.streamId !== tc.id ? { streamId: tc.streamId } : {})
@@ -335,6 +344,7 @@ export async function parseCompletionsStream(
     content: contentBuf,
     reasoningContent: reasoningBuf,
     toolCalls: paidStream && status !== 'completed' ? [] : toolCalls,
+    ...(toolProtocolError && { toolProtocolError }),
     usage,
     status,
     ...(finishReason ? { finishReason } : {}),

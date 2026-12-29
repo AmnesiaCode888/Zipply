@@ -29,17 +29,17 @@ export class RoundProgress {
       return
     }
     this.emptyPolls = 0
-    // ExplorationProgress checks versions and ranges for discovery-only rounds.
-    if (batch.every(item => item.discovery && !item.failed)) {
-      this.recent.length = 0
-      return
-    }
+    // Keep discoveries in the cycle history so interleaving a repeated read
+    // with e.g. verify(status) cannot reset both progress guards.
+    const discovery = batch.every(item => item.discovery && !item.failed)
     const failed = batch.every(item => item.failed)
-    this.recent.push(fingerprint(JSON.stringify(batch.map(item => item.key))))
+    const keys = batch.map(item => item.key)
+    if (failed) keys.sort()
+    this.recent.push((discovery ? 'read:' : '') + fingerprint(JSON.stringify(keys)))
     const end = this.recent.length - 1
     let period = 1
     let length = 1
-    for (let step = 1; step <= 3; step++) {
+    for (let step = 1; step <= 8; step++) {
       let i = end
       while (i >= step && this.recent[i] === this.recent[i - step]) i--
       if (end - i < step) continue
@@ -47,7 +47,9 @@ export class RoundProgress {
       length = end - i + step
       break
     }
-    if (this.recent.length > 8) this.recent.shift()
+    if (this.recent.length > 24) this.recent.shift()
+    // ExplorationProgress handles all-read cycles with richer freshness data.
+    if (discovery && this.recent.slice(-period).every(key => key.startsWith('read:'))) return
     if (length === 1) return
     const repeated = true
     if (period > 1) {

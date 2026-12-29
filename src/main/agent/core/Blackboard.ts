@@ -1,6 +1,7 @@
-import { isAgentPlan, type PlanStep } from '../../../shared/agentPlan'
+import { isAgentPlan, MAX_PLAN_STEPS, type PlanStep } from '../../../shared/agentPlan'
 import { EventEmitter } from 'events'
 import { syncCriterionRecords, type CriterionRecord } from './VerificationEvidence'
+import type { CheckReplacement } from './CheckSpec'
 
 export interface ScratchpadEntry {
   id: string
@@ -17,10 +18,17 @@ export interface AgentTaskState {
   confirmedFacts: string[]
   userCorrections?: string[]
   checksSummary?: string[]
+  plannedChecks?: string[]
+  checkReplacements?: CheckReplacement[]
+  criterionVersions?: Array<Pick<CriterionRecord, 'id' | 'revision'>>
   plan?: PlanStep[]
+  queuedSteps?: PlanStep[]
+  retiredSteps?: { id: string; text: string; reason: string; revision: number; into?: string; targets?: string[] }[]
   planRevision?: number
   recentAttempts?: string[]
   exploration?: import('./ExplorationProgress').ExplorationSnapshot
+  readIndex?: import('../tools/RecallReadTool').ReadIndex
+  stageSnapshot?: import('./RunStages').StageSnapshot
   planMode?: boolean
   nextStep: string
 }
@@ -29,6 +37,9 @@ export function normalizeAgentTaskState(value: Partial<AgentTaskState> | undefin
   const strings = (items: unknown): string[] => Array.isArray(items) ? items.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map(item => item.trim()) : []
   const userCorrections = strings(value?.userCorrections)
   const checksSummary = strings(value?.checksSummary)
+  const queue = Array.isArray(value?.queuedSteps) ? value.queuedSteps : []
+  const validPlan = Array.isArray(value?.plan) && value.plan.length > 0 && value.plan.length <= 12 &&
+    isAgentPlan([...value.plan, ...queue], MAX_PLAN_STEPS)
   return {
     goal: typeof value?.goal === 'string' && value.goal.trim() ? value.goal.trim() : fallbackGoal.trim(),
     constraints: strings(value?.constraints),
@@ -36,11 +47,23 @@ export function normalizeAgentTaskState(value: Partial<AgentTaskState> | undefin
     confirmedFacts: strings(value?.confirmedFacts),
     ...(userCorrections.length ? { userCorrections } : {}),
     ...(value?.planMode === true ? { planMode: true } : {}),
-    ...(isAgentPlan(value?.plan) ? { plan: structuredClone(value.plan).map(step => ({ ...step, text: step.text.trim() })) } : {}),
+    ...(validPlan ? { plan: structuredClone(value!.plan!).map(step => ({ ...step, text: step.text.trim() })) } : {}),
+    ...(validPlan && queue.length ? { queuedSteps: structuredClone(queue) } : {}),
+    ...(value?.retiredSteps?.length ? { retiredSteps: structuredClone(value.retiredSteps) } : {}),
     ...(value?.planRevision ? { planRevision: value.planRevision } : {}),
-    ...(value?.recentAttempts?.length ? { recentAttempts: strings(value.recentAttempts).slice(-8) } : {}),
+    ...(value?.recentAttempts?.length ? { recentAttempts: strings(value.recentAttempts).slice(-24) } : {}),
     ...(value?.exploration ? { exploration: structuredClone(value.exploration) } : {}),
+    ...(value?.readIndex ? { readIndex: structuredClone(value.readIndex) } : {}),
+    ...(value?.stageSnapshot && { stageSnapshot: structuredClone(value.stageSnapshot) }),
     ...(checksSummary.length ? { checksSummary } : {}),
+    ...(value?.plannedChecks?.length ? { plannedChecks: strings(value.plannedChecks) } : {}),
+    ...(Array.isArray(value?.criterionVersions) && value.criterionVersions.length === value.acceptanceCriteria?.length &&
+      value.criterionVersions.every(v => /^c_\d+$/.test(v?.id) && Number.isSafeInteger(v?.revision) && v.revision > 0) &&
+      new Set(value.criterionVersions.map(v => v.id)).size === value.criterionVersions.length &&
+      { criterionVersions: value.criterionVersions.map(({ id, revision }) => ({ id, revision })) }),
+    ...(Array.isArray(value?.checkReplacements) && { checkReplacements: value.checkReplacements.slice(-24)
+      .filter(c => typeof c?.previous === 'string' && typeof c.next === 'string' && typeof c.reason === 'string')
+      .map(c => ({ ...c })) }),
     nextStep: typeof value?.nextStep === 'string' ? value.nextStep.trim() : ''
   }
 }
@@ -93,6 +116,9 @@ export class Blackboard extends EventEmitter {
     this._taskState = normalizeAgentTaskState(state)
     const prevRecords = this.getCriterionRecords()
     const nextRecords = syncCriterionRecords(prevRecords, this._taskState.acceptanceCriteria)
+    if (nextRecords.some((c, i) => c.id !== 'c_' + (i + 1) || c.revision !== 1)) {
+      this._taskState.criterionVersions = nextRecords.map(({ id, revision }) => ({ id, revision }))
+    } else delete this._taskState.criterionVersions
     this._artifacts.set('criterionrecords', nextRecords)
     this.emit('task_state_set', this.getTaskState())
     if (propagateToParent && this.parent) this.parent.setTaskState(this._taskState, true)
@@ -103,7 +129,9 @@ export class Blackboard extends EventEmitter {
     if (local) return local.map((c) => ({ ...c }))
     if (this.parent) return this.parent.getCriterionRecords()
     const state = this.getTaskState()
-    return state ? syncCriterionRecords([], state.acceptanceCriteria) : []
+    if (!state) return []
+    const restored = state.criterionVersions?.map((v, i) => ({ ...v, text: state.acceptanceCriteria[i] })) ?? []
+    return syncCriterionRecords(restored, state.acceptanceCriteria)
   }
 
   getTaskState(): AgentTaskState | undefined {

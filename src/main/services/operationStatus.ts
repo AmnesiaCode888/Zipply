@@ -6,6 +6,7 @@ type Operation = {
   answer?: string
   charge_nano?: number
   settled?: number
+  next_action?: string
   retrySafe?: boolean
   retryAfterMs?: number
 }

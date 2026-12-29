@@ -5,6 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const Module = require('node:module')
 const { EventEmitter } = require('node:events')
+const coreBundles = new Map()
 
 function harness(options = {}) {
   let runOutcome, telemetryModule
@@ -19,6 +20,18 @@ function harness(options = {}) {
   const original = Module._load
   try {
     Module._load = function (id, ...args) {
+      if (['../agent/core/journalSteers', '../agent/core/RunAccess', '../agent/core/TeamExecution',
+        '../agent/core/HarnessExperiments', '../agent/core/TurnMessages'].includes(id)) {
+        const file = path.resolve('src/main/agent/core', path.basename(id) + '.ts')
+        if (!coreBundles.has(id)) coreBundles.set(id, require('esbuild').buildSync({
+          entryPoints: [file], bundle: true, packages: 'external', write: false, platform: 'node', format: 'cjs'
+        }).outputFiles[0].text)
+        const local = new Module(file, module)
+        local.filename = file
+        local.paths = module.paths
+        local._compile(coreBundles.get(id), file)
+        return local.exports
+      }
       if (id === './AgentInteractionBroker' || id === './agentIpcTypes') {
         const ipcFile = path.resolve('src/main/ipc', `${path.basename(id)}.ts`)
         const local = new Module(ipcFile, module)

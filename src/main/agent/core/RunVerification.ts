@@ -1,12 +1,14 @@
-import type { AgentVerificationStatus } from '../../../shared/agentEvents'
+import type { AgentVerificationIssue, AgentVerificationStatus } from '../../../shared/agentEvents'
 import type { Blackboard } from './Blackboard'
-import { isUnavailableWorkspaceSnapshot, isVerificationCommand, VerificationTracker } from './VerificationEvidence'
+import { isUnavailableWorkspaceSnapshot, isVerificationCommand, VerificationTracker, type CheckScope } from './VerificationEvidence'
+import { checkText } from './CheckSpec'
+import * as path from 'node:path'
 
 export interface WorkspaceCheck {
   command: string
   commandCwd: string
   scopeHash: string
-  workspaceScope: { root: string; paths: string[] }
+  workspaceScope: CheckScope
 }
 
 interface PendingCheck extends WorkspaceCheck {
@@ -22,7 +24,9 @@ export class RunVerification extends VerificationTracker {
   private readonly pending = new Map<string, PendingCheck>()
 
   get running() {
-    return [...this.pending.values()].map(({ command, terminalSessionId }) => ({ command, terminalSessionId }))
+    return [...this.pending.values()].map(({ command, commandCwd, workspaceScope, terminalSessionId }) => ({
+      command, terminalSessionId, cwd: path.relative(workspaceScope.root, commandCwd).replace(/\\/g, '/') || '.'
+    }))
   }
 
   get hasPending(): boolean { return this.pending.size > 0 }
@@ -32,11 +36,17 @@ export class RunVerification extends VerificationTracker {
     return this.hasPending && status === 'verified' ? 'unverified' : status
   }
 
+  override issues(): AgentVerificationIssue[] {
+    if (!this.hasPending) return super.issues()
+    return [...this.running.map(({ command, cwd }) => ({ code: 'running', command, cwd, detail: 'Проверка ещё выполняется.' })),
+      ...super.issues().filter(i => i.code !== 'no_evidence')]
+  }
+
   /** For history and compaction only. Restored text never counts as fresh evidence. */
   describeChecks(): string[] {
     const attempts = this.toRunChecks().slice(-6).map(c =>
-      (c.stale ? 'stale' : c.passed ? 'passed' : 'failed') + ' ' + (c.command || c.toolName).slice(0, 160))
-    return [...attempts, ...this.running.map(c => 'running ' + c.terminalSessionId + ' ' + c.command.slice(0, 160))]
+      (c.stale ? 'stale ' + c.staleReason : c.passed ? 'passed' : 'failed') + ' ' + checkText(c.command || c.toolName, c.commandCwd || '.').slice(0, 160))
+    return [...attempts, ...this.running.map(c => 'running ' + c.terminalSessionId + ' ' + checkText(c.command, c.cwd).slice(0, 160))]
   }
 
   refreshPending(board: Blackboard): void {

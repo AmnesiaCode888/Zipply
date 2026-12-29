@@ -129,7 +129,10 @@ export class AgentIpcHandler {
         steerPayload = text.trim()
       }
       if (!steerPayload) return
-      this.runs.steer(event.sender.id, sessionId, requestId, steerPayload)
+      if (!this.runs.steer(event.sender.id, sessionId, requestId, steerPayload) && !event.sender.isDestroyed()) {
+        event.sender.send('agent:event', { type: 'assistant_commentary', requestId,
+          content: 'Запуск уже завершён. Отправьте уточнение отдельным сообщением.' })
+      }
     })
 
     ipcMain.handle('agent:getJournal', async (event, rawPayload: unknown) => {
@@ -145,7 +148,8 @@ export class AgentIpcHandler {
       return {
         manualStop: record.manualStop, partialText: record.partialText,
         runId: record.runId, requestId: record.requestId, checkpointId: record.checkpointId,
-        status: record.status, pending: Boolean(record.pendingOperation), planMode: !!record.taskState.planMode,
+        status: record.status, pending: Boolean(record.pendingOperation), pendingSteers: record.pendingSteers.length,
+        planMode: !!record.taskState.planMode,
         active, canResume: this.journal.isResumable(record) && !active
       }
     })

@@ -1,15 +1,17 @@
 import { createHash } from 'crypto'
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import type { AgentRunCheck, AgentVerificationStatus } from '../../../shared/agentEvents'
+import type { AgentRunCheck, AgentVerificationIssue, AgentVerificationStatus, CheckSpec } from '../../../shared/agentEvents'
 import { walkProject } from '../../services/pathUtils'
+import { checkText, isVerificationCommand, parseCheckSpec } from './CheckSpec'
+export { isVerificationCommand } from './CheckSpec'
 
 export const MISSING_FILE_HASH = '__MISSING__'
 export const UNAVAILABLE_WORKSPACE_SNAPSHOT = 'ws:unavailable'
 const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 const MAX_SNAPSHOT_FILES = 5000
 
-type SnapshotFailure = 'file_limit' | 'byte_limit' | 'cancelled' | 'read_error'
+type SnapshotFailure = 'file_limit' | 'byte_limit' | 'cancelled' | 'read_error' | 'unknown_cwd'
 const unavailable = (reason: SnapshotFailure): string => `${UNAVAILABLE_WORKSPACE_SNAPSHOT}:${reason}`
 export const isUnavailableWorkspaceSnapshot = (hash: string): boolean => hash === UNAVAILABLE_WORKSPACE_SNAPSHOT || hash.startsWith(`${UNAVAILABLE_WORKSPACE_SNAPSHOT}:`)
 
@@ -18,6 +20,35 @@ export interface CriterionRecord {
   id: string
   text: string
   revision: number
+  checkSpec?: CheckSpec
+}
+
+export interface CheckScope {
+  root: string
+  paths: string[]
+  packageRoot?: string
+  unknownCwd?: boolean
+}
+
+/** A package execution is not evidence for the entire project. Until all
+ * dependencies can be resolved we take the conservative workspace snapshot
+ * plus explicitly modified files, including ignored ones. */
+export async function createCheckScope(root: string, cwd: string, paths: string[], command: string): Promise<CheckScope> {
+  const scope: CheckScope = { root, paths }
+  if (!isVerificationCommand(command)) return scope
+  const relative = path.relative(root, cwd)
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
+      !parseCheckSpec(checkText(command, relative || '.'), '', 1)) return { ...scope, unknownCwd: true }
+  return relative ? { ...scope, packageRoot: cwd } : scope
+}
+
+export async function computeCheckSnapshotHash(scope: CheckScope, signal?: AbortSignal): Promise<string> {
+  if (scope.unknownCwd) return unavailable('unknown_cwd')
+  if (scope.packageRoot) {
+    const real = await fs.realpath(scope.packageRoot).catch(() => undefined)
+    if (!real || normalizePathKey(real) !== normalizePathKey(scope.packageRoot)) return unavailable('unknown_cwd')
+  }
+  return computeWorkspaceSnapshotHash(scope.root, scope.paths, signal)
 }
 
 export interface VerificationAttempt {
@@ -31,7 +62,8 @@ export interface VerificationAttempt {
   requestedPath?: string
   fileAssertion?: { path: string; predicate: string; expected?: string }
   browserAssertion?: { url: string; text?: string; selector?: string }
-  workspaceScope?: { root: string; paths: string[] }
+  workspaceScope?: CheckScope
+  checkSpec?: CheckSpec
   scopeHash: string
   passed: boolean
   stale: boolean
@@ -129,31 +161,6 @@ export function fileAssertionCoversCriterion(assertion: NonNullable<Verification
   return match[3] !== undefined && unwrap(match[3]).replace(/\r\n/g, '\n') === assertion.expected?.replace(/\r\n/g, '\n')
 }
 
-const verificationCommands = [
-  /^(?:npm|pnpm|yarn|bun)\s+(?:(?:run|run-script)\s+)?(?:test|lint|typecheck|check|build|verify|validate)(?=[:\s]|$)/i,
-  /^(?:(?:npx|bunx)\s+|(?:npm|pnpm|yarn|bun)\s+(?:exec|x)\s+)?(?:tsc|eslint|vitest|jest|mocha|pytest|playwright\s+test)(?=\s|$)/i,
-  /^node\s+--test(?=\s|$)/i,
-  /^(?:python3?|py)\s+-m\s+(?:pytest|unittest)(?=\s|$)/i,
-  /^(?:cargo|go|dotnet|gradlew?|mvnw?)\s+(?:test|check|build|verify)(?=\s|$)/i
-]
-
-export function isVerificationCommand(command: string): boolean {
-  const value = command.trim()
-  if (!value || /[\r\n|<>`$]/.test(value)) return false
-  if (/(^|[^&])&([^&]|$)/.test(value)) return false
-  const segments = value.split(/\s*(&&|;)\s*/)
-  let hasVerification = false
-  for (const segment of segments) {
-    if (segment === '&&') continue
-    // A shell reports only the last exit code after a semicolon. Allow "cd sub; pytest".
-    if (segment === ';' && !hasVerification) continue
-    if (/^cd(?:\s+\/d)?\s+\S+/i.test(segment)) continue
-    if (!verificationCommands.some(pattern => pattern.test(segment))) return false
-    hasVerification = true
-  }
-  return hasVerification
-}
-
 export function syncCriterionRecords(prev: readonly CriterionRecord[], nextTexts: readonly string[]): CriterionRecord[] {
   const cleaned = nextTexts
     .filter((text): text is string => typeof text === 'string' && text.trim().length > 0)
@@ -206,16 +213,17 @@ export function syncCriterionRecords(prev: readonly CriterionRecord[], nextTexts
     }
   }
 
-  return result as CriterionRecord[]
+  return (result as CriterionRecord[]).map(record => {
+    const checkSpec = parseCheckSpec(record.text, record.id, record.revision)
+    return checkSpec ? { ...record, checkSpec } : record
+  })
 }
 
 function commandCoversCriterion(attempt: VerificationAttempt, criterion: CriterionRecord): boolean {
-  if (!attempt.command || !attempt.commandCwd || !attempt.workspaceScope || !isVerificationCommand(attempt.command)) return false
-  const scoped = /^in\s+(`[^`]+`|"[^"]+"|\S+):\s+(.+)$/i.exec(criterion.text)
-  const expected = unwrap((scoped?.[2] ?? criterion.text).replace(/\s+(?:passes|succeeds|exits with (?:code )?0|проходит)\.?$/i, ''))
-  const expectedCwd = path.resolve(attempt.workspaceScope.root, scoped ? unwrap(scoped[1]) : '.')
-  return isVerificationCommand(expected) && expected === attempt.command.trim() &&
-    normalizePathKey(attempt.commandCwd) === normalizePathKey(expectedCwd)
+  const expected = criterion.checkSpec ?? parseCheckSpec(criterion.text, criterion.id, criterion.revision)
+  return Boolean(expected && attempt.checkSpec && attempt.workspaceScope && attempt.commandCwd &&
+    JSON.stringify(expected.argv) === JSON.stringify(attempt.checkSpec.argv) &&
+    normalizePathKey(attempt.commandCwd) === normalizePathKey(path.resolve(attempt.workspaceScope.root, expected.cwd)))
 }
 
 function browserCoversCriterion(assertion: NonNullable<VerificationAttempt['browserAssertion']>, criterion: CriterionRecord): boolean {
@@ -263,12 +271,21 @@ export class VerificationTracker {
   }
 
   recordAttempt(input: Omit<VerificationAttempt, 'stale' | 'createdAt'>): void {
-    const matched = this.getCriterion(input.criterionId)
+    const cwd = input.commandCwd && input.workspaceScope ? path.relative(input.workspaceScope.root, input.commandCwd) || '.' : undefined
+    const parsed = input.command && cwd ? parseCheckSpec(checkText(input.command, cwd), input.sourceCallId, 1) : undefined
+    const matched = this.getCriterion(input.criterionId) ?? (parsed && this.criteria.find(c =>
+      commandCoversCriterion({ ...input, checkSpec: parsed, stale: false, createdAt: 0 }, c)))
+    const checkSpec = parsed && matched ? { ...parsed, id: matched.id, revision: matched.revision } : parsed
+    const unavailableSnapshot = isUnavailableWorkspaceSnapshot(input.scopeHash)
+    const staleReason = unavailableSnapshot
+      ? 'workspace_snapshot_' + (input.scopeHash.slice(UNAVAILABLE_WORKSPACE_SNAPSHOT.length + 1) || 'unavailable')
+      : input.command && input.workspaceScope && !checkSpec ? 'unsupported_command' : undefined
     this.attempts.push({
       ...input,
-      ...(matched ? { criterionRevision: input.criterionRevision ?? matched.revision } : {}),
-      stale: isUnavailableWorkspaceSnapshot(input.scopeHash),
-      ...(isUnavailableWorkspaceSnapshot(input.scopeHash) ? { staleReason: input.scopeHash === UNAVAILABLE_WORKSPACE_SNAPSHOT ? 'workspace_snapshot_unavailable' : `workspace_snapshot_${input.scopeHash.slice(UNAVAILABLE_WORKSPACE_SNAPSHOT.length + 1)}` } : {}),
+      ...(checkSpec ? { checkSpec } : {}),
+      ...(matched ? { criterionId: matched.id, criterionRevision: input.criterionRevision ?? matched.revision } : {}),
+      stale: !!staleReason,
+      ...(staleReason ? { staleReason } : {}),
       createdAt: Date.now()
     })
   }
@@ -314,11 +331,11 @@ export class VerificationTracker {
           }
           liveHash = await computeFileSnapshotHash(actual)
         } else {
-          const { root, paths } = attempt.workspaceScope!
-          const key = JSON.stringify([root, paths])
+          const scope = attempt.workspaceScope!
+          const key = JSON.stringify(scope)
           let snapshot = checkedScopes.get(key)
           if (!snapshot) {
-            snapshot = computeWorkspaceSnapshotHash(root, paths, signal)
+            snapshot = computeCheckSnapshotHash(scope, signal)
             checkedScopes.set(key, snapshot)
           }
           liveHash = await snapshot
@@ -364,7 +381,7 @@ export class VerificationTracker {
       const attempt = this.attempts[i]
       if ((attempt.stale && !attempt.staleReason?.startsWith('workspace_snapshot_')) || !attempt.command || !attempt.workspaceScope || !isVerificationCommand(attempt.command)) continue
       const cwd = normalizePathKey(attempt.commandCwd || attempt.workspaceScope.root)
-      const key = cwd + '\0' + attempt.command.trim()
+      const key = cwd + '\0' + (attempt.checkSpec ? JSON.stringify(attempt.checkSpec.argv) : attempt.command.trim())
       if (seen.has(key)) continue
       if (!attempt.passed) return 'failed'
       seen.add(key)
@@ -387,13 +404,40 @@ export class VerificationTracker {
       (a.workspaceScope && a.command && isVerificationCommand(a.command))
     ))
     if (!latestActive) return 'unverified'
+    if (latestActive.passed && latestActive.checkSpec?.scope === 'package' &&
+        !this.attempts.some(a => !a.stale && a.passed && a.checkSpec?.scope === 'workspace')) return 'unverified'
     return latestActive.passed ? 'verified' : 'failed'
+  }
+
+  issues(): AgentVerificationIssue[] {
+    if (this.computeStatus() === 'verified') return []
+    const issues: AgentVerificationIssue[] = this.unverifiedCriteria().map(c => ({
+      code: 'criterion_unverified', criterionId: c.id, detail: c.text,
+      ...(c.checkSpec && { cwd: c.checkSpec.cwd })
+    }))
+    const seen = new Set<string>()
+    for (const a of [...this.attempts].reverse()) {
+      const key = JSON.stringify([a.commandCwd, a.checkSpec?.argv ?? a.command ?? a.sourceCallId])
+      if (seen.has(key)) continue
+      seen.add(key)
+      const code = a.staleReason ?? (!a.passed ? 'check_failed' : a.checkSpec?.scope === 'package' && !this.criteria.length ? 'package_only' : undefined)
+      if (!code) continue
+      const detail = code === 'package_only' ? 'Проверен только пакет. Укажите критерии для пакетов или запустите проверку проекта.'
+        : code === 'check_failed' ? 'Проверка завершилась ошибкой.'
+        : code === 'unsupported_command' ? 'Команда не подтверждает проверку. Укажите отдельный cwd и команду без запроса сведений.'
+        : code.startsWith('workspace_snapshot_') ? 'Не удалось подтвердить версию входных файлов проверки.'
+        : 'Результат устарел. Повторите проверку для текущей версии.'
+      issues.push({ code, detail, ...(a.criterionId && { criterionId: a.criterionId }),
+        ...(a.command && { command: a.command, cwd: a.checkSpec?.cwd, processPassed: a.passed }) })
+    }
+    return issues.length ? issues : [{ code: 'no_evidence', detail: 'Нет подтверждённых проверок.' }]
   }
 
   toRunChecks(): AgentRunCheck[] {
     return this.attempts.map((a) => ({
       toolName: a.toolName,
       ...(a.command ? { command: a.command } : {}),
+      ...(a.checkSpec ? { checkSpec: a.checkSpec, commandCwd: a.checkSpec.cwd } : {}),
       passed: a.passed,
       result: a.result,
       ...(a.criterionId ? { criterionId: a.criterionId } : {}),

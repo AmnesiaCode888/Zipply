@@ -15,8 +15,15 @@ export function hasJournalPrefix(saved: AgentHistoryMessage[], current: AgentHis
 export function repeatsPendingTurn(saved: AgentHistoryMessage[], current: AgentHistoryMessage[]): boolean {
   const last = saved.at(-1)
   if (!last) return false
-  if (current.length === saved.length) return hasJournalPrefix(saved, current)
-  // Typing the same message again appends it to the unresolved user turn.
-  return current.length === saved.length + 1 && last.role === 'user' && !last.name &&
-    sameMessage(last, current[saved.length]) && hasJournalPrefix(saved, current)
+  // 0.2.8.7 stored the interrupted answer in history instead of partialText.
+  // A resubmission can include that fragment or just the original transcript.
+  const legacy = last.role === 'assistant' && !last.name && !last.tool_calls?.length
+  if (legacy && current.length < saved.length) {
+    return current.length === saved.length - 1 && saved.at(-2)?.role === 'user' && hasJournalPrefix(current, saved)
+  }
+  if (!hasJournalPrefix(saved, current)) return false
+  if (current.length === saved.length) return true
+  const prompt = legacy ? saved.at(-2) : last
+  return current.length === saved.length + 1 && prompt?.role === 'user' && !prompt.name &&
+    sameMessage(prompt, current[saved.length])
 }

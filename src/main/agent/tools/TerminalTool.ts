@@ -24,6 +24,7 @@ import {
 } from '../core/ToolBase'
 import { inspectWorkspacePath, resolveWorkspacePath } from '../core/agentWorkspacePath'
 import { parseToolArgs } from './fs/fsShared'
+import { isVerificationCommand } from '../core/CheckSpec'
 
 type TerminalAction = 'run' | 'open' | 'write' | 'read' | 'list' | 'stop'
 
@@ -484,7 +485,9 @@ export class TerminalTool extends ToolBase {
       if (action === 'run') {
         const command = (args.command as string).trim()
         const targetId = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined
-        const explicitCwd = typeof args.cwd === 'string' && args.cwd.trim()
+        // Verification snapshots use the workspace root by default. A reused
+        // shell may still be in the directory of a previous command.
+        const explicitCwd = (typeof args.cwd === 'string' && args.cwd.trim()) || isVerificationCommand(command)
           ? resolvedCwd
           : undefined
         const yieldTimeMs = clampInt(args.yield_ms, DEFAULT_RUN_YIELD_MS, 0, 30000)

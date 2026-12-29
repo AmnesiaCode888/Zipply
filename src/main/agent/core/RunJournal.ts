@@ -5,7 +5,9 @@ import type { AgentHistoryMessage, AgentRunSummary } from '../../../shared/agent
 import { isSubagentActiveStatus, type SubagentRole, type SubagentStatus } from '../../../shared/subagents'
 import type { AgentTaskState } from './Blackboard'
 import { hasJournalPrefix } from './journalHistory'
-import { computeFileSnapshotHash, normalizePathKey } from './VerificationEvidence'
+import { newSteer, versionSteer, type JournalSteer } from './journalSteers'
+import { computeFileSnapshotHash, MISSING_FILE_HASH, normalizePathKey } from './VerificationEvidence'
+import { canonicalPath } from '../../services/pathUtils'
 import { extractToolTargetPaths } from './ToolPathExtractor'
 
 export interface JournalTargetHash {
@@ -16,6 +18,7 @@ export interface JournalTargetHash {
 }
 
 export interface JournalToolEntry {
+  worker?: WorkerOwner
   callId: string
   toolName: string
   argsHash: string
@@ -48,6 +51,8 @@ export interface RunJournalRecord {
   // identical transcript chunk, never to the user's reply stream.
   pendingSummary?: string
   compactionSummaries?: Record<string, string>
+  /** Reuse the same transcript boundaries even if the remaining budget changes. */
+  compactionChunkTokens?: number
   /** Number of history messages before a follow-up moved the summary boundary. */
   compactionHistoryLength?: number
   checkpointId?: string
@@ -61,7 +66,7 @@ export interface RunJournalRecord {
   updatedAt: number
   taskState: AgentTaskState
   history: AgentHistoryMessage[]
-  pendingSteers: Array<{ id: string; content: string; receivedAt: number }>
+  pendingSteers: JournalSteer[]
   tools: JournalToolEntry[]
   subagents?: RunJournalSubagentRecord[]
   summary?: AgentRunSummary
@@ -77,6 +82,8 @@ export interface JournalReconciliation {
   reconciliationNote: string
   recoveredWrites: Array<{ callId: string; liveHash: string }>
   hasAppliedMutation: boolean
+  /** Current, confirmed files only. A successful deletion has no file to reread. */
+  mutatedPaths: string[]
 }
 
 export interface RunJournalCheckpoint {
@@ -84,12 +91,22 @@ export interface RunJournalCheckpoint {
   pendingOperation?: string | null
   pendingSummary?: string
   compactionSummaries?: Record<string, string> | null
+  compactionChunkTokens?: number
   history: AgentHistoryMessage[]
   taskState: AgentTaskState
   appliedSteers?: readonly string[]
+  appliedSteerIds?: readonly string[]
+}
+
+export interface WorkerOwner {
+  rootRunId: string
+  workerId: string
+  stepId?: string
+  planRevision: number
 }
 
 export interface JournalToolStart {
+  worker?: WorkerOwner
   callId: string
   toolName: string
   argsJson: string
@@ -98,6 +115,8 @@ export interface JournalToolStart {
 }
 
 export interface JournalToolResult {
+  /** Hash of bytes actually committed by a file writer, independent of the model's report. */
+  writtenVersion?: string
   callId: string
   error: boolean
   result: string
@@ -132,10 +151,21 @@ function applyProgress(record: RunJournalRecord, progress: JournalProgress): voi
     record.operationOffset = progress.pendingOperation ? record.partialText?.length : undefined
   }
   if (progress.compactionSummaries !== undefined) record.compactionSummaries = progress.compactionSummaries ?? undefined
-  if (!record.pendingSummary && !record.compactionSummaries) delete record.compactionHistoryLength
+  if (progress.compactionChunkTokens !== undefined) record.compactionChunkTokens = progress.compactionChunkTokens
+  if (!record.pendingSummary && !record.compactionSummaries) {
+    delete record.compactionHistoryLength
+    delete record.compactionChunkTokens
+  }
   if (progress.partialText !== undefined) record.partialText = progress.partialText ?? undefined
   if (progress.history) record.history = [...progress.history]
   if (progress.taskState) record.taskState = progress.taskState
+  if (progress.appliedSteerIds?.length) {
+    if (!progress.appliedSteerIds.every((id, i) => record.pendingSteers[i]?.id === id)) {
+      throw new Error('Очередь уточнений изменилась. Уточнения не подтверждены.')
+    }
+    record.pendingSteers.splice(0, progress.appliedSteerIds.length)
+    return
+  }
   for (const text of progress.appliedSteers ?? []) {
     const index = record.pendingSteers.findIndex(steer => steer.content === text)
     if (index !== -1) record.pendingSteers.splice(index, 1)
@@ -241,16 +271,17 @@ export class RunJournalStore {
     resumeRunId?: string
     continuePlanRunId?: string
     recoverCompaction?: boolean
+    recall?: boolean
     recoveredWrites?: JournalReconciliation['recoveredWrites']
   }): Promise<RunJournalRecord> {
     return this.enqueue(input.sessionId, async () => {
       const continuing = input.resumeRunId || input.continuePlanRunId
-      const stored = continuing || input.recoverCompaction ? await this.readUnsafe(input.sessionId) : null
+      const stored = continuing || input.recoverCompaction || input.recall ? await this.readUnsafe(input.sessionId) : null
       const previous = continuing ? stored : null
       // Typing a follow-up instead of clicking Continue can require the same
       // summary. Carry only the internal operation, never an old final reply,
       // tools, pending edits or a prior task's instructions into the new run.
-      const operationSource = previous ?? (stored &&
+      const operationSource = previous ?? (input.recoverCompaction && stored &&
         (stored.pendingSummary && stored.pendingOperation || !stored.pendingOperation && stored.compactionSummaries) &&
         stored.agentId === input.agentId && stored.workspacePath === input.workspacePath &&
         hasJournalPrefix(stored.history, input.history)
@@ -285,13 +316,18 @@ export class RunJournalStore {
         status: 'running',
         startedAt: now,
         updatedAt: now,
-        taskState: input.taskState,
+        taskState: {
+          ...input.taskState,
+          readIndex: input.recall && stored?.agentId === input.agentId && stored.workspacePath === input.workspacePath &&
+            (previous || hasJournalPrefix(stored.history, input.history)) ? stored.taskState.readIndex : undefined
+        },
         // Keep the original JSON field order for the saved summary signatures.
         history: !previous && operationSource
           ? [...operationSource.history, ...input.history.slice(operationSource.history.length)] : [...input.history],
         pendingOperation: operationSource?.pendingOperation,
         pendingSummary: operationSource?.pendingSummary,
         compactionSummaries: operationSource?.compactionSummaries,
+        compactionChunkTokens: operationSource?.compactionChunkTokens,
         compactionHistoryLength: operationSource?.compactionHistoryLength ??
           (!previous && operationSource && input.history.length > operationSource.history.length
             ? operationSource.history.length : undefined),
@@ -328,7 +364,8 @@ export class RunJournalStore {
       }
       try {
         const content = JSON.parse(input.argsJson).content
-        if (typeof content === 'string') {
+        // Only a whole-file write specifies the final bytes in this field.
+        if (input.toolName === 'write_file' && typeof content === 'string') {
           expectedHashes = [...new Set([fileHash(content), fileHash(content.replace(/\r?\n/g, '\r\n'))])]
         }
       } catch {}
@@ -345,6 +382,7 @@ export class RunJournalStore {
       }
       if (progress) applyProgress(record, progress)
       record.tools.push({
+        ...(input.worker ? { worker: input.worker } : {}),
         callId: input.callId,
         toolName: input.toolName,
         argsHash,
@@ -376,7 +414,15 @@ export class RunJournalStore {
         target.result = input.result.slice(0, 2000)
         target.endedAt = Date.now()
         for (const entry of target.targetPaths ?? []) {
+          // A concurrent edit after the atomic write is not the parent's
+          // result. Preserve the writer's receipt for live reconciliation.
+          if (!target.worker && target.status === 'completed' && target.targetPaths?.length === 1 && input.writtenVersion) {
+            entry.afterHash = input.writtenVersion
+            continue
+          }
           entry.afterHash = await computeFileSnapshotHash(entry.path).catch(() => UNKNOWN_SNAPSHOT)
+          if (target.worker && target.status === 'completed' && entry.beforeHash !== entry.afterHash &&
+              entry.afterHash !== input.writtenVersion) target.status = 'aborted'
         }
       }
       if (progress) applyProgress(record, progress)
@@ -393,7 +439,9 @@ export class RunJournalStore {
     await this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
       if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) {
-        if (runId && input.pendingOperation !== undefined) throw new Error('Не удалось сохранить состояние запроса.')
+        if (input.appliedSteerIds?.length || (runId && input.pendingOperation !== undefined)) {
+          throw new Error('Не удалось сохранить состояние запроса.')
+        }
         return
       }
       applyProgress(record, input)
@@ -402,17 +450,16 @@ export class RunJournalStore {
     })
   }
 
-  async appendSteer(sessionId: string, content: string, runId?: string): Promise<void> {
-    const trimmed = content.trim()
-    if (!trimmed) return
+  async appendSteer(sessionId: string, input: string | JournalSteer, runId?: string): Promise<void> {
+    if (typeof input === 'string' && !input.trim()) return
+    const entry = typeof input === 'string' ? newSteer(input) : input
     await this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
-      if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) return
-      record.pendingSteers.push({
-        id: `steer_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        content: trimmed,
-        receivedAt: Date.now()
-      })
+      if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) {
+        throw new Error('Не удалось сохранить уточнение для этого запуска.')
+      }
+      if (record.pendingSteers.some(item => item.id === entry.id)) return
+      record.pendingSteers.push(await versionSteer(record.workspacePath, entry))
       record.updatedAt = Date.now()
       await this.writeUnsafe(record)
     })
@@ -442,7 +489,7 @@ export class RunJournalStore {
     finalHistory?: AgentHistoryMessage[],
     runId?: string,
     manualStop = false
-  ): Promise<{ pending: boolean } | undefined> {
+  ): Promise<{ pending: boolean; pendingSteers?: number } | undefined> {
     return this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
       if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) return
@@ -460,13 +507,13 @@ export class RunJournalStore {
           }
         }
       }
-      record.status = status
+      record.status = status === 'completed' && record.pendingSteers.length ? 'incomplete' : status
       if (manualStop) record.manualStop = true
       if (summary) record.summary = summary
       if (finalHistory) record.history = [...finalHistory]
       record.updatedAt = Date.now()
       await this.writeUnsafe(record)
-      return { pending: !!record.pendingOperation }
+      return { pending: !!record.pendingOperation, ...(record.pendingSteers.length ? { pendingSteers: record.pendingSteers.length } : {}) }
     })
   }
 
@@ -474,8 +521,23 @@ export class RunJournalStore {
     const inFlight = record.tools.filter((t) => t.status === 'started' || t.status === 'aborted')
     const inFlightTools: JournalReconciliation['inFlightTools'] = []
     const lines: string[] = []
-    const recoveredWrites: JournalReconciliation['recoveredWrites'] = []
+    const recovered = new Map<JournalTargetHash, JournalReconciliation['recoveredWrites'][number]>()
     let hasAppliedMutation = false
+    const mutatedPaths = new Map<string, string>()
+    const realRoot = path.isAbsolute(record.workspacePath) && await fs.realpath(record.workspacePath).catch(() => undefined)
+    const confirmChange = async (target: JournalTargetHash, liveHash: string): Promise<void> => {
+      if (!realRoot || !path.isAbsolute(target.path) || target.beforeHash === liveHash ||
+          target.beforeHash !== MISSING_FILE_HASH && !/^[a-f0-9]{64}$/.test(target.beforeHash)) return
+      const rel = path.relative(record.workspacePath, target.path)
+      if (!isInsideWorkspace(rel)) return
+      const actual = await canonicalPath(target.path).catch(() => undefined)
+      if (!actual || !isInsideWorkspace(path.relative(realRoot, actual))) return
+      if (liveHash !== MISSING_FILE_HASH) {
+        if (!/^[a-f0-9]{64}$/.test(liveHash) || !(await fs.stat(actual).catch(() => undefined))?.isFile()) return
+        mutatedPaths.set(normalizePathKey(actual), rel.split(path.sep).join('/'))
+      }
+      hasAppliedMutation = true
+    }
     const liveHashes = new Map<string, Promise<string>>()
     const readLive = (targetPath: string): Promise<string> => {
       const key = normalizePathKey(targetPath)
@@ -499,10 +561,9 @@ export class RunJournalStore {
           modifiedOnDisk
         })
         const rel = record.workspacePath ? path.relative(record.workspacePath, target.path) : target.path
-        const matchesExpected = target.expectedHashes?.includes(liveHash)
+        const matchesExpected = tool.toolName === 'write_file' && target.expectedHashes?.includes(liveHash)
         if (matchesExpected && tool.targetPaths?.length === 1) {
-          recoveredWrites.push({ callId: tool.callId, liveHash })
-          if (modifiedOnDisk && target.beforeHash !== UNKNOWN_SNAPSHOT && isInsideWorkspace(rel)) hasAppliedMutation = true
+          recovered.set(target, { callId: tool.callId, liveHash })
         }
         const state = matchesExpected
           ? `${modifiedOnDisk ? 'изменён до ожидаемого состояния' : 'уже содержит ожидаемое содержимое'}. Повторная запись не требуется`
@@ -519,21 +580,30 @@ export class RunJournalStore {
       inFlightTools.push({ toolName: tool.toolName, callId: tool.callId, changes })
     }
 
-    const completedTargets = new Set<string>()
+    // A previous interrupted write cannot certify a file that has diverged
+    // from a newer committed version, even if its old bytes now match.
+    const latestTargets = new Set<string>()
     for (const tool of [...record.tools].reverse()) {
-      if (tool.status !== 'completed' || !tool.targetPaths?.length) continue
-      for (const target of tool.targetPaths ?? []) {
+      if (tool.status === 'error' || !tool.targetPaths?.length) continue
+      for (const target of tool.targetPaths) {
         const key = normalizePathKey(target.path)
-        if (completedTargets.has(key) || !target.afterHash || target.afterHash === UNKNOWN_SNAPSHOT) continue
-        completedTargets.add(key)
+        if (latestTargets.has(key)) {
+          recovered.delete(target)
+          continue
+        }
         const liveHash = await readLive(target.path)
-        const relativePath = path.relative(record.workspacePath, target.path)
+        // A later no-op must not hide an earlier confirmed edit to the file.
+        if (target.beforeHash === liveHash && (tool.status !== 'completed' || liveHash === target.afterHash)) continue
+        latestTargets.add(key)
+        if (recovered.has(target)) {
+          await confirmChange(target, liveHash)
+          continue
+        }
+        if (tool.status !== 'completed' || !target.afterHash || target.afterHash === UNKNOWN_SNAPSHOT) continue
         if (liveHash === target.afterHash) {
-          if (target.beforeHash !== target.afterHash && target.beforeHash !== UNKNOWN_SNAPSHOT && isInsideWorkspace(relativePath)) {
-            hasAppliedMutation = true
-          }
+          await confirmChange(target, liveHash)
         } else {
-          const rel = relativePath || target.path
+          const rel = path.relative(record.workspacePath, target.path) || target.path
           lines.push(`- После сохранённой операции ${tool.toolName} (${rel}) файл отличается от зафиксированного результата. Сначала прочитай его и сохрани существующие изменения.`)
         }
       }
@@ -558,8 +628,9 @@ export class RunJournalStore {
       inFlightTools,
       pendingSteers,
       reconciliationNote,
-      recoveredWrites,
-      hasAppliedMutation
+      recoveredWrites: [...recovered.values()],
+      hasAppliedMutation,
+      mutatedPaths: [...mutatedPaths.values()]
     }
   }
 }

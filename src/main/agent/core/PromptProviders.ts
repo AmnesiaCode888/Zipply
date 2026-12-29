@@ -1,5 +1,6 @@
 import { PromptSectionProvider } from './SystemPromptPipeline'
 import { AgentContext } from './AgentBase'
+import { SMALL_TEXT_BATCH, STANDARD_READ_BATCH } from './ReadLimits'
 import { ChatConfig } from '../services/ChatService'
 import { resolveTerminalShell } from '../services/TerminalShell'
 import { resolveSandboxPolicy } from '../../../shared/sandbox'
@@ -57,17 +58,26 @@ export const ToolStrategyProvider: PromptSectionProvider = {
     const has = (name: string) => context.availableTools?.has(name) ?? true
     if (context.isSubagent) {
       return `<rules>
-Use read_file and search tools. Batch independent reads. Cite verified paths, symbols and evidence. Coordinate via team_list / team_message / team_wait when useful.
+Batch independent reads${has('read_file') ? ' with read_file' : ''}. Cite paths and evidence.${has('team_message') ? ' Coordinate via team_message and team_wait.' : ''}${has('team_list') ? ' IDs: team_list.' : ''}${has('manage_agents') ? ' Read-only helpers: manage_agents.' : ''}
 </rules>`
     }
     const rules = [
-      'Batch independent reads. Search for symbols and read relevant ranges. Pagination is optional. Continue only for missing evidence or required instructions.',
-      has('read_file') && 'Prefer list_dir for structure, find_files for paths, grep_files for exact matches, read_file for ranges or PDF/Office/CSV/media.',
-      has('code_intel') && 'Use code_intel for precise symbol references and diagnostics.',
-      has('workspace_diff') && 'Inspect workspace_diff for existing changes and review.',
+      'Batch independent reads. Follow cursors for missing evidence. Partial results cannot prove absence.',
+      context.availableTools?.has('discover_tools') && 'Use discover_tools to activate optional built-ins next round. Query * for a list.',
+      has('list_dir') && 'Use list_dir for structure.',
+      has('find_files') && 'Use find_files for paths.',
+      has('grep_files') && 'Use grep_files for exact matches.',
+      has('read_file') && `read_file takes up to ${SMALL_TEXT_BATCH} small workspace texts or ${STANDARD_READ_BATCH} files (PDF/Office/CSV/media). Split batches in parallel.`,
+      has('code_intel') && 'Use code_intel for references and diagnostics.',
+      has('workspace_diff') && 'Review edits via workspace_diff.',
       has('load_skill') && 'Use load_skill for named or specialized workflows. Apply compatible guidance only.',
-      has('update_plan') && !config?.planMode && 'Call update_plan before multi-step work only. Only one in_progress step collects evidence. Keep step ids, text and kinds (research/edit/check/other) stable. Use new ids for replacements. After each step resend the full plan with confirmed results and next step active. Reconcile before final reply. Explain blocks and continue independent work. Reuse evidence and failed attempts. Check uncertain side effects before retrying.',
-      has('manage_agents') && 'Use manage_agents only for independent work that saves time. Do not duplicate searches.',
+      has('update_plan') && !config?.planMode && [
+        'Work directly for a single objective, including batch edits and readback. Use update_plan for distinct deliverables, dependent milestones or on request.',
+        'Only the active step collects proof. Omit unknown targets. Every edit target must change. Use research to inspect, check to reread edited files. ' +
+          (context.hasVerificationTools ? 'Use check for commands.' : 'Omit command checks.'),
+        'Complete with a short result and current expectedRevision to activate the next step. Batch transitions before tools. Block stuck steps and continue.'
+      ].join(' '),
+      has('manage_agents') && 'Parallelize distinct tasks via manage_agents.',
       has('web_search') && 'For external facts use web_search then web_fetch. Link sources inline.',
       has('ask_user') && 'Use ask_user only for material choices.'
     ]
@@ -118,18 +128,25 @@ export const OutputStyleProvider: PromptSectionProvider = {
   id: 'output_style',
   isStatic: true,
   tier: 'global_static',
-  render(context: AgentContext): string {
+  render(context: AgentContext, config?: ChatConfig): string {
     if (context.isSubagent) {
       return `<output_style>
-Reply to parent ultra-concisely: cite exact file paths, symbols, verified facts, risks, and read-only verification limits.
+Reply to parent concisely: cite exact file paths, symbols, verified facts, risks, and verification limits.
 </output_style>`
     }
-    return `<output_style>
-- Match detail to the request. Lead with the result. Use Markdown and avoid filler.${context.availableTools && !context.availableTools.has('stage_message') ? '' : `
-- Answer mid-task questions or status requests first with brief facts via stage_message with action="message". Resume unless paused, stopped or redirected.
-- For multi-phase work, even with a plan, lead each major phase's tool batch with stage_message with action="start". Group related calls. One short title in the user's language per phase, e.g. “Ищу причину сбоя входа” → “Упрощаю обновление сессии” → “Проверяю вход”. On transition use previous_result to replace the prior title with a confirmed finding. Omit repeats, secrets and logs.`}
-- Use zipply-visual only for requested visuals or meaningful numeric comparisons. Do not infer metrics from versions or IDs.
-</output_style>`
+    const rules = [
+      'Answer simple questions directly. Keep the final concise and self-contained. Give results, requested detail, checks and limits. Skip recaps.'
+    ]
+    if (!config?.planMode && !config?.backgroundRequest && (context.availableTools?.has('stage_message') ?? true)) {
+      rules.push(
+        'In long tasks use stage_message with action="message" for findings, blockers or changed plans. Give a verified fact and next step in 1–2 plain sentences. Answer questions and status requests first. Send with the next tool in the same batch unless paused, stopped or redirected. Skip routine updates, repeats, secrets and logs.',
+        config?.harnessExperiments?.autoStages === true
+          ? 'The UI titles stages automatically. Keep useful chat updates. Skip manual titles.'
+          : 'On multi-phase tasks, lead each major phase\'s tools with stage_message with action="start" and a short title. Send chat updates before the title. previous_result may close a proven research/edit step with declared targets.'
+      )
+    }
+    rules.push('Use zipply-visual only for requested visuals or meaningful numeric comparisons. Do not infer metrics from versions or IDs.')
+    return '<output_style>\n- ' + rules.join('\n- ') + '\n</output_style>'
   }
 }
 
@@ -261,7 +278,9 @@ export const RoleInstructionsProvider: PromptSectionProvider = {
   isStatic: true,
   tier: 'session_static',
   render(context: AgentContext): string | null {
-    const instructions = typeof context.roleInstructions === 'string' ? context.roleInstructions.trim() : ''
+    const instructions = context.isSubagent && context.role === 'worker' && context.readOnlyMode
+      ? 'Role: read-only worker. Inspect the assigned scope and report what still requires writing to the parent. Do not change files or run commands.'
+      : typeof context.roleInstructions === 'string' ? context.roleInstructions.trim() : ''
     if (!instructions) return null
     const role = typeof context.role === 'string' && context.role.trim() ? context.role.trim() : 'worker'
     const constraints = Array.isArray(context.subagentConstraints) && context.subagentConstraints.length

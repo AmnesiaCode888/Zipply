@@ -13,6 +13,7 @@ import { isBinaryFile, writeFileAtomic } from '../../services/pathUtils'
 import { isPersonalPromptTarget } from '../core/agentWorkspacePath'
 import { MAX_USER_PROMPT_BYTES } from '../../../shared/userPrompt'
 import { buildFileDiff } from './fs/diffBuilder'
+import { validateJsonEdit } from './fs/jsonEditValidation'
 import {
   applyLineEndingAndBom,
   collectPostEditDiagnostics,
@@ -145,7 +146,9 @@ export class WriteFileTool extends ToolBase {
       }
     }
 
-    const afterLf = content.replace(/\r\n/g, '\n')
+    // applyLineEndingAndBom will put the existing BOM back exactly once.
+    const bodyText = preserveBom && content.startsWith('\uFEFF') ? content.slice(1) : content
+    const afterLf = bodyText.replace(/\r\n/g, '\n')
     if (!isNewFile && beforeText === afterLf) {
       return {
         formattedContent: `Файл '${target.displayPath}' уже содержит этот текст — изменений нет.`,
@@ -168,12 +171,15 @@ export class WriteFileTool extends ToolBase {
         error: true
       }
     }
+    const json = validateJsonEdit(target.relPath, beforeText, outBuffer)
+    if (json?.error) return json.error
     abortSignal?.throwIfAborted()
     const newSha = await writeFileAtomic(target.actualPath, outBuffer)
     await markFileRead(blackboard, target.actualPath, newSha)
 
     const diff = buildFileDiff(target.displayPath, beforeText, afterLf)
-    const diag = isPersonalPrompt ? null : await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
+    const diag = isPersonalPrompt ? null : json ? json.diagnostics
+      : await collectPostEditDiagnostics(target.workspaceRoot, target.relPath, target.external, abortSignal)
     const diagNote = formatDiagnosticsNote(diag)
     const actionWord = isNewFile ? 'Создан файл' : 'Перезаписан файл'
     const lineCount = afterLf === '' ? 0 : afterLf.split('\n').length

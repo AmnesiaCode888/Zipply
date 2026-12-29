@@ -6,6 +6,8 @@ export interface ReadRange {
   version: string
   start: number
   end: number
+  /** True only for a complete text file, including all columns. */
+  complete?: boolean
 }
 
 const discovery = new Set(['read_file', 'find_files', 'list_dir', 'grep_files', 'code_intel'])

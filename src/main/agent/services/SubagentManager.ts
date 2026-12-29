@@ -16,6 +16,10 @@ import { RunBudget } from '../core/RunBudget'
 import { SystemPromptPipeline } from '../core/SystemPromptPipeline'
 import { ToolBase, type ToolApprovalRequest, type ToolExecutionPolicy, type ToolParameterDef, type ToolResult } from '../core/ToolBase'
 import type { ChatConfig } from './chat/types'
+import type { HarnessExperiments } from '../core/HarnessExperiments'
+import type { WorkerOwner } from '../core/RunJournal'
+import { captureAccess, shareAccessPolicy } from '../core/RunAccess'
+import { attachWorker, releaseWorker, reserveWorker } from '../core/TeamExecution'
 
 const DEFAULT_MAX_ACTIVE = 3
 const MAX_AGENTS = 24
@@ -70,6 +74,7 @@ export interface SubagentManagerOptions {
 }
 
 export interface SubagentSpawnOptions {
+  writePaths?: string[]
   name?: string
   constraints?: string[]
   context?: string
@@ -91,6 +96,8 @@ export interface ChildWaitOutcome {
 }
 
 type RecordState = {
+  owner: WorkerOwner
+  writePaths?: string[]
   origin?: string
   snapshot: SubagentSnapshot
   controller: AbortController
@@ -103,10 +110,14 @@ type RecordState = {
   nestedTeam?: SubagentManager
 }
 
-function stepOrigin(board: Blackboard): string | undefined {
+function workerOwner(board: Blackboard, rootRunId: string, workerId: string): WorkerOwner {
   const task = board.getTaskState?.()
-  const id = task?.plan?.find(step => step.status === 'in_progress')?.id
-  return id ? `[Шаг ${id}, версия ${task?.planRevision ?? 0}] ` : undefined
+  const stepId = task?.plan?.find(step => step.status === 'in_progress')?.id
+  return { rootRunId, workerId, stepId, planRevision: task?.planRevision ?? 0 }
+}
+
+function stepOrigin(owner: WorkerOwner): string | undefined {
+  return owner.stepId ? `[Шаг ${owner.stepId}, версия ${owner.planRevision}] ` : undefined
 }
 
 function pairKey(a: string, b: string): string {
@@ -137,7 +148,7 @@ function rolePromptInstructions(role: SubagentRole): string {
     return 'Role: Zipply Code Reviewer (read-only). Audit logic, architecture, edge cases, access checks, and risks from source files. List inspected files and verification limits; report key findings via team_message.'
   }
   if (role === 'auditor') {
-    return 'Role: Zipply Auditor (read-only shell + web). Inspect source, run non-mutating diagnostic commands, check references, cite exact paths/evidence/exit codes, and share findings via team_message.'
+    return 'Role: Zipply Auditor. Inspect source, web references and existing terminal output only. You cannot start commands. Cite exact paths and evidence, and share findings via team_message.'
   }
   if (role === 'worker') {
     return 'Role: Zipply Worker. Implement only the assigned scoped changes using edit_file/write_file, verify with the narrowest relevant check, report touched files and check status via team_message.'
@@ -274,6 +285,10 @@ export class SubagentManager extends EventEmitter {
       throw new Error('Вложенные сабагенты глубины 2 могут использовать только read-only роли explorer или reviewer.')
     }
     const config = board.getArtifact<ChatConfig>('config') || {}
+    if (config.harnessExperiments?.team === 'solo') throw new Error('Включён режим одного агента.')
+    if (role === 'worker' && config.harnessExperiments?.team === 'parallel-read') {
+      throw new Error('В режиме параллельного чтения запись доступна только родителю.')
+    }
     const tools = board.getArtifact<ToolBase[]>('parentAgentTools') || []
     const budget = board.getArtifact<RunBudget>('runBudget')
     const id = randomUUID()
@@ -292,8 +307,10 @@ export class SubagentManager extends EventEmitter {
       ? Math.floor(options.tokenLimit)
       : undefined
     const shouldQueue = this.runningOrWaitingCount() >= this.maxActive
+    const owner = workerOwner(board, this.rootRunId, id)
     const record: RecordState = {
-      origin: stepOrigin(board),
+      owner, origin: stepOrigin(owner),
+      writePaths: options?.writePaths?.slice(),
       snapshot: {
         id,
         parentId: this.parentId,
@@ -360,8 +377,22 @@ export class SubagentManager extends EventEmitter {
     const role = record.snapshot.role
     const constraints = record.snapshot.constraints
     const team = this
-    const parentReadOnly = parentConfig.accessMode === 'read-only' || parentConfig.planMode === true
+    const parentReadOnly = !captureAccess(parentConfig).canWrite()
     const effectiveReadOnly = role === 'worker' ? parentReadOnly : true
+    const partitioned = parentConfig.harnessExperiments?.team === 'partitioned'
+    if (!effectiveReadOnly) {
+      try {
+        reserveWorker(parentConfig, record.snapshot.id, record.writePaths)
+      } catch (error) {
+        reservation?.release()
+        record.snapshot.status = 'failed'
+        record.snapshot.currentActivity = 'Область записи недоступна'
+        record.snapshot.result = error instanceof Error ? error.message : String(error)
+        this.publish(record)
+        this.drainQueue()
+        return
+      }
+    }
     const allowNestedSpawn = this.currentDepth < MAX_SUBAGENT_DEPTH && (role === 'auditor' || role === 'worker')
     const nestedTeam = allowNestedSpawn
       ? new SubagentManager(this.emitUpdate, record.controller.signal, {
@@ -381,7 +412,9 @@ export class SubagentManager extends EventEmitter {
       getRoleInstructions() {
         return {
           role,
-          instructions: rolePromptInstructions(role),
+          instructions: role === 'worker' && partitioned
+            ? 'Role: Zipply Worker. Edit only assigned write_paths. Report touched files to the parent for integration and verification.'
+            : rolePromptInstructions(role),
           ...(constraints?.length ? { constraints } : {})
         }
       }
@@ -389,7 +422,10 @@ export class SubagentManager extends EventEmitter {
     }
     const child = new ChildAgent()
     const allowedSet = roleAllowedTools(role, parentReadOnly)
-    for (const tool of parentTools) if (allowedSet.has(tool.name)) child.addTool(tool)
+    for (const tool of parentTools) {
+      if (partitioned && role === 'worker' && (tool.name === 'terminal' || tool.name === 'verify')) continue
+      if (allowedSet.has(tool.name)) child.addTool(tool)
+    }
     child.addTool(new TeamMessageTool(team, record.snapshot.id))
     child.addTool(new TeamControlTool(nestedTeam ?? team, !nestedTeam, Boolean(nestedTeam)))
     child.addTool(new TeamWaitTool(team, record.snapshot.id))
@@ -406,14 +442,18 @@ export class SubagentManager extends EventEmitter {
     const confirm = parentConfig.confirmAction as ((action: ToolApprovalRequest, signal?: AbortSignal) => Promise<boolean>) | undefined
     const config: ChatConfig = {
       ...parentConfig,
-      accessMode: effectiveReadOnly ? 'read-only' : (parentConfig.accessMode || 'confirm'),
+      get accessMode() {
+        return effectiveReadOnly || parentConfig.planMode || parentConfig.sandbox?.profile === 'read-only'
+          ? 'read-only' : (parentConfig.accessMode || 'confirm')
+      },
       planMode: false,
       sandbox: role === 'auditor'
         ? { profile: 'read-only', network: parentConfig.sandbox?.network ?? 'off', writableRoots: [] }
         : effectiveReadOnly ? undefined : parentConfig.sandbox,
       taskState: {
         goal: record.snapshot.task,
-        constraints: [...(effectiveReadOnly ? ['Read-only'] : ['Scoped edits only']), ...(constraints || [])],
+        constraints: [effectiveReadOnly ? 'Read-only' : partitioned
+          ? 'write_paths: ' + JSON.stringify(record.writePaths) : 'Scoped edits only', ...(constraints || [])],
         acceptanceCriteria: [],
         confirmedFacts: [],
         nextStep: ''
@@ -425,14 +465,19 @@ export class SubagentManager extends EventEmitter {
       consumeSteers: undefined, subscribeSteer: undefined,
       consumeAgentMessages: () => [...this.consumeChildMessages(record), ...(nestedTeam ? nestedTeam.consumeParentMessages() : [])],
       beforeTeamFinal: nestedTeam ? () => nestedTeam.beforeFinal(childSignal) : undefined,
+      hasRunningTeam: nestedTeam ? () => nestedTeam.hasRunning() : undefined,
+      closeTeam: nestedTeam ? () => nestedTeam.close() : undefined,
       onFinalizing: finalizing => { record.finalizing = finalizing },
       trackOperation: undefined, onRunCheckpoint: undefined, onMutationStart: undefined, onMutationResult: undefined,
-      // Capture the original in the parent's turn, without publishing child history into its journal.
+      // Capture the original in the parent's turn. attachWorker forwards mutation
+      // receipts only, never child history, prompts or model checkpoints.
       onBeforeMutate: effectiveReadOnly ? undefined : parentConfig.onBeforeMutate,
       userPromptPath: undefined, onUserPromptUpdated: undefined,
-      resumeContext: undefined, resumePartialText: undefined, resumeHasAppliedMutation: undefined,
+      resumeContext: undefined, resumePartialText: undefined, resumeHasAppliedMutation: undefined, resumeMutatedPaths: undefined,
       runLimits: { ...parentConfig.runLimits, rounds: 20 }
     }
+    shareAccessPolicy(parentConfig, config)
+    if (!effectiveReadOnly) attachWorker(parentConfig, config, record.owner)
     record.running = (async () => {
       try {
         await AgentRunner.run(child, initialHistory, config, event => {
@@ -474,6 +519,7 @@ export class SubagentManager extends EventEmitter {
       } catch (err) {
         error = err instanceof Error ? err.message : String(err)
       } finally {
+        releaseWorker(parentConfig, record.snapshot.id)
         await nestedTeam?.close()
         record.nestedTeam = undefined
         record.finalizing = false
@@ -690,7 +736,8 @@ export class SubagentManager extends EventEmitter {
     record.controller = new AbortController()
     record.finalizing = false
     record.history.push({ role: 'user', content: task })
-    record.origin = stepOrigin(board)
+    record.owner = workerOwner(board, this.rootRunId, id)
+    record.origin = stepOrigin(record.owner)
     record.snapshot.result = undefined
     const shouldQueue = this.runningOrWaitingCount() >= this.maxActive
     record.snapshot.status = shouldQueue ? 'queued' : 'running'
@@ -810,7 +857,7 @@ export class SubagentManager extends EventEmitter {
 export class TeamMessageTool extends ToolBase {
   constructor(private readonly manager: SubagentManager, private readonly sender = 'parent') { super() }
   get name(): string { return 'team_message' }
-  get description(): string { return 'Send message to "parent" or active teammate ID (use team_list for IDs).' }
+  get description(): string { return 'Send a message to "parent" or an active teammate ID.' }
   get parameters(): Record<string, ToolParameterDef> {
     return {
       to: { type: 'string', description: 'Recipient ID or parent.', required: true },
@@ -860,14 +907,24 @@ export class TeamControlTool extends ToolBase {
   constructor(
     private readonly manager: SubagentManager,
     private readonly child = false,
-    private readonly nestedOnlyReadOnly = false
+    private readonly nestedOnlyReadOnly = false,
+    private readonly mode?: HarnessExperiments['team']
   ) { super() }
   get name(): string { return this.child ? 'team_list' : 'manage_agents' }
   get description(): string {
     if (this.child) return 'List teammates, IDs, and statuses.'
     return this.nestedOnlyReadOnly
       ? 'Spawn read-only helper subagents (explorer/reviewer, depth 2). Actions: spawn(task,role), list, wait, send, followup, stop.'
-      : 'Manage subagents (skip for 1-2 reads). Roles: explorer/reviewer (read-only), auditor (read-only shell+web), worker (scoped edits+verify). Actions: spawn, list, wait, send, followup, stop.'
+      : 'Manage independent tasks: explorer/reviewer (read-only), auditor (web + existing terminal output)' +
+        (this.mode === 'parallel-read' ? '.' : this.mode === 'partitioned'
+          ? ', worker (requires disjoint write_paths, parent verifies).' : ', worker (one writer at a time).')
+  }
+  getReadOnlyDefinition() {
+    if (this.child || this.nestedOnlyReadOnly) return { description: this.description, parameters: this.parameters }
+    const parameters = this.parameters
+    delete parameters.write_paths
+    parameters.role = { type: 'string', enum: ['explorer', 'reviewer', 'auditor'] }
+    return { description: 'Manage read-only helpers. Auditors may inspect web and existing terminal output.', parameters }
   }
   get parameters(): Record<string, ToolParameterDef> {
     return this.child
@@ -875,7 +932,11 @@ export class TeamControlTool extends ToolBase {
       : {
           action: { type: 'string', enum: ['spawn', 'list', 'wait', 'send', 'followup', 'stop'], required: true },
           task: { type: 'string', description: 'For spawn/followup.' },
-          role: { type: 'string', enum: this.nestedOnlyReadOnly ? ['explorer', 'reviewer'] : ['explorer', 'reviewer', 'auditor', 'worker'] },
+          role: { type: 'string', enum: this.nestedOnlyReadOnly ? ['explorer', 'reviewer']
+            : this.mode === 'parallel-read' ? ['explorer', 'reviewer', 'auditor'] : ['explorer', 'reviewer', 'auditor', 'worker'] },
+          ...(this.mode === 'partitioned' ? {
+            write_paths: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'string' }, description: 'Required for worker. Relative files or folders.' }
+          } : {}),
           name: { type: 'string' },
           constraints: { type: 'array', items: { type: 'string' } },
           context: { type: 'string', description: 'Parent context (spawn).' },
@@ -901,6 +962,7 @@ export class TeamControlTool extends ToolBase {
         }
         const constraints = Array.isArray(a.constraints) ? a.constraints.map(item => String(item).trim()).filter(Boolean) : undefined
         value = this.manager.spawn(task, requestedRole as SubagentRole, board, {
+          writePaths: Array.isArray(a.write_paths) ? a.write_paths : undefined,
           name: typeof a.name === 'string' ? a.name : undefined,
           constraints,
           context: typeof a.context === 'string' ? a.context : undefined,
