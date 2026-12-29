@@ -38,7 +38,10 @@ export class ProcessManager {
     if (live.length >= 20 || live.filter(e => this.sameOwner(e.owner, owner)).length >= 5) throw new Error('Достигнут лимит активных процессов.')
     const win = process.platform === 'win32'
     const shell = win ? 'powershell.exe' : '/bin/bash'
-    const rawArgs = win ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::UTF8; $OutputEncoding = [System.Text.UTF8Encoding]::UTF8; ${windowsJobCommand(command)}`] : ['-c', command]
+    // Windows PowerShell receives the multiline job wrapper as one UTF-16LE argument.
+    // This avoids platform-dependent command-line quoting and echoed wrapper text.
+    const script = win ? `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::UTF8; $OutputEncoding = [System.Text.UTF8Encoding]::UTF8; ${windowsJobCommand(command)}` : ''
+    const rawArgs = win ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')] : ['-c', command]
     const policy: SandboxPolicy = sandboxPolicy ?? { profile: 'workspace-write', network: 'off', writableRoots: [path.resolve(owner.workspace || cwd)] }
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', FORCE_COLOR: '0', NO_COLOR: '1' } as Record<string, string>
     applyDependencyEnvironment(env, dependencyPaths)
