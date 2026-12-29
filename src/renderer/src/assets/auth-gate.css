@@ -54,7 +54,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   padding: 64px 24px 48px;
   overflow-y: auto;
   background: var(--background);
-  font-family: Inter, system-ui, sans-serif;
+  font-family: var(--ui);
   font-synthesis: none;
   user-select: none;
 }
@@ -108,7 +108,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   inline-size: 100%;
   margin: 0;
   color: #f5f5f5;
-  font: 300 clamp(24px, 5.4vw, 42px)/1.28 Inter, system-ui, sans-serif;
+  font: 300 clamp(24px, 5.4vw, 42px)/1.28 var(--ui);
   letter-spacing: -0.022em;
   text-align: center;
 }
@@ -150,7 +150,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   margin: 0;
   max-inline-size: 320px;
   color: var(--text-secondary);
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
   text-wrap: balance;
   opacity: 1;
   transform: translateY(0);
@@ -189,7 +189,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   border-radius: 14px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 400 12.5px/18px Inter, system-ui, sans-serif;
+  font: 400 12.5px/18px var(--ui);
   text-align: center;
   overflow-wrap: anywhere;
 }
@@ -280,7 +280,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   border: 0;
   background: var(--surface);
   color: #f4f4f4;
-  font: 400 16.5px/20px Inter, system-ui, sans-serif;
+  font: 400 16.5px/20px var(--ui);
   letter-spacing: -0.01em;
   cursor: pointer;
   transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease, opacity 150ms ease, color 150ms ease;
@@ -360,7 +360,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   min-block-size: 24px;
   padding: 2px 6px 6px;
   color: var(--text-secondary);
-  font: 400 13.5px/18px Inter, system-ui, sans-serif;
+  font: 400 13.5px/18px var(--ui);
   text-align: center;
 }
 
@@ -414,7 +414,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
 .auth-gate-label {
   padding-inline-start: 4px;
   color: var(--text-secondary);
-  font: 500 12px/16px Inter, system-ui, sans-serif;
+  font: 500 12px/16px var(--ui);
 }
 
 .auth-gate-input {
@@ -426,7 +426,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   border: 0;
   background: #171717;
   color: #f4f4f4;
-  font: 400 13.5px/18px Inter, system-ui, sans-serif;
+  font: 400 13.5px/18px var(--ui);
   outline: none;
   user-select: text;
   transition: background-color 140ms ease, box-shadow 140ms ease;
@@ -456,7 +456,7 @@ body[data-auth-gate='true'] .window-controls > :not(#window-minimize):not(#windo
   background: #171717;
   box-shadow: inset 0 0 0 0.4px var(--control-outline);
   color: #f4f4f4;
-  font: 400 13.5px/18px Inter, system-ui, sans-serif;
+  font: 400 13.5px/18px var(--ui);
 }
 
 .auth-gate-select .zipply-select-trigger:hover {

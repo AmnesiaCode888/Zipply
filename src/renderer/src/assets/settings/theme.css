@@ -1,0 +1,117 @@
+/* Inter is bundled for both Cyrillic and Latin, in the same weights as the chat. */
+:root {
+  --ui: Inter, system-ui, sans-serif;
+  font-synthesis: none;
+  --reading-size: 15.5px;
+  --reading-line: 22.5px;
+  --task-height: 35px;
+  --task-detail-height: 54px;
+  --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  --glyph: light-dark(#353535, #d9d9d9);
+  --glyph-subtle: light-dark(#4e4e53, #bcbcbc);
+  --button-fill: light-dark(#0063d8, #0668dc);
+  --selection: light-dark(#0067dd, #0059d0);
+  --selection-ink: var(--accent-text, white);
+  --positive: light-dark(#007735, #32d74b);
+  --negative: light-dark(#bf2f26, #ff6259);
+  --attention: light-dark(#905400, #ffb340);
+  --separator: light-dark(rgb(0 0 0 / 11%), rgb(255 255 255 / 11%));
+  --popup-shadow: 0 0 0 var(--pixel) light-dark(rgb(0 0 0 / 11%), rgb(0 0 0 / 54%)),
+    0 1px 5px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 23%)),
+    0 10px 24px -6px light-dark(rgb(0 0 0 / 24%), rgb(0 0 0 / 59%));
+  --ease: cubic-bezier(.2, .75, .3, 1);
+  --press: 90ms var(--ease);
+  --fade: 140ms var(--ease);
+  --slide: 215ms var(--motion-size);
+  --raised: #303030;
+  --dialog: #262626;
+  --popup: #222;
+}
+
+.decision-dialog {
+  --background: light-dark(#fcfcfc, #121212);
+  --surface: light-dark(#eee, #202020);
+  --control-surface: light-dark(#fdfdfd, #262626);
+  --text-primary: light-dark(#161616, #f2f2f2);
+  --text-secondary: light-dark(#606060, #a6a6a6);
+  --text-muted: light-dark(#616161, #999);
+  --hover-fill: light-dark(rgb(0 0 0 / 4.5%), rgb(255 255 255 / 6%));
+  --active-fill: light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 10%));
+}
+.settings-pane, .decision-dialog {
+  --navigation: light-dark(#eee, #171717);
+  --outgoing: light-dark(#dedede, #3b3b3b);
+  --outgoing-text: light-dark(#161616, #f5f5f5);
+  --control-hover: light-dark(#f3f3f4, #303030);
+  --control-down: light-dark(#e2e2e3, #383838);
+  --title-surface: light-dark(#efefef, #1f1f1f);
+  --editor: light-dark(#f6f6f6, #212121);
+  --editor-full: light-dark(#fdfdfd, #232323);
+  --chip: light-dark(#ececee, #303031);
+  --raised: light-dark(white, #303030);
+  --popup: light-dark(#f5f5f6, #222223);
+  --dialog: light-dark(#f5f5f6, #262627);
+  --task-text: light-dark(#303030, #dfdfdf);
+  --glyph: light-dark(#353535, #d9d9d9);
+  --glyph-subtle: light-dark(#4e4e53, #bcbcbc);
+  --blue: light-dark(#0063b9, #4da6ff);
+  --link-color: var(--accent-ink);
+  --button-fill: light-dark(#0063d8, #0668dc);
+  --selection: light-dark(#0067dd, #0059d0);
+  --selection-ink: var(--accent-text, white);
+  --positive: light-dark(#007735, #32d74b);
+  --negative: light-dark(#bf2f26, #ff6259);
+  --attention: light-dark(#905400, #ffb340);
+  --diff-add: var(--positive);
+  --diff-delete: var(--negative);
+  --selected-fill: light-dark(#e6e6e6, #232323);
+  --outline: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 5%));
+  --separator: light-dark(rgb(0 0 0 / 11%), rgb(255 255 255 / 11%));
+  --control-outline: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 3%));
+  --control-stroke: inset 0 0 0 var(--pixel, 1px) var(--control-outline);
+  --focus-outline: 2px solid var(--accent-ink);
+  --popup-shadow: 0 0 0 var(--pixel) light-dark(rgb(0 0 0 / 11%), rgb(0 0 0 / 54%)),
+    0 1px 5px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 23%)),
+    0 10px 24px -6px light-dark(rgb(0 0 0 / 24%), rgb(0 0 0 / 59%));
+  font: 400 13px/18px var(--ui);
+}
+:root[data-custom-accent] .settings-pane {
+  --button-fill: var(--accent);
+  --selection: var(--accent);
+  --accent-ink: light-dark(oklch(from var(--accent) min(l, .48) min(c, .18) h), oklch(from var(--accent) max(l, .74) min(c, .16) h));
+}
+:root[data-message-fill="blue"] .settings-pane {
+  --outgoing: var(--accent);
+  --outgoing-text: var(--accent-text);
+}
+:root[data-density="compact"] { --task-height: 31px; --task-detail-height: 46px; }
+:root[data-density="roomy"] { --task-height: 41px; --task-detail-height: 60px; }
+:root[data-contrast] {
+  --control-outline: color-mix(in srgb, currentColor 50%, transparent);
+  --outline: var(--separator);
+  --text-secondary: var(--text-primary);
+  --text-muted: var(--text-primary);
+  --task-text: var(--text-primary);
+  --selection: #004da6;
+  --selection-ink: white;
+  --separator: color-mix(in srgb, currentColor 50%, transparent);
+}
+:root[data-contrast] :is(button,input,textarea,select):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+:root[data-reduce-motion] *,
+:root[data-reduce-motion] *::before, :root[data-reduce-motion] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  transition: none !important;
+}
+.settings-pane :is(button,input,textarea,select) { font-family: var(--ui); -webkit-app-region: no-drag; }
+.settings-pane button:enabled { cursor: pointer; }
+.settings-pane button:disabled { cursor: default; }
+.settings-pane :focus-visible { outline: var(--focus-outline); outline-offset: 1px; }
+.settings-pane :where(button:focus:not(:focus-visible):not([aria-pressed=true])) { outline: none; }
+:root[data-scheme="light"] .settings-pane { color-scheme: light; }
+.settings-pane .zipply-scroll { --zipply-scroll-thumb-color: light-dark(#bfbfbf, #454545); }

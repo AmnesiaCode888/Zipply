@@ -9,7 +9,8 @@ import {
   applyVoiceSegmentInsertion,
   buildContextualModelParts,
   segmentsToPlainText,
-  segmentsToPromptText
+  segmentsToPromptText,
+  voiceInsertionText
 } from './composer-segments'
 import { resolveTargetFileIcon } from './file-icons'
 
@@ -85,6 +86,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
   const items = new Map<string, ComposerAttachmentItem>()
   const cardById = new Map<string, HTMLElement>()
   let savedRange: Range | null = null
+  let dictationRange: Range | undefined
 
   const getRawEditorTextOnly = (): string => {
     let text = ''
@@ -204,7 +206,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     const sel = window.getSelection()
     if (!sel || sel.rangeCount === 0) return
     const range = sel.getRangeAt(0)
-    if (inputEl.contains(range.startContainer)) {
+    if (inputEl.contains(range.startContainer) && inputEl.contains(range.endContainer)) {
       savedRange = range.cloneRange()
     }
   }
@@ -283,9 +285,18 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     const body = card.querySelector<HTMLElement>('.composer-file-body') ?? document.createElement('div')
     body.className = 'composer-file-body'
     body.replaceChildren()
+    const ready = item.status === 'ready'
+    const metaText = formatShortMeta(item)
+    const previewHint = 'Двойной щелчок или Alt + Enter открывает файл.'
+    body.role = 'button'
+    body.tabIndex = ready ? 0 : -1
+    body.ariaDisabled = String(!ready)
+    body.ariaLabel = ready ? 'Вставить в текст ' + item.name : item.name
+    body.ariaDescription = ready ? metaText + '. ' + previewHint : metaText
+    body.setAttribute('aria-keyshortcuts', 'Alt+Enter')
+    card.title = item.name + ' · ' + metaText + (ready ? '\nВставить в текст. ' + previewHint : '')
 
     if (item.status !== 'error' && (item.kind === 'image' || item.kind === 'video') && item.previewUrl) {
-      card.title = `${item.name}${typeof item.size === 'number' ? ` (${formatByteSize(item.size)})` : ''} — клик: вставить в текст, 2× клик: открыть`
       if (item.kind === 'video') {
         const thumb = document.createElement('video')
         thumb.className = 'composer-file-thumb'
@@ -307,8 +318,6 @@ export function createComposerEditor(options: ComposerEditorOptions) {
         body.append(thumb)
       }
     } else {
-      card.title = `${item.name} — клик: вставить в текст, 2× клик: открыть`
-      if (notice) card.title = item.name + ' — ' + notice
       const iconWrap = document.createElement('span')
       iconWrap.className = 'composer-file-icon-wrap'
       iconWrap.append(item.status === 'error' ? controlIcon('warning') : createBadgeIcon(item.name, item.kind, 'composer-file-icon'))
@@ -320,7 +329,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       nameEl.textContent = item.name
       const subEl = document.createElement('span')
       subEl.className = 'composer-file-sub'
-      subEl.textContent = formatShortMeta(item)
+      subEl.textContent = metaText
       if (notice) subEl.setAttribute('role', 'status')
       meta.append(nameEl, subEl)
       body.append(iconWrap, meta)
@@ -346,23 +355,34 @@ export function createComposerEditor(options: ComposerEditorOptions) {
         else inputEl.focus({ preventScroll: true })
       })
 
+      const open = (): void => {
+        const current = items.get(item.id)
+        if (!current || current.status !== 'ready') return
+        if ((current.kind === 'image' || current.kind === 'video') && current.previewUrl) onOpenImage?.(current.id)
+        else onOpenAttachment?.(current.id)
+      }
+      body.addEventListener('keydown', event => {
+        if (event.isComposing || !['Enter', ' '].includes(event.key)) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.repeat || card.dataset.status !== 'ready') return
+        if (event.altKey && event.key === 'Enter') open()
+        else insertChipAtCaret(item.id, true)
+      })
+      // A double-click delivers two click events before dblclick. Undo only
+      // the mention from the first click, never an older mention or a selection.
+      let undoClick: (() => void) | undefined
       card.addEventListener('click', event => {
-        if (!(event.target instanceof Element)) return
-        if (event.target.closest('.composer-file-remove')) return
-        if (event.target.closest('[data-preview-trigger="true"]')) {
-          onOpenImage?.(item.id)
-          return
-        }
-        insertChipAtCaret(item.id)
+        if (!(event.target instanceof Element) || event.target.closest('.composer-file-remove')) return
+        if (event.detail > 1 || card.dataset.status !== 'ready') return
+        if (event.target.closest('[data-preview-trigger="true"]')) return open()
+        undoClick = insertChipAtCaret(item.id, true)
       })
       card.addEventListener('dblclick', event => {
-        if (!(event.target instanceof Element)) return
-        if (event.target.closest('.composer-file-remove')) return
-        if ((item.kind === 'image' || item.kind === 'video') && item.previewUrl) {
-          onOpenImage?.(item.id)
-        } else {
-          onOpenAttachment?.(item.id)
-        }
+        if (!(event.target instanceof Element) || event.target.closest('.composer-file-remove')) return
+        undoClick?.()
+        undoClick = undefined
+        open()
       })
 
       card.append(body, removeBtn)
@@ -416,14 +436,13 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     onChange()
   }
 
-  const insertChipAtCaret = (id: string): void => {
+  const insertChipAtCaret = (id: string, fromTray = false): (() => void) | undefined => {
     const item = items.get(id)
     if (!item) return
-    inputEl.focus({ preventScroll: true })
     const sel = window.getSelection()
     let range: Range
     if (sel && sel.rangeCount > 0 && inputEl.contains(sel.getRangeAt(0).startContainer)) {
-      range = sel.getRangeAt(0)
+      range = sel.getRangeAt(0).cloneRange()
     } else if (savedRange && inputEl.contains(savedRange.startContainer)) {
       range = savedRange.cloneRange()
     } else {
@@ -432,11 +451,18 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       range.collapse(false)
     }
 
-    range.deleteContents()
+    inputEl.focus({ preventScroll: true })
+    if (!inputEl.contains(range.endContainer)) {
+      range.selectNodeContents(inputEl)
+      range.collapse(false)
+    }
+    if (fromTray) range.collapse(false)
+    else range.deleteContents()
     const chip = buildInlineChip(item)
     const space = document.createTextNode(' ')
-    range.insertNode(space)
-    range.insertNode(chip)
+    const mention = document.createDocumentFragment()
+    mention.append(chip, space)
+    range.insertNode(mention)
 
     const after = document.createRange()
     after.setStartAfter(space)
@@ -449,6 +475,14 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     chip.scrollIntoView({ block: 'nearest' })
     syncEmptyState()
     onChange()
+    if (!fromTray) return undefined
+    return () => {
+      if (!inputEl.contains(chip) || chip.nextSibling !== space || space.data !== ' ') return
+      space.remove()
+      chip.remove()
+      syncEmptyState()
+      onChange()
+    }
   }
 
   const setPlainText = (text: string): void => {
@@ -465,6 +499,20 @@ export function createComposerEditor(options: ComposerEditorOptions) {
     const existing = getRawEditorTextOnly()
     const needsSeparator = Boolean(existing.trim() || inputEl.querySelector('.composer-inline-chip'))
     const prefix = needsSeparator && !existing.endsWith('\n') ? '\n' : ''
+    const selection = document.getSelection()
+    if (selection) {
+      inputEl.focus({ preventScroll: true })
+      const range = document.createRange()
+      range.selectNodeContents(inputEl)
+      range.collapse(false)
+      selection.removeAllRanges()
+      selection.addRange(range)
+      // One native undo restores the entire draft, including inline attachments.
+      if (document.execCommand('insertText', false, prefix + text)) {
+        inputEl.scrollTop = inputEl.scrollHeight
+        return
+      }
+    }
     const node = document.createTextNode(`${prefix}${text}`)
     inputEl.append(node)
     inputEl.focus({ preventScroll: true })
@@ -625,6 +673,7 @@ export function createComposerEditor(options: ComposerEditorOptions) {
         ? sel.getRangeAt(0)
         : (savedRange && inputEl.contains(savedRange.startContainer) ? savedRange : null)
 
+      dictationRange = range && inputEl.contains(range.endContainer) ? range.cloneRange() : undefined
       const full = readSegments()
       if (!range) return { prefix: full, suffix: [] }
 
@@ -692,6 +741,19 @@ export function createComposerEditor(options: ComposerEditorOptions) {
       onChange()
     },
     applyVoiceDictation: (prefix: readonly UserMessageSegment[], suffix: readonly UserMessageSegment[], text: string): void => {
+      const selection = document.getSelection()
+      const range = dictationRange
+      dictationRange = undefined
+      if (selection &&
+          (!range || (inputEl.contains(range.startContainer) && inputEl.contains(range.endContainer)))) {
+        inputEl.focus({ preventScroll: true })
+        const insertion = range ?? document.createRange()
+        if (!range) { insertion.selectNodeContents(inputEl); insertion.collapse(false) }
+        selection.removeAllRanges()
+        selection.addRange(insertion)
+        // Keep attachments and the browser's undo stack. Only commit the final transcript.
+        if (document.execCommand('insertText', false, voiceInsertionText(prefix, suffix, text))) return
+      }
       const next = applyVoiceSegmentInsertion(prefix, suffix, text)
       inputEl.replaceChildren()
       for (const seg of next) {

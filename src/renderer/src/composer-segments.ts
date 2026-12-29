@@ -208,13 +208,13 @@ function mergeSegments(segments: readonly UserMessageSegment[]): UserMessageSegm
   return merged
 }
 
-export function applyVoiceSegmentInsertion(
+export function voiceInsertionText(
   prefixSegments: readonly UserMessageSegment[],
   suffixSegments: readonly UserMessageSegment[],
   rawTranscript: string
-): UserMessageSegment[] {
+): string {
   const clean = rawTranscript.trim()
-  if (!clean) return mergeSegments([...prefixSegments, ...suffixSegments])
+  if (!clean) return ''
 
   const lastPrefix = prefixSegments[prefixSegments.length - 1]
   const firstSuffix = suffixSegments[0]
@@ -224,7 +224,15 @@ export function applyVoiceSegmentInsertion(
   const needSpaceAfter = suffixSegments.length > 0 && (
     firstSuffix.type === 'attachment' || !/^[\s.,!?;:)\]}»"']/.test(firstSuffix.text)
   )
-  const inserted = `${needSpaceBefore ? ' ' : ''}${clean}${needSpaceAfter ? ' ' : ''}`
+  return `${needSpaceBefore ? ' ' : ''}${clean}${needSpaceAfter ? ' ' : ''}`
+}
+
+export function applyVoiceSegmentInsertion(
+  prefixSegments: readonly UserMessageSegment[],
+  suffixSegments: readonly UserMessageSegment[],
+  rawTranscript: string
+): UserMessageSegment[] {
+  const inserted = voiceInsertionText(prefixSegments, suffixSegments, rawTranscript)
   return mergeSegments([
     ...prefixSegments,
     { type: 'text', text: inserted },

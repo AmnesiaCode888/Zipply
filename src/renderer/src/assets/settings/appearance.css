@@ -1,0 +1,184 @@
+:where(.settings-pane) .theme-row { align-items: flex-start; }
+:where(.settings-pane) .settings-card .theme-row { padding-block: 12px 9px; }
+:where(.settings-pane) .theme-row .settings-row-info { align-self: flex-start; min-width: 46px; }
+:where(.settings-pane) .theme-options { display: grid; grid-template-columns: repeat(3,minmax(0,78px)); gap: 8px; max-width: 100%; }
+:where(.settings-pane) .theme-options button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  width: 100%;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 2px;
+  border-radius: 8px;
+  font: 400 12px/15px var(--ui);
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+}
+:where(.settings-pane) .theme-options button[aria-pressed="true"] { color: var(--prefs-ink); font-weight: 550; }
+:where(.settings-pane) .theme-options button:hover { color: var(--prefs-ink); }
+:where(.settings-pane) .theme-options button:hover .theme-preview { filter: brightness(1.075); }
+:where(.settings-pane) .theme-preview {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px #0002;
+  transition: filter var(--press);
+}
+:where(.settings-pane) .theme-options [aria-pressed="true"] .theme-preview {
+  outline: 2.5px solid light-dark(#007aff, #1085ff);
+}
+:root[data-custom-accent] :where(.settings-pane) .theme-options [aria-pressed="true"] .theme-preview { outline-color: var(--accent-ink); }
+:where(.settings-pane) .theme-options button:focus-visible { outline-offset: 3px; }
+/* These tiny windows are theme samples, not clickable system controls. */
+:where(.settings-pane) .theme-preview i {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  --sky: #9bd8ff;
+  --land: #388dff;
+  --sheet: #f9f9fb;
+  --glass: #e2eef6df;
+  --lineup: #a3b6cd;
+  background: linear-gradient(145deg, transparent 65%, var(--land) 66%),
+    linear-gradient(152deg, transparent 31%, #ffffff22 32% 37%, transparent 38% 54%, #0001 55%),
+    linear-gradient(127deg, var(--sky), var(--land));
+}
+:where(.settings-pane) .theme-preview .night { --sky:#303ba0; --land:#081039; --sheet:#141416; --glass:#161b39e6; --lineup:#4e5486; }
+:where(.settings-pane) .theme-preview i + i { clip-path: inset(0 0 0 50%); }
+:where(.settings-pane) .theme-preview i::before {
+  content: "";
+  position: absolute;
+  inset: 8px 38% 40% -7px;
+  border-radius: 4px;
+  background: linear-gradient(#0083ff,#0083ff) 8px 7px / 70% 5px no-repeat,
+    linear-gradient(var(--lineup),var(--lineup)) 9px 3px / 55% 2px no-repeat, var(--glass);
+  box-shadow: 0 2px 6px #0004;
+}
+:where(.settings-pane) .theme-preview i::after {
+  content: "";
+  position: absolute;
+  inset: 48% -15px -9px 27%;
+  border-radius: 6px;
+  background: radial-gradient(circle at 8px 8px,#ff5f57 1.8px,transparent 2.4px),
+    radial-gradient(circle at 15px 8px,#ffbe2f 1.8px,transparent 2.4px),
+    radial-gradient(circle at 22px 8px,#28c840 1.8px,transparent 2.4px),
+    linear-gradient(var(--lineup),var(--lineup)) 6px 16px / 55% 2px no-repeat, var(--sheet);
+  box-shadow: 0 2px 8px #0005, inset 0 0 0 .6px #ffffff18;
+}
+:where(.settings-pane) .interface-sample {
+  display: grid;
+  grid-template-columns: minmax(136px, 40%) minmax(0,1fr);
+  background: light-dark(#f6f6f6, #141414);
+  color: var(--text-primary);
+  border-radius: 15px;
+  overflow: hidden;
+  pointer-events: none;
+}
+:where(.settings-pane) .sample-list {
+  padding: 11px 10px;
+  background: var(--navigation);
+  font: 500 12.5px/18px var(--ui);
+}
+:where(.settings-pane) .sample-list > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
+:where(.settings-pane) .sample-list > div { padding: 0 8px; height: 26px; }
+:where(.settings-pane) .sample-list .sample-task {
+  margin-top: 3px;
+  height: var(--task-height);
+  background: var(--active-fill);
+  border-radius: 11px;
+  transition: height var(--fade);
+}
+:where(.settings-pane) .sample-list small { display: none; font: 400 12px/16px var(--ui); color: var(--text-secondary); }
+:root:not([data-list-style="projects"]) :where(.settings-pane) .sample-task { height: var(--task-detail-height); }
+:root:not([data-list-style="projects"]) :where(.settings-pane) .sample-list small { display: block; }
+:where(.settings-pane) .interface-sample .ui-icon { width: 14px; height: 14px; color: var(--accent-ink); }
+:where(.settings-pane) .sample-list .icon-folder { color: var(--text-secondary); }
+:where(.settings-pane) .sample-task span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+:where(.settings-pane) .sample-task small { overflow: hidden; text-overflow: ellipsis; }
+@media (pointer: fine) {
+  :where(.settings-pane) #settings-panel-themes { gap: 12px; }
+  .settings-pane .settings-content { padding-block-end: 18px; }
+  :where(.settings-pane) #settings-panel-themes :is(.settings-card, .settings-row-group) > .settings-row {
+    min-height: 40px;
+    padding-block: 7px;
+  }
+}
+:where(.settings-pane) .sample-thread {
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  padding: 12px 14px;
+}
+:where(.settings-pane) .sample-thread span {
+  justify-self: start;
+  font: 400 var(--reading-size)/var(--reading-line) var(--ui);
+  border-radius: 14px;
+  padding: 6px 12px;
+  background: var(--surface);
+}
+:where(.settings-pane) .sample-thread span:first-child {
+  justify-self: end;
+  color: var(--outgoing-text);
+  background: var(--outgoing);
+}
+:where(.settings-pane) .sample-thread kbd { font: 500 .9em var(--ui); white-space: nowrap; }
+:where(.settings-pane) .appearance-scale-row, :where(.settings-pane) .appearance-scale, :where(.settings-pane) .appearance-scale-row output { color: var(--text-primary); }
+:where(.settings-pane) .appearance-scale-row output { font-family: var(--ui); }
+:where(.settings-pane) .appearance-scale input::-webkit-slider-thumb {
+  background: #fff;
+  box-shadow: inset 0 0 0 var(--pixel) #0001, 0 1px 3px #0003;
+}
+:where(.settings-pane) .appearance-scale input::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--accent-ink) var(--scale-fill, 44%), var(--separator) var(--scale-fill, 44%));
+}
+:where(.settings-pane) .appearance-auto { font: 500 12px/16px var(--ui); border: none; padding: 4px 8px; background: var(--prefs-button); color: inherit; }
+:where(.settings-pane) .appearance-auto[aria-pressed="true"] { background: var(--button-fill); color: var(--accent-text); }
+:where(.settings-pane) .appearance-swatches {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+  inline-size: auto;
+  gap: 9px;
+  padding-block: 4px;
+}
+:where(.settings-pane) .appearance-swatch, :where(.settings-pane) .appearance-custom-color { width: 24px; height: 24px; flex: none; }
+:where(.settings-pane) .appearance-custom-color { background: var(--prefs-button); color: var(--text-primary); }
+:where(.settings-pane) .appearance-custom-color[data-custom] { background: var(--accent); color: var(--accent-text); }
+:where(.settings-pane) .appearance-swatches .appearance-swatch[aria-pressed="true"], :where(.settings-pane) .appearance-custom-color[data-custom] {
+  outline: 2px solid color-mix(in srgb, var(--swatch-color, var(--accent)) 70%, var(--prefs-ink));
+  outline-offset: 2px;
+}
+:where(.settings-pane) .appearance-swatches .appearance-swatch:focus-visible, :where(.settings-pane) .appearance-custom-color:has(:focus-visible) {
+  outline: 2px solid var(--prefs-ink);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  :where(.settings-pane) .appearance-swatches { gap: 2px; }
+  :where(.settings-pane) .appearance-swatch, :where(.settings-pane) .appearance-custom-color { margin: 9px; position: relative; }
+  :where(.settings-pane) .appearance-swatch::after { content: ""; position: absolute; inset: -10px; }
+  :where(.settings-pane) .appearance-custom-color input { inset: -10px; inline-size: 44px; block-size: 44px; }
+}
+:where(.settings-pane) .appearance-picker .settings-card-title { display: none; }
+:where(.settings-pane) .appearance-save-status:empty { display: none; }
+@container settings-main (max-width: 380px) {
+  :where(.settings-pane) .appearance-swatches { flex-basis: 100%; }
+  :where(.settings-pane) .theme-options { flex: 1 1 100%; grid-template-columns: repeat(3, minmax(0,1fr)); }
+  :where(.settings-pane) .theme-row .settings-row-info { display: none; }
+  :where(.settings-pane) .theme-preview { max-width: 76px; }
+  :where(.settings-pane) .interface-sample { grid-template-columns: minmax(0,1fr); }
+  :where(.settings-pane) .sample-list { display: none; }
+  :where(.settings-pane) .sample-thread { padding: 9px 6px; }
+  :where(.settings-pane) .settings-select { max-width: 100%; }
+}
+@container settings-main (max-width: 290px) {
+  :where(.settings-pane) .theme-options { gap: 5px; }
+  :where(.settings-pane) .theme-options button { font-size: 11px; }
+  :where(.settings-pane) .theme-preview { height: 35px; }
+  :where(.settings-pane) .interface-sample { display: none; }
+}

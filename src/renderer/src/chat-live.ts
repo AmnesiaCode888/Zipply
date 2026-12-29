@@ -1,4 +1,8 @@
 import { TurnTiming } from '../../shared/turnTiming'
+import { actionResult } from './services/timelineRecords'
+import { deliverReply, type ReplyResult } from './services/interactionReply'
+import { createApprovalCard, type ApprovalCardController } from './approval-card'
+import { createQuestionCard, type QuestionCardController } from './question-card'
 import { formatModelPerformance } from '../../shared/auth'
 import { getCachedAuthState } from './services/authService'
 import { appStorage } from './services/appStorage'
@@ -24,19 +28,15 @@ import {
   appendChatEntry,
   appendReplyFooter,
   bubble,
-  createApprovalCard,
   createAssistantAttachmentsReply,
   createAssistantMessageReply,
   createPendingPlaceholder,
-  createQuestionCard,
   createReplyStream,
   createStageView,
   createTime,
   createUserMessageView,
   setReplyAttachments,
-  type ApprovalCardController,
   type PendingPlaceholderController,
-  type QuestionCardController,
   type ReplyStreamController,
   type StageCommentaryStream,
   type StageView,
@@ -55,6 +55,10 @@ export interface UserTurnPayloadOptions {
 export interface ChatTurnHandle {
   readonly requestId?: string
   readonly turn?: HTMLElement
+  readonly decision?: 'approval' | 'question'
+  readonly decisionKey?: string
+  readonly answering?: boolean
+  readonly failed?: boolean
   readonly startUnsent?: () => ChatTurnHandle
   addToWork: (text: string, options?: UserTurnPayloadOptions) => boolean
   cancel?: (source?: 'stop') => void
@@ -253,9 +257,9 @@ export function startLiveTurn({
   type StageRecord = { view: StageView; queue: Promise<void>; state: 'working' | 'done'; completedLabel?: string }
   const stages = new Map<string, StageRecord>()
   let latestPlanRevision = -1
-  const showCurrentPlan = (stage: HTMLElement, plan: unknown, revision?: number): boolean => {
+  const showCurrentPlan = (stage: HTMLElement, plan: unknown, revision?: number, totals?: unknown): boolean => {
     if ((revision ?? -1) < latestPlanRevision) return true
-    if (!showPlanSnapshot(stage, plan)) return false
+    if (!showPlanSnapshot(stage, plan, totals)) return false
     latestPlanRevision = revision ?? -1
     return true
   }
@@ -273,6 +277,13 @@ export function startLiveTurn({
   }>()
   const pendingApprovals = new Map<string, ApprovalCardController>()
   const pendingQuestions = new Map<string, QuestionCardController>()
+  const handledInteractions = new Set<string>()
+  const changedInteraction = (): void => {
+    timing.waiting(pendingApprovals.size + pendingQuestions.size > 0)
+    resetStageWorkingStatus()
+    syncHeaderStatus()
+    onSubagentChange?.()
+  }
   const reminders = new Map<string, number>()
   const streams = new Map<string, ReplyStreamController>()
   const commentaryStreams = new Map<string, { stream: StageCommentaryStream; stageRecord: StageRecord }>()
@@ -348,7 +359,19 @@ export function startLiveTurn({
     resolveFinished = resolve
   })
 
+  let lastDecisionKey: string | undefined
+  const decisionKey = (): string | undefined => pendingApprovals.size || pendingQuestions.size
+    ? JSON.stringify([[...pendingApprovals.keys()], [...pendingQuestions.keys()]]) : undefined
+  let failed = false
+  const currentDecision = (): ChatTurnHandle['decision'] =>
+    pendingApprovals.size ? 'approval' : pendingQuestions.size ? 'question' : undefined
+
   const syncHeaderStatus = (): void => {
+    const nextDecisionKey = decisionKey()
+    if (lastDecisionKey !== nextDecisionKey) {
+      lastDecisionKey = nextDecisionKey
+      window.dispatchEvent(new CustomEvent('zipply:turn-decision', { detail: { sessionId, requestId } }))
+    }
     if (settled) {
       setChatLiveStatus(sessionId, false, 'Зипли отдыхает')
       return
@@ -380,6 +403,7 @@ export function startLiveTurn({
     }
     pendingQuestions.clear()
     timing.waiting(false)
+    syncHeaderStatus()
   }
 
   const hasActiveTools = (): boolean => runningTools.size > 0 || streamingTools.size > 0
@@ -567,6 +591,7 @@ export function startLiveTurn({
   }
 
   const appendErrorNotice = (message: string, topUp?: 'wallet' | 'subscription'): void => {
+    failed = true
     const clean = /context[_ ]budget[_ ]exceeded/i.test(message)
       ? 'На отправку всей истории не хватает средств. Начните новый чат, сократите историю или пополните баланс.'
       : topUp === 'subscription'
@@ -727,18 +752,25 @@ export function startLiveTurn({
       ?? (results.length > 1 ? 'Проверки пройдены' : label)
     const terminalSessionId = sessionId || check.row.element.dataset.terminalSessionId
     if (terminalSessionId) check.row.element.dataset.terminalSessionId = terminalSessionId
-    animations.push(check.row.rewrite({ label, target: check.target }, failed ? 'icon-close' : 'icon-terminal')
-      .then(() => check.row.setResultDetails({ terminalSessionId })))
+    const status = failed ? 'error' : label === 'Проверка выполняется' ? 'running' : 'completed'
+    animations.push(check.row.rewrite({ label, target: check.target, status }, failed ? 'icon-close' : 'icon-terminal')
+      .then(() => check.row.setResultDetails({ terminalSessionId, status })))
   }
 
+  const receivedEvents = new Set<string>()
   const handleEvent = (event: AgentEvent): void => {
     if (event.requestId !== requestId || settled) return
+    if ('eventId' in event && event.eventId) {
+      if (receivedEvents.has(event.eventId)) return
+      receivedEvents.add(event.eventId)
+    }
 
     switch (event.type) {
       case 'subagent_update': {
         let view = subagents.get(event.agent.id)
         if (!view) {
-          view = createSubagentView(event.agent, () => agent.cancelSubagent?.(requestId, event.agent.id))
+          view = createSubagentView(event.agent, agent.cancelSubagent
+            ? () => agent.cancelSubagent?.(requestId, event.agent.id) : undefined)
           subagents.set(event.agent.id, view)
           consumePendingInto(view.element, view.stamp, view.bubble)
         } else view.update(event.agent)
@@ -807,7 +839,7 @@ export function startLiveTurn({
           stages.set('__fallback__', record)
           lastStageId = '__fallback__'
         }
-        showCurrentPlan(record.view.stageItem, event.plan, event.planRevision)
+        showCurrentPlan(record.view.stageItem, event.plan, event.planRevision, event.planTotals)
         break
       }
       case 'stage_start': {
@@ -912,14 +944,14 @@ export function startLiveTurn({
         const label = streamingToolLabel(toolName)
         let tracked = toolRows.get(event.callId)
         if (!tracked) {
-          const row = record.view.addAction({ label, target: displayTarget }, resolveToolIcon(toolName))
+          const row = record.view.addAction({ id: event.callId, toolName, status: 'running', label, target: displayTarget }, resolveToolIcon(toolName))
           row.setStreaming(true)
           tracked = { row, label, target: displayTarget, toolName, stage: record }
           toolRows.set(event.callId, tracked)
         } else {
           if (displayTarget && tracked.target !== displayTarget) {
             tracked.target = displayTarget
-            void tracked.row.rewrite({ label: tracked.label, target: displayTarget }, resolveToolIcon(toolName))
+            void tracked.row.rewrite({ status: 'running', label: tracked.label, target: displayTarget }, resolveToolIcon(toolName))
           }
         }
 
@@ -981,13 +1013,13 @@ export function startLiveTurn({
             existingRow.stage = record
           }
           if (existingRow.label !== label || existingRow.target !== target) {
-            void existingRow.row.rewrite({ label, target }, resolveToolIcon(toolName))
+            void existingRow.row.rewrite({ label, target, toolName, status: 'running' }, resolveToolIcon(toolName))
           }
           existingRow.label = label
           existingRow.target = target
           existingRow.toolName = toolName
         } else {
-          const row = record.view.addAction({ label, target }, resolveToolIcon(toolName))
+          const row = record.view.addAction({ id: event.callId, toolName, status: 'running', label, target }, resolveToolIcon(toolName))
           toolRows.set(event.callId, { row, label, target, toolName, stage: record })
         }
 
@@ -1020,6 +1052,21 @@ export function startLiveTurn({
       }
       case 'assistant_commentary': {
         const roundKey = event.roundId || '__default__'
+        if (event.itemId) {
+          if (receivedEvents.has(event.itemId)) break
+          receivedEvents.add(event.itemId)
+          const record = resolveWorkingStageRecord()
+          if (record) record.view.addCommentary(event.content)
+          else {
+            const view = createStageView('Ход работы', 'working')
+            view.stageItem.dataset.autoStage = 'true'
+            view.entry = consumePendingInto(view.stageItem, view.stamp, view.card)
+            view.addCommentary(event.content)
+            stages.set('__fallback__', { view, queue: Promise.resolve(), state: 'working' })
+            lastStageId = '__fallback__'
+          }
+          break
+        }
         if (commentaryStreams.has(roundKey)) {
           commitCommentaryStream(roundKey)
         } else if (streams.has(roundKey)) {
@@ -1047,9 +1094,10 @@ export function startLiveTurn({
           finishLiveFileStream(workspacePath, tracked.target, event.error ? 'error' : 'done', requestId)
         }
         const info = event.data as {
-          plan?: unknown; planRevision?: number; commandId?: string; terminalSessionId?: string; status?: string; exitCode?: number; checkStatus?: string
+          plan?: unknown; planUpdated?: boolean; planRevision?: number; planTotals?: unknown; commandId?: string; terminalSessionId?: string; status?: string; exitCode?: number; checkStatus?: string
         } | undefined
-        if (tracked.toolName === 'update_plan' && !event.error && showCurrentPlan(tracked.stage.view.stageItem, info?.plan, info?.planRevision)) {
+        if (tracked.toolName === 'update_plan' && (info?.planUpdated ?? !event.error) &&
+            showCurrentPlan(tracked.stage.view.stageItem, info?.plan, info?.planRevision, info?.planTotals)) {
           const { view } = tracked.stage
           view.removeAction(tracked.row)
           toolRows.delete(event.callId)
@@ -1083,10 +1131,11 @@ export function startLiveTurn({
           break
         }
         if (event.error) {
-          void tracked.row.rewrite({ label: `Ошибка: ${tracked.label}`, target: tracked.target }, 'icon-close')
+          void tracked.row.rewrite({ status: 'error', label: `Ошибка: ${tracked.label}`, target: tracked.target }, 'icon-close')
           syncHeaderStatus()
           break
         }
+        tracked.row.setResultDetails({ status: 'completed' })
         const payload = event.data as {
           isImage?: boolean
           filePath?: string
@@ -1108,6 +1157,7 @@ export function startLiveTurn({
             ? payload.isImage && payload.filePath ? [payload.filePath] : payload.imagePaths
             : undefined
           tracked.row.setResultDetails({
+            ...actionResult(tracked.toolName, payload),
             imagePaths,
             folderPath: workspacePath,
             diff: payload.diff,
@@ -1135,36 +1185,45 @@ export function startLiveTurn({
         break
       }
       case 'approval_request': {
+        const id = event.approvalId
+        if (!id || handledInteractions.has('a:' + id)) break
+        handledInteractions.add('a:' + id)
         resetStageWorkingStatus()
-        const card = createApprovalCard(event, (approved, trustFolder, remember) => {
-          pendingApprovals.delete(event.approvalId)
-          timing.waiting(pendingApprovals.size + pendingQuestions.size > 0)
-          resetStageWorkingStatus()
-          syncHeaderStatus()
-          if (approved && trustFolder) {
-            addTrustedFolder(trustFolder)
+        const card = createApprovalCard(event, async (approved, folder, remember): Promise<ReplyResult> => {
+          if (settled || pendingApprovals.get(id) !== card) return { state: 'expired' }
+          const result = await deliverReply(() => agent.approve(requestId, id, approved, folder, remember))
+          if (settled || pendingApprovals.get(id) !== card) return { state: 'expired' }
+          if (result.state === 'failed') return result
+          pendingApprovals.delete(id)
+          if (folder && approved && result.state !== 'expired') {
+            // The folder grant is an explicit, separate preference selected in the modal.
+            addTrustedFolder(folder)
+            if (!loadSettings().trustedFolders.includes(folder)) {
+              return { ...result, message: 'Решение отправлено. Доверие к папке не сохранено.' }
+            }
           }
-          agent.approve?.(requestId, event.approvalId, approved, trustFolder, remember)
-        })
-        pendingApprovals.set(event.approvalId, card)
-        timing.waiting(true)
+          return result
+        }, changedInteraction)
+        pendingApprovals.set(id, card)
         consumePendingInto(card.element)
-        syncHeaderStatus()
+        changedInteraction()
         break
       }
       case 'question_request': {
+        const id = event.questionId
+        if (!id || handledInteractions.has('q:' + id)) break
+        handledInteractions.add('q:' + id)
         resetStageWorkingStatus()
-        const card = createQuestionCard(event.questionId, event, answer => {
-          pendingQuestions.delete(event.questionId)
-          timing.waiting(pendingApprovals.size + pendingQuestions.size > 0)
-          resetStageWorkingStatus()
-          syncHeaderStatus()
-          agent.answer?.(requestId, event.questionId, answer)
-        })
-        pendingQuestions.set(event.questionId, card)
-        timing.waiting(true)
+        const card = createQuestionCard(id, event, async answer => {
+          if (settled || pendingQuestions.get(id) !== card) return { state: 'expired' }
+          const result = await deliverReply(() => agent.answer(requestId, id, answer))
+          if (settled || pendingQuestions.get(id) !== card) return { state: 'expired' }
+          if (result.state !== 'failed') pendingQuestions.delete(id)
+          return result
+        }, changedInteraction)
+        pendingQuestions.set(id, card)
         consumePendingInto(card.element)
-        syncHeaderStatus()
+        changedInteraction()
         break
       }
       case 'reasoning': {
@@ -1263,6 +1322,16 @@ export function startLiveTurn({
         break
       }
       case 'round_end': {
+        if (event.discardDraft) {
+          streams.get(event.roundId)?.discard()
+          streams.delete(event.roundId)
+          commentaryStreams.get(event.roundId)?.stream.discard()
+          commentaryStreams.delete(event.roundId)
+          pendingReplyAttachments.unshift(...streamedAttachments)
+          streamedAttachments = []
+          clearInterruptedStreamingTools(true)
+          break
+        }
         prefix = ''
         resumedRound = undefined
         previewStage = undefined
@@ -1310,6 +1379,7 @@ export function startLiveTurn({
         closeWorkingStages()
         finishStreams(new Date())
         settle()
+        if (event.pendingSteers) offerRestart()
         break
       }
       default:
@@ -1350,6 +1420,12 @@ export function startLiveTurn({
   return {
     requestId,
     turn,
+    get decision() { return currentDecision() },
+    get decisionKey() { return decisionKey() },
+    get answering() {
+      return [...pendingApprovals.values(), ...pendingQuestions.values()].some(card => card.element.ariaBusy === 'true')
+    },
+    get failed() { return failed },
     get startUnsent() {
       if (started || resumeRunId || scheduledTaskId || turn.dataset.stoppedRequestId !== requestId) return undefined
       return () => {

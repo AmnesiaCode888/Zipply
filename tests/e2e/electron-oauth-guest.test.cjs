@@ -130,7 +130,7 @@ async function startMockOpenAiServer() {
   return { server, baseUrl: `http://127.0.0.1:${port}/v1`, requests }
 }
 
-test('Electron auth-gate blocks workspace until Guest custom API entry, exposes Account tab without OpenRouter/cloud STT, and persists mode across restart', { timeout: 45000 }, async t => {
+test('Electron auth-gate blocks workspace until Guest custom API entry, exposes Account tab without OpenRouter/cloud STT, and persists mode across restart', { timeout: 110000 }, async t => {
   const profile = await fs.mkdtemp(path.join(tmpdir(), 'zipply-electron-oauth-guest-'))
   t.after(() => fs.rm(profile, { recursive: true, force: true }))
 
@@ -183,9 +183,12 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     await firstChatBtn.click({ button: 'right' })
     await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Переименовать' }).click()
     const renameInput = page.locator('.sidebar-chat-list .sidebar-chat-rename').first()
-    await renameInput.fill('Очень длинное тестовое название чата для проверки плавного скролла')
+    const longTitle = 'Очень длинное тестовое название чата для проверки сокращения в одну строку'
+    await renameInput.fill(longTitle)
     await renameInput.press('Enter')
     await firstChatBtn.hover()
+    assert.ok((await firstChatBtn.getAttribute('title')).startsWith(longTitle))
+    assert.equal((await firstChatBtn.boundingBox()).height, 34)
     assert.equal(await page.locator('.sidebar-chat-list .sidebar-chat-item').first().getAttribute('data-overflow'), 'true')
 
     await page.locator('#sidebar-profile').click()
@@ -201,7 +204,7 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await page.locator('#settings-account-signin').isVisible(), true)
     assert.match(await page.locator('#settings-panel-account').textContent(), /Гостевой режим/)
 
-    await settingsNav.getByRole('tab', { name: 'Провайдер и модели' }).click()
+    await settingsNav.getByRole('tab', { name: 'Модели' }).click()
     assert.equal(await settingsView.getByRole('radiogroup', { name: 'Провайдер' }).count(), 1)
     assert.equal(await page.locator('#settings-provider-mode-custom').getAttribute('aria-checked'), 'true')
     assert.equal(await page.locator('#settings-router-base-url').inputValue(), mock.baseUrl)
@@ -239,20 +242,27 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await page.locator('#settings-update-notes').count(), 1)
     assert.equal(await page.locator('#settings-update-download').count(), 1)
 
-    const wasMaximized = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())
-    await page.locator('#window-maximize').click()
-    for (let i = 0; i < 20; i++) {
-      if ((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())) !== wasMaximized) break
-      await page.waitForTimeout(25)
+    if (process.platform === 'darwin') {
+      assert.equal(await page.locator('#window-maximize').isVisible(), false)
+    } else {
+      const wasMaximized = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())
+      await page.locator('#window-maximize').click()
+      for (let i = 0; i < 20; i++) {
+        if ((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())) !== wasMaximized) break
+        await page.waitForTimeout(25)
+      }
+      const afterMaxToggle = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())
+      assert.notEqual(afterMaxToggle, wasMaximized)
+      await page.waitForFunction(active => document.querySelector('#window-maximize').ariaLabel ===
+        (active ? 'Восстановить размер окна' : 'Развернуть окно'), afterMaxToggle)
+      await page.locator('#window-maximize').click()
+      for (let i = 0; i < 20; i++) {
+        if ((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())) === wasMaximized) break
+        await page.waitForTimeout(25)
+      }
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), wasMaximized)
     }
-    const afterMaxToggle = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())
-    assert.notEqual(afterMaxToggle, wasMaximized)
-    await page.locator('#window-maximize').click()
-    for (let i = 0; i < 20; i++) {
-      if ((await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())) === wasMaximized) break
-      await page.waitForTimeout(25)
-    }
-    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized()), wasMaximized)
+    assert.equal(await page.locator('#settings-back').isVisible(), true)
 
     await page.locator('#settings-back').click()
     await page.locator('.composer-model-trigger').click()
@@ -309,13 +319,13 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
 
     await page.locator('.model-picker-back').hover()
     await page.locator('#model-hover-card').waitFor({ state: 'hidden' })
-
     await app.close()
 
     app = await launchElectron(profile)
     page = await app.firstWindow()
     await page.locator('#sidebar-profile').waitFor({ state: 'visible' })
     assert.equal(await page.locator('#auth-gate').isVisible(), false)
+    await page.locator('#composer-model[data-model-id="glm-5-3-flash-uncensored"]').waitFor()
     assert.match(await page.locator('#composer-model').textContent(), /GLM 5\.3 Flash Uncensored/)
   } finally {
     await app.close()

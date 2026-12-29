@@ -1,3 +1,5 @@
+import { menuKeys } from './anchored-menu'
+
 const actions = document.querySelector<HTMLElement>('#composer-actions')
 const chooseFile = actions?.querySelector<HTMLButtonElement>('#composer-choose-file')
 const fileInput = actions?.querySelector<HTMLInputElement>('#composer-file-input')
@@ -14,7 +16,12 @@ function closeActionsPopover(): void {
 }
 
 if (actions && chooseFile && fileInput) {
-  const pickFile = (): void => fileInput.click()
+  const add = document.querySelector<HTMLButtonElement>('.composer-add')
+  if (add) menuKeys(actions, add)
+  const pickFile = (): void => {
+    closeActionsPopover()
+    fileInput.click()
+  }
   chooseFile.addEventListener('click', pickFile)
   document.querySelector('#starter-file')?.addEventListener('click', pickFile)
   fileInput.addEventListener('change', () => {

@@ -1,0 +1,96 @@
+/* The release defaults remain dark. A chosen light scheme only substitutes
+   colours on the same components. Settings use the same surface colours. */
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --background: #fcfcfc;
+  --surface: #eee;
+  --control-surface: #f5f5f5;
+  --control-hover: #e8e8e8;
+  --control-down: #dadada;
+  --control-outline: rgb(0 0 0 / 8%);
+  --outline: #ddd;
+  --blue: #0063b9;
+  --accent-ink: var(--blue);
+  --text-primary: #161616;
+  --text-secondary: #555;
+  --text-muted: #626262;
+  --active-fill: rgb(0 0 0 / 12%);
+  --selected-fill: rgb(0 0 0 / 8%);
+  --hover-fill: rgb(0 0 0 / 5%);
+  --raised: white;
+  --popup: #f4f4f4;
+  --dialog: #f5f5f5;
+  --focus-outline: 1px solid var(--blue);
+  --zipply-scroll-thumb-color: #bfbfbf;
+}
+:root[data-scheme="light"]:not([data-custom-accent]) { --accent: #006ddd; }
+:root[data-scheme="light"][data-custom-accent] { --accent-ink: oklch(from var(--accent) min(l, .48) min(c, .18) h); }
+@scope (:root[data-scheme="light"]) to (.settings-pane) {
+  body, .chat-workspace, .chat-feed, .window-panel, .chat-status, .window-controls,
+  .chat-status-title, .chat-welcome, .chat-welcome-text, .sidebar, .sidebar-body,
+  .sidebar-chat-button, .sidebar-project-button, .sidebar-profile, .sidebar-profile-name,
+  .sidebar button, .window-controls button, .composer-input, .composer-add, .composer-mic,
+  .chat-assistant-group, .chat-message-assistant, .activity-card, .activity-toggle,
+  .activity-action, .activity-action-target, .activity-action-file-link, .chat-file-card-name,
+  .chat-visual-title, .chat-visual-value, .chat-poll-option, .chat-message-actions button,
+  .workspace-tab, .workspace-card, .workspace-card-picker button, .workspace-add-tab, .workspace-tab-dismiss,
+  .auth-gate-title, .auth-gate button:not(#auth-gate-zipply, #auth-guest-submit), .auth-gate input,
+  .update-dialog-title, .app-status-bar, .update-banner, .update-banner button, .app-status-dialog,
+  .model-picker button, .model-hover-card, .zipply-menu-item, .zipply-context-menu, .project-dialog,
+  .approval-card, .question-card, .composer-file, .chat-status-details, .composer-menu button,
+  .ws-files, .ws-viewer, .ws-tree-row, .ws-toolbar button, .ws-editor {
+    color: var(--text-primary);
+  }
+  .sidebar-body, .workspace-card, .chat-status-details, .model-picker, .model-hover-card,
+  .zipply-context-menu, .project-dialog, .auth-gate input, .chat-poll, .chat-visual, .chat-file-card,
+  .ws-editor, .ws-tree, .ws-files, .ws-viewer, .ws-toolbar,
+  .app-status-dialog, .update-dialog, .approval-card, .question-card { background-color: var(--control-surface); }
+  .activity-card, .chat-assistant-group, .chat-message-assistant, .window-panel,
+  .workspace-tab[aria-selected="true"], .composer-file, .composer-field { background-color: var(--surface); }
+  .chat-assistant-group .chat-message-assistant { background-color: transparent; }
+  .sidebar-chat-button[aria-current="true"], .sidebar button:hover, .workspace-card-picker button:hover,
+  .zipply-menu-item:is(:hover, :focus), .model-picker button:is(:hover, :focus), .composer-mic:hover,
+  .composer-add:hover, .auth-gate button:not(#auth-gate-zipply, #auth-guest-submit):hover {
+    background-color: var(--selected-fill);
+  }
+  .sidebar-group-label, .sidebar-chat-date, .sidebar-profile-email, .chat-status-state,
+  .composer-meta-item, .composer-meta-label, .composer-model-trigger, .composer-meta-value,
+  .chat-timestamp, .activity-action-label, .activity-time, .activity-footer, .chat-welcome-suggestion,
+  .workspace-blank, .workspace-card-picker, .workspace-card-title, .auth-gate p, .auth-gate label {
+    color: var(--text-secondary);
+  }
+  .composer-field { --composer-outline: rgb(0 0 0 / 12%); }
+  .composer-model-trigger .ui-icon, .composer-model-trigger::before { color: var(--text-secondary); }
+  .chat-message-user, .chat-user-group, .composer-send { color: var(--accent-text); }
+  .sidebar button[aria-current="true"], .chat-status-title { color: var(--text-primary); }
+}
+
+:root[data-keyboard] .composer-field:has(.composer-input:focus) {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+:root[data-keyboard] .sidebar-chat-button:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: -2px;
+}
+:root[data-contrast] .composer-field { --composer-outline: currentColor; box-shadow: inset 0 0 0 1px var(--text-primary); }
+@media (pointer: coarse) {
+  .composer-field :is(.composer-add, .composer-mic, .composer-send) { position: relative; z-index: 3; }
+  .composer-field :is(.composer-add, .composer-mic, .composer-send)::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+  }
+  .composer-field .composer-send::after { left: calc(50% + 1px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-pane, .settings-pane *, .settings-pane *::before, .settings-pane *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

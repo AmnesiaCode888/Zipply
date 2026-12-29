@@ -1,4 +1,4 @@
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+import { reducedMotion } from './motion-preference'
 
 function reelValue(text: string): HTMLSpanElement {
   const value = document.createElement('span')

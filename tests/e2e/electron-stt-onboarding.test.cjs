@@ -40,7 +40,7 @@ test('first-run STT onboarding prompts after unlock with GigaAM v4 recommended a
 
     const dialog = page.locator('#stt-onboarding-dialog')
     await dialog.waitFor({ state: 'visible' })
-    assert.equal(await page.locator('#stt-onboarding-title').textContent(), 'Модель распознавания речи')
+    assert.equal(await page.locator('#stt-onboarding-title').textContent(), 'Голосовой ввод')
 
     const recommendedOpt = dialog.locator('[role="radio"][data-model-id="gigaam-v4"]')
     assert.equal(await recommendedOpt.getAttribute('aria-checked'), 'true')

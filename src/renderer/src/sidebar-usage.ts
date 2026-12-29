@@ -36,7 +36,7 @@ card.addEventListener('toggle', async () => {
   }
 })
 
-function addRow(label: string, value: string, percent?: number): void {
+function addRow(label: string, value: string, percent?: number): HTMLElement {
   const row = document.createElement('div')
   const amount = document.createElement('strong')
   amount.textContent = value
@@ -49,6 +49,7 @@ function addRow(label: string, value: string, percent?: number): void {
     row.append(bar)
   }
   rows.append(row)
+  return row
 }
 
 export function syncSidebarUsage(state: ZipplyAuthState): void {
@@ -71,18 +72,24 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
     else {
       const remaining = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
       lowest = Math.min(lowest ?? remaining, remaining)
-      addRow(label, 'Свободно ' + remaining + '%' + (win.heldPercent ? ' · занято ' + win.heldPercent + '%' : ''), remaining)
+      const row = addRow(label, 'Свободно ' + remaining + '%', remaining)
+      if (win.heldPercent) {
+        const held = document.createElement('small')
+        held.textContent = 'Временно занято ' + win.heldPercent + '%'
+        row.append(held)
+      }
     }
   }
   ring.setAttribute('stroke-dasharray', (state.limitsStale ? 0 : lowest ?? 0) + ' 100')
   trigger.title = state.limitsStale ? 'Лимиты и баланс требуют обновления' : 'Лимиты и баланс'
   if ((sub || plan) && !rows.childElementCount) addRow('Лимиты', 'Нет данных')
   if (limits?.wallet || (!sub && !plan)) {
-    addRow('Баланс', formatWallet(limits?.wallet) || (limits ? 'Недоступен' : 'Нет данных'))
+    const balance = addRow('Баланс', formatWallet(limits?.wallet) || (limits ? 'Недоступен' : 'Нет данных'))
+    if (limits?.wallet && !limits.wallet.reserved) balance.className = 'usage-available'
   }
   if (limits?.wallet?.reserved) {
     addRow('Временно занято', '$' + limits.wallet.reserved.toFixed(4))
-    addRow('Свободно', '$' + limits.wallet.available.toFixed(4))
+    addRow('Свободно', '$' + limits.wallet.available.toFixed(4)).className = 'usage-available'
   }
   const freshness = limitsFreshness(state)
   if (freshness) {

@@ -1,0 +1,92 @@
+@scope (.workspace-groups, .document-window) {
+.ws-files .ws-subtabs-bar {
+  padding: 5px 9px;
+  min-height: 34px;
+  gap: 5px;
+}
+.ws-folder-bar:not([hidden]) { flex: 1; min-inline-size: 0; padding: 0; flex-wrap: wrap; }
+.ws-folder-bar button, .ws-folder-empty button {
+  max-inline-size: 100%;
+  color: var(--text-primary);
+  font: 500 13px/18px var(--ui);
+}
+.ws-folder-bar button:first-child { color: var(--text-primary); }
+.ws-folder-bar button:first-child .ui-icon, .ws-folder-empty button .ui-icon { color: var(--accent-ink); }
+.ws-folder-bar button:first-child:enabled::after {
+  content: "";
+  margin: -2px 2px 0 3px;
+  inline-size: 5px;
+  block-size: 5px;
+  flex: none;
+  border-bottom: 1.4px solid var(--text-secondary);
+  border-right: 1.4px solid var(--text-secondary);
+  transform: rotate(45deg);
+}
+.ws-folder-bar button:last-child {
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--accent-ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.ws-folder-empty button { background: var(--control-surface); box-shadow: var(--control-stroke); }
+.ws-folder-bar button:enabled:hover, .ws-folder-empty button:enabled:hover { background: var(--hover-fill); color: var(--text-primary); }
+.ws-files .ws-subtabs-tools { margin-inline-start: auto; }
+.ws-open-changes { gap: 5px; }
+.ws-count-badge { min-width: 17px; font-size: 11px; }
+.ws-tree-tools { gap: 6px; padding: 3px 11px 6px; }
+.ws-search-field, .ws-inline-prompt {
+  padding-inline-start: 10px;
+  border-radius: 9px;
+  background: var(--control-surface);
+  color: var(--text-primary);
+  gap: 7px;
+  height: 30px;
+  box-shadow: var(--control-stroke);
+}
+.ws-search-field:focus-within, .ws-inline-prompt:focus-within {
+  background: var(--editor-full);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb,var(--accent-ink) 70%,transparent);
+}
+.ws-search-icon, .ws-prompt-icon { width: 14px; height: 14px; }
+.ws-search-clear { background: var(--active-fill); }
+.ws-search-clear:hover, .ws-prompt-btn:enabled:hover { background: var(--hover-fill); color: var(--text-primary); }
+.ws-tree-search-input, .ws-prompt-input { color: var(--text-primary); font: 400 13px/18px var(--ui); }
+.ws-tree-search-input:focus-visible, .ws-prompt-input:focus-visible { outline: none; }
+.ws-tree-search-input::placeholder, .ws-prompt-input::placeholder { color: var(--text-secondary); }
+.ws-prompt-host { padding: 0 11px 6px; }
+.ws-prompt-btn { width: 23px; height: 23px; }
+.ws-inline-prompt[data-empty="false"] .ws-prompt-submit { background: var(--button-fill); color: var(--accent-text,white); }
+.ws-inline-prompt[data-empty="false"] .ws-prompt-submit:hover { filter: brightness(1.09); }
+.ws-confirm-bar { flex-wrap: wrap; padding: 10px; justify-content: flex-end; background: var(--surface); }
+.ws-confirm-text { flex-basis: 100%; padding-bottom: 3px; white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
+.ws-confirm-bar .ws-btn { background: var(--raised); color: var(--text-primary); }
+.ws-confirm-bar .ws-btn:hover { background: var(--control-hover); }
+.ws-confirm-bar .ws-btn-danger-ghost { background: light-dark(#bd2e28,#c32b24); color: white; }
+.ws-confirm-bar .ws-btn-danger-ghost:hover { background: light-dark(#a2211a,#af241c); }
+.ws-inline-notice[data-kind="error"] { max-height: 8em; overflow-y: auto; }
+.ws-tree { padding: 4px 8px 10px; }
+.ws-tree .ws-empty-state { margin: 25px auto; }
+.ws-tree-row {
+  color: var(--task-text);
+  min-height: 30px;
+  gap: 8px;
+  padding-inline-start: min(45%, calc(8px + var(--ws-tree-depth, 0) * 18px));
+  border-radius: 7px;
+  font: 400 13px/18px var(--ui);
+}
+.ws-tree-row:is(:hover, [data-active="true"]) { color: var(--text-primary); }
+.ws-tree-row:hover { background: var(--hover-fill); }
+.ws-tree-row:focus-visible { outline-offset: -2px; }
+.ws-tree .ws-tree-folder-icon { color: var(--accent-ink); }
+.ws-tree .ws-tree-folder-icon, .ws-tree .ws-file-icon, .ws-tree .ws-file-icon-pack { inline-size: 16px; block-size: 16px; }
+.ws-tree-live-badge { color: var(--positive); font: 500 12px/16px var(--mono); background: transparent; }
+@container (width < 400px) {
+  .ws-open-changes > span:not(.ui-icon, .ws-count-badge) { display: none; }
+  .ws-open-changes { padding-inline: 5px; }
+}
+}

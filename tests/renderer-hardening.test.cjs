@@ -77,6 +77,12 @@ function createMinimalDomEnv() {
       this.src = ''
       this.open = false
     }
+    get ownerDocument() { return documentMock }
+    get isConnected() { return body.contains(this) }
+    get parentElement() { return this.parentNode }
+    get lastElementChild() { return this.children.at(-1) ?? null }
+    contains(node) { return this === node || this.children.some(c => c.contains?.(node)) }
+    scrollTo(x, y) { this.scrollLeft = x; this.scrollTop = y }
     get childElementCount() { return this.children.length }
     get textContent() {
       if (this.children.length === 0) return this._textContent
@@ -148,6 +154,11 @@ function createMinimalDomEnv() {
     getAttribute(k) { return this.attributes.get(k) ?? null }
     hasAttribute(k) { return this.attributes.has(k) }
     removeAttribute(k) { this.attributes.delete(k) }
+    toggleAttribute(k, force = !this.hasAttribute(k)) {
+      if (force) this.setAttribute(k, '')
+      else this.removeAttribute(k)
+      return force
+    }
     addEventListener(type, fn) { this._emitter.on(type, fn) }
     removeEventListener(type, fn) { this._emitter.removeListener(type, fn) }
     dispatchEvent(event) {
@@ -212,6 +223,8 @@ function createMinimalDomEnv() {
   const winEmitter = new EventEmitter()
   const documentMock = {
     body,
+    documentElement: new FakeNode('html'),
+    activeElement: body,
     adoptedStyleSheets: [],
     createElement: (tag) => new FakeNode(tag),
     createElementNS: (_ns, tag) => new FakeNode(tag),
@@ -223,6 +236,7 @@ function createMinimalDomEnv() {
     removeEventListener: (t, fn) => winEmitter.removeListener(`doc:${t}`, fn)
   }
   const windowMock = {
+    document: documentMock,
     location: { href: 'http://localhost/' },
     addEventListener: (t, fn) => winEmitter.on(t, fn),
     removeEventListener: (t, fn) => winEmitter.removeListener(t, fn),
@@ -231,6 +245,8 @@ function createMinimalDomEnv() {
     clearTimeout,
     setInterval,
     clearInterval,
+    requestAnimationFrame: fn=>setTimeout(fn, 0),
+    cancelAnimationFrame: clearTimeout,
     matchMedia: () => ({ matches: false })
   }
   const CustomEventShim = class {
@@ -255,6 +271,7 @@ function createMinimalDomEnv() {
     CustomEvent: global.CustomEvent,
     localStorage: global.localStorage,
     requestAnimationFrame: global.requestAnimationFrame,
+    cancelAnimationFrame: global.cancelAnimationFrame,
     ResizeObserver: global.ResizeObserver,
     CSSStyleSheet: global.CSSStyleSheet,
     HTMLElement: global.HTMLElement,
@@ -267,7 +284,8 @@ function createMinimalDomEnv() {
   global.matchMedia = windowMock.matchMedia
   global.CustomEvent = CustomEventShim
   global.localStorage = localStorageShim
-  global.requestAnimationFrame = (fn) => setTimeout(fn, 0)
+  global.requestAnimationFrame = windowMock.requestAnimationFrame
+  global.cancelAnimationFrame = windowMock.cancelAnimationFrame
   global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
   global.CSSStyleSheet = class { replaceSync() {} }
   global.HTMLElement = FakeNode
@@ -287,6 +305,7 @@ function createMinimalDomEnv() {
       global.CustomEvent = saved.CustomEvent
       global.localStorage = saved.localStorage
       global.requestAnimationFrame = saved.requestAnimationFrame
+      global.cancelAnimationFrame = saved.cancelAnimationFrame
       global.ResizeObserver = saved.ResizeObserver
       global.CSSStyleSheet = saved.CSSStyleSheet
       global.HTMLElement = saved.HTMLElement
@@ -455,7 +474,9 @@ test('workspace-changes-view clears stale selectedDiff immediately when selectin
         subscribeWorkspaceContext: () => () => {}
       },
       './workspace-diff-view': {
-        renderPathBadgeIcon: () => global.document.createElement('span'),
+        renderPathBadgeIcon: () => global.document.createElement('span')
+      },
+      './workspace-comparison': {
         renderWorkspaceDiffViewer: (_container, viewOpts) => {
           const scrollEl = global.document.createElement('div')
           scrollEl.className = 'ws-diff-scroll zipply-scroll'

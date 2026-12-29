@@ -100,8 +100,9 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     await composer.fill(text)
     await composer.press('Enter')
     if (!approve) return
-    await page.getByText('Подтвердите действие с отложенной задачей', { exact: true }).last().waitFor()
-    await page.getByRole('button', { name: 'Разрешить', exact: true }).last().click()
+    const approval = page.locator('.approval-card[data-kind="scheduled_task"][data-status="pending"]')
+    await approval.getByText('Подтвердите действие с отложенной задачей', { exact: true }).waitFor({ timeout: 8000 })
+    await approval.getByRole('button', { name: 'Разрешить', exact: true }).click({ timeout: 8000 })
   }
   try {
     let page = await app.firstWindow()
@@ -121,6 +122,8 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     await app.close()
     app = await launch()
     page = await app.firstWindow()
+    // A BrowserWindow can exist before the restored conversation is ready to receive resume events.
+    await page.getByText('Второе задание сохранено', { exact: true }).waitFor({ timeout: 8000 })
     // Advance the clock in the process responsible for dispatching the persisted task.
     await app.evaluate(({ powerMonitor }) => {
       const now = Date.now.bind(Date)

@@ -84,6 +84,7 @@ export function bindWorkspaceCardStack(stack: HTMLElement, save: () => void) {
         updateValue(bounds, bounds.upperHeight)
       }
       stack.dataset.splitting = ''
+      stack.ownerDocument.body.toggleAttribute('data-sizing-stack', true)
       return {
         move(event) {
           if (!resize(bounds, bounds.upperHeight + event.clientY - startY, combined)) restore()
@@ -92,6 +93,7 @@ export function bindWorkspaceCardStack(stack: HTMLElement, save: () => void) {
           if (!commit) restore()
           else if (upper.tab.weight !== previousUpper || lower.tab.weight !== previousLower) save()
           delete stack.dataset.splitting
+          stack.ownerDocument.body.removeAttribute('data-sizing-stack')
         }
       }
     })

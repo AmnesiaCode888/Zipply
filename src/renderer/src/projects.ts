@@ -3,6 +3,8 @@ import type { DemoChatSession } from './chat-sessions'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
 import { animateListReorder } from './list-reorder'
 import { appStorage } from './services/appStorage'
+import { updateFolderSignal } from './task-signals'
+import { askDecision } from './decision-dialog'
 
 const PROJECTS_KEY = 'zipply_projects_v1'
 
@@ -101,6 +103,7 @@ export function createProjectsController() {
   const createCloseBtn = document.querySelector<HTMLButtonElement>('#project-create-close')
   const createPickBtn = document.querySelector<HTMLButtonElement>('#project-create-pick')
 
+  let isCreating = false
   let projects = loadProjects()
   let bridge: ProjectsSessionsBridge | undefined
   let isAddingInline = false
@@ -211,9 +214,17 @@ export function createProjectsController() {
       input.addEventListener('blur', () => finish(true))
     }
 
-    const deleteProject = (): void => {
+    const deleteProject = async (): Promise<void> => {
       const target = projects.find(p => p.id === project.id)
       if (!target) return
+      const count = bridge?.getChats().filter(c => normalizeProjectFolderKey(c.folderPath) === normalizeProjectFolderKey(target.folderPath)).length ?? 0
+      if (!await askDecision({
+        title: 'Убрать «' + target.name + '» из списка?',
+        detail: count
+          ? 'Чаты останутся в разделе «Чаты» (' + count + '). Папка и файлы останутся на диске.'
+          : 'Папка и файлы останутся на диске.',
+        confirm: 'Убрать'
+      }) || !projects.includes(target)) return
       projects = projects.filter(p => p.id !== project.id)
       projectNodes.delete(project.id)
       saveProjects(projects)
@@ -256,7 +267,7 @@ export function createProjectsController() {
           label: 'Удалить проект',
           icon: 'icon-close',
           danger: true,
-          action: deleteProject
+          action: () => { void deleteProject() }
         }
       )
       showContextMenu(anchor, entries)
@@ -274,7 +285,11 @@ export function createProjectsController() {
       openProjectMenu(e)
     })
     btn.addEventListener('keydown', e => {
-      if (e.key === 'F2') {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault()
+        if ((e.key === 'ArrowRight') !== (btn.ariaExpanded === 'true')) btn.click()
+        else if (e.key === 'ArrowRight') li.querySelector<HTMLButtonElement>('.sidebar-chat-button')?.focus()
+      } else if (e.key === 'F2') {
         e.preventDefault()
         beginRenameProject()
       } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
@@ -456,6 +471,7 @@ export function createProjectsController() {
         node.sublist.replaceChildren(empty)
       }
 
+      updateFolderSignal(node.li)
       return node.li
     })
 
@@ -505,6 +521,7 @@ export function createProjectsController() {
 
   const setCreatorOpen = (open: boolean, restoreFocus = false): void => {
     if (!creator || !newProjectBtn) return
+    if (!open && (isSelectingFolder || isCreating)) return
     if (open) {
       showCreatorError('')
       if (createNameInput) createNameInput.value = ''
@@ -555,7 +572,7 @@ export function createProjectsController() {
     createCloseBtn?.addEventListener('click', () => setCreatorOpen(false, true))
 
     createBrowseBtn?.addEventListener('click', async () => {
-      if (!window.api?.workspace?.selectFolder || isSelectingFolder) return
+      if (!window.api?.workspace?.selectFolder || isSelectingFolder || isCreating) return
       isSelectingFolder = true
       try {
         const selected = await window.api.workspace.selectFolder()
@@ -564,12 +581,15 @@ export function createProjectsController() {
           updateCreatorPreview()
           if (!createNameInput.value.trim()) createNameInput.focus()
         }
+      } catch {
+        showCreatorError('Не удалось выбрать папку. Проверьте доступ и повторите.')
       } finally {
         isSelectingFolder = false
       }
     })
 
     createPickBtn?.addEventListener('click', async () => {
+      if (isCreating) return
       if (window.api?.workspace?.selectFolder) {
         if (isSelectingFolder) return
         isSelectingFolder = true
@@ -577,8 +597,11 @@ export function createProjectsController() {
           const selected = await window.api.workspace.selectFolder()
           if (selected) {
             addProjectByPath(selected)
+            isSelectingFolder = false
             setCreatorOpen(false)
           }
+        } catch {
+          showCreatorError('Не удалось открыть выбранную папку.')
         } finally {
           isSelectingFolder = false
         }
@@ -592,6 +615,7 @@ export function createProjectsController() {
 
     createForm.addEventListener('submit', async event => {
       event.preventDefault()
+      if (isCreating || isSelectingFolder) return
       const rawName = createNameInput.value.trim().replace(/\s+/gu, ' ')
       const rawPath = createPathInput.value.trim()
       if (!rawName && !rawPath) {
@@ -607,6 +631,7 @@ export function createProjectsController() {
 
       const createProjectApi = window.api?.workspace?.createProject
       if (createProjectApi) {
+        isCreating = true
         if (createSubmitBtn) createSubmitBtn.disabled = true
         showCreatorError('')
         try {
@@ -616,10 +641,12 @@ export function createProjectsController() {
             return
           }
           addProjectRecord(res.name || rawName, res.folderPath)
+          isCreating = false
           setCreatorOpen(false)
         } catch (err) {
           showCreatorError(err instanceof Error ? err.message : 'Не удалось создать проект.')
         } finally {
+          isCreating = false
           if (createSubmitBtn) createSubmitBtn.disabled = false
         }
         return
@@ -659,6 +686,10 @@ export function createProjectsController() {
 
   return {
     hasFolder,
+    openCreator: (opener: HTMLButtonElement) => {
+      projectOpener = opener
+      setCreatorOpen(true)
+    },
     getProjectName,
     listProjects: () => projects.map(p => ({ name: p.name, folderPath: p.folderPath })),
     expandFolder(folderPath: string): void {

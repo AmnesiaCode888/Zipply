@@ -3,11 +3,12 @@ import type { CheckpointChangedFile, CheckpointFileAction, CheckpointPreview } f
 import { getCachedAttachmentPreviewMap, USER_ENTRY_SELECTOR } from './chat-timeline'
 import { normalizeUserEntryPayload, resolveUserEntryCopyText } from './composer-segments'
 import { resolveTargetFileIcon } from './file-icons'
+import { bindReplyMenus } from './reply-menu'
 
 export interface MessageActionsContext {
   sessionId: string
   folderPath?: string
-  hasActiveTurn: boolean
+  draftRevision: number
 }
 
 export interface RevertedUserMessagePayload {
@@ -20,7 +21,7 @@ export interface RevertedUserMessagePayload {
 export interface MessageActionsOptions {
   feedList: HTMLElement
   getContext: () => MessageActionsContext
-  onRevertChat: (turn: HTMLElement, payload: RevertedUserMessagePayload) => void
+  onRevertChat: (sessionId: string, turn: HTMLElement, payload: RevertedUserMessagePayload) => void
 }
 
 const copyTimers = new WeakMap<HTMLButtonElement, number>()
@@ -214,7 +215,10 @@ function getOrCreateDialog(): HTMLDialogElement {
   dialog.addEventListener('click', event => {
     const shouldClose = closeOnBackdrop && event.target === dialog && event.detail > 0
     closeOnBackdrop = false
-    if (shouldClose) dialog!.close()
+    if (shouldClose && dialog!.ariaBusy !== 'true') dialog!.close()
+  })
+  dialog.addEventListener('cancel', event => {
+    if (dialog!.ariaBusy === 'true') event.preventDefault()
   })
   document.body.append(dialog)
   return dialog
@@ -225,15 +229,19 @@ function showRevertDialog({
   hasCheckpoint,
   onRestoreBoth,
   onRefresh,
-  onChatOnly
+  onChatOnly,
+  onClose
 }: {
   preview?: CheckpointPreview
   hasCheckpoint: boolean
   onRestoreBoth: () => Promise<string | undefined>
   onRefresh: () => void
   onChatOnly: () => void
+  onClose: () => void
 }): void {
   const dialog = getOrCreateDialog()
+  dialog.removeAttribute('aria-busy')
+  dialog.onclose = () => { if (!dialog.open) onClose() }
   dialog.replaceChildren()
 
   const hasFileChanges = Boolean(hasCheckpoint && preview?.available && preview.changedFiles.length > 0)
@@ -307,7 +315,11 @@ function showRevertDialog({
   refreshBtn.className = 'revert-btn revert-btn-secondary'
   refreshBtn.textContent = 'Обновить список'
   refreshBtn.hidden = !preview?.truncated && Boolean(preview?.available)
-  refreshBtn.addEventListener('click', onRefresh)
+  refreshBtn.addEventListener('click', () => {
+    refreshBtn.disabled = true
+    for (const button of buttons) if (button !== cancelBtn) button.disabled = true
+    onRefresh()
+  })
   actions.append(refreshBtn)
 
   const buttons: HTMLButtonElement[] = [cancelBtn, refreshBtn]
@@ -330,9 +342,12 @@ function showRevertDialog({
     restoreBothBtn.addEventListener('click', () => {
       errorEl.hidden = true
       errorEl.textContent = ''
+      dialog.ariaBusy = 'true'
       for (const btn of buttons) btn.disabled = true
       restoreBothBtn.textContent = 'Восстанавливаю…'
       void onRestoreBoth().then(err => {
+        if (!dialog.open || !dialog.contains(restoreBothBtn)) return
+        dialog.removeAttribute('aria-busy')
         if (!err) {
           dialog.close()
           return
@@ -363,13 +378,22 @@ function showRevertDialog({
   dialog.append(actions)
   if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal()
   else dialog.setAttribute('open', '')
+  cancelBtn.focus({ preventScroll: true })
 }
 
 export function initMessageActions({
   feedList,
   getContext,
   onRevertChat
-}: MessageActionsOptions): void {
+}: MessageActionsOptions): () => void {
+  bindReplyMenus(feedList)
+  // A turn can be moved into storage and reattached on A → B → A. Node identity
+  // alone cannot establish that the user is still in the original visit.
+  let visit = 0
+  const invalidate = (): void => {
+    ++visit
+    document.querySelector<HTMLDialogElement>('.revert-confirm-dialog[open]')?.close()
+  }
   feedList.addEventListener('click', event => {
     if (!(event.target instanceof Element)) return
     const button = event.target.closest<HTMLButtonElement>('button.chat-message-action-btn')
@@ -391,7 +415,21 @@ export function initMessageActions({
         rawSegmentsJson: userEl.dataset.segments
       })
       const checkpointId = turn.dataset.checkpointId
+      if (button.ariaBusy === 'true') return
       const ctx = getContext()
+      const origin = ++visit
+      const tail = feedList.lastElementChild
+      const current = (): boolean => {
+        const now = getContext()
+        return visit === origin && turn.parentElement === feedList && tail === feedList.lastElementChild &&
+          ctx.sessionId === now.sessionId && ctx.folderPath === now.folderPath &&
+          ctx.draftRevision === now.draftRevision && turn.dataset.checkpointId === checkpointId
+      }
+      const apply = (): void => {
+        if (!current()) return
+        ++visit
+        onRevertChat(ctx.sessionId, turn, revertPayload)
+      }
       const revertPayload: RevertedUserMessagePayload = {
         rawText: userEl.dataset.rawText ?? userEl.textContent ?? '',
         attachments: parsed.attachments,
@@ -399,7 +437,9 @@ export function initMessageActions({
         previewUrls: getCachedAttachmentPreviewMap(ctx.folderPath)
       }
 
-      const openPreview = async () => {
+      const openPreview = async (refresh = false) => {
+        if (!current()) return
+        button.ariaBusy = 'true'
         let preview: CheckpointPreview | undefined
         if (checkpointId && ctx.folderPath && window.api?.changes?.previewCheckpoint) {
           try {
@@ -410,34 +450,42 @@ export function initMessageActions({
           }
         }
 
+        button.removeAttribute('aria-busy')
+        if (refresh && !document.querySelector('.revert-confirm-dialog[open]')) return
+        if (!current()) {
+          if (origin === visit) invalidate()
+          return
+        }
         const hasCheckpoint = Boolean(checkpointId && ctx.folderPath && window.api?.changes?.restoreCheckpoint)
         showRevertDialog({
           preview,
           hasCheckpoint,
+          onClose: () => { if (visit === origin) ++visit },
           onRestoreBoth: async () => {
+            if (!current()) return 'Задача изменилась. Откройте откат заново.'
             if (!checkpointId || !ctx.folderPath || !window.api?.changes?.restoreCheckpoint) {
               return 'Снимок файлов недоступен.'
             }
             try {
               if (!preview?.token) return 'Предпросмотр недоступен. Обновите список.'
               const res = await window.api.changes.restoreCheckpoint(ctx.sessionId, ctx.folderPath, checkpointId, preview.token)
+              if (!current()) return 'Задача изменилась. Проверьте результат восстановления файлов.'
               if (res.error) return res.error
               if (!res.data) return 'Не удалось получить результат восстановления.'
               if (res.data.skipped?.length) return `Не восстановлены: ${res.data.skipped.join(', ')}. Обновите список и повторите.`
               if (preview.truncated) return 'Восстановлены доступные файлы. Снимок неполный, переписка сохранена.'
-              onRevertChat(turn, revertPayload)
+              apply()
               return undefined
             } catch (err) {
               return err instanceof Error ? err.message : 'Не удалось восстановить файлы.'
             }
           },
-          onRefresh: () => { void openPreview() },
-          onChatOnly: () => {
-            onRevertChat(turn, revertPayload)
-          }
+          onRefresh: () => { void openPreview(true) },
+          onChatOnly: apply
         })
       }
       void openPreview()
     }
   })
+  return invalidate
 }

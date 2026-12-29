@@ -9,7 +9,7 @@ body {
   padding-block-start: var(--status-inset);
 }
 
-body:has(.app-status-bar:not([hidden])) { --status-inset: 40px; }
+body[data-app-status-bar] { --status-inset: 40px; }
 
 @media (prefers-reduced-motion: no-preference) {
   body { transition: --status-inset 245ms var(--motion-size); }
@@ -31,7 +31,7 @@ body:has(.app-status-bar:not([hidden])) { --status-inset: 40px; }
   border-radius: 14px;
   background: var(--surface);
   color: #efefef;
-  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  font: 500 12.5px/16px var(--ui);
   pointer-events: auto;
   -webkit-app-region: no-drag;
   box-shadow: var(--control-stroke);
@@ -122,7 +122,7 @@ body:has(.app-status-bar:not([hidden])) { --status-inset: 40px; }
   border-radius: 9px;
   background: var(--control-surface);
   color: #efefef;
-  font: 500 11.5px/14px Inter, system-ui, sans-serif;
+  font: 500 11.5px/14px var(--ui);
   cursor: pointer;
   transition: background-color 140ms ease;
 }
@@ -158,7 +158,7 @@ body:has(.app-status-bar:not([hidden])) { --status-inset: 40px; }
   border-radius: 20px;
   background: var(--surface);
   color: #efefef;
-  font-family: Inter, system-ui, sans-serif;
+  font-family: var(--ui);
   box-shadow: var(--control-stroke);
   overflow-wrap: anywhere;
 }
@@ -301,7 +301,7 @@ body:has(.app-status-bar:not([hidden])) { --status-inset: 40px; }
   border-radius: 10px;
   background: var(--control-surface);
   color: #efefef;
-  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  font: 500 12.5px/16px var(--ui);
   cursor: pointer;
   transition: background-color 140ms ease;
 }
@@ -334,7 +334,7 @@ body:has(.app-status-bar:not([hidden])) { --status-inset: 40px; }
   border-radius: 20px;
   background: var(--surface);
   box-shadow: var(--control-stroke);
-  font-family: Inter, system-ui, sans-serif;
+  font-family: var(--ui);
   overflow: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
@@ -448,7 +448,7 @@ body:has(.app-status-bar:not([hidden])) { --status-inset: 40px; }
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
-  font: 500 11.5px/14px Inter, system-ui, sans-serif;
+  font: 500 11.5px/14px var(--ui);
   cursor: pointer;
 }
 

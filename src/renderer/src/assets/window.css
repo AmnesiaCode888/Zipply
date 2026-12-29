@@ -90,6 +90,7 @@ body {
   height: 100dvh;
   overflow: hidden;
   margin: 0;
+  font-family: var(--ui);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -233,12 +234,12 @@ body[data-section='workspace'] .sidebar {
 }
 
 @media (830px <= width < 989px) {
-  body:has(#window-workspace[aria-expanded='true']) .sidebar {
+  body[data-work-open] .sidebar {
     --panel-available-width: calc(100vw - 320px - 280px - 2 * var(--window-edge-inset) - var(--window-column-gap));
   }
 }
 
-.chat-workspace:has(#window-workspace[aria-expanded='true']) {
+body[data-work-open] .chat-workspace {
   --workspace-right-inset: calc((var(--panel-width) + var(--window-edge-inset)) * var(--workspace-can-split));
   --workspace-split-progress: var(--workspace-can-split);
 }
@@ -277,7 +278,7 @@ body[data-section='workspace'] .sidebar {
   -webkit-app-region: drag;
 }
 
-body:has(#sidebar-workspace[aria-expanded='true']) .window-header::before {
+body[data-sidebar-open] .window-header::before {
   inset-inline-start: 0;
 }
 
@@ -354,7 +355,7 @@ body:is([data-section='plugins'], [data-section='settings']) .workspace-toolbar 
   opacity: 0.35;
 }
 
-body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
+body[data-sizing-panel] {
   cursor: col-resize;
   user-select: none;
 }
@@ -404,7 +405,7 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
   max-inline-size: 100%;
   overflow: hidden;
   color: #efefef;
-  font: 600 13px/15px Inter, system-ui, sans-serif;
+  font: 600 13px/15px var(--ui);
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -414,7 +415,7 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
   max-inline-size: 100%;
   overflow: hidden;
   color: var(--text-muted);
-  font: 500 11px/13px Inter, system-ui, sans-serif;
+  font: 500 11px/13px var(--ui);
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -461,7 +462,7 @@ body:has(:is(.sidebar, .chat-workspace)[data-resizing]) {
   padding: 8px;
   border-radius: 22px;
   color: var(--text-secondary);
-  font: 400 12px/1.45 Inter, system-ui, sans-serif;
+  font: 400 12px/1.45 var(--ui);
   text-align: start;
 }
 
@@ -903,7 +904,7 @@ body:is([data-section='plugins'], [data-section='settings']) #window-workspace {
   max-inline-size: calc(100% - 74px);
   min-block-size: var(--controls-height, 38px);
   margin-inline-start: 74px;
-  font-family: Inter, system-ui, sans-serif;
+  font-family: var(--ui);
   pointer-events: auto;
   -webkit-app-region: no-drag;
   transition:
@@ -912,7 +913,7 @@ body:is([data-section='plugins'], [data-section='settings']) #window-workspace {
     background-color 160ms ease;
 }
 
-body:has(#sidebar-workspace[aria-expanded='true']) .update-banner {
+body[data-sidebar-open] .update-banner {
   margin-inline-start: 0;
   max-inline-size: 100%;
 }
@@ -953,7 +954,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   color: var(--accent-text);
   background: var(--accent);
   box-shadow: var(--accent-stroke);
-  font: 600 12px/1.2 Inter, system-ui, sans-serif;
+  font: 600 12px/1.2 var(--ui);
   cursor: pointer;
 }
 
@@ -974,7 +975,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   max-inline-size: 100%;
   overflow: hidden;
   color: #efefef;
-  font: 600 12.5px/15px Inter, system-ui, sans-serif;
+  font: 600 12.5px/15px var(--ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -983,7 +984,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   max-inline-size: 100%;
   overflow: hidden;
   color: var(--accent-ink);
-  font: 500 11px/13px Inter, system-ui, sans-serif;
+  font: 500 11px/13px var(--ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1044,7 +1045,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
     inset 0 0 0 0.4px rgb(255 255 255 / 7%),
     0 20px 56px rgb(0 0 0 / 60%);
   color: #ededed;
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
   font-synthesis: none;
   user-select: none;
   -webkit-app-region: no-drag;
@@ -1103,7 +1104,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
 .update-dialog-title {
   margin: 0;
   color: #efefef;
-  font: 500 15px/20px Inter, system-ui, sans-serif;
+  font: 500 15px/20px var(--ui);
 }
 
 .update-dialog-close {
@@ -1146,7 +1147,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   border-radius: 12px;
   background: rgb(255 255 255 / 4%);
   color: #d8d8d8;
-  font: 400 13.5px/20px Inter, system-ui, sans-serif;
+  font: 400 13.5px/20px var(--ui);
   overflow-wrap: anywhere;
   user-select: text;
 }
@@ -1204,7 +1205,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   border: 0;
   border-radius: 9px;
   padding: 7px 14px;
-  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  font: 500 12.5px/16px var(--ui);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, filter 120ms ease;
 }
@@ -1257,7 +1258,7 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   background: #171717;
   box-shadow: var(--control-stroke);
   color: #efefef;
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
 }
 .ws-conflict-dialog::backdrop { background: rgb(0 0 0 / 62%); }
 .ws-conflict-dialog h2 { margin: 0 0 18px; font-size: 16px; }

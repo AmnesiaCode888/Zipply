@@ -1,4 +1,6 @@
 import { controlIcon } from '../control-icon'
+import { askDecision } from '../decision-dialog'
+import { connectionFeedback } from '../services/connectionFeedback'
 import {
   LOCAL_STT_MODEL_CATALOG,
   type LocalSttDownloadProgress,
@@ -78,7 +80,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
   const progressMap = new Map<string, LocalSttDownloadProgress>()
   const rowMap = new Map<string, RowRefs>()
   let activeDownloadId = ''
-  let confirmDeleteId = ''
+  let revision = 0
   let deletingId = ''
   let moreExpanded = false
   let disposed = false
@@ -197,20 +199,23 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
     if (active) refs.row.dataset.selected = 'true'
     else delete refs.row.dataset.selected
     refs.infoBtn.setAttribute('aria-pressed', String(active))
+    refs.infoBtn.disabled = !model.installed || Boolean(activeDownloadId || deletingId)
 
     const prog = progressMap.get(model.id)
-    const isDownloading = model.downloading || activeDownloadId === model.id
+    const isDownloading = model.downloading || activeDownloadId === model.id ||
+      (!model.installed && prog?.status === 'downloading')
 
     if (isDownloading) {
       if (!refs.progressBadge) {
         const badge = document.createElement('span')
         badge.className = 'voice-mini-progress'
+        badge.role = 'status'
         refs.progressBadge = badge
       }
-      const pct = prog?.percent ?? 1
+      const pct = Math.max(0, Math.min(100, Math.round(prog?.percent ?? 0)))
       refs.progressBadge.textContent = prog && prog.downloadedMb > 0
         ? `${pct}% · ${prog.downloadedMb} МБ`
-        : `${pct}%…`
+        : pct > 0 ? `${pct}%` : 'Загрузка…'
       if (refs.actions.firstElementChild !== refs.progressBadge || refs.actions.childElementCount !== 1) {
         refs.actions.replaceChildren(refs.progressBadge)
       }
@@ -235,13 +240,13 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
           selectBtn.textContent = 'Выбрать'
           selectBtn.addEventListener('click', (ev) => {
             ev.stopPropagation()
-            confirmDeleteId = ''
             selectedId = refs.model.id
             syncAllRows()
             options.onSelectModel?.(refs.model.id, true)
           })
           refs.selectBtn = selectBtn
         }
+        refs.selectBtn.disabled = Boolean(activeDownloadId || deletingId)
         actionNodes.push(refs.selectBtn)
       }
 
@@ -252,27 +257,25 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
           delBtn.className = 'voice-mini-btn voice-mini-delete-btn'
           delBtn.addEventListener('click', async (ev) => {
             ev.stopPropagation()
-            if (deletingId) return
-            if (confirmDeleteId !== refs.model.id) {
-              confirmDeleteId = refs.model.id
-              syncAllRows()
-              return
-            }
-            confirmDeleteId = ''
-            await triggerDelete(refs.model)
+            if (deletingId || activeDownloadId || !refs.model.installed) return
+            const target = refs.model
+            if (!await askDecision({
+              title: `Удалить ${target.label}?`,
+              detail: `На диске освободится около ${formatSizeMb(target.sizeMb)}. Чтобы использовать эту модель для диктовки, её придётся скачать снова.`,
+              confirm: 'Удалить', danger: true
+            })) return
+            if (disposed || !refs.row.isConnected || deletingId || activeDownloadId || !refs.model.installed ||
+                target.id !== refs.model.id) return
+            await triggerDelete(target)
           })
           refs.deleteBtn = delBtn
         }
-        const isConfirming = confirmDeleteId === model.id
         const isDeleting = deletingId === model.id
-        refs.deleteBtn.dataset.confirm = isConfirming ? 'true' : 'false'
         refs.deleteBtn.disabled = Boolean(activeDownloadId || deletingId)
-        refs.deleteBtn.title = isConfirming ? `Подтвердить удаление ${model.label}` : `Удалить ${model.label}`
+        refs.deleteBtn.title = `Удалить ${model.label}`
         refs.deleteBtn.setAttribute('aria-label', refs.deleteBtn.title)
         if (isDeleting) {
           refs.deleteBtn.replaceChildren(controlIcon('more'))
-        } else if (isConfirming) {
-          refs.deleteBtn.textContent = 'Удалить?'
         } else {
           refs.deleteBtn.innerHTML = '<span class="ui-icon pack-icon icon-delete" aria-hidden="true"></span>'
         }
@@ -300,7 +303,8 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       refs.dlBtn = dlBtn
     }
     refs.dlBtn.title = `Скачать ${model.label} (${formatSizeMb(model.sizeMb)})`
-    refs.dlBtn.disabled = Boolean(activeDownloadId)
+    refs.dlBtn.disabled = Boolean(activeDownloadId || deletingId || !window.api?.voice?.downloadSttModel)
+    if (!window.api?.voice?.downloadSttModel) refs.dlBtn.title = 'Загрузка доступна в приложении Zipply.'
     if (refs.actions.firstElementChild !== refs.dlBtn || refs.actions.childElementCount !== 1) {
       refs.actions.replaceChildren(refs.dlBtn)
     }
@@ -347,6 +351,8 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
   }
 
   const triggerDownload = async (model: LocalSttModelStatus): Promise<void> => {
+    if (activeDownloadId || deletingId || model.downloading || model.installed) return
+    revision++
     const api = typeof window !== 'undefined' ? window.api?.voice : undefined
     if (!api?.downloadSttModel) {
       options.onError?.('Скачивание локальных моделей доступно только в приложении Zipply.')
@@ -357,7 +363,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       modelId: model.id,
       repoId: model.repoId,
       status: 'downloading',
-      percent: 1,
+      percent: 0,
       downloadedMb: 0,
       totalMb: model.sizeMb
     })
@@ -366,6 +372,8 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
     try {
       const updated = await api.downloadSttModel(model.id)
       if (disposed) return
+      if (!updated.some(entry => entry.id === model.id && entry.installed)) throw new Error('incomplete')
+      revision++
       models = updated
       selectedId = model.id
       activeDownloadId = ''
@@ -377,19 +385,20 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       activeDownloadId = ''
       progressMap.delete(model.id)
       syncAllRows()
-      const msg = err instanceof Error ? err.message : 'Не удалось скачать модель'
-      options.onError?.(msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, ''))
+      options.onError?.(connectionFeedback(err, 'Не удалось скачать модель. Проверьте подключение и свободное место на диске.'))
     }
   }
 
   const triggerDelete = async (model: LocalSttModelStatus): Promise<void> => {
     const api = typeof window !== 'undefined' ? window.api?.voice : undefined
     if (!api?.deleteSttModel) return
+    revision++
     deletingId = model.id
     syncAllRows()
     try {
       const updated = await api.deleteSttModel(model.id)
       if (disposed) return
+      revision++
       models = updated
       deletingId = ''
       syncAllRows()
@@ -398,8 +407,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       if (disposed) return
       deletingId = ''
       syncAllRows()
-      const msg = err instanceof Error ? err.message : 'Не удалось удалить модель'
-      options.onError?.(msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, ''))
+      options.onError?.(connectionFeedback(err, 'Не удалось удалить локальную модель. Повторите попытку.'))
     }
   }
 
@@ -408,9 +416,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       ? window.api.voice.onSttDownloadProgress((progress) => {
           if (disposed) return
           progressMap.set(progress.modelId, progress)
-          if (progress.status === 'completed' || progress.status === 'error') {
-            activeDownloadId = ''
-          }
+          if (progress.status !== 'downloading') progressMap.delete(progress.modelId)
           const refs = rowMap.get(progress.modelId)
           if (refs) {
             syncRow(refs, refs.model)
@@ -424,13 +430,17 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
 
   return {
     async refresh(nextSelected?: string): Promise<LocalSttModelStatus[]> {
+      const current = ++revision
       if (nextSelected?.trim()) selectedId = nextSelected.trim()
       const listFn = typeof window !== 'undefined' ? window.api?.voice?.listSttModels : undefined
       if (listFn) {
         try {
           const res = await listFn()
-          if (!disposed && Array.isArray(res) && res.length > 0) {
+          if (current === revision && !disposed && Array.isArray(res) && res.length > 0) {
             models = res
+            for (const model of res) {
+              if (model.installed && !model.downloading) progressMap.delete(model.id)
+            }
           }
         } catch {
           /* keep fallback catalog */
@@ -447,6 +457,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       return getShortModelLabel(selectedId)
     },
     dispose(): void {
+      revision++
       disposed = true
       unsubscribe?.()
       rowMap.clear()

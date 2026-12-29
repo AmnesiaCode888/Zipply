@@ -136,10 +136,43 @@ export function createComposerDune(options: ComposerDuneOptions): ComposerDuneCo
   root.append(glowCanvas, placeholderEl, textEl, mainCanvas, statusEl)
   field.prepend(root)
 
-  const ctx = mainCanvas.getContext("2d")!
-  const gctx = glowCanvas.getContext("2d")!
+  const main = mainCanvas.getContext("2d")
+  const glow = glowCanvas.getContext("2d")
   const samp = document.createElement("canvas")
-  const sctx = samp.getContext("2d", { willReadFrequently: true })!
+  const sample = samp.getContext("2d", { willReadFrequently: true })
+  // Keep the transcript and controls usable if Chromium can't allocate a canvas.
+  if (!main || !glow || !sample) {
+    const clear = (): void => {
+      textEl.textContent = ""
+      placeholderEl.dataset.on = "1"
+    }
+    return {
+      setPhase(next) {
+        if (next === "idle") {
+          delete field.dataset.voiceDune
+          clear()
+          return
+        }
+        field.dataset.voiceDune = next
+        const listening = next === "listening"
+        statusText.textContent = listening ? "Запись" : processingLabel
+        placeholderEl.dataset.on = listening && !textEl.textContent ? "1" : "0"
+      },
+      setText(text) {
+        textEl.textContent = text
+        placeholderEl.dataset.on = text || field.dataset.voiceDune !== "listening" ? "0" : "1"
+      },
+      setLevel() {},
+      clear,
+      destroy() {
+        delete field.dataset.voiceDune
+        root.remove()
+      },
+    }
+  }
+  const ctx = main
+  const gctx = glow
+  const sctx = sample
   const mq = typeof window !== "undefined" && window.matchMedia
     ? window.matchMedia("(prefers-reduced-motion: reduce)")
     : null
@@ -225,7 +258,8 @@ export function createComposerDune(options: ComposerDuneOptions): ComposerDuneCo
     const ph = Math.ceil(ch * E.dpr) + 2
     a.width = pw * chars.length
     a.height = ph
-    const c = a.getContext("2d")!
+    const c = a.getContext("2d")
+    if (!c) return { canvas: a, pw, ph }
     c.clearRect(0, 0, a.width, a.height)
     c.fillStyle = color
     c.textAlign = "center"
@@ -307,6 +341,7 @@ export function createComposerDune(options: ComposerDuneOptions): ComposerDuneCo
     const ch = (dots ? 5 : 9.0) * s
     const cols = Math.floor(W / cw / 2) * 2 + 1
     const rowsMax = Math.ceil((H * 0.72) / ch)
+    if (!Number.isFinite(rowsMax) || !Number.isFinite(cols) || rowsMax < 1 || cols < 1) return
     const x0 = W / 2 - ((cols - 1) / 2) * cw
     const yb = H - 7 * s
 

@@ -1,8 +1,11 @@
 import { controlIcon } from './control-icon'
-import { changeBadge } from './workspace-change-badge'
-import { mergeWorkspaceText } from './services/mergeWorkspaceText'
+import { createIconButton, moreButton } from './workspace-buttons'
+import { askDecision } from './decision-dialog'
+import type { ContextMenuEntry } from './context-menu'
+import { presentFileConflict } from './workspace-conflict'
+import { documentAccess } from './viewers/document-access'
+import { bindEditorHistory } from './services/editorHistory'
 import hljs from 'highlight.js/lib/common'
-import type { WorkspaceChangeEntry, WorkspaceFileDiff } from '../../shared/workspaceChanges'
 import type { WorkspaceDiagnostic, WorkspaceDiagnostics, WorkspaceFilePreview } from '../../shared/workspaceFiles'
 import { getLiveFileStream, subscribeLiveFileStreams } from './services/liveFileStreams'
 import {
@@ -13,7 +16,6 @@ import {
 } from './services/settingsService'
 import { normalizeToWorkspaceRelative, workspacePathKey } from './services/workspaceContext'
 import {
-  escapeHtml,
   HIGHLIGHT_CHAR_LIMIT,
   renderCodePreviewGrid,
   renderPathBadgeIcon,
@@ -28,44 +30,12 @@ function hasFormattedTextMode(filePath: string): boolean {
   return /\.(?:md|mdx|markdown|csv|tsv|ipynb|svg)$/iu.test(filePath)
 }
 
-function getFormattedSwitchLabels(filePath: string): { formatted: string; raw: string; ariaLabel: string } {
+function getFormattedSwitchLabels(filePath: string, grouped: boolean): { formatted: string; raw: string; ariaLabel: string } {
   if (/\.(?:csv|tsv)$/iu.test(filePath)) return { formatted: 'Таблица', raw: 'Текст', ariaLabel: 'Формат чтения таблицы' }
-  if (/\.ipynb$/iu.test(filePath)) return { formatted: 'Блокнот', raw: 'Raw', ariaLabel: 'Формат чтения блокнота' }
+  if (/\.ipynb$/iu.test(filePath)) return { formatted: 'Блокнот', raw: grouped ? 'Код' : 'Raw', ariaLabel: 'Формат чтения блокнота' }
   if (/\.svg$/iu.test(filePath)) return { formatted: 'Превью', raw: 'Код', ariaLabel: 'Формат просмотра SVG' }
+  if (grouped) return { formatted: 'Чтение', raw: 'Текст', ariaLabel: 'Вид Markdown' }
   return { formatted: 'Норм', raw: 'Raw', ariaLabel: 'Формат чтения Markdown' }
-}
-
-function highlightCodeLineHtml(lineText: string, language?: string): string {
-  if (!language || !lineText || lineText.length > 2000) return escapeHtml(lineText)
-  try {
-    return hljs.highlight(lineText, { language, ignoreIllegals: true }).value
-  } catch {
-    return escapeHtml(lineText)
-  }
-}
-
-function createIconButton(
-  iconClass: string,
-  title: string,
-  onClick: () => void,
-  label?: string
-): HTMLButtonElement {
-  const btn = document.createElement('button')
-  btn.type = 'button'
-  btn.className = label ? 'ws-btn ws-btn-ghost' : 'ws-icon-btn'
-  btn.title = title
-  btn.ariaLabel = title
-  const icon = document.createElement('span')
-  icon.className = `ui-icon pack-icon ${iconClass}`
-  icon.ariaHidden = 'true'
-  btn.append(icon)
-  if (label) {
-    const text = document.createElement('span')
-    text.textContent = label
-    btn.append(text)
-  }
-  btn.addEventListener('click', onClick)
-  return btn
 }
 
 export interface WorkspaceFileViewerOptions {
@@ -76,6 +46,7 @@ export interface WorkspaceFileViewerOptions {
   externalToken?: string
   isPersonalPrompt?: boolean
   startInEditMode?: boolean
+  onStateChange?: () => void
   fileActions?: HTMLButtonElement
   onBack?: () => void
   onSaved?: () => void
@@ -84,6 +55,8 @@ export interface WorkspaceFileViewerOptions {
 export interface MountedViewHandle {
   destroy: () => void
   hasUnsavedChanges?: () => boolean
+  isSaving?: () => boolean
+  refreshIfClean?: () => void
 }
 
 export function mountWorkspaceFileViewer(
@@ -91,6 +64,12 @@ export function mountWorkspaceFileViewer(
   opts: WorkspaceFileViewerOptions
 ): MountedViewHandle {
   let destroyed = false
+  const grouped = container.classList.contains('work-resource')
+  const lifetime = new AbortController()
+  let editVersion = 0
+  let loadSeq = 0
+  let diagnosticSeq = 0
+  let previewSeq = 0
   const objectUrls: string[] = []
   let diagTimer: number | undefined
   let diskSnapshot = ''
@@ -102,6 +81,10 @@ export function mountWorkspaceFileViewer(
   let mode: 'view' | 'edit' | 'formatted' = opts.startInEditMode ? 'edit' : isFormattedFile ? 'formatted' : 'view'
   let diagOpen = false
   let saving = false
+  const setSaving = (value: boolean): void => {
+    saving = value
+    opts.onStateChange?.()
+  }
   let formattedDirty = false
   const hasUnsavedChanges = (): boolean =>
     saving || formattedDirty || Boolean(editorEl && editorEl.value !== diskSnapshot)
@@ -112,6 +95,7 @@ export function mountWorkspaceFileViewer(
   const root = document.createElement('div')
   root.className = 'ws-viewer'
   container.replaceChildren(root)
+  const visible = (): boolean => !destroyed && root.isConnected && !root.closest('[hidden], [inert]')
 
   const cleanupPreviewChild = (): void => {
     if (previewChildDestroy) {
@@ -133,14 +117,15 @@ export function mountWorkspaceFileViewer(
     while (objectUrls.length) {
       URL.revokeObjectURL(objectUrls.pop()!)
     }
-    window.api?.workspace?.cancelDiagnostics?.()
+    if (!grouped) window.api?.workspace?.cancelDiagnostics?.()
   }
 
   const runDiagnostics = async (sourceText?: string): Promise<void> => {
-    if (resolvedPersonalPrompt || !opts.folderPath || !window.api?.workspace?.diagnostics) return
+    if (opts.externalToken || resolvedPersonalPrompt || !opts.folderPath || !window.api?.workspace?.diagnostics) return
+    const request = ++diagnosticSeq
     try {
       const res = await window.api.workspace.diagnostics(opts.folderPath, opts.filePath, false, sourceText)
-      if (destroyed) return
+      if (destroyed || request !== diagnosticSeq) return
       if (res.data) {
         diagnosticsData = res.data
         updateDiagUi()
@@ -191,6 +176,7 @@ export function mountWorkspaceFileViewer(
   const statusBar = document.createElement('div')
   statusBar.className = 'ws-inline-notice'
   statusBar.hidden = true
+  statusBar.role = 'status'
 
   const diagDrawer = document.createElement('div')
   diagDrawer.className = 'ws-diag-drawer zipply-scroll'
@@ -210,6 +196,9 @@ export function mountWorkspaceFileViewer(
     statusBar.dataset.kind = statusKind
     statusBar.textContent = statusMessage
   }
+  const access = documentAccess(opts.folderPath, opts.filePath, opts.externalToken, error => {
+    if (!destroyed) setNotice(error, 'error')
+  })
 
   let editorEl: HTMLTextAreaElement | undefined
   let codePreEl: HTMLPreElement | undefined
@@ -228,10 +217,10 @@ export function mountWorkspaceFileViewer(
       }
       editorEl.focus()
       editorEl.setSelectionRange(offset, offset + (lines[line - 1]?.length ?? 0))
-      const lineHeight = 19
+      const lineHeight = parseFloat(getComputedStyle(editorEl).lineHeight) || 19
       editorEl.scrollTop = Math.max(0, (line - 4) * lineHeight)
     } else if (codePreEl) {
-      const lineHeight = 19
+      const lineHeight = parseFloat(getComputedStyle(codePreEl).lineHeight) || 19
       body.scrollTop = Math.max(0, (line - 4) * lineHeight)
     }
   }
@@ -281,84 +270,34 @@ export function mountWorkspaceFileViewer(
 
   let conflictDialog: HTMLDialogElement | undefined
   const showFileConflict = (local: string, disk: string): void => {
+    if (!visible()) {
+      setNotice('Файл изменился на диске. Повторите сохранение, чтобы сравнить версии.', 'error')
+      return
+    }
     conflictDialog?.close()
-    const base = diskSnapshot
-    const merged = mergeWorkspaceText(base, local, disk)
-    const panel = document.createElement('dialog')
-    conflictDialog = panel
-    panel.className = 'ws-conflict-dialog'
-    panel.ariaLabel = 'Конфликт сохранения'
-    panel.addEventListener('close', () => panel.remove(), { once: true })
-    const title = document.createElement('h2')
-    title.textContent = 'Файл изменился на диске'
-    const versions = document.createElement('div')
-    versions.className = 'ws-conflict-versions'
-    const addVersion = (parent: HTMLElement, label: string, text: string, readOnly = true): HTMLTextAreaElement => {
-      const field = document.createElement('label')
-      field.textContent = label
-      const input = document.createElement('textarea')
-      input.value = text
-      input.readOnly = readOnly
-      input.spellcheck = false
-      field.append(input)
-      parent.append(field)
-      return input
-    }
-    addVersion(versions, 'Исходный текст', base)
-    addVersion(versions, 'Ваши исправления', local)
-    addVersion(versions, 'Версия на диске', disk)
-    panel.append(title, versions)
-    const draft = addVersion(panel, merged === null ? 'Объедините правки вручную' : 'Предложенное объединение', merged ?? local, false)
-    const controls = document.createElement('div')
-    controls.className = 'ws-conflict-controls'
-    const message = document.createElement('span')
-    message.setAttribute('role', 'status')
-    const button = (label: string, action: () => void): HTMLButtonElement => {
-      const result = document.createElement('button')
-      result.type = 'button'
-      result.className = 'ws-btn ws-btn-ghost'
-      result.textContent = label
-      result.addEventListener('click', action)
-      controls.append(result)
-      return result
-    }
-    button('Закрыть', () => panel.close())
-    const copy = button('Сохранить копию правок', () => {
-      const createFile = window.api?.workspace?.createFile
-      if (!createFile || !opts.folderPath) return
-      copy.disabled = true
-      const relative = opts.filePath.replace(/\\/g, '/')
-      const extension = relative.lastIndexOf('.')
-      const suffix = '.zipply-copy-' + Date.now()
-      const name = extension > relative.lastIndexOf('/') + 1
-        ? relative.slice(0, extension) + suffix + relative.slice(extension)
-        : relative + suffix
-      void createFile(opts.folderPath, name, local).then(result => {
-        if (result.error) {
-          message.textContent = result.error
-          return
+    const version = editVersion
+    conflictDialog = presentFileConflict({
+      root, base: diskSnapshot, local, disk, filePath: opts.filePath, folderPath: opts.folderPath,
+      valid: () => visible() && version === editVersion,
+      notice: text => { if (!destroyed) setNotice(text) },
+      busy: value => {
+        setSaving(value)
+        if (!destroyed) renderActions()
+      },
+      accept: (original, value) => {
+        if (!visible() || version !== editVersion) return
+        loadSeq++
+        diskSnapshot = original
+        previewData = { kind: 'text', text: original, size: new Blob([original]).size }
+        if (!editorEl) { mode = 'edit'; renderBody() }
+        if (editorEl) {
+          editorEl.value = value
+          editorEl.dispatchEvent(new Event('input', { bubbles: true }))
+          editorEl.focus()
         }
-        panel.close()
-        setNotice('Копия сохранена: ' + name)
-      }).catch(() => { message.textContent = 'Не удалось сохранить копию.' })
-        .finally(() => { copy.disabled = false })
-    })
-    const apply = button('Применить как черновик', () => {
-      diskSnapshot = disk
-      previewData = { kind: 'text', text: disk, size: new Blob([disk]).size }
-      if (!editorEl) { mode = 'edit'; renderBody() }
-      if (editorEl) {
-        editorEl.value = draft.value
-        editorEl.dispatchEvent(new Event('input'))
+        setNotice(value === original ? 'Открыта версия с диска.' : 'Проверьте черновик и сохраните файл.')
       }
-      panel.close()
-      setNotice('Проверьте черновик и сохраните файл.')
     })
-    apply.className = 'ws-btn ws-btn-primary'
-    draft.autofocus = true
-    panel.append(controls, message)
-    root.append(panel)
-    panel.showModal()
   }
 
   const finishEditorSave = (submitted: string): void => {
@@ -372,14 +311,15 @@ export function mountWorkspaceFileViewer(
   }
 
   const saveEditor = async (): Promise<void> => {
-    if (!editorEl || saving) return
+    if (!editorEl || saving || conflictDialog?.open || !visible()) return
     const nextText = editorEl.value
     if (nextText === diskSnapshot) return
+    loadSeq++
 
     if (resolvedPersonalPrompt) {
       const saveUserPrompt = window.api?.userPrompt?.save
       if (!saveUserPrompt) return
-      saving = true
+      setSaving(true)
       setNotice('Сохраняю…', 'info')
       renderActions()
       try {
@@ -392,7 +332,7 @@ export function mountWorkspaceFileViewer(
       } catch (err) {
         if (!destroyed) setNotice(err instanceof Error ? err.message : 'Ошибка сохранения', 'error')
       } finally {
-        saving = false
+        setSaving(false)
         if (!destroyed) renderActions()
       }
       return
@@ -400,7 +340,7 @@ export function mountWorkspaceFileViewer(
 
     const writeText = window.api?.workspace?.writeText
     if (!writeText || !opts.folderPath) return
-    saving = true
+    setSaving(true)
     setNotice('Сохраняю…', 'info')
     renderActions()
     try {
@@ -423,12 +363,13 @@ export function mountWorkspaceFileViewer(
     } catch (err) {
       if (!destroyed) setNotice(err instanceof Error ? err.message : 'Ошибка сохранения', 'error')
     } finally {
-      saving = false
+      setSaving(false)
       if (!destroyed) renderActions()
     }
   }
 
   const renderBody = (): void => {
+    const renderId = ++previewSeq
     cleanupPreviewChild()
     formattedDirty = false
     editorEl = undefined
@@ -442,6 +383,15 @@ export function mountWorkspaceFileViewer(
       const box = document.createElement('div')
       box.className = 'ws-empty-state'
       box.textContent = 'Предпросмотр файла недоступен.'
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.className = 'ws-btn ws-btn-subtle'
+      retry.textContent = 'Повторить'
+      retry.addEventListener('click', () => {
+        retry.disabled = true
+        void loadFromDisk().finally(() => { retry.disabled = false })
+      })
+      box.append(retry)
       body.replaceChildren(box)
       return
     }
@@ -461,10 +411,14 @@ export function mountWorkspaceFileViewer(
       textarea.spellcheck = false
       textarea.value = text
       textarea.ariaLabel = `Редактирование ${opts.filePath}`
+      bindEditorHistory(textarea)
       textarea.addEventListener('input', () => {
+        editVersion++
+        diagnosticSeq++
+        const previouslyDirty = !dirtyDot.hidden
         dirtyDot.hidden = textarea.value === diskSnapshot
         if (statusMessage === 'Сохранено' || statusMessage === 'Есть несохранённые изменения') setNotice('')
-        renderActions()
+        if (previouslyDirty === dirtyDot.hidden) renderActions()
         if (diagTimer !== undefined) window.clearTimeout(diagTimer)
         diagTimer = window.setTimeout(() => {
           void runDiagnostics(textarea.value)
@@ -481,65 +435,35 @@ export function mountWorkspaceFileViewer(
       return
     }
 
-    const querySqliteFn = opts.externalToken
-      ? (req: import('../../shared/workspaceFiles').SqliteQueryRequest) =>
-          window.api!.workspace.queryExternalSqlite!(opts.externalToken!, req)
-      : (req: import('../../shared/workspaceFiles').SqliteQueryRequest) =>
-          window.api!.workspace.querySqlite!(opts.folderPath, opts.filePath, req)
-
-    const querySpreadsheetFn = opts.externalToken
-      ? (req: import('../../shared/workspaceFiles').SpreadsheetQueryRequest) =>
-          window.api!.workspace.queryExternalSpreadsheet!(opts.externalToken!, req)
-      : (req: import('../../shared/workspaceFiles').SpreadsheetQueryRequest) =>
-          window.api!.workspace.querySpreadsheet!(opts.folderPath, opts.filePath, req)
-
-    const readArchiveEntryFn = opts.externalToken
-      ? (entryPath: string) =>
-          window.api!.workspace.readExternalArchiveEntry!(opts.externalToken!, entryPath)
-      : (entryPath: string) =>
-          window.api!.workspace.readArchiveEntry!(opts.folderPath, opts.filePath, entryPath)
-
-    const readTextChunkFn = opts.externalToken && window.api?.workspace?.readExternalTextChunk
-      ? (req: import('../../shared/workspaceFiles').TextChunkQueryRequest) =>
-          window.api!.workspace.readExternalTextChunk!(opts.externalToken!, req)
-      : !opts.externalToken && opts.folderPath && window.api?.workspace?.readTextChunk
-        ? (req: import('../../shared/workspaceFiles').TextChunkQueryRequest) =>
-            window.api!.workspace.readTextChunk!(opts.folderPath, opts.filePath, req)
-        : undefined
-
-    const onSaveTextFn = !opts.externalToken && !resolvedPersonalPrompt && opts.folderPath && window.api?.workspace && previewData?.kind === 'text' && !previewData.truncated
+    const onSaveTextFn = !opts.externalToken && !resolvedPersonalPrompt && opts.folderPath &&
+      typeof window.api?.workspace?.writeText === 'function' && previewData.kind === 'text' && !previewData.truncated
       ? async (nextText: string): Promise<void> => {
-          const res = await window.api!.workspace.writeText!(
-            opts.folderPath,
-            opts.filePath,
-            diskSnapshot,
-            nextText,
-            opts.getSessionId?.()
-          ).catch(error => ({ error: error instanceof Error ? error.message : 'Ошибка сохранения', conflict: undefined }))
-          if (destroyed) return
-          if (res.error) {
-            setNotice(res.error, 'error')
-            if (res.conflict) showFileConflict(nextText, res.conflict.diskText)
-            throw new Error(res.error)
+          if (destroyed || previewSeq !== renderId || saving || !visible()) throw new Error('Сохранение недоступно.')
+          const version = editVersion
+          loadSeq++
+          setSaving(true)
+          renderActions()
+          try {
+            const res = await window.api.workspace.writeText(opts.folderPath, opts.filePath, diskSnapshot, nextText, opts.getSessionId())
+            if (destroyed || previewSeq !== renderId) return
+            if (res.error) {
+              if (res.conflict && editVersion === version) showFileConflict(nextText, res.conflict.diskText)
+              throw new Error(res.error)
+            }
+            setNotice('')
+            diskSnapshot = nextText
+            previewData = { kind: 'text', text: nextText, size: new Blob([nextText]).size }
+            opts.onSaved?.()
+          } catch (error) {
+            if (!destroyed) setNotice(error instanceof Error ? error.message : 'Ошибка сохранения.', 'error')
+            throw error
+          } finally {
+            setSaving(false)
+            if (!destroyed) renderActions()
           }
-          setNotice('')
-          diskSnapshot = nextText
-          previewData = { kind: 'text', text: nextText, size: nextText.length }
-          opts.onSaved?.()
         }
       : undefined
-
-    const onOpenExternalFn = opts.externalToken && window.api?.workspace?.openExternalToken
-      ? () => void window.api!.workspace.openExternalToken!(opts.externalToken!)
-      : !opts.externalToken && opts.folderPath && window.api?.workspace?.openAttachment
-        ? () => void window.api!.workspace.openAttachment!(opts.folderPath, opts.filePath, 'open')
-        : undefined
-
-    const onRevealFn = opts.externalToken && window.api?.workspace?.revealExternalToken
-      ? () => void window.api!.workspace.revealExternalToken!(opts.externalToken!)
-      : !opts.externalToken && opts.folderPath && window.api?.workspace?.revealFile
-        ? () => void window.api!.workspace.revealFile!(opts.folderPath, opts.filePath)
-        : undefined
+    let tableVersion = 0
 
     const res = renderPreviewContent(body, {
       filePath: opts.displayName || opts.filePath,
@@ -547,22 +471,23 @@ export function mountWorkspaceFileViewer(
       folderPath: opts.folderPath,
       mode: mode === 'view' ? 'raw' : 'formatted',
       objectUrls,
-      isDestroyed: () => destroyed,
-      ...(opts.externalToken || opts.folderPath ? {
-        querySqlite: querySqliteFn,
-        querySpreadsheet: querySpreadsheetFn,
-        readArchiveEntry: readArchiveEntryFn
-      } : {}),
-      ...(readTextChunkFn ? { readTextChunk: readTextChunkFn } : {}),
+      isDestroyed: () => destroyed || previewSeq !== renderId,
+      ...access,
       ...(onSaveTextFn ? {
         onSaveText: onSaveTextFn,
-        onDirtyChange: (dirty: boolean) => {
+        onDirtyChange: (dirty: boolean, revision = 0) => {
+          if (destroyed || previewSeq !== renderId) return
+          if (tableVersion !== revision) {
+            editVersion++
+            tableVersion = revision
+          }
+          const changed = formattedDirty !== dirty
           formattedDirty = dirty
           dirtyDot.hidden = !dirty
+          opts.onStateChange?.()
+          if (changed) renderActions()
         }
-      } : {}),
-      ...(onOpenExternalFn ? { onOpenExternal: onOpenExternalFn } : {}),
-      ...(onRevealFn ? { onReveal: onRevealFn } : {})
+      } : {})
     })
     previewChildDestroy = res.destroy
 
@@ -579,147 +504,120 @@ export function mountWorkspaceFileViewer(
     }
   }
 
+  const allowDiscard = async (reason: string): Promise<boolean> => {
+    if (saving || destroyed) return false
+    if (!hasUnsavedChanges()) return true
+    if (!grouped) return window.confirm(reason)
+    const version = editVersion
+    const accepted = await askDecision({
+      ownerDocument: root.ownerDocument, signal: lifetime.signal,
+      title: 'Отменить несохранённые правки?', subject: displayLabel,
+      detail: reason, danger: true, confirm: 'Отменить правки'
+    })
+    return accepted && version === editVersion && visible() && !saving
+  }
+
   const renderActions = (): void => {
     const items: HTMLElement[] = [diagBtn]
-    const canToggleFormatted = previewData
-      ? (previewData.kind === 'text' ? isFormattedFile : isFormattedPreviewCapable(opts.filePath, previewData))
-      : false
-
+    const secondary: ContextMenuEntry[] = []
+    const action = (icon: string, label: string, command: () => void, disabled = false): void => {
+      if (grouped) secondary.push({ icon, label, action: command, disabled })
+      else {
+        const button = createIconButton(icon, label, command)
+        button.disabled = disabled
+        items.push(button)
+      }
+    }
+    const canToggleFormatted = previewData && !loadError &&
+      (previewData.kind === 'text' ? isFormattedFile : isFormattedPreviewCapable(opts.filePath, previewData))
     if (previewData?.kind === 'text' && mode === 'edit') {
       const isDirty = editorEl ? editorEl.value !== diskSnapshot : false
-      const saveBtn = createIconButton('icon-complete', 'Сохранить (Ctrl+S)', () => void saveEditor(), 'Сохранить')
+      const shortcut = document.documentElement.dataset.platform === 'darwin' ? '⌘S' : 'Ctrl+S'
+      const saveBtn = createIconButton('icon-complete', 'Сохранить (' + shortcut + ')', () => void saveEditor(),
+        saving ? 'Сохраняю…' : 'Сохранить')
       saveBtn.disabled = !isDirty || saving
       if (isDirty) saveBtn.classList.add('ws-btn-primary')
-      const cancelBtn = createIconButton('icon-close', 'Выйти из редактирования', () => {
-        if (saving || (hasUnsavedChanges() && !window.confirm('Выйти без сохранения правок?'))) return
+      const cancelBtn = createIconButton('icon-close', 'Выйти из редактирования', async () => {
+        if (!await allowDiscard('Выйти без сохранения правок?')) return
         mode = isFormattedFile ? 'formatted' : 'view'
         dirtyDot.hidden = true
         setNotice('')
         renderActions()
         renderBody()
       })
+      cancelBtn.disabled = saving
       items.push(saveBtn, cancelBtn)
     } else {
       if (canToggleFormatted) {
-        const labels = getFormattedSwitchLabels(opts.filePath)
+        const labels = getFormattedSwitchLabels(opts.filePath, grouped)
         const fmtSwitch = document.createElement('div')
         fmtSwitch.className = 'ws-segmented ws-md-switch'
         fmtSwitch.role = 'group'
         fmtSwitch.ariaLabel = labels.ariaLabel
-
-        const normBtn = document.createElement('button')
-        normBtn.type = 'button'
-        normBtn.className = 'ws-segmented-btn'
-        normBtn.textContent = labels.formatted
-        normBtn.ariaPressed = String(mode === 'formatted')
-        normBtn.addEventListener('click', () => {
-          if (mode === 'formatted') return
-          mode = 'formatted'
-          renderActions()
-          renderBody()
-        })
-
-        const rawBtn = document.createElement('button')
-        rawBtn.type = 'button'
-        rawBtn.className = 'ws-segmented-btn'
-        rawBtn.textContent = labels.raw
-        rawBtn.ariaPressed = String(mode === 'view')
-        rawBtn.addEventListener('click', () => {
-          if (mode === 'view') return
-          if (formattedDirty && !window.confirm('Перейти к исходному тексту без сохранения правок?')) return
-          dirtyDot.hidden = true
-          mode = 'view'
-          renderActions()
-          renderBody()
-        })
-
-        fmtSwitch.append(normBtn, rawBtn)
+        for (const [label, target] of [[labels.formatted, 'formatted'], [labels.raw, 'view']] as const) {
+          const choice = document.createElement('button')
+          choice.type = 'button'
+          choice.className = 'ws-segmented-btn'
+          choice.textContent = label
+          choice.ariaPressed = String(mode === target)
+          choice.disabled = saving
+          choice.addEventListener('click', async () => {
+            if (mode === target || !await allowDiscard('Перейти к другому виду без сохранения правок?')) return
+            dirtyDot.hidden = true
+            mode = target
+            renderActions()
+            renderBody()
+            actionsGroup.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true })
+          })
+          fmtSwitch.append(choice)
+        }
         items.push(fmtSwitch)
       }
-      if (previewData?.kind === 'text' && !previewData.truncated && !opts.externalToken) {
-        const editBtn = createIconButton('icon-edit', 'Редактировать файл', () => {
-          if (formattedDirty && !window.confirm('Открыть текстовый редактор без сохранения правок?')) return
+      const writable = resolvedPersonalPrompt ? window.api?.userPrompt?.save : window.api?.workspace?.writeText
+      if (writable && previewData?.kind === 'text' && !previewData.truncated && !opts.externalToken && !loadError) {
+        const editBtn = createIconButton('icon-edit', 'Редактировать файл', async () => {
+          if (!await allowDiscard('Открыть текстовый редактор без сохранения правок?')) return
           dirtyDot.hidden = true
           mode = 'edit'
           renderActions()
           renderBody()
           editorEl?.focus()
         })
+        editBtn.disabled = saving
         items.push(editBtn)
       }
       if (previewData && !loadError && previewData.kind !== 'binary' && previewData.kind !== 'too-large') {
-        items.push(createIconButton('icon-preview', 'На весь экран', () => {
-          if (!previewData) return
-          const activePreview = previewData
+        action('icon-preview', 'На весь экран', () => {
+          if (!previewData || formattedDirty || !visible()) return
           openUniversalPreviewModal({
+            ownerDocument: root.ownerDocument,
             title: opts.displayName?.trim() || opts.filePath.split(/[\\/]/u).pop() || opts.filePath,
             filePath: opts.displayName || opts.filePath,
             folderPath: opts.folderPath,
-            preview: activePreview,
-            ...(opts.externalToken && window.api?.workspace?.queryExternalSpreadsheet ? {
-              querySpreadsheet: req => window.api!.workspace.queryExternalSpreadsheet!(opts.externalToken!, req)
-            } : opts.folderPath && window.api?.workspace?.querySpreadsheet ? {
-              querySpreadsheet: req => window.api!.workspace.querySpreadsheet!(opts.folderPath, opts.filePath, req)
-            } : {}),
-            ...(opts.externalToken && window.api?.workspace?.queryExternalSqlite ? {
-              querySqlite: req => window.api!.workspace.queryExternalSqlite!(opts.externalToken!, req)
-            } : opts.folderPath && window.api?.workspace?.querySqlite ? {
-              querySqlite: req => window.api!.workspace.querySqlite!(opts.folderPath, opts.filePath, req)
-            } : {}),
-            ...(opts.externalToken && window.api?.workspace?.readExternalArchiveEntry ? {
-              readArchiveEntry: entryPath => window.api!.workspace.readExternalArchiveEntry!(opts.externalToken!, entryPath)
-            } : opts.folderPath && window.api?.workspace?.readArchiveEntry ? {
-              readArchiveEntry: entryPath => window.api!.workspace.readArchiveEntry!(opts.folderPath, opts.filePath, entryPath)
-            } : {}),
-            ...(opts.externalToken && window.api?.workspace?.readExternalTextChunk ? {
-              readTextChunk: req => window.api!.workspace.readExternalTextChunk!(opts.externalToken!, req)
-            } : !opts.externalToken && opts.folderPath && window.api?.workspace?.readTextChunk ? {
-              readTextChunk: req => window.api!.workspace.readTextChunk!(opts.folderPath, opts.filePath, req)
-            } : {}),
-            ...(opts.externalToken && window.api?.workspace?.openExternalToken ? {
-              onOpenExternal: () => void window.api!.workspace.openExternalToken!(opts.externalToken!)
-            } : !opts.externalToken && opts.folderPath && window.api?.workspace?.openAttachment ? {
-              onOpenExternal: () => void window.api!.workspace.openAttachment!(opts.folderPath, opts.filePath, 'open')
-            } : {}),
-            ...(opts.externalToken && window.api?.workspace?.revealExternalToken ? {
-              onReveal: () => void window.api!.workspace.revealExternalToken!(opts.externalToken!)
-            } : !opts.externalToken && opts.folderPath && window.api?.workspace?.revealFile ? {
-              onReveal: () => void window.api!.workspace.revealFile!(opts.folderPath, opts.filePath)
-            } : {})
+            preview: previewData,
+            ...access
           })
-        }))
+        }, formattedDirty)
       }
     }
+    const revealLabel = document.documentElement.dataset.platform === 'darwin' ? 'Показать в Finder' : 'Показать в проводнике'
     if (resolvedPersonalPrompt) {
-      const revealPersonalPrompt = window.api?.userPrompt?.reveal
-      if (revealPersonalPrompt) {
-        items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
-          void revealPersonalPrompt()
-        }))
-      }
-    } else if (opts.externalToken && !loadError) {
-      if (window.api?.workspace?.openExternalToken) {
-        items.push(createIconButton('icon-link', 'Открыть в программе ОС', () => {
-          void window.api!.workspace.openExternalToken!(opts.externalToken!)
-        }))
-      }
-      if (window.api?.workspace?.revealExternalToken) {
-        items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
-          void window.api!.workspace.revealExternalToken!(opts.externalToken!)
-        }))
-      }
-    } else if (opts.folderPath && !loadError) {
-      if (window.api?.workspace?.openAttachment) {
-        items.push(createIconButton('icon-link', 'Открыть в программе ОС', () => {
-          void window.api!.workspace.openAttachment!(opts.folderPath, opts.filePath, 'open')
-        }))
-      }
-      const revealFile = window.api?.workspace?.revealFile
-      if (revealFile) {
-        items.push(createIconButton('icon-folder', 'Показать в проводнике', () => {
-          void revealFile(opts.folderPath, opts.filePath)
-        }))
-      }
+      const reveal = window.api?.userPrompt?.reveal
+      if (reveal) action('icon-folder', revealLabel, () => {
+        void reveal().catch(() => setNotice('Не удалось показать файл.', 'error'))
+      })
+    } else if (!loadError) {
+      if (access.onOpenExternal) action('icon-link', 'Открыть в программе ОС', access.onOpenExternal)
+      if (access.onReveal) action('icon-folder', revealLabel, access.onReveal)
+    }
+    if (grouped) {
+      if (!opts.externalToken) action('icon-link', 'Копировать путь', () => {
+        void navigator.clipboard.writeText(opts.filePath).catch(() => setNotice('Не удалось скопировать путь.', 'error'))
+      })
+      action('icon-document', 'Обновить с диска', () => {
+        if (!hasUnsavedChanges()) void loadFromDisk()
+      }, hasUnsavedChanges())
+      items.push(moreButton('Действия с файлом', () => secondary))
     }
     actionsGroup.replaceChildren(...items)
   }
@@ -734,137 +632,75 @@ export function mountWorkspaceFileViewer(
   }
 
   const loadFromDisk = async (): Promise<void> => {
-    if (!resolvedPersonalPrompt && looksLikeUserPromptFilePath(opts.filePath)) {
-      await ensureUserPromptPathLoaded()
-      if (destroyed) return
-      resolvedPersonalPrompt = isUserPromptFilePath(opts.filePath)
-    }
-
-    if (resolvedPersonalPrompt) {
-      const getUserPrompt = window.api?.userPrompt?.get
-      if (!getUserPrompt) {
-        loadError = 'Просмотр личного промпта недоступен в этом режиме.'
-        previewData = null
-        setNotice(loadError, 'error')
-        renderActions()
-        renderBody()
-        return
-      }
-      try {
-        const state = await getUserPrompt()
-        if (destroyed) return
-        cacheUserPromptPath(state.filePath)
-        loadError = null
-        setNotice('')
-        previewData = { kind: 'text', text: state.content, size: state.bytes }
-        diskSnapshot = state.content
-        renderActions()
-        renderBody()
-        if (opts.startInEditMode) editorEl?.focus()
-      } catch (err) {
-        if (!destroyed) {
-          loadError = err instanceof Error ? err.message : 'Ошибка чтения личного промпта.'
-          previewData = null
-          setNotice(loadError, 'error')
-          renderActions()
-          renderBody()
-        }
-      }
-      return
-    }
-
-    if (opts.externalToken) {
-      const readExternalPreview = window.api?.workspace?.readExternalPreview
-      if (!readExternalPreview) {
-        loadError = 'Просмотр внешних файлов недоступен в этом режиме.'
-        previewData = null
-        setNotice(loadError, 'error')
-        renderActions()
-        renderBody()
-        return
-      }
-      try {
-        const res = await readExternalPreview(opts.externalToken)
-        if (destroyed) return
-        if (res.error || !res.data) {
-          loadError = res.error || 'Не удалось открыть файл.'
-          previewData = null
-          setNotice(loadError, 'error')
-          renderActions()
-          renderBody()
-          return
-        }
-        loadError = null
-        setNotice('')
-        previewData = res.data
-        if (res.data.kind === 'text') diskSnapshot = res.data.text
-        renderActions()
-        renderBody()
-      } catch (err) {
-        if (!destroyed) {
-          loadError = err instanceof Error ? err.message : 'Ошибка чтения файла.'
-          previewData = null
-          setNotice(loadError, 'error')
-          renderActions()
-          renderBody()
-        }
-      }
-      return
-    }
-
-    const readPreview = window.api?.workspace?.readPreview
-    if (!readPreview) {
-      loadError = 'Просмотр файлов недоступен в этом режиме.'
-      previewData = null
-      setNotice(loadError, 'error')
-      renderActions()
-      renderBody()
-      return
-    }
-    if (!opts.folderPath) {
-      loadError = 'Папка проекта не выбрана.'
-      previewData = null
-      setNotice(loadError, 'error')
-      renderActions()
-      renderBody()
-      return
-    }
-    try {
-      const res = await readPreview(opts.folderPath, opts.filePath)
-      if (destroyed || keepDraft()) return
-      const activeLive = getLiveFileStream(opts.folderPath, opts.filePath)
-      if (res.error || !res.data) {
-        if (activeLive && (activeLive.status === 'streaming' || activeLive.status === 'applying')) {
-          return
-        }
-        loadError = res.error || 'Не удалось открыть файл.'
-        previewData = null
-        setNotice(loadError, 'error')
-        renderActions()
-        renderBody()
-        return
-      }
-      if (activeLive && (activeLive.status === 'streaming' || activeLive.status === 'applying')) {
-        return
-      }
+    if (destroyed || keepDraft()) return
+    const request = ++loadSeq
+    const version = editVersion
+    const valid = (): boolean => !destroyed && loadSeq === request && editVersion === version &&
+      !hasUnsavedChanges() && !wasLiveStreaming
+    const firstOpen = !previewData
+    const prior = editorEl
+    const requestedFocus = root.ownerDocument.activeElement
+    const accept = (data: WorkspaceFilePreview): void => {
+      if (!valid()) return
+      const sameText = data.kind === 'text' && previewData?.kind === 'text' &&
+        previewData.text === data.text && previewData.truncated === data.truncated
+      const wasError = Boolean(loadError)
       loadError = null
       setNotice('')
-      previewData = res.data
-      if (res.data.kind === 'text') {
-        diskSnapshot = res.data.text
-        void runDiagnostics()
+      previewData = data
+      if (data.kind === 'text') diskSnapshot = data.text
+      if (!resolvedPersonalPrompt && !opts.externalToken && data.kind === 'text') void runDiagnostics()
+      if (sameText && !wasError && !firstOpen) return
+      if (data.kind !== 'text' || data.truncated || opts.externalToken) {
+        if (mode === 'edit') mode = isFormattedFile ? 'formatted' : 'view'
       }
+      const focused = prior && prior === root.ownerDocument.activeElement
+      const { scrollTop, scrollLeft } = body
+      renderBody()
+      renderActions()
+      body.scrollTop = scrollTop
+      body.scrollLeft = scrollLeft
+      if (prior && editorEl) {
+        editorEl.setSelectionRange(prior.selectionStart, prior.selectionEnd, prior.selectionDirection)
+        editorEl.scrollTop = prior.scrollTop
+        editorEl.scrollLeft = prior.scrollLeft
+      }
+      if (visible() && (focused || (firstOpen && opts.startInEditMode &&
+        root.ownerDocument.activeElement === requestedFocus))) editorEl?.focus({ preventScroll: true })
+    }
+    try {
+      if (!resolvedPersonalPrompt && !opts.externalToken && looksLikeUserPromptFilePath(opts.filePath)) {
+        await ensureUserPromptPathLoaded()
+        if (!valid()) return
+        resolvedPersonalPrompt = isUserPromptFilePath(opts.filePath)
+      }
+      if (resolvedPersonalPrompt) {
+        const getUserPrompt = window.api?.userPrompt?.get
+        if (!getUserPrompt) throw new Error('Просмотр личного промпта недоступен в этом режиме.')
+        const state = await getUserPrompt()
+        if (!valid()) return
+        cacheUserPromptPath(state.filePath)
+        accept({ kind: 'text', text: state.content, size: state.bytes })
+        return
+      }
+      const api = window.api?.workspace
+      const read = opts.externalToken ? api?.readExternalPreview : api?.readPreview
+      if (!read) throw new Error('Просмотр файлов недоступен в этом режиме.')
+      if (!opts.externalToken && !opts.folderPath) throw new Error('Папка проекта не выбрана.')
+      const result = opts.externalToken ? await api.readExternalPreview!(opts.externalToken)
+        : await api.readPreview!(opts.folderPath, opts.filePath)
+      if (!valid()) return
+      if (!result.data) throw new Error(result.error || 'Не удалось открыть файл.')
+      accept(result.data)
+    } catch (error) {
+      if (!valid()) return
+      const reason = error instanceof Error ? error.message : 'Ошибка чтения файла.'
+      setNotice(reason, 'error')
+      // A temporary read error must not destroy an existing editor or undo stack.
+      if (previewData) return
+      loadError = reason
       renderActions()
       renderBody()
-      if (opts.startInEditMode) editorEl?.focus()
-    } catch (err) {
-      if (!destroyed && !getLiveFileStream(opts.folderPath, opts.filePath) && !keepDraft()) {
-        loadError = err instanceof Error ? err.message : 'Ошибка чтения файла.'
-        previewData = null
-        setNotice(loadError, 'error')
-        renderActions()
-        renderBody()
-      }
     }
   }
 
@@ -873,12 +709,13 @@ export function mountWorkspaceFileViewer(
     if (live && (live.status === 'streaming' || live.status === 'applying')) {
       const firstLiveFrame = !wasLiveStreaming
       wasLiveStreaming = true
+      if (firstLiveFrame) loadSeq++
       liveBadge.hidden = false
       const statSuffix = live.additions > 0 || live.deletions > 0
         ? ` ${live.additions > 0 ? `+${live.additions}` : ''}${live.additions > 0 && live.deletions > 0 ? ' ' : ''}${live.deletions > 0 ? `-${live.deletions}` : ''}`
         : ''
       liveBadge.textContent = `LIVE${statSuffix}`
-      if (mode !== 'edit' && !formattedDirty) {
+      if (mode !== 'edit' && !formattedDirty && !saving) {
         const wasNearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 64
         const streamText = live.content
         const needsActionsRender = firstLiveFrame || previewData?.kind !== 'text'
@@ -948,6 +785,7 @@ export function mountWorkspaceFileViewer(
   const unsubUserPrompt = window.api?.userPrompt?.onChanged?.((state) => {
     cacheUserPromptPath(state.filePath)
     if (destroyed || !resolvedPersonalPrompt || mode === 'edit') return
+    loadSeq++
     loadError = null
     setNotice('')
     diskSnapshot = state.content
@@ -963,8 +801,11 @@ export function mountWorkspaceFileViewer(
 
   return {
     hasUnsavedChanges,
+    isSaving: () => saving,
+    refreshIfClean: () => { if (!destroyed && !hasUnsavedChanges()) void loadFromDisk() },
     destroy: () => {
       destroyed = true
+      lifetime.abort()
       conflictDialog?.close()
       if (liveStreamTimer !== undefined) window.clearTimeout(liveStreamTimer)
       unsubLive()
@@ -972,168 +813,4 @@ export function mountWorkspaceFileViewer(
       cleanupResources()
     }
   }
-}
-
-export interface WorkspaceDiffViewerOptions {
-  folderPath: string
-  entry: WorkspaceChangeEntry
-  diff: WorkspaceFileDiff
-  expanded?: boolean
-  onToggleExpand?: () => void
-  onOpenFile?: (filePath: string) => void
-  onRevertHunk?: (hunkIndex: number) => Promise<void>
-  onDiscardFile?: () => Promise<void>
-}
-
-export function renderWorkspaceDiffViewer(
-  container: HTMLElement,
-  opts: WorkspaceDiffViewerOptions
-): void {
-  const { entry, diff } = opts
-  const wrap = document.createElement('div')
-  wrap.className = 'ws-diff-viewer'
-
-  const header = document.createElement('div')
-  header.className = 'ws-diff-header'
-
-  const titleWrap = document.createElement('div')
-  titleWrap.className = 'ws-diff-title-wrap'
-
-  const statusTag = changeBadge(entry.status)
-
-  const pathSpan = document.createElement('span')
-  pathSpan.className = 'ws-diff-path'
-  if (entry.oldPath) pathSpan.append(entry.oldPath, ' ', controlIcon('arrow-right'), ' ')
-  pathSpan.append(entry.path)
-  pathSpan.title = entry.oldPath ? `Из «${entry.oldPath}» в «${entry.path}»` : entry.path
-
-  titleWrap.append(statusTag, renderPathBadgeIcon(entry.path), pathSpan)
-
-  const actionWrap = document.createElement('div')
-  actionWrap.className = 'ws-diff-actions'
-
-  if (opts.onOpenFile && entry.status !== 'deleted') {
-    actionWrap.append(createIconButton('icon-document', 'Открыть файл', () => opts.onOpenFile?.(entry.path)))
-  }
-
-  if (opts.onDiscardFile) {
-    let armed = false
-    let armTimer: number | undefined
-    const discardBtn = document.createElement('button')
-    discardBtn.type = 'button'
-    discardBtn.className = 'ws-btn ws-btn-danger-ghost'
-    discardBtn.textContent = 'Откатить'
-    discardBtn.title = 'Отменить изменения в этом файле'
-    discardBtn.addEventListener('click', () => {
-      if (!armed) {
-        armed = true
-        discardBtn.textContent = 'Точно?'
-        discardBtn.dataset.armed = 'true'
-        armTimer = window.setTimeout(() => {
-          armed = false
-          discardBtn.textContent = 'Откатить'
-          delete discardBtn.dataset.armed
-        }, 2500)
-        return
-      }
-      if (armTimer !== undefined) window.clearTimeout(armTimer)
-      discardBtn.disabled = true
-      void opts.onDiscardFile?.()
-    })
-    actionWrap.append(discardBtn)
-  }
-
-  if (opts.onToggleExpand) {
-    const expandBtn = createIconButton(
-      'icon-chevron',
-      opts.expanded ? 'Показать список файлов' : 'Развернуть diff',
-      opts.onToggleExpand
-    )
-    expandBtn.classList.add(opts.expanded ? 'ws-expand-active' : 'ws-expand-idle')
-    actionWrap.append(expandBtn)
-  }
-
-  header.append(titleWrap, actionWrap)
-  wrap.append(header)
-
-  if (diff.warning || diff.truncated) {
-    const note = document.createElement('div')
-    note.className = 'ws-inline-notice'
-    note.dataset.kind = 'info'
-    note.textContent = diff.warning || 'Показана часть различий (файл усечён).'
-    wrap.append(note)
-  }
-
-  const content = document.createElement('div')
-  content.className = 'ws-diff-scroll zipply-scroll'
-
-  if (diff.kind !== 'text' || diff.hunks.length === 0) {
-    const empty = document.createElement('div')
-    empty.className = 'ws-empty-state'
-    empty.textContent = diff.kind === 'binary'
-      ? 'Бинарный файл — текстовый diff недоступен.'
-      : diff.kind === 'too-large'
-        ? 'Файл слишком велик для отображения diff.'
-        : 'Нет текстовых отличий для отображения.'
-    content.append(empty)
-  } else {
-    const lang = resolveHljsLanguage(entry.path)
-    const canRevertHunk = Boolean(opts.onRevertHunk) && entry.status === 'modified'
-    for (const hunk of diff.hunks) {
-      const hunkBox = document.createElement('div')
-      hunkBox.className = 'ws-hunk'
-
-      const hunkHead = document.createElement('div')
-      hunkHead.className = 'ws-hunk-header'
-      const hunkTitle = document.createElement('span')
-      hunkTitle.className = 'ws-hunk-title'
-      hunkTitle.textContent = hunk.header
-      hunkHead.append(hunkTitle)
-
-      if (canRevertHunk) {
-        const revertBtn = document.createElement('button')
-        revertBtn.type = 'button'
-        revertBtn.className = 'ws-hunk-revert'
-        revertBtn.textContent = 'Откатить фрагмент'
-        revertBtn.addEventListener('click', () => {
-          revertBtn.disabled = true
-          void opts.onRevertHunk?.(hunk.index)
-        })
-        hunkHead.append(revertBtn)
-      }
-      hunkBox.append(hunkHead)
-
-      const linesWrap = document.createElement('div')
-      linesWrap.className = 'ws-hunk-lines'
-      for (const line of hunk.lines) {
-        const row = document.createElement('div')
-        row.className = `ws-diff-line ws-diff-${line.type}`
-
-        const oldNum = document.createElement('span')
-        oldNum.className = 'ws-diff-num'
-        oldNum.textContent = line.oldLine !== undefined ? String(line.oldLine) : ''
-
-        const newNum = document.createElement('span')
-        newNum.className = 'ws-diff-num'
-        newNum.textContent = line.newLine !== undefined ? String(line.newLine) : ''
-
-        const sign = document.createElement('span')
-        sign.className = 'ws-diff-sign'
-        sign.textContent = line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '
-
-        const text = document.createElement('span')
-        text.className = 'ws-diff-text'
-        if (lang) text.innerHTML = highlightCodeLineHtml(line.text, lang)
-        else text.textContent = line.text
-
-        row.append(oldNum, newNum, sign, text)
-        linesWrap.append(row)
-      }
-      hunkBox.append(linesWrap)
-      content.append(hunkBox)
-    }
-  }
-
-  wrap.append(content)
-  container.replaceChildren(wrap)
 }

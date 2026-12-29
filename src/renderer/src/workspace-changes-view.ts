@@ -1,16 +1,25 @@
+import { mountReplyChanges } from './workspace-reply-changes'
 import { controlIcon } from './control-icon'
+import { askDecision } from './decision-dialog'
+import { reviewedCommit, reviewedDiscard } from './workspace-change-review'
 import { changeBadge } from './workspace-change-badge'
 import type { WorkspaceChangeEntry, WorkspaceChangesSummary, WorkspaceFileDiff } from '../../shared/workspaceChanges'
-import { getActiveWorkspaceContext, subscribeWorkspaceContext } from './services/workspaceContext'
-import { renderPathBadgeIcon, renderWorkspaceDiffViewer, type MountedViewHandle } from './workspace-diff-view'
+import { getActiveWorkspaceContext, subscribeWorkspaceContext, type ActiveWorkspaceContext } from './services/workspaceContext'
+import { renderPathBadgeIcon, type MountedViewHandle } from './workspace-diff-view'
+import { renderWorkspaceDiffViewer } from './workspace-comparison'
+import { moreButton } from './workspace-buttons'
+import type { ContextMenuEntry } from './context-menu'
 
 export interface WorkspaceChangesViewOptions {
+  owner?: ActiveWorkspaceContext
+  hasDraft?: (path: string, root: string) => boolean
   onOpenFile?: (filePath: string) => void
   onCountChange?: (count: number) => void
 }
 
 export interface WorkspaceChangesViewHandle extends MountedViewHandle {
   refresh: () => Promise<void>
+  revealReply?: (row: HTMLElement) => void
 }
 
 function splitPathParts(relPath: string): { name: string; dir: string } {
@@ -33,12 +42,14 @@ export function mountWorkspaceChangesView(
   opts: WorkspaceChangesViewOptions = {}
 ): WorkspaceChangesViewHandle {
   let destroyed = false
-  let context = getActiveWorkspaceContext()
+  let context = opts.owner ?? getActiveWorkspaceContext()
   let includeNoise = false
   let summary: WorkspaceChangesSummary | null = null
   let selectedEntryId: string | null = null
   let selectedDiff: WorkspaceFileDiff | null = null
   let diffExpanded = false
+  let split = false
+  const desktop = Boolean(opts.owner)
   let diffError = ''
   let listError = ''
   let commitMessage = ''
@@ -48,9 +59,14 @@ export function mountWorkspaceChangesView(
   let summarySeq = 0
   let diffSeq = 0
   let refreshTimer: number | undefined
-  let armDiscardAll = false
-  let armDiscardTimer: number | undefined
+  let reviewLifetime = new AbortController()
   let isCommitting = false
+  let changing = false
+
+  const review = () => ({
+    sessionId: context.sessionId, folder: context.folderPath!, root,
+    signal: reviewLifetime.signal, hasDraft: opts.hasDraft
+  })
 
   const root = document.createElement('div')
   root.className = 'ws-changes'
@@ -79,6 +95,7 @@ export function mountWorkspaceChangesView(
   const commitNotice = document.createElement('div')
   commitNotice.className = 'ws-inline-notice'
   commitNotice.hidden = true
+  commitNotice.role = 'status'
 
   const syncCommitUi = (): void => {
     const canShowCommitBar = Boolean(context.folderPath && summary?.mode === 'git' && summary.entries.length > 0)
@@ -88,10 +105,12 @@ export function mountWorkspaceChangesView(
       commitInput.value = commitMessage
     }
     commitInput.disabled = isCommitting
-    commitSubmitBtn.disabled = !canShowCommitBar || isCommitting || !commitMessage.trim()
+    mainSlot.ariaBusy = String(changing || isCommitting)
+    commitSubmitBtn.disabled = !canShowCommitBar || changing || isCommitting || !commitMessage.trim()
+    commitSubmitBtn.textContent = isCommitting ? 'Проверяем…' : 'Коммит'
     commitSubmitBtn.title = stagedCount > 0
       ? `Закоммитить подготовленные (${stagedCount})`
-      : 'Подготовить все изменения и закоммитить'
+      : 'Проверить файлы перед подготовкой и коммитом'
 
     if (commitFeedback && context.folderPath) {
       commitNotice.hidden = false
@@ -109,71 +128,51 @@ export function mountWorkspaceChangesView(
     syncCommitUi()
   })
 
-  commitBar.addEventListener('submit', event => {
+  commitBar.addEventListener('submit', async event => {
     event.preventDefault()
-    const folderPath = context.folderPath
-    const entries = summary?.entries ?? []
     const trimmed = commitMessage.trim()
-    if (!folderPath || !trimmed || entries.length === 0 || isCommitting || !window.api?.changes) return
-
-    const stagedCount = entries.filter(e => e.scope === 'staged').length
+    if (!summary?.entries.length || summary.mode !== 'git' || !context.folderPath || !trimmed ||
+        isCommitting || changing || !window.api?.changes?.commit) return
+    const target = review()
     isCommitting = true
     commitFeedback = ''
     commitFeedbackError = false
     syncCommitUi()
-
-    void (async () => {
-      try {
-        if (stagedCount === 0) {
-          const uniquePaths = [...new Set(entries.map(e => e.path))]
-          const stageRes = await window.api.changes!.stage(folderPath, uniquePaths)
-          if (destroyed) return
-          if (stageRes?.error) {
-            commitFeedback = stageRes.error
-            commitFeedbackError = true
-            isCommitting = false
-            syncCommitUi()
-            return
-          }
-        }
-        const res = await window.api.changes!.commit(folderPath, trimmed)
-        if (destroyed) return
-        if (res.error) {
-          commitFeedback = res.error
-          commitFeedbackError = true
-          isCommitting = false
-          syncCommitUi()
-          return
-        }
-        commitMessage = ''
-        commitFeedback = res.data?.sha ? `Коммит ${res.data.sha} создан` : 'Коммит создан'
-        commitFeedbackError = false
-        isCommitting = false
-        await refresh()
-      } catch (err) {
-        if (destroyed) return
-        commitFeedback = err instanceof Error ? err.message : 'Не удалось выполнить коммит.'
-        commitFeedbackError = true
+    try {
+      const result = await reviewedCommit(target, summary, trimmed)
+      if (!result || target.signal.aborted) return
+      if (result.error) throw new Error(result.error)
+      commitMessage = ''
+      commitFeedback = result.data?.sha ? `Коммит ${result.data.sha} создан` : 'Коммит создан'
+    } catch (error) {
+      if (target.signal.aborted) return
+      commitFeedback = error instanceof Error ? error.message : 'Не удалось создать коммит.'
+      commitFeedbackError = true
+    } finally {
+      if (!target.signal.aborted) {
         isCommitting = false
         syncCommitUi()
+        if (root.ownerDocument.activeElement === root.ownerDocument.body) commitInput.focus({ preventScroll: true })
+        void refresh()
       }
-    })()
+    }
   })
 
   commitBar.append(commitInput, commitSubmitBtn)
   footerSlot.append(commitBar, commitNotice)
   root.append(mainSlot, footerSlot)
   container.replaceChildren(root)
+  const replies = opts.owner ? mountReplyChanges(root, opts.owner.sessionId, opts.onOpenFile) : undefined
 
   const syncWatch = (folderPath?: string): void => {
     const clean = folderPath?.trim() || undefined
     if (watchedFolder === clean) return
     if (watchedFolder) {
-      window.api?.changes?.unwatch(watchedFolder)
+      window.api?.changes?.unwatch?.(watchedFolder)
     }
     watchedFolder = clean
     if (watchedFolder) {
-      window.api?.changes?.watch(watchedFolder)
+      window.api?.changes?.watch?.(watchedFolder)
     }
   }
 
@@ -187,7 +186,7 @@ export function mountWorkspaceChangesView(
       if (destroyed || req !== diffSeq) return
       if (res.error || !res.data) {
         selectedDiff = null
-        diffError = res.error || 'Не удалось загрузить diff.'
+        diffError = res.error || 'Не удалось загрузить сравнение.'
       } else {
         selectedDiff = res.data
       }
@@ -195,7 +194,7 @@ export function mountWorkspaceChangesView(
     } catch (err) {
       if (destroyed || req !== diffSeq) return
       selectedDiff = null
-      diffError = err instanceof Error ? err.message : 'Ошибка загрузки diff.'
+      diffError = err instanceof Error ? err.message : 'Ошибка загрузки сравнения.'
       render()
     }
   }
@@ -203,11 +202,11 @@ export function mountWorkspaceChangesView(
   const refresh = async (): Promise<void> => {
     const folderPath = context.folderPath
     const req = ++summarySeq
-    if (!folderPath || !window.api?.changes) {
+    if (!folderPath || !window.api?.changes?.getSummary) {
       summary = null
       selectedEntryId = null
       selectedDiff = null
-      listError = ''
+      listError = folderPath ? 'Просмотр изменений недоступен в этом режиме.' : ''
       opts.onCountChange?.(0)
       render()
       return
@@ -229,10 +228,12 @@ export function mountWorkspaceChangesView(
       const entries = summary.entries
       const currentSelected = entries.find(item => item.id === selectedEntryId) ?? entries[0]
       if (currentSelected) {
+        if (currentSelected.id !== selectedEntryId) selectedDiff = null
         selectedEntryId = currentSelected.id
         render()
         await loadDiffForEntry(currentSelected)
       } else {
+        diffSeq++
         selectedEntryId = null
         selectedDiff = null
         diffExpanded = false
@@ -256,19 +257,24 @@ export function mountWorkspaceChangesView(
   }
 
   const runChangeOp = async (fn: () => Promise<{ error?: string }>): Promise<void> => {
+    if (changing || isCommitting || destroyed || !root.isConnected) return
+    const signal = reviewLifetime.signal
+    changing = true
+    syncCommitUi()
     try {
-      const res = await fn()
-      if (destroyed) return
-      if (res?.error) {
-        listError = res.error
-        render()
-        return
-      }
+      const result = await fn()
+      if (signal.aborted) return
+      if (result?.error) throw new Error(result.error)
       await refresh()
-    } catch (err) {
-      if (!destroyed) {
-        listError = err instanceof Error ? err.message : 'Операция не выполнена.'
+    } catch (error) {
+      if (!signal.aborted) {
+        listError = error instanceof Error ? error.message : 'Операция не выполнена.'
         render()
+      }
+    } finally {
+      if (!signal.aborted) {
+        changing = false
+        syncCommitUi()
       }
     }
   }
@@ -276,11 +282,13 @@ export function mountWorkspaceChangesView(
   const renderEntryRow = (entry: WorkspaceChangeEntry, mode: 'git' | 'session'): HTMLLIElement => {
     const li = document.createElement('li')
     li.className = 'ws-change-item'
+    li.dataset.entry = entry.id
 
     const selectBtn = document.createElement('button')
     selectBtn.type = 'button'
     selectBtn.className = 'ws-change-row'
     selectBtn.dataset.active = String(entry.id === selectedEntryId)
+    if (entry.id === selectedEntryId) selectBtn.ariaCurrent = 'true'
 
     const status = changeBadge(entry.status)
 
@@ -324,6 +332,10 @@ export function mountWorkspaceChangesView(
     selectBtn.append(status, icon, textWrap, meta)
     selectBtn.title = entry.oldPath ? `Из «${entry.oldPath}» в «${entry.path}»` : entry.path
     selectBtn.addEventListener('click', () => {
+      if (entry.id === selectedEntryId && selectedDiff && !diffError) {
+        mainSlot.querySelector<HTMLElement>('.ws-diff-scroll')?.focus({ preventScroll: true })
+        return
+      }
       selectedEntryId = entry.id
       selectedDiff = null
       diffError = ''
@@ -360,29 +372,13 @@ export function mountWorkspaceChangesView(
       }
     }
 
-    let rowArmed = false
-    let rowArmTimer: number | undefined
     const discardBtn = document.createElement('button')
     discardBtn.type = 'button'
     discardBtn.className = 'ws-mini-btn ws-mini-danger'
-    const setDiscardArmed = (armed: boolean): void => {
-      rowArmed = armed
-      discardBtn.replaceChildren(controlIcon(armed ? 'complete' : 'revert'))
-      discardBtn.title = armed ? 'Подтвердить откат' : 'Откатить изменения'
-      discardBtn.ariaLabel = armed ? `Подтвердить откат ${entry.path}` : `Откатить ${entry.path}`
-      if (armed) discardBtn.dataset.armed = 'true'
-      else delete discardBtn.dataset.armed
-    }
-    setDiscardArmed(false)
-    discardBtn.addEventListener('click', () => {
-      if (!rowArmed) {
-        setDiscardArmed(true)
-        rowArmTimer = window.setTimeout(() => setDiscardArmed(false), 2400)
-        return
-      }
-      if (rowArmTimer !== undefined) window.clearTimeout(rowArmTimer)
-      void runChangeOp(() => window.api.changes!.discard(context.sessionId, context.folderPath!, entry.path, entry.scope, entry.status))
-    })
+    discardBtn.append(controlIcon('revert'))
+    discardBtn.title = 'Откатить изменения'
+    discardBtn.ariaLabel = `Откатить ${entry.path}`
+    discardBtn.addEventListener('click', () => void runChangeOp(() => reviewedDiscard(review(), entry)))
     actions.append(discardBtn)
 
     li.append(selectBtn, actions)
@@ -408,7 +404,7 @@ export function mountWorkspaceChangesView(
         void runChangeOp(() => window.api.changes!.unstage(context.folderPath!, entries.map(e => e.path)))
       })
       head.append(btn)
-    } else if (mode === 'git' && title === 'Изменения' && entries.length > 0) {
+    } else if (mode === 'git' && title !== 'Подготовлено' && entries.length > 0) {
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'ws-link-btn'
@@ -430,17 +426,32 @@ export function mountWorkspaceChangesView(
   }
 
   const commitMainRender = (children: HTMLElement[]): void => {
-    const prevList = mainSlot.querySelector<HTMLElement>('.ws-changes-list')
-    const prevListScroll = prevList?.scrollTop ?? 0
-    const prevDiffScrollEl = mainSlot.querySelector<HTMLElement>('.ws-diff-scroll, .ws-diff-hunks, .ws-changes-diff-pane')
-    const prevDiffScroll = prevDiffScrollEl?.scrollTop ?? 0
-
+    const scroll = (selector: string) => mainSlot.querySelector<HTMLElement>(selector)
+    const active = root.ownerDocument.activeElement as HTMLElement | null
+    const focused = active && mainSlot.contains(active) ? active : null
+    const prevEntry = focused?.closest<HTMLElement>('[data-entry]')?.dataset.entry
+    const action = focused?.getAttribute('aria-label') || focused?.title
+    const listTop = scroll('.ws-changes-list')?.scrollTop ?? 0
+    const prevDiff = scroll('.ws-diff-scroll')
+    const restore = selectedEntryId && selectedEntryId === mainSlot.dataset.comparison
+    const top = restore ? prevDiff?.scrollTop : 0
+    const left = restore ? prevDiff?.scrollLeft : 0
+    const offsets = restore ? [...mainSlot.querySelectorAll('.ws-hunk-lines')].map(el => el.scrollLeft) : []
+    mainSlot.dataset.comparison = selectedEntryId ?? ''
     mainSlot.replaceChildren(...children)
-
-    const nextList = mainSlot.querySelector<HTMLElement>('.ws-changes-list')
-    if (nextList && prevListScroll > 0) nextList.scrollTop = prevListScroll
-    const nextDiffScrollEl = mainSlot.querySelector<HTMLElement>('.ws-diff-scroll, .ws-diff-hunks, .ws-changes-diff-pane')
-    if (nextDiffScrollEl && prevDiffScroll > 0) nextDiffScrollEl.scrollTop = prevDiffScroll
+    const list = scroll('.ws-changes-list')
+    if (list) list.scrollTop = listTop
+    scroll('.ws-diff-scroll')?.scrollTo(left ?? 0, top ?? 0)
+    if (offsets.some(Boolean)) mainSlot.querySelectorAll('.ws-hunk-lines').forEach((el, i) => { el.scrollLeft = offsets[i] ?? 0 })
+    if (focused && !root.closest('[hidden], [inert]')) {
+      const row = prevEntry && [...mainSlot.querySelectorAll<HTMLElement>('[data-entry]')]
+        .find(el => el.dataset.entry === prevEntry)
+      const candidates = [...(row || mainSlot).querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+      const target = action && candidates.find(el => el.ariaLabel === action || el.title === action)
+      const fallback = prevEntry ? (row && row.querySelector<HTMLElement>('.ws-change-row')) || scroll('.ws-change-row[aria-current]')
+        : focused === prevDiff ? scroll('.ws-diff-scroll') : candidates.find(el => el.className === focused.className)
+      ;(target || fallback)?.focus({ preventScroll: true })
+    }
     syncCommitUi()
   }
 
@@ -468,9 +479,11 @@ export function mountWorkspaceChangesView(
         branchIcon.ariaHidden = 'true'
         const branchText = document.createElement('span')
         branchText.textContent = summary.branch || 'git'
+        modePill.title = 'Рабочая папка Git · ' + (summary.repoRoot ?? context.folderPath)
+        modePill.ariaLabel = 'Рабочая папка Git, ветка ' + branchText.textContent
         modePill.append(branchIcon, branchText)
       } else {
-        modePill.textContent = 'Сессия'
+        modePill.textContent = desktop ? 'За задачу' : 'Сессия'
       }
       info.append(modePill)
 
@@ -498,53 +511,38 @@ export function mountWorkspaceChangesView(
     const controls = document.createElement('div')
     controls.className = 'ws-toolbar-actions'
 
-    if (summary && (summary.hiddenNoiseCount ?? 0) > 0) {
-      const noiseBtn = document.createElement('button')
-      noiseBtn.type = 'button'
-      noiseBtn.className = 'ws-btn ws-btn-ghost'
-      noiseBtn.ariaPressed = String(includeNoise)
-      noiseBtn.textContent = includeNoise ? 'Скрыть служебные' : `+${summary.hiddenNoiseCount} скрыто`
-      noiseBtn.addEventListener('click', () => {
+    const extra: ContextMenuEntry[] = []
+    const secondary = (label: string, action: () => void, danger = false): void => {
+      if (desktop) {
+        extra.push({ label, danger, action })
+        return
+      }
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'ws-btn ' + (danger ? 'ws-btn-danger-ghost' : 'ws-btn-ghost')
+      button.textContent = label
+      button.addEventListener('click', action)
+      controls.append(button)
+    }
+    if (summary && (includeNoise || (summary.hiddenNoiseCount ?? 0) > 0)) {
+      secondary(includeNoise ? 'Скрыть служебные' : 'Показать служебные (' + summary.hiddenNoiseCount + ')', () => {
         includeNoise = !includeNoise
         void refresh()
       })
-      controls.append(noiseBtn)
     }
-
-    if (summary && summary.mode === 'session' && summary.gitInstalled && !summary.hasGitFolder) {
-      const gitBtn = document.createElement('button')
-      gitBtn.type = 'button'
-      gitBtn.className = 'ws-btn ws-btn-ghost'
-      gitBtn.textContent = 'Git init'
-      gitBtn.title = 'Инициализировать Git-репозиторий'
-      gitBtn.addEventListener('click', () => {
-        void runChangeOp(() => window.api.changes!.initRepo(context.folderPath!))
-      })
-      controls.append(gitBtn)
-    }
-
-    if (summary && summary.entries.length > 0 && window.api?.changes?.discardAll) {
-      const discardAllBtn = document.createElement('button')
-      discardAllBtn.type = 'button'
-      discardAllBtn.className = 'ws-btn ws-btn-danger-ghost'
-      discardAllBtn.textContent = armDiscardAll ? 'Откатить всё?' : 'Откатить всё'
-      if (armDiscardAll) discardAllBtn.dataset.armed = 'true'
-      discardAllBtn.addEventListener('click', () => {
-        if (!armDiscardAll) {
-          armDiscardAll = true
-          render()
-          if (armDiscardTimer !== undefined) window.clearTimeout(armDiscardTimer)
-          armDiscardTimer = window.setTimeout(() => {
-            armDiscardAll = false
-            if (!destroyed) render()
-          }, 2500)
-          return
+    if (summary?.mode === 'session' && summary.gitInstalled && !summary.hasGitFolder && window.api?.changes?.initRepo) {
+      secondary('Создать репозиторий Git…', async () => {
+        const { folder, signal } = review()
+        if (await askDecision({
+          title: 'Создать репозиторий Git?', subject: folder, signal, ownerDocument: root.ownerDocument,
+          detail: 'В этой папке появится локальный репозиторий. Файлы останутся на месте.', confirm: 'Создать'
+        }) && !signal.aborted && root.isConnected && !root.closest('[hidden], [inert]')) {
+          void runChangeOp(() => window.api.changes!.initRepo(folder))
         }
-        armDiscardAll = false
-        if (armDiscardTimer !== undefined) window.clearTimeout(armDiscardTimer)
-        void runChangeOp(() => window.api.changes!.discardAll!(context.sessionId, context.folderPath!, false))
       })
-      controls.append(discardAllBtn)
+    }
+    if (summary?.entries.length && window.api?.changes?.discardAll) {
+      secondary('Откатить всё…', () => void runChangeOp(() => reviewedDiscard(review())), true)
     }
 
     const refreshBtn = document.createElement('button')
@@ -555,6 +553,7 @@ export function mountWorkspaceChangesView(
     refreshBtn.append(controlIcon('refresh'))
     refreshBtn.addEventListener('click', () => void refresh())
     controls.append(refreshBtn)
+    if (extra.length) controls.append(moreButton('Действия с изменениями', () => extra))
 
     bar.append(info, controls)
 
@@ -563,6 +562,7 @@ export function mountWorkspaceChangesView(
       const errEl = document.createElement('div')
       errEl.className = 'ws-inline-notice'
       errEl.dataset.kind = 'error'
+      errEl.role = 'alert'
       errEl.textContent = listError
       children.push(errEl)
     }
@@ -579,7 +579,8 @@ export function mountWorkspaceChangesView(
     if (summary.entries.length === 0) {
       const clean = document.createElement('div')
       clean.className = 'ws-empty-state'
-      clean.textContent = summary.mode === 'git'
+      clean.textContent = summary.hiddenNoiseCount && !includeNoise ? 'Служебные файлы скрыты. Их можно показать в меню действий.'
+        : summary.mode === 'git'
         ? 'Рабочее дерево чистое — изменений нет.'
         : 'Изменений за эту сессию пока нет.'
       children.push(clean)
@@ -606,34 +607,23 @@ export function mountWorkspaceChangesView(
         entry: activeEntry,
         diff: selectedDiff,
         expanded: diffExpanded,
+        split, onSplit: desktop ? value => { split = value; render() } : undefined,
         onToggleExpand: () => {
           diffExpanded = !diffExpanded
           render()
         },
         onOpenFile: opts.onOpenFile,
-        onDiscardFile: async () => {
-          await runChangeOp(() => window.api.changes!.discard(
-            context.sessionId,
-            context.folderPath!,
-            activeEntry.path,
-            activeEntry.scope,
-            activeEntry.status
-          ))
-        },
-        onRevertHunk: async hunkIndex => {
-          await runChangeOp(() => window.api.changes!.revertHunk(
-            context.sessionId,
-            context.folderPath!,
-            activeEntry.path,
-            activeEntry.scope,
-            hunkIndex
-          ))
-        }
+        onDiscardFile: window.api?.changes?.discard ? () => runChangeOp(() => reviewedDiscard(review(), activeEntry)) : undefined,
+        onRevertHunk: window.api?.changes?.revertHunk ? hunkIndex => {
+          const diff = selectedDiff
+          if (!diff || diff.path !== activeEntry.path) return Promise.resolve()
+          return runChangeOp(() => reviewedDiscard(review(), activeEntry, { diff, index: hunkIndex }))
+        } : undefined
       })
     } else if (activeEntry) {
       const loadingDiff = document.createElement('div')
       loadingDiff.className = 'ws-empty-state'
-      loadingDiff.textContent = 'Загрузка diff…'
+      loadingDiff.textContent = 'Загрузка сравнения…'
       diffPane.append(loadingDiff)
     }
     body.append(diffPane)
@@ -645,9 +635,9 @@ export function mountWorkspaceChangesView(
         const staged = summary.entries.filter(e => e.scope === 'staged')
         const unstaged = summary.entries.filter(e => e.scope !== 'staged')
         if (staged.length > 0) listScroll.append(renderSection('Подготовлено', staged, 'git'))
-        if (unstaged.length > 0) listScroll.append(renderSection('Изменения', unstaged, 'git'))
+        if (unstaged.length > 0) listScroll.append(renderSection(desktop ? 'Рабочая папка' : 'Изменения', unstaged, 'git'))
       } else {
-        listScroll.append(renderSection('Изменённые файлы', summary.entries, 'session'))
+        listScroll.append(renderSection(desktop ? 'Изменения за задачу' : 'Изменённые файлы', summary.entries, 'session'))
       }
       body.append(listScroll)
     }
@@ -657,14 +647,23 @@ export function mountWorkspaceChangesView(
   }
 
   const unsubContext = subscribeWorkspaceContext(next => {
+    if (opts.owner && next.sessionId !== opts.owner.sessionId) return
     const changed = next.sessionId !== context.sessionId || next.folderPath !== context.folderPath
     context = next
     if (!changed) return
+    reviewLifetime.abort()
+    reviewLifetime = new AbortController()
+    isCommitting = changing = false
+    commitMessage = ''
     diffSeq++
     selectedEntryId = null
     selectedDiff = null
     diffExpanded = false
+    listError = diffError = ''
+    summary = null
+    includeNoise = false
     commitFeedback = ''
+    render()
     syncWatch(context.folderPath)
     void refresh()
   })
@@ -681,10 +680,13 @@ export function mountWorkspaceChangesView(
 
   return {
     refresh,
+    revealReply: replies?.reveal,
+    isSaving: () => isCommitting || changing,
     destroy: () => {
       destroyed = true
+      replies?.destroy()
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
-      if (armDiscardTimer !== undefined) window.clearTimeout(armDiscardTimer)
+      reviewLifetime.abort()
       syncWatch(undefined)
       unsubContext()
       unsubChanges()

@@ -7,7 +7,10 @@ import {
 } from '../../services/settingsService'
 import { statusWarning, type AppStatusSnapshot } from '../../../../shared/appStatus'
 import { formatByteSize } from '../../services/workspaceContext'
-import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
+import type { SettingsStatusState } from '../settings-controls'
+import type { UpdatePreferences } from '../../../../shared/updates'
+import { askDecision } from '../../decision-dialog'
+import { runUpdateAction } from '../../update-actions'
 
 const FALLBACK_APP_VERSION =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : '0.2.9'
@@ -61,6 +64,18 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   const debugDevToolsBtn = root.querySelector<HTMLButtonElement>('#settings-debug-devtools')
 
   const exportButton = root.querySelector<HTMLButtonElement>('#settings-export-archive')
+  const unavailable = (button: HTMLButtonElement | null, enabled: unknown): void => {
+    if (!button || enabled) return
+    button.disabled = true
+    button.title = 'Доступно только в приложении Zipply'
+  }
+  unavailable(debugOpenFolderBtn, window.api?.debug?.openFolder)
+  unavailable(debugClearBtn, window.api?.debug?.clearLogs)
+  unavailable(debugDevToolsBtn, window.api?.debug?.openDevTools)
+  unavailable(developerModeSwitch, window.api?.debug?.getStatus)
+  unavailable(updateButton, window.api?.updates?.check)
+  unavailable(serviceStatusBtn, window.api?.status?.getState)
+  unavailable(exportButton, window.api?.workspace?.exportArchive)
   exportButton?.addEventListener('click', async () => {
     exportButton.disabled = true
     try {
@@ -135,12 +150,18 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   })
 
   debugOpenFolderBtn?.addEventListener('click', async () => {
-    const ok = await window.api?.debug?.openFolder?.()
+    const ok = await window.api?.debug?.openFolder?.().catch(() => false)
     if (!ok) showStatus('Не удалось открыть папку логов', 'error')
   })
 
   debugClearBtn?.addEventListener('click', async () => {
-    const res = await window.api?.debug?.clearLogs?.()
+    if (!await askDecision({
+      title: 'Очистить логи отладки?', detail: 'Файлы журналов будут удалены без возможности восстановления.',
+      confirm: 'Очистить', danger: true
+    })) return
+    debugClearBtn.disabled = true
+    const res = await window.api?.debug?.clearLogs?.().catch(() => undefined)
+    debugClearBtn.disabled = false
     if (res?.ok) {
       await refreshDebugStatus()
       showStatus('Логи отладки очищены', 'success')
@@ -150,10 +171,14 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   })
 
   debugDevToolsBtn?.addEventListener('click', () => {
-    void window.api?.debug?.openDevTools?.()
+    void window.api?.debug?.openDevTools?.().catch(() => showStatus('Не удалось открыть инструменты разработчика.', 'error'))
   })
 
-  bindConfirmButton(resetButton, () => {
+  resetButton?.addEventListener('click', async () => {
+    if (!await askDecision({
+      title: 'Сбросить настройки?', confirm: 'Сбросить', danger: true,
+      detail: 'Оформление и параметры агента вернутся к исходным значениям. История чатов и файлы проектов сохранятся.'
+    })) return
     const defaults = resetAppSettings()
     if (!defaults) {
       showStatus('Не удалось сбросить настройки.', 'error')
@@ -166,6 +191,19 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
 
   let activeUpdateStatus = 'idle'
   let activeHasDirectDownload = false
+  let external = false
+  let activeVersion: string | null | undefined
+  let savingPreferences = false
+  function syncPreferenceControls(): void {
+    const unsupported = !window.api?.updates?.setPreferences
+    for (const control of [autoDownloadSwitch, autoInstallSwitch, channelStableBtn, channelBetaBtn]) {
+      if (!control) continue
+      const manual = external && control === autoInstallSwitch
+      control.disabled = savingPreferences || unsupported || manual
+      control.title = manual ? 'Этот пакет устанавливается средствами системы'
+        : unsupported ? 'Управление обновлениями доступно только в приложении Zipply' : ''
+    }
+  }
   const applyUpdateState = (state: {
     status: string
     channel?: 'stable' | 'beta'
@@ -185,6 +223,9 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   }): void => {
     activeUpdateStatus = state.status
     activeHasDirectDownload = Boolean(state.downloadUrl)
+    external = state.installMode === 'external'
+    activeVersion = state.latestVersion
+    syncPreferenceControls()
     const version = state.currentVersion?.trim() || FALLBACK_APP_VERSION
     if (appVersionEl) {
       appVersionEl.textContent = `Zipply ${version}`
@@ -198,8 +239,6 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
       autoDownloadSwitch.setAttribute('aria-checked', String(state.autoDownload))
     }
     if (autoInstallSwitch && typeof state.autoInstallOnQuit === 'boolean') {
-      autoInstallSwitch.disabled = state.installMode === 'external'
-      autoInstallSwitch.title = state.installMode === 'external' ? 'Этот пакет устанавливается средствами системы' : ''
       autoInstallSwitch.setAttribute('aria-checked', String(state.autoInstallOnQuit))
     }
     if (updateProgressWrap && updateProgressFill) {
@@ -304,45 +343,35 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   applyUpdateState({ status: 'idle', currentVersion: FALLBACK_APP_VERSION })
 
   updateDownloadBtn?.addEventListener('click', () => {
-    const updater = window.api?.updates
-    if (!updater) return
-    if (activeUpdateStatus === 'ready' && updater.installAndRestart) {
-      void updater.installAndRestart()
-      return
-    }
-    if (activeUpdateStatus === 'downloading') {
-      void updater.pause?.()
-      return
-    }
-    if (['available', 'paused', 'error'].includes(activeUpdateStatus) && activeHasDirectDownload && updater.download) {
-      void updater.download()
-      return
-    }
-    void updater.openDownload?.()
+    void runUpdateAction(
+      () => ({ status: activeUpdateStatus, version: activeVersion, direct: activeHasDirectDownload, external }),
+      applyUpdateState, message => showStatus(message, 'error')
+    )
   })
 
-  const changeChannel = (channel: 'stable' | 'beta'): void => {
-    void window.api?.updates?.setPreferences?.({ channel }).then(state => {
-      applyUpdateState(state)
-      return window.api?.status?.refresh()
-    }).catch(() => {})
+  const changePreferences = async (patch: Partial<UpdatePreferences>): Promise<void> => {
+    const save = window.api?.updates?.setPreferences
+    if (!save || savingPreferences) return
+    savingPreferences = true
+    syncPreferenceControls()
+    try {
+      applyUpdateState(await save(patch))
+      if (patch.channel) void window.api?.status?.refresh().catch(() => {})
+    } catch {
+      showStatus('Не удалось сохранить параметры обновлений. Попробуйте ещё раз.', 'error')
+    } finally {
+      savingPreferences = false
+      syncPreferenceControls()
+    }
   }
-  channelStableBtn?.addEventListener('click', () => {
-    changeChannel('stable')
-  })
-  channelBetaBtn?.addEventListener('click', () => {
-    changeChannel('beta')
-  })
-  autoDownloadSwitch?.addEventListener('click', () => {
-    const next = autoDownloadSwitch.getAttribute('aria-checked') !== 'true'
-    autoDownloadSwitch.setAttribute('aria-checked', String(next))
-    void window.api?.updates?.setPreferences?.({ autoDownload: next }).then(applyUpdateState).catch(() => {})
-  })
-  autoInstallSwitch?.addEventListener('click', () => {
-    const next = autoInstallSwitch.getAttribute('aria-checked') !== 'true'
-    autoInstallSwitch.setAttribute('aria-checked', String(next))
-    void window.api?.updates?.setPreferences?.({ autoInstallOnQuit: next }).then(applyUpdateState).catch(() => {})
-  })
+  channelStableBtn?.addEventListener('click', () => void changePreferences({ channel: 'stable' }))
+  channelBetaBtn?.addEventListener('click', () => void changePreferences({ channel: 'beta' }))
+  autoDownloadSwitch?.addEventListener('click', () => void changePreferences({
+    autoDownload: autoDownloadSwitch.getAttribute('aria-checked') !== 'true'
+  }))
+  autoInstallSwitch?.addEventListener('click', () => void changePreferences({
+    autoInstallOnQuit: autoInstallSwitch.getAttribute('aria-checked') !== 'true'
+  }))
 
   const applyServiceStatus = (st: AppStatusSnapshot): void => {
     if (serviceStatusDot) {
@@ -358,8 +387,11 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
     }
   }
   if (window.api?.status?.getState) {
-    void window.api.status.getState().then(applyServiceStatus).catch(() => {})
-    window.api.status.onStateChanged?.(applyServiceStatus)
+    let received = false
+    void window.api.status.getState().then(state => { if (!received) applyServiceStatus(state) }).catch(() => {
+      if (!received && serviceStatusLabel) serviceStatusLabel.textContent = 'Нет данных'
+    })
+    window.api.status.onStateChanged?.(status => { received = true; applyServiceStatus(status) })
   }
   serviceStatusBtn?.addEventListener('click', () => {
     const dlg = document.getElementById('app-status-dialog') as HTMLDialogElement | null
@@ -367,7 +399,11 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
   })
 
   if (window.api?.updates?.getState) {
-    void window.api.updates.getState().then(applyUpdateState).catch(() => {})
+    void window.api.updates.getState().then(state => {
+      if (activeUpdateStatus === 'idle' && !activeVersion) applyUpdateState(state)
+    }).catch(() => {
+      if (appVersionStatusEl) appVersionStatusEl.textContent = 'Не удалось получить состояние обновлений'
+    })
   }
   window.api?.updates?.onStateChanged?.(applyUpdateState)
 

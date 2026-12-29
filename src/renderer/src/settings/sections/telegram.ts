@@ -1,4 +1,5 @@
-import type { TelegramBotState } from '../../../../shared/telegram'
+import type { TelegramBotState, TelegramSettingsActionResult } from '../../../../shared/telegram'
+import { askDecision } from '../../decision-dialog'
 import type { SettingsStatusState } from '../settings-controls'
 
 export interface TelegramSectionDeps {
@@ -36,6 +37,47 @@ export function mountTelegramSection(deps: TelegramSectionDeps): TelegramSection
   const usersEmpty = root.querySelector<HTMLElement>('#settings-telegram-users-empty')
 
   let currentState: TelegramBotState | undefined
+  const telegram = window.api?.telegram
+  let inFlight = false
+  let revision = 0
+  const stopNote = 'Бот перестанет принимать сообщения. Задачи, запущенные через него, получат команду остановиться.'
+  const syncButtons = (): void => {
+    const locked = !telegram || inFlight
+    if (saveBtn) saveBtn.disabled = locked
+    if (enabledSwitch) enabledSwitch.disabled = locked || !currentState?.hasToken
+    if (clearBtn) clearBtn.disabled = locked || !currentState?.hasToken
+    if (generateCodeBtn) generateCodeBtn.disabled = locked || !currentState?.hasToken
+    for (const btn of usersList?.querySelectorAll('button') ?? []) btn.disabled = locked
+  }
+  syncButtons()
+  if (!telegram && statusDesc) statusDesc.textContent = 'Подключение доступно в приложении Zipply.'
+  const run = async (
+    send: () => Promise<TelegramSettingsActionResult>,
+    success: string,
+    failure: string
+  ): Promise<boolean> => {
+    if (!telegram || inFlight) return false
+    inFlight = true
+    const seq = ++revision
+    syncButtons()
+    try {
+      const result = await send()
+      if (result?.state && seq === revision) renderState(result.state)
+      if (!result?.ok || result.state?.status === 'error') {
+        showStatus(failure, 'error')
+        return false
+      }
+      showStatus(success, 'success')
+      return true
+    } catch {
+      // Service messages may contain a request URL with the bot token.
+      showStatus(failure, 'error')
+      return false
+    } finally {
+      inFlight = false
+      syncButtons()
+    }
+  }
   let countdownTimer: number | undefined
 
   const clearCountdown = (): void => {
@@ -74,7 +116,6 @@ export function mountTelegramSection(deps: TelegramSectionDeps): TelegramSection
     }
     if (enabledSwitch) {
       enabledSwitch.setAttribute('aria-checked', String(state.enabled))
-      enabledSwitch.disabled = !state.hasToken
     }
     if (statusTag) {
       statusTag.textContent = STATUS_LABELS[state.status]
@@ -83,17 +124,14 @@ export function mountTelegramSection(deps: TelegramSectionDeps): TelegramSection
       if (state.status === 'running' && state.botUsername) {
         statusDesc.textContent = `Активен бот @${state.botUsername}`
       } else if (state.status === 'error' && state.error) {
-        statusDesc.textContent = state.error
+        statusDesc.textContent = 'Не удалось подключиться. Проверьте токен и доступ к сети.'
       } else if (state.hasToken) {
         statusDesc.textContent = 'Включите тумблер, чтобы запустить опрос обновлений'
       } else {
-        statusDesc.textContent = 'Создайте бота через @BotFather и вставьте токен выше'
+        statusDesc.textContent = 'Создайте бота через @BotFather и вставьте токен ниже'
       }
     }
 
-    if (generateCodeBtn) {
-      generateCodeBtn.disabled = !state.hasToken
-    }
 
     if (pairCodeBox && pairCodeValue) {
       if (state.pairingCode && state.pairingCode.expiresAt > Date.now()) {
@@ -134,58 +172,64 @@ export function mountTelegramSection(deps: TelegramSectionDeps): TelegramSection
         unlinkBtn.type = 'button'
         unlinkBtn.textContent = 'Отвязать'
         unlinkBtn.addEventListener('click', async () => {
-          const res = await window.api?.telegram?.unlinkUser(user.userId)
-          if (res?.state) renderState(res.state)
-          showStatus('Аккаунт отвязан', 'neutral')
+          if (!telegram || inFlight) return
+          if (!await askDecision({
+            title: 'Отвязать аккаунт?',
+            subject: label.textContent || String(user.userId),
+            detail: 'Пользователь потеряет доступ к боту. Для повторной привязки понадобится новый код.',
+            confirm: 'Отвязать', danger: true
+          }) || !unlinkBtn.isConnected) return
+          await run(() => telegram.unlinkUser(user.userId), 'Аккаунт отвязан', 'Не удалось отвязать аккаунт.')
         })
 
         row.append(info, unlinkBtn)
         usersList.append(row)
       }
     }
+    syncButtons()
   }
 
   saveBtn?.addEventListener('click', async () => {
+    if (!telegram || inFlight) return
     const raw = tokenInput?.value.trim() || ''
     if (!raw) {
       showStatus('Введите токен бота от @BotFather', 'error')
       return
     }
-    saveBtn.disabled = true
+    if (currentState?.hasToken && !await askDecision({
+      title: 'Заменить токен?', detail: stopNote + ' После проверки нового токена бот запустится заново.',
+      confirm: 'Заменить'
+    })) return
+    if (tokenInput?.value.trim() !== raw || root.hidden) return
     showStatus('Проверка токена…', 'neutral')
-    try {
-      const res = await window.api?.telegram?.saveToken(raw)
-      if (res?.state) renderState(res.state)
-      if (res?.ok) {
-        if (tokenInput) tokenInput.value = ''
-        showStatus('Telegram-бот подключён', 'success')
-      } else {
-        showStatus(res?.error || 'Не удалось проверить токен', 'error')
-      }
-    } finally {
-      saveBtn.disabled = false
-    }
+    const ok = await run(() => telegram.saveToken(raw), 'Telegram-бот подключён',
+      'Не удалось подключить бота. Проверьте токен и доступ к сети.')
+    if (ok && tokenInput.value.trim() === raw) tokenInput.value = ''
   })
 
   clearBtn?.addEventListener('click', async () => {
-    const res = await window.api?.telegram?.clearToken()
-    if (res?.state) renderState(res.state)
-    if (tokenInput) tokenInput.value = ''
-    showStatus('Токен удалён', 'neutral')
+    if (!telegram || inFlight || !currentState?.hasToken) return
+    if (!await askDecision({
+      title: 'Удалить токен бота?', detail: stopNote + ' Для повторного подключения понадобится токен.',
+      confirm: 'Удалить токен', danger: true
+    }) || root.hidden) return
+    if (await run(() => telegram.clearToken(), 'Токен удалён', 'Не удалось удалить токен.') && tokenInput) {
+      tokenInput.value = ''
+    }
   })
 
   enabledSwitch?.addEventListener('click', async () => {
-    if (!currentState?.hasToken) return
+    if (!telegram || !currentState?.hasToken || inFlight) return
     const next = !currentState.enabled
-    const res = await window.api?.telegram?.setEnabled(next)
-    if (res?.state) renderState(res.state)
-    showStatus(next ? 'Telegram-бот запускается…' : 'Telegram-бот остановлен', 'neutral')
+    if (!next && !await askDecision({ title: 'Остановить бота?', detail: stopNote, confirm: 'Остановить' })) return
+    if (root.hidden || !currentState?.hasToken || currentState.enabled === next) return
+    await run(() => telegram.setEnabled(next), next ? 'Бот включён' : 'Бот остановлен',
+      'Не удалось изменить состояние бота. Повторите попытку.')
   })
 
   generateCodeBtn?.addEventListener('click', async () => {
-    const res = await window.api?.telegram?.generatePairCode()
-    if (res?.state) renderState(res.state)
-    showStatus('Код привязки создан на 5 минут', 'success')
+    if (!telegram || !currentState?.hasToken) return
+    await run(() => telegram.generatePairCode(), 'Код привязки создан', 'Не удалось создать код привязки.')
   })
 
   pairCodeCopyBtn?.addEventListener('click', async () => {
@@ -199,11 +243,20 @@ export function mountTelegramSection(deps: TelegramSectionDeps): TelegramSection
     }
   })
 
-  window.api?.telegram?.onStateChanged(renderState)
+  telegram?.onStateChanged(state => {
+    revision++
+    renderState(state)
+  })
 
   const refresh = async (): Promise<void> => {
-    const state = await window.api?.telegram?.getState()
-    if (state) renderState(state)
+    if (!telegram) return
+    const seq = revision
+    try {
+      const state = await telegram.getState()
+      if (state && seq === revision) renderState(state)
+    } catch {
+      if (seq === revision && statusDesc) statusDesc.textContent = 'Не удалось получить состояние бота.'
+    }
   }
 
   return { refresh }

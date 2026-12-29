@@ -36,7 +36,7 @@ export interface PreviewRenderOptions {
   readArchiveEntry?: (entryPath: string) => Promise<WorkspaceFilesResult<WorkspaceFilePreview>>
   readTextChunk?: (req: TextChunkQueryRequest) => Promise<WorkspaceFilesResult<TextChunkQueryResult>>
   onSaveText?: (nextText: string) => Promise<void>
-  onDirtyChange?: (dirty: boolean) => void
+  onDirtyChange?: (dirty: boolean, revision?: number) => void
   onOpenExternal?: () => void
   onReveal?: () => void
 }
@@ -281,6 +281,14 @@ export function renderPreviewContent(body: HTMLElement, opts: PreviewRenderOptio
       img.src = url
       img.alt = filePath
       img.title = 'Открыть в полном просмотре'
+      img.role = 'button'
+      img.tabIndex = 0
+      img.ariaLabel = 'Открыть изображение «' + fileName + '»'
+      img.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        img.click()
+      })
 
       const sizeText = formatByteSize(preview.size)
       img.addEventListener('click', () => {
@@ -297,6 +305,11 @@ export function renderPreviewContent(body: HTMLElement, opts: PreviewRenderOptio
       const meta = document.createElement('div')
       meta.className = 'ws-media-meta'
       meta.textContent = sizeText
+      img.addEventListener('error', () => {
+        img.hidden = true
+        meta.textContent = 'Не удалось прочитать изображение. Проверьте формат файла.'
+        meta.role = 'alert'
+      }, { once: true })
       img.addEventListener('load', () => {
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
           meta.textContent = `${img.naturalWidth} × ${img.naturalHeight} · ${sizeText}`
@@ -345,6 +358,10 @@ export function renderPreviewContent(body: HTMLElement, opts: PreviewRenderOptio
       const meta = document.createElement('div')
       meta.className = 'ws-media-meta'
       meta.textContent = sizeText
+      video.addEventListener('error', () => {
+        meta.textContent = 'Не удалось загрузить видео. Проверьте формат файла.'
+        meta.role = 'alert'
+      }, { once: true })
 
       trigger.addEventListener('click', () => {
         openMediaLightbox([{

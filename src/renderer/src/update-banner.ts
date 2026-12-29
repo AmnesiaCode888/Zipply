@@ -1,9 +1,11 @@
 import { renderReleaseNotes } from './release-notes'
+import { runUpdateAction } from './update-actions'
 
 function isValidHttpsUrl(raw: string | undefined): boolean {
   if (!raw) return false
   try {
-    return new URL(raw).protocol === 'https:'
+    const url = new URL(raw)
+    return url.protocol === 'https:' && !url.username && !url.password
   } catch {
     return false
   }
@@ -31,6 +33,7 @@ function initUpdateBanner(): void {
   let dismissedVersion: string | null = null
   let hasDetails = false
   let currentStatus = 'idle'
+  let external = false
   let hasDirectDownload = false
   let isMandatory = false
 
@@ -49,6 +52,8 @@ function initUpdateBanner(): void {
   }): void => {
     const version = state.latestVersion?.trim() || null
     currentStatus = state.status
+    subtitleEl?.removeAttribute('role')
+    external = state.installMode === 'external'
     hasDirectDownload = Boolean(state.downloadUrl)
     isMandatory = state.mandatory === true
     const visibleStatuses = ['available', 'downloading', 'paused', 'ready', 'installing']
@@ -70,6 +75,7 @@ function initUpdateBanner(): void {
     }
 
     activeVersion = version
+    banner.dataset.status = state.status
     if (dismissBtn) dismissBtn.hidden = isMandatory
 
     if (retry) {
@@ -102,6 +108,8 @@ function initUpdateBanner(): void {
     const notes = state.releaseNotes?.trim() || ''
     const validImages = (state.releaseImages ?? []).filter((src) => isValidHttpsUrl(src))
     hasDetails = Boolean(notes || validImages.length > 0)
+    actionBtn.disabled = state.status === 'installing' || (!hasDetails && state.status === 'downloading' && !updates.pause)
+    actionBtn.title = [titleEl.textContent, subtitleEl?.textContent].filter(Boolean).join(' · ')
 
     if (dialogTitle) {
       dialogTitle.textContent =
@@ -145,20 +153,12 @@ function initUpdateBanner(): void {
   }
 
   const triggerPrimaryAction = (): void => {
-    if (currentStatus === 'ready' && updates.installAndRestart) {
-      void updates.installAndRestart()
-      return
-    }
-    if (currentStatus === 'downloading') {
-      void updates.pause?.()
-      return
-    }
-    if (['available', 'paused', 'error'].includes(currentStatus) && hasDirectDownload && updates.download) {
-      void updates.download()
-      return
-    }
-    if (currentStatus === 'installing') return
-    void updates.openDownload?.()
+    void runUpdateAction(
+      () => ({ status: currentStatus, version: activeVersion, direct: hasDirectDownload, external }),
+      applyState, message => {
+        if (subtitleEl) { subtitleEl.role = 'alert'; subtitleEl.textContent = message }
+      }
+    )
   }
 
   downloadBtn?.addEventListener('click', triggerPrimaryAction)
@@ -186,7 +186,9 @@ function initUpdateBanner(): void {
     if (event.target === dialog) dialog.close()
   })
 
-  void updates.getState?.().then(applyState).catch(() => {})
+  void updates.getState?.().then(state => {
+    if (currentStatus === 'idle' && !activeVersion) applyState(state)
+  }).catch(() => {})
   updates.onStateChanged?.(applyState)
 }
 

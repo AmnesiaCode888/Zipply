@@ -70,6 +70,17 @@ function initAppStatusUi(): void {
   let bypassedMaintenance = false
   let current: AppStatusSnapshot | null = null
   let activeAnnouncement: AppAnnouncement | null = null
+  let revision = 0
+  let pending = false
+  const retryMessage = (button: HTMLElement | null): HTMLElement => {
+    const result = document.createElement('p')
+    result.className = 'app-status-failure'
+    result.role = 'alert'
+    result.hidden = true
+    button?.parentElement?.before(result)
+    return result
+  }
+  const errors = [retryMessage(dialogRefresh), retryMessage(overlayRetry)]
 
   const renderComponents = (container: HTMLElement | null, state: AppStatusSnapshot): void => {
     if (!container) return
@@ -152,7 +163,15 @@ function initAppStatusUi(): void {
         barMeta.hidden = !meta
       }
       if (barCta) {
-        const hasCta = state.mode === 'operational' && Boolean(activeAnnouncement?.ctaLabel && activeAnnouncement?.ctaUrl)
+        const url = activeAnnouncement?.ctaUrl
+        let valid = false
+        if (url) {
+          try {
+            const target = new URL(url)
+            valid = target.protocol === 'https:' && !target.username && !target.password
+          } catch { /* Hide malformed actions and keep the announcement available. */ }
+        }
+        const hasCta = state.mode === 'operational' && Boolean(activeAnnouncement?.ctaLabel && valid)
         barCta.hidden = !hasCta
         if (hasCta && activeAnnouncement?.ctaLabel) barCta.textContent = activeAnnouncement.ctaLabel
       }
@@ -168,7 +187,7 @@ function initAppStatusUi(): void {
       const previous = state.checkedAt !== null ? 'Последний известный статус — ' + MODE_TITLES[state.mode].toLowerCase() : ''
       dialogDesc.textContent = state.reachable
         ? [base, eta ? `Ожидаемое завершение: ${eta}` : ''].filter(Boolean).join(' · ')
-        : [previous, state.error].filter(Boolean).join(' · ')
+        : [previous, 'Не удалось получить новый статус. Повторите проверку позже.'].filter(Boolean).join(' · ')
       dialogDesc.hidden = !dialogDesc.textContent
     }
     renderComponents(dialogList, state)
@@ -195,7 +214,7 @@ function initAppStatusUi(): void {
     if (dialog && typeof dialog.showModal === 'function') dialog.showModal()
   })
   barCta?.addEventListener('click', () => {
-    if (activeAnnouncement?.ctaUrl) {
+    if (!barCta.hidden && activeAnnouncement?.ctaUrl) {
       try {
         const parsed = new URL(activeAnnouncement.ctaUrl)
         if (parsed.protocol === 'https:') window.open(parsed.toString(), '_blank', 'noopener,noreferrer')
@@ -213,14 +232,44 @@ function initAppStatusUi(): void {
   dialog?.addEventListener('click', (event) => {
     if (event.target === dialog) dialog.close()
   })
-  dialogRefresh?.addEventListener('click', () => {
-    dialogRefresh.disabled = true
-    void statusApi.refresh().then(render).finally(() => { dialogRefresh.disabled = false })
-  })
-  overlayRetry?.addEventListener('click', () => {
-    overlayRetry.disabled = true
-    void statusApi.refresh().then(render).finally(() => { overlayRetry.disabled = false })
-  })
+  const receive = (next: AppStatusSnapshot): void => {
+    revision++
+    errors.forEach(item => { item.hidden = true })
+    render(next)
+  }
+  const retry = async (): Promise<void> => {
+    if (pending || typeof statusApi.refresh !== 'function') return
+    const before = revision
+    pending = true
+    errors.forEach(item => { item.hidden = true })
+    for (const button of [dialogRefresh, overlayRetry]) {
+      if (!button) continue
+      button.disabled = true
+      button.textContent = 'Проверяем…'
+    }
+    try {
+      const result = await statusApi.refresh()
+      if (before === revision) receive(result)
+    } catch {
+      if (before !== revision) return
+      for (const item of errors) {
+        item.textContent = 'Не удалось получить статус. Проверьте подключение и повторите попытку.'
+        item.hidden = false
+      }
+    } finally {
+      pending = false
+      for (const button of [dialogRefresh, overlayRetry]) {
+        if (!button) continue
+        button.disabled = false
+        button.textContent = 'Проверить снова'
+      }
+    }
+  }
+  for (const button of [dialogRefresh, overlayRetry]) {
+    if (!button) continue
+    button.disabled = typeof statusApi.refresh !== 'function'
+    button.addEventListener('click', () => void retry())
+  }
   overlayBypass?.addEventListener('click', () => {
     bypassedMaintenance = true
     if (current) render(current)
@@ -232,8 +281,17 @@ function initAppStatusUi(): void {
   }, 30_000)
   window.addEventListener('beforeunload', () => window.clearInterval(timer), { once: true })
 
-  void statusApi.getState().then(render).catch(() => {})
-  statusApi.onStateChanged(render)
+  void statusApi.getState().then(state => {
+    if (!revision) receive(state)
+  }).catch(() => {
+    if (revision) return
+    if (dialogTitle) dialogTitle.textContent = 'Статус сервисов недоступен'
+    for (const item of errors) {
+      item.textContent = 'Не удалось проверить состояние сервисов.'
+      item.hidden = false
+    }
+  })
+  statusApi.onStateChanged?.(receive)
 }
 
 initAppStatusUi()

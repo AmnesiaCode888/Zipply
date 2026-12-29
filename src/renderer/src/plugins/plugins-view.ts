@@ -1,8 +1,10 @@
+import { reducedMotion as reducedMotionQuery } from '../motion-preference'
+import { askDecision } from '../decision-dialog'
+import { conflict, endpointLabel, editableCommand, reviewImport } from './import-review'
 import {
   MCP_PRESETS,
   isLikelySecretKey,
   normalizeMcpTrustPolicy,
-  parseMcpServersJson,
   splitCommandLineArgs,
   validateMcpHttpUrl,
   type McpKeyValueInput,
@@ -66,13 +68,10 @@ const TRUST_HINTS: Record<McpTrustPolicy, string> = {
 
 const POLICY_LABELS: Record<McpTrustPolicy, string> = {
   ask: 'Спрашивать',
-  read_only_auto: 'Чтение само',
+  read_only_auto: 'Чтение без запроса',
   trust: 'Доверие'
 }
 
-const reducedMotionQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-  ? window.matchMedia('(prefers-reduced-motion: reduce)')
-  : null
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -136,6 +135,7 @@ function scheduleSyncSegmentThumbs(root: HTMLElement): void {
 function setSegmentSelection(group: HTMLElement, value: string): void {
   for (const btn of group.querySelectorAll<HTMLButtonElement>('[role="radio"]')) {
     btn.setAttribute('aria-checked', String(btn.dataset.value === value))
+    btn.tabIndex = btn.dataset.value === value ? 0 : -1
   }
   syncSegmentThumb(group)
 }
@@ -158,8 +158,20 @@ function createSegments(
     btn.setAttribute('role', 'radio')
     btn.dataset.value = item.value
     btn.setAttribute('aria-checked', String(item.value === initialValue))
+    btn.tabIndex = item.value === initialValue ? 0 : -1
     group.append(btn)
   }
+  group.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    const buttons = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]:enabled')]
+    if (!buttons.length) return
+    event.preventDefault()
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : (index + (event.key === 'ArrowLeft' ? -1 : 1) + buttons.length) % buttons.length
+    buttons[next].focus()
+    buttons[next].click()
+  })
   group.addEventListener('click', (event) => {
     const target = (event.target as Element | null)?.closest<HTMLButtonElement>('[role="radio"]')
     const val = target?.dataset.value
@@ -183,17 +195,12 @@ function createAddButton(label: string, style: string): HTMLButtonElement {
   return button
 }
 
-function formatEndpointLine(server: McpServerPublicView): string {
-  if (server.transport === 'http') return server.url || ''
-  return [server.command || '', ...(server.args || [])].filter(Boolean).join(' ')
-}
-
 function formatStatusLabel(server: McpServerPublicView, testing: boolean): string {
   if (testing) return 'Проверка подключения…'
   const test = server.lastTest
   if (!server.enabled) return 'Отключён'
   if (!test || test.status === 'idle') return 'Готов · не проверялся'
-  if (test.status === 'error') return test.error || 'Ошибка подключения'
+  if (test.status === 'error') return 'Не удалось подключиться. Проверьте адрес и параметры авторизации.'
   const count = typeof test.toolCount === 'number' ? test.toolCount : (test.tools?.length ?? 0)
   return count > 0 ? `Подключён · ${count} инструментов` : 'Подключён · инструментов нет'
 }
@@ -218,10 +225,11 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   let statusTimer: number | undefined
   const testingIds = new Set<string>()
   const expandedToolsIds = new Set<string>()
-  const deleteConfirmTimers = new Map<string, number>()
+  const changing = new Set<string>()
+  let listVersion = 0
   const cardRegistry = new Map<string, ServerCardHandles>()
 
-  // --- Topbar pill (consistent with #settings-workspace) ---
+  // The dialog header remains reachable when the list or editor scrolls.
   const topbarWrap = el('div', 'plugins-topbar-wrap')
   const topbar = el('div', 'plugins-topbar window-panel')
   const topbarLabel = el('span', 'plugins-topbar-label', 'Плагины')
@@ -238,7 +246,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   const main = el('div', 'plugins-main')
   const header = el('header', 'plugins-header')
   const headerTitle = el('div', 'plugins-header-title')
-  const heading = el('h2', 'plugins-title', 'MCP-серверы')
+  const heading = el('h2', 'plugins-title', 'Подключения')
   const subtitle = el('p', 'plugins-subtitle')
   headerTitle.append(heading, subtitle)
 
@@ -357,6 +365,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   bearerInput.placeholder = 'Вставьте токен доступа…'
   bearerInput.autocomplete = 'off'
   bearerInput.spellcheck = false
+  bearerInput.ariaLabel = 'Токен доступа'
   const bearerToggle = el('button', 'settings-secret-toggle', 'Показать')
   bearerToggle.type = 'button'
   bearerToggle.addEventListener('click', () => {
@@ -415,11 +424,12 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   cmdFolderBtn.id = 'plugins-command-pick-folder'
   cmdFolderBtn.type = 'button'
   cmdFolderBtn.title = 'Выбрать папку и добавить её в команду'
+  cmdFolderBtn.disabled = !window.api?.workspace?.selectFolder
   cmdFolderBtn.addEventListener('click', async () => {
-    const picked = await window.api?.workspace?.selectFolder?.()
+    const picked = await pickFolder(cmdFolderBtn)
     if (!picked) return
     const cur = cmdInput.value.trim()
-    const quoted = /\s/.test(picked) ? `"${picked}"` : picked
+    const quoted = editableCommand({ transport: 'stdio', command: picked })
     if (!cur) {
       cmdInput.value = `npx -y @modelcontextprotocol/server-filesystem ${quoted}`
     } else if (/\s\.$/.test(cur)) {
@@ -453,8 +463,9 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   cwdInput.spellcheck = false
   const cwdPickBtn = el('button', 'settings-action-btn settings-action-subtle', 'Обзор…')
   cwdPickBtn.type = 'button'
+  cwdPickBtn.disabled = !window.api?.workspace?.selectFolder
   cwdPickBtn.addEventListener('click', async () => {
-    const picked = await window.api?.workspace?.selectFolder?.()
+    const picked = await pickFolder(cwdPickBtn)
     if (picked) cwdInput.value = picked
   })
   cwdInputRow.append(cwdInput, cwdPickBtn)
@@ -487,7 +498,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     'Политика доверия MCP',
     [
       { value: 'ask', label: 'Спрашивать' },
-      { value: 'read_only_auto', label: 'Чтение само' },
+      { value: 'read_only_auto', label: 'Чтение без запроса' },
       { value: 'trust', label: 'Доверять' }
     ],
     'ask',
@@ -509,11 +520,12 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   formCancelBtn.id = 'plugins-form-cancel'
   formCancelBtn.type = 'button'
   const formSaveBtn = el('button', 'settings-action-btn settings-action-primary', 'Сохранить')
+  const activationNote = el('p', 'settings-row-desc', 'Сервер будет выключен. Включить его можно в списке подключений.')
   formSaveBtn.id = 'plugins-form-save'
   formSaveBtn.type = 'button'
   formFooter.append(formCancelBtn, formSaveBtn)
 
-  formPane.append(transportRow, nameRow, httpFields, stdioFields, trustRow, formErrorCollapse.shell, formFooter)
+  formPane.append(transportRow, nameRow, httpFields, stdioFields, trustRow, activationNote, formErrorCollapse.shell, formFooter)
 
   // JSON Import Pane
   const jsonPane = el('div', 'plugins-json-pane')
@@ -523,24 +535,27 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   const jsonDesc = el(
     'p',
     'settings-row-desc',
-    'Поддерживается формат Claude Desktop, Cursor, Windsurf и VS Code ({ "mcpServers": { ... } }). Секретные токены будут зашифрованы.'
+    'Вставьте конфигурацию Claude Desktop, Cursor или VS Code. Сверьте адреса и команды перед добавлением.'
   )
   const jsonInput = el('textarea', 'settings-textarea plugins-json-input')
   jsonInput.id = 'plugins-json-input'
   jsonInput.rows = 7
   jsonInput.spellcheck = false
+  jsonInput.ariaLabel = 'Конфигурация серверов в формате JSON'
   jsonInput.placeholder = '{\n  "mcpServers": {\n    "context7": {\n      "url": "https://mcp.context7.com/mcp"\n    }\n  }\n}'
 
   const jsonPreviewCollapse = createCollapse('plugins-collapse-gap-sm')
   setCollapseOpen(jsonPreviewCollapse.shell, false)
   const jsonPreview = el('div', 'plugins-json-preview')
   jsonPreview.id = 'plugins-json-preview'
+  jsonPreview.role = 'status'
   jsonPreviewCollapse.inner.append(jsonPreview)
 
   const jsonFooter = el('div', 'plugins-editor-footer')
   const jsonCancelBtn = el('button', 'settings-action-btn', 'Отмена')
   jsonCancelBtn.type = 'button'
-  const jsonSubmitBtn = el('button', 'settings-action-btn settings-action-primary', 'Импортировать')
+  const jsonSubmitBtn = el('button', 'settings-action-btn settings-action-primary', 'Добавить выключенными')
+  jsonSubmitBtn.disabled = true
   jsonSubmitBtn.id = 'plugins-json-submit'
   jsonSubmitBtn.type = 'button'
   jsonFooter.append(jsonCancelBtn, jsonSubmitBtn)
@@ -585,7 +600,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   const serverList = el('div', 'plugins-server-list')
   serverList.id = 'plugins-server-list'
 
-  inner.append(header, statusBar, editorCard, emptyCard, summaryBar, inlinePresetsCollapse.shell, serverList)
+  inner.append(header, statusBar, editorCard, summaryBar, serverList, emptyCard, inlinePresetsCollapse.shell)
   scrollWrap.append(inner)
   main.append(scrollWrap)
   host.append(topbarWrap, main)
@@ -632,18 +647,19 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
       keyInput.placeholder = keyPlaceholder
       keyInput.autocomplete = 'off'
       keyInput.spellcheck = false
-
+      keyInput.ariaLabel = keyPlaceholder
       const valInput = el('input', 'settings-input plugins-kv-val')
       valInput.type = row.isSecret ? 'password' : 'text'
       valInput.value = row.value
       valInput.placeholder = row.hasExistingSecret ? 'Сохранён — введите новый' : (row.isSecret ? 'Секретное значение' : 'Значение')
       valInput.autocomplete = 'off'
+      valInput.ariaLabel = 'Значение поля ' + (row.key || String(i + 1))
       valInput.spellcheck = false
 
       const secretBtn = el('button', 'settings-action-btn settings-action-subtle plugins-kv-secret')
       secretBtn.type = 'button'
       secretBtn.setAttribute('aria-pressed', String(row.isSecret))
-      secretBtn.title = row.isSecret ? 'Хранится зашифрованным' : 'Обычное значение'
+      secretBtn.title = secretBtn.ariaLabel = 'Хранить значение как секрет'
       secretBtn.append(createIcon('icon-lock'))
 
       const removeBtn = el('button', 'settings-action-btn settings-action-subtle plugins-kv-remove')
@@ -653,6 +669,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
 
       keyInput.addEventListener('input', () => {
         row.key = keyInput.value
+        valInput.ariaLabel = 'Значение поля ' + (row.key || String(i + 1))
         if (!row.hasExistingSecret && isLikelySecretKey(row.key)) {
           row.isSecret = true
           valInput.type = 'password'
@@ -695,6 +712,10 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   }
 
   function syncAuthUi(): void {
+    if (authMode !== 'bearer') {
+      bearerInput.type = 'password'
+      bearerToggle.textContent = 'Показать'
+    }
     setCollapseOpen(bearerCollapse.shell, authMode === 'bearer')
     setCollapseOpen(customHeadersCollapse.shell, authMode === 'custom')
     bearerMeta.hidden = !(authMode === 'bearer' && bearerHasStored && !bearerCleared)
@@ -718,6 +739,10 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   function setEditorMode(next: EditorMode): void {
     editorCard.dataset.editorMode = next
     setSegmentSelection(modeSegments, next)
+    if (next === 'json') {
+      bearerInput.type = 'password'
+      bearerToggle.textContent = 'Показать'
+    }
     formPane.hidden = next !== 'form'
     jsonPane.hidden = next !== 'json'
     const nextTitle = next === 'json'
@@ -749,7 +774,23 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     }
   }
 
+  let editorRevision = 0
+  async function pickFolder(button: HTMLButtonElement): Promise<string | undefined> {
+    const revision = editorRevision
+    button.disabled = true
+    try {
+      const picked = await window.api?.workspace?.selectFolder?.()
+      if (revision === editorRevision && editorOpen && transport === 'stdio' && !formPane.hidden) return picked || undefined
+    } catch {
+      if (revision === editorRevision) setFormError('Не удалось выбрать папку. Проверьте доступ и повторите.')
+    } finally { button.disabled = false }
+    return undefined
+  }
+
   function openEditorForm(seed?: McpServerUpsertInput, existing?: McpServerPublicView): void {
+    if (saving) return
+    activationNote.hidden = !!existing
+    modeSegments.hidden = !!existing
     editingId = existing?.id
     editingExisting = existing
     showEditor()
@@ -788,9 +829,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
       setAuthMode('none')
     }
 
-    const rawCmd = source?.transport === 'stdio'
-      ? [source.command || '', ...(source.args || [])].filter(Boolean).join(' ')
-      : ''
+    const rawCmd = source?.transport === 'stdio' ? editableCommand(source) : ''
     cmdInput.value = rawCmd
     cwdInput.value = source?.cwd ?? ''
     const srcEnv = existing?.env ?? seed?.env ?? []
@@ -822,9 +861,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   }
 
   function openJsonEditor(): void {
-    editingId = undefined
-    editingExisting = undefined
-    showEditor()
+    openEditorForm()
     setEditorMode('json')
   }
 
@@ -832,6 +869,9 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   let listScrollTop = 0
 
   function showEditor(): void {
+    editorRevision++
+    closeBtn.ariaLabel = closeBtn.title = 'Вернуться к подключениям'
+    showStatus('')
     returnTo = host.querySelector<HTMLButtonElement>('button:focus')
     listScrollTop = scrollWrap.scrollTop
     scrollWrap.scrollTop = 0
@@ -843,6 +883,17 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   }
 
   function closeEditor(): void {
+    editorRevision++
+    closeBtn.ariaLabel = closeBtn.title = 'Вернуться в чат'
+    jsonInput.value = ''
+    jsonPreview.replaceChildren()
+    bearerInput.value = ''
+    bearerInput.type = 'password'
+    customHeaders = []
+    envRows = []
+    customHeadersList.replaceChildren()
+    envList.replaceChildren()
+    urlInput.value = cmdInput.value = cwdInput.value = ''
     editorOpen = false
     editorCard.hidden = true
     editorCard.inert = true
@@ -905,14 +956,21 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
         payload = {
           ...(editingId ? { id: editingId } : {}),
           name: nameInput.value.trim() || undefined,
-          enabled: editingExisting?.enabled ?? true,
+          enabled: editingExisting?.enabled ?? false,
           transport: 'http',
           trustPolicy,
           url: check.url,
           headers: buildHeadersForSave()
         }
       } else {
-        const split = splitCommandLineArgs(cmdInput.value.trim())
+        let split: ReturnType<typeof splitCommandLineArgs>
+        try {
+          split = splitCommandLineArgs(cmdInput.value.trim())
+        } catch {
+          setFormError('Проверьте кавычки и переносы строк в команде.')
+          cmdInput.focus()
+          return
+        }
         if (!split.command) {
           setFormError('Укажите команду запуска локального сервера.')
           cmdInput.focus()
@@ -921,7 +979,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
         payload = {
           ...(editingId ? { id: editingId } : {}),
           name: nameInput.value.trim() || undefined,
-          enabled: editingExisting?.enabled ?? true,
+          enabled: editingExisting?.enabled ?? false,
           transport: 'stdio',
           trustPolicy,
           command: split.command,
@@ -931,69 +989,97 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
         }
       }
 
+      if (conflict(payload, servers)) {
+        setFormError('Это имя уже занято. Укажите другое название или измените существующее подключение.')
+        nameInput.focus()
+        return
+      }
+      if (editingExisting?.enabled && !await askDecision({
+        title: 'Изменить активное подключение?', subject: endpointLabel(payload),
+        detail: TRUST_HINTS[trustPolicy] + ' Новые параметры применятся при следующем подключении.',
+        confirm: 'Сохранить'
+      })) return
       saving = true
+      editorSurface.inert = true
+      editorSurface.ariaBusy = 'true'
       formSaveBtn.disabled = true
       const saved = await saveMcpServer(payload)
+      listVersion++
+      servers = servers.some(server => server.id === saved.id)
+        ? servers.map(server => server.id === saved.id ? saved : server) : [...servers, saved]
       closeEditor()
-      await refreshList()
-      showStatus(`Сервер «${saved.name}» сохранён.`, 'success')
-    } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'Не удалось сохранить MCP-сервер.')
+      renderList()
+      showStatus(saved.enabled ? 'Изменения сохранены.' : 'Сервер сохранён и выключен.', 'success')
+    } catch {
+      setFormError('Не удалось сохранить сервер. Проверьте настройки подключения и повторите попытку.')
     } finally {
       saving = false
       formSaveBtn.disabled = false
+      editorSurface.inert = false
+      editorSurface.ariaBusy = 'false'
     }
   }
 
-  function updateJsonPreview(): void {
+  function updateJsonPreview(): string | undefined {
     const raw = jsonInput.value.trim()
-    if (!raw) {
-      setCollapseOpen(jsonPreviewCollapse.shell, false)
-      jsonPreview.textContent = ''
-      delete jsonPreview.dataset.state
-      return
-    }
-    setCollapseOpen(jsonPreviewCollapse.shell, true)
+    jsonSubmitBtn.disabled = true
+    jsonPreview.replaceChildren()
+    setCollapseOpen(jsonPreviewCollapse.shell, !!raw)
+    if (!raw) return
     try {
-      const parsed = parseMcpServersJson(raw)
+      const review = reviewImport(raw, servers)
       jsonPreview.dataset.state = 'ready'
-      const secretCount = parsed.servers.reduce((acc, srv) => {
-        const hCount = (srv.headers || []).filter(h => h.isSecret && h.value).length
-        const eCount = (srv.env || []).filter(e => e.isSecret && e.value).length
-        return acc + hCount + eCount
-      }, 0)
-      const names = parsed.servers.map(s => `${s.name} (${s.transport === 'http' ? 'URL' : 'Команда'})`).join(', ')
-      const lines = [
-        `Найдено серверов: ${parsed.servers.length} — ${names}`,
-        secretCount > 0 ? `Секретных полей к шифрованию: ${secretCount}` : ''
-      ].filter(Boolean)
-      if (parsed.warnings.length > 0) lines.push(parsed.warnings[0])
-      jsonPreview.textContent = lines.join(' · ')
+      jsonPreview.append(el('strong', '', 'Будет добавлено · ' + review.entries.length))
+      for (const entry of review.entries) {
+        const row = el('div', 'plugins-review-row')
+        row.append(el('span', '', entry.name), el('code', '', entry.endpoint))
+        jsonPreview.append(row)
+      }
+      if (review.skipped) jsonPreview.append(el('p', '', 'Пропущено некорректных записей · ' + review.skipped))
+      if (review.privateFields) jsonPreview.append(el('p', '', 'Скрыто секретных полей · ' + review.privateFields))
+      jsonPreview.append(el('p', '', 'Запуск отключён. Для инструментов потребуется подтверждение.'))
+      jsonSubmitBtn.disabled = saving
+      return review.json
     } catch (error) {
       jsonPreview.dataset.state = 'error'
       jsonPreview.textContent = error instanceof Error ? error.message : 'Некорректный JSON'
+      return undefined
     }
   }
 
   async function handleJsonImport(): Promise<void> {
-    if (saving) return
+    if (saving || !editorOpen || jsonPane.hidden) return
+    const reviewed = updateJsonPreview()
+    if (!reviewed) return
+    let retryable = false
     try {
       saving = true
+      editorSurface.ariaBusy = 'true'
+      editorSurface.inert = true
       jsonSubmitBtn.disabled = true
-      const result = await importMcpJson(jsonInput.value)
+      // IPC imports update existing connections by name. Check again in case
+      // the list changed while the user was editing the pasted JSON.
+      const current = await loadMcpSnapshot()
+      if (!editorOpen || !active) return
+      servers = current.servers
+      renderList()
+      if (reviewed !== updateJsonPreview()) return
+      const result = await importMcpJson(reviewed)
       servers = result.snapshot.servers
-      jsonInput.value = ''
-      updateJsonPreview()
+      listVersion++
       closeEditor()
       renderList()
-      showStatus(`Импортировано серверов: ${result.importedIds.length}.`, 'success')
-    } catch (error) {
+      showStatus('Добавлено серверов · ' + result.importedIds.length + '. Включите нужные в списке.', 'success')
+    } catch {
+      retryable = true
       setCollapseOpen(jsonPreviewCollapse.shell, true)
       jsonPreview.dataset.state = 'error'
-      jsonPreview.textContent = error instanceof Error ? error.message : 'Ошибка импорта JSON.'
+      jsonPreview.textContent = 'Не удалось сохранить подключения. Проверьте список и повторите импорт.'
     } finally {
       saving = false
-      jsonSubmitBtn.disabled = false
+      editorSurface.inert = false
+      editorSurface.ariaBusy = 'false'
+      jsonSubmitBtn.disabled = !retryable && jsonPreview.dataset.state === 'error'
     }
   }
 
@@ -1054,7 +1140,6 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
 
     const deleteBtn = el('button', 'settings-action-btn settings-action-subtle settings-action-danger plugins-server-delete', 'Удалить')
     deleteBtn.type = 'button'
-    deleteBtn.dataset.confirming = 'false'
 
     actions.append(testBtn, toolsBtn, editBtn, deleteBtn)
 
@@ -1071,22 +1156,31 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
 
     switchBtn.addEventListener('click', async () => {
       const srv = lookupServer()
-      if (!srv) return
-      switchBtn.disabled = true
+      if (!srv || changing.has(serverId) || testingIds.has(serverId)) return
+      if (!srv.enabled && !await askDecision({
+        title: 'Включить «' + srv.name + '»?', subject: endpointLabel(srv),
+        detail: (srv.transport === 'stdio' ? 'Проверка и вызовы могут запускать локальную команду. ' : '') +
+          TRUST_HINTS[srv.trustPolicy], confirm: 'Включить'
+      })) return
+      if (!active || lookupServer() !== srv) return
+      changing.add(serverId)
+      patchServerCard(handles, srv)
       try {
         const updated = await toggleMcpServer(srv.id, !srv.enabled)
         servers = servers.map(s => (s.id === updated.id ? updated : s))
         renderList()
       } catch (error) {
-        showStatus(error instanceof Error ? error.message : 'Не удалось изменить состояние.', 'error')
+        showStatus('Не удалось изменить состояние. Попробуйте ещё раз.', 'error')
       } finally {
-        switchBtn.disabled = false
+        changing.delete(serverId)
+        const current = lookupServer()
+        if (current) patchServerCard(handles, current)
       }
     })
 
     testBtn.addEventListener('click', async () => {
       const srv = lookupServer()
-      if (!srv) return
+      if (!srv?.enabled || changing.has(serverId) || testingIds.has(serverId)) return
       testingIds.add(srv.id)
       renderList()
       try {
@@ -1097,13 +1191,13 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
           expandedToolsIds.add(srv.id)
           showStatus(`«${updated.name}» подключён.`, 'success')
         } else if (updated.lastTest?.error) {
-          showStatus(updated.lastTest.error, 'error')
+          showStatus('Проверьте параметры подключения и повторите проверку.', 'error')
         }
         renderList()
       } catch (error) {
         testingIds.delete(srv.id)
         renderList()
-        showStatus(error instanceof Error ? error.message : 'Ошибка проверки сервера.', 'error')
+        showStatus('Сервер не ответил. Проверьте подключение и повторите попытку.', 'error')
       }
     })
 
@@ -1121,26 +1215,26 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
 
     deleteBtn.addEventListener('click', async () => {
       const srv = lookupServer()
-      if (!srv) return
-      if (deleteBtn.dataset.confirming !== 'true') {
-        deleteBtn.dataset.confirming = 'true'
-        deleteBtn.textContent = 'Удалить?'
-        const timer = window.setTimeout(() => {
-          deleteBtn.dataset.confirming = 'false'
-          deleteBtn.textContent = 'Удалить'
-          deleteConfirmTimers.delete(srv.id)
-        }, 3000)
-        deleteConfirmTimers.set(srv.id, timer)
-        return
+      if (!srv || changing.has(serverId) || testingIds.has(serverId) || !await askDecision({
+        title: 'Удалить подключение?', subject: srv.name,
+        detail: 'Настройки и сохранённые ключи исчезнут из списка. Программа на диске останется.',
+        confirm: 'Удалить', danger: true
+      }) || !active || lookupServer() !== srv) return
+      changing.add(serverId)
+      patchServerCard(handles, srv)
+      try {
+        if (!await deleteMcpServer(srv.id)) throw new Error('Rejected')
+        servers = servers.filter(item => item.id !== srv.id)
+        removeCardSmoothly(srv.id)
+        syncSummaryAndEmptyState()
+        showStatus('Подключение удалено.', 'neutral')
+        addTopBtn.focus({ preventScroll: true })
+      } catch {
+        showStatus('Не удалось удалить подключение. Повторите попытку.', 'error')
+      } finally {
+        changing.delete(serverId)
+        if (lookupServer() === srv) patchServerCard(handles, srv)
       }
-      const prevTimer = deleteConfirmTimers.get(srv.id)
-      if (prevTimer) window.clearTimeout(prevTimer)
-      deleteConfirmTimers.delete(srv.id)
-      await deleteMcpServer(srv.id)
-      servers = servers.filter(item => item.id !== srv.id)
-      removeCardSmoothly(srv.id)
-      syncSummaryAndEmptyState()
-      showStatus(`Сервер «${srv.name}» удалён.`, 'neutral')
     })
 
     const handles: ServerCardHandles = {
@@ -1175,14 +1269,16 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     handles.switchBtn.setAttribute('aria-checked', String(server.enabled))
     handles.switchBtn.setAttribute('aria-label', `${server.enabled ? 'Выключить' : 'Включить'} ${server.name}`)
 
-    handles.endpoint.textContent = formatEndpointLine(server)
+    handles.endpoint.textContent = endpointLabel(server)
     handles.statusText.textContent = formatStatusLabel(server, testing)
 
     handles.testBtn.textContent = testing ? 'Проверка…' : 'Проверить'
-    handles.testBtn.disabled = testing || !isElectronMcpAvailable()
-    if (!isElectronMcpAvailable()) {
-      handles.testBtn.title = 'Проверка подключения доступна в desktop-приложении Zipply'
-    }
+    const pending = testing || changing.has(server.id)
+    handles.switchBtn.disabled = handles.editBtn.disabled = handles.deleteBtn.disabled = pending
+    handles.card.ariaBusy = String(pending)
+    handles.testBtn.disabled = pending || !isElectronMcpAvailable() || !server.enabled
+    handles.testBtn.title = !server.enabled ? 'Сначала включите сервер'
+      : !isElectronMcpAvailable() ? 'Проверка доступна только в приложении Zipply' : 'Проверить подключение'
 
     const tools = server.lastTest?.tools ?? []
     if (tools.length > 0) {
@@ -1220,7 +1316,7 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   function syncSummaryAndEmptyState(): void {
     const hasServers = servers.length > 0
     subtitle.textContent = hasServers
-      ? 'Подключение внешних сервисов, баз данных и инструментов'
+      ? 'Серверы MCP добавляют инструменты для работы с проектами.'
       : 'Подключите первый сервер вручную или выберите шаблон.'
     emptyCard.hidden = hasServers
     summaryBar.hidden = !hasServers
@@ -1259,17 +1355,27 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   }
 
   async function refreshList(): Promise<void> {
+    const revision = ++listVersion
     try {
       const snapshot = await loadMcpSnapshot()
+      if (revision !== listVersion) return
       servers = snapshot.servers
       renderList()
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось загрузить список MCP-серверов.', 'error')
+      if (revision === listVersion) showStatus('Не удалось загрузить список. Откройте плагины ещё раз.', 'error')
     }
   }
 
+  host.closest('dialog')?.addEventListener('cancel', event => {
+    if (!active || !(editorOpen || saving)) return
+    event.preventDefault()
+    if (!saving) closeEditor()
+  }, true)
+
   // --- Wire primary events ---
   closeBtn.addEventListener('click', () => {
+    if (saving) return
+    if (editorOpen) { closeEditor(); return }
     window.dispatchEvent(new CustomEvent('zipply:set-section', { detail: { section: 'workspace' } }))
   })
   addTopBtn.addEventListener('click', () => openEditorForm())
@@ -1285,7 +1391,9 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
   })
 
   window.addEventListener('keydown', (event) => {
-    if (!active || event.key !== 'Escape' || event.defaultPrevented) return
+    if (!active || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        document.querySelector('.decision-dialog[open]')) return
+    if (saving) { event.preventDefault(); return }
     if (editorOpen) {
       event.preventDefault()
       closeEditor()
@@ -1305,8 +1413,8 @@ export function mountPluginsWorkspace(host: HTMLElement): PluginsWorkspaceHandle
     },
     deactivate(): void {
       active = false
-      for (const timer of deleteConfirmTimers.values()) window.clearTimeout(timer)
-      deleteConfirmTimers.clear()
+      listVersion++
+      if (editorOpen && !saving) closeEditor()
       host.hidden = true
       host.inert = true
     }

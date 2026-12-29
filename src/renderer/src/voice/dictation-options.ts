@@ -53,7 +53,8 @@ export function dictationOptions(onChange: (language: DictationLanguage) => void
   const copy = document.createElement('span')
   copy.textContent = 'Исправлять текст с помощью ИИ'
   const hint = document.createElement('small')
-  hint.textContent = 'Текст получит ваш ИИ-провайдер. Ctrl+Z вернёт исходную расшифровку.'
+  const undo = document.documentElement.dataset.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z'
+  hint.textContent = `Текст получит ваш ИИ-провайдер. ${undo} вернёт исходную расшифровку.`
   copy.append(hint)
   polish.append(copy, toggle)
 

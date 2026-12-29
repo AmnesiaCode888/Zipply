@@ -1,3 +1,4 @@
+import { reducedMotion } from './motion-preference'
 import { lineWipe } from './line-wipe'
 import { renderInlineMarkdown } from './markdown'
 
@@ -62,7 +63,7 @@ export function createActivityMessage(
       copy.replaceChildren(renderContent(nextText))
     }
 
-    if (!element.isConnected || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!element.isConnected || document.hidden || reducedMotion.matches) {
       clear()
       replace()
       return

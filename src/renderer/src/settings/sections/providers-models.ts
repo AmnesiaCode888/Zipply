@@ -36,9 +36,12 @@ import {
   saveVoiceModel
 } from '../../services/settingsService'
 import { mountLocalSttPicker } from '../../voice/local-stt-picker'
+import { connectionFeedback, endpointIssue } from '../../services/connectionFeedback'
+import { bindProviderEdits } from '../provider-edits'
 import {
   bindCustomSelect,
   bindSegmentGroup,
+  hideSecrets,
   selectSegment,
   type CustomSelectHandle,
   type SelectOptionItem,
@@ -56,6 +59,7 @@ export interface ProvidersModelsContext {
 
 export interface ProvidersModelsHandle {
   refresh(): Promise<void>
+  discard(): void
   refreshSttIfVisible(): void
 }
 
@@ -129,6 +133,12 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   const localSttContainer = root.querySelector<HTMLElement>('#settings-local-stt-picker')
 
   const routerSaveButton = root.querySelector<HTMLButtonElement>('#settings-router-save')
+  const edits = bindProviderEdits(root, routerSaveButton)
+  const savedForm = (): void => {
+    edits.reset()
+    draftByPreset.clear()
+    manualDraftOverride = false
+  }
 
   let draftMode: 'zipply' | 'guest' = isElectronAuthAvailable() ? 'zipply' : 'guest'
   let manualDraftOverride = false
@@ -381,6 +391,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   }
 
   const applyPresetToForm = (presetId: ApiPresetId, provider: ProviderStatus, savePreviousDraft: boolean): void => {
+    hideSecrets(root)
     if (savePreviousDraft) {
       saveCurrentPresetDraft()
     }
@@ -445,8 +456,9 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
   const persistSelectedVoiceModel = async (modelId: string): Promise<void> => {
     try {
       await saveVoiceModel(modelId)
-    } catch {
-      /* ignore silent sync error; status shows on explicit action */
+    } catch (error) {
+      showStatus(connectionFeedback(error, 'Не удалось сохранить выбор модели распознавания.'), 'error')
+      void refresh()
     }
   }
 
@@ -508,7 +520,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     }
 
     if (guestConnectionCard) guestConnectionCard.hidden = isZipply
-    if (importGuestModelsButton) importGuestModelsButton.hidden = isZipply || !electron
+    if (importGuestModelsButton) importGuestModelsButton.hidden = isZipply || !window.api?.provider?.importModels
     if (tavilyCard) tavilyCard.hidden = isZipply
     if (modelsResetButton) modelsResetButton.hidden = !isZipply || !isZipplyAuthed
 
@@ -553,27 +565,36 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     void localSttPicker?.refresh(activeVoiceModel)
 
     updateKeyBadge(tavilyKeyBadge, Boolean(provider.hasTavilyKey))
-    if (tavilyKeyInput) tavilyKeyInput.value = ''
+    if (tavilyKeyInput && !edits.dirty) tavilyKeyInput.value = ''
 
     renderProviderModeView(targetViewMode, provider)
   }
 
   const refresh = async (): Promise<void> => {
+    if (edits.pending) return
     const seq = ++routerLoadSeq
     try {
       const provider = await loadRouterStatus()
       if (seq !== routerLoadSeq) return
-      manualDraftOverride = false
-      draftByPreset.clear()
+      if (edits.dirty) {
+        latestProviderStatus = provider
+        activeVoiceModel = provider.voiceModel || activeVoiceModel
+        void localSttPicker?.refresh(activeVoiceModel)
+        return
+      }
+      savedForm()
       syncRouterForm(provider)
     } catch (error) {
       if (seq !== routerLoadSeq) return
-      showStatus(error instanceof Error ? error.message : 'Не удалось загрузить настройки подключений', 'error')
+      showStatus(connectionFeedback(error, 'Не удалось загрузить настройки подключений'), 'error')
     }
   }
 
   bindSegmentGroup(authModeGroup, value => {
+    hideSecrets(root)
     const targetMode: 'zipply' | 'guest' = value === 'zipply' && isElectronAuthAvailable() ? 'zipply' : 'guest'
+    if (targetMode === draftMode) return
+    if (draftMode === 'guest') saveCurrentPresetDraft()
     manualDraftOverride = true
     if (latestProviderStatus) {
       renderProviderModeView(targetMode, latestProviderStatus)
@@ -603,10 +624,10 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
         await refresh()
         showStatus('Вход через Zipply выполнен', 'success')
       } else if (next.lastError) {
-        showStatus(next.lastError, 'error')
+        showStatus(connectionFeedback(next.lastError, 'Не удалось войти в Zipply.'), 'error')
       }
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось выполнить вход', 'error')
+      showStatus(connectionFeedback(error, 'Не удалось выполнить вход'), 'error')
     } finally {
       zipplySignInButton.disabled = false
     }
@@ -620,15 +641,19 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       await refresh()
       showStatus('Список моделей Zipply обновлён', 'success')
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось обновить модели Zipply', 'error')
+      showStatus(connectionFeedback(error, 'Не удалось обновить модели Zipply'), 'error')
     } finally {
       refreshModelsButton.disabled = false
     }
   })
 
   importGuestModelsButton?.addEventListener('click', async () => {
-    importGuestModelsButton.disabled = true
-    showStatus('Импорт моделей из /models…', 'neutral')
+    if (edits.pending || draftMode !== 'guest') return
+    const issue = endpointIssue(baseUrlInput?.value.trim() || '')
+    if (issue) { showStatus(issue, 'error'); baseUrlInput?.focus(); return }
+    const generation = edits.generation
+    edits.begin()
+    showStatus('Запрашиваем список моделей…', 'neutral')
     try {
       const updated = await importRouterModels(
         baseUrlInput?.value.trim() || undefined,
@@ -636,20 +661,25 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
         'guest',
         activePresetId
       )
+      if (generation !== edits.generation) return
+      const count = updated.customApi?.models?.length ?? updated.models?.length ?? 0
+      if (!count) { showStatus('Сервер не вернул доступных моделей.', 'error'); return }
       draftByPreset.delete(activePresetId)
       syncRouterForm(updated, 'guest')
-      const count = updated.customApi?.models?.length ?? updated.models?.length ?? 0
-      showStatus(count > 0 ? `Импортировано моделей: ${count}` : 'Список моделей обновлён', 'success')
+      showStatus(`Подключение сохранено. Получено моделей: ${count}`, 'success')
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось импортировать модели из API', 'error')
+      if (generation !== edits.generation) return
+      showStatus(connectionFeedback(error, 'Не удалось получить список моделей. Проверьте адрес и ключ.'), 'error')
     } finally {
-      importGuestModelsButton.disabled = false
+      edits.finish()
+      if (generation !== edits.generation && isOpen()) void refresh()
     }
   })
 
   modelsResetButton?.addEventListener('click', async () => {
-    if (draftMode !== 'zipply') return
-    modelsResetButton.disabled = true
+    if (edits.pending || draftMode !== 'zipply') return
+    const generation = edits.generation
+    edits.begin()
     showStatus('Сброс моделей к рекомендациям сервера…', 'neutral')
     try {
       const saved = await saveRouterSettings({
@@ -658,23 +688,33 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
         fastModel: '',
         voiceModel: activeVoiceModel
       })
+      if (generation !== edits.generation) return
+      savedForm()
       syncRouterForm(saved, 'zipply')
       showStatus('Восстановлены рекомендованные модели Zipply', 'success')
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось сбросить модели', 'error')
+      if (generation !== edits.generation) return
+      showStatus(connectionFeedback(error, 'Не удалось сбросить модели.'), 'error')
     } finally {
-      modelsResetButton.disabled = false
+      edits.finish()
+      if (generation !== edits.generation && isOpen()) void refresh()
     }
   })
 
   const saveAll = async (): Promise<void> => {
+    if (edits.pending) return
     const isZipply = draftMode === 'zipply'
     if (isZipply && (!isElectronAuthAvailable() || getCachedAuthState().sessionStatus !== 'authenticated')) {
       showStatus('Войдите через Zipply или переключитесь на «Свой API»', 'error')
       return
     }
-    if (routerSaveButton) routerSaveButton.disabled = true
-    showStatus('Сохранение настроек подключений...', 'neutral')
+    if (!isZipply && baseUrlInput?.value.trim()) {
+      const issue = endpointIssue(baseUrlInput.value.trim())
+      if (issue) { showStatus(issue, 'error'); baseUrlInput.focus(); return }
+    }
+    const generation = edits.generation
+    edits.begin()
+    showStatus('Сохраняем подключение…', 'neutral')
     const preset = getApiPreset(activePresetId)
     try {
       const saved = await saveRouterSettings(
@@ -697,28 +737,34 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
               voiceModel: activeVoiceModel
             }
       )
-      draftByPreset.clear()
-      manualDraftOverride = false
+      if (generation !== edits.generation) return
+      savedForm()
       syncRouterForm(saved, isZipply ? 'zipply' : 'guest')
       onStorageChanged()
       showStatus('Подключения и модели сохранены', 'success')
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось сохранить настройки подключений', 'error')
+      if (generation !== edits.generation) return
+      showStatus(connectionFeedback(error, 'Не удалось сохранить подключение. Проверьте адрес и ключ.'), 'error')
     } finally {
-      if (routerSaveButton) routerSaveButton.disabled = false
+      edits.finish()
+      if (generation !== edits.generation && isOpen()) void refresh()
     }
   }
 
   routerSaveButton?.addEventListener('click', () => void saveAll())
 
   subscribeAuthState(() => {
-    if (!isOpen() || manualDraftOverride) return
+    if (!isOpen() || manualDraftOverride || edits.dirty || edits.pending) return
     void refresh()
   })
 
   window.addEventListener(PROVIDER_CHANGED_EVENT, event => {
     const status = (event as CustomEvent<ProviderStatus>).detail
     if (status) {
+      routerLoadSeq++
+      latestProviderStatus = status
+      activeVoiceModel = status.voiceModel || activeVoiceModel
+      if (edits.pending || edits.dirty) return
       draftByPreset.clear()
       syncRouterForm(status)
     } else if (isOpen()) {
@@ -728,6 +774,11 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
 
   return {
     refresh,
+    discard: () => {
+      routerLoadSeq++
+      edits.discard()
+      savedForm()
+    },
     refreshSttIfVisible: () => {
       if (isOpen()) {
         void localSttPicker?.refresh(activeVoiceModel)

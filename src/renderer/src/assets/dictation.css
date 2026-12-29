@@ -68,7 +68,7 @@
 
 .voice-mini-model-name {
   color: #f3f3f3;
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
 }
 
 .voice-mini-tag {
@@ -76,7 +76,7 @@
   border-radius: 999px;
   background: rgb(255 255 255 / 7%);
   color: var(--text-secondary);
-  font: 500 10.5px/14px Inter, system-ui, sans-serif;
+  font: 500 10.5px/14px var(--ui);
 }
 
 .voice-mini-tag.is-accent {
@@ -86,7 +86,7 @@
 
 .voice-mini-model-meta {
   color: var(--text-muted);
-  font: 400 11.5px/15px Inter, system-ui, sans-serif;
+  font: 400 11.5px/15px var(--ui);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -126,7 +126,7 @@
   border-radius: 999px;
   background: rgb(255 255 255 / 9%);
   color: #efefef;
-  font: 500 11.5px/15px Inter, system-ui, sans-serif;
+  font: 500 11.5px/15px var(--ui);
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease;
@@ -168,7 +168,7 @@
   border-radius: 999px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 500 11.5px/15px Inter, system-ui, sans-serif;
+  font: 500 11.5px/15px var(--ui);
 }
 
 .voice-mini-progress {
@@ -178,7 +178,7 @@
   border-radius: 999px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 500 11px/15px Inter, system-ui, sans-serif;
+  font: 500 11px/15px var(--ui);
   font-variant-numeric: tabular-nums;
   text-align: center;
   white-space: nowrap;
@@ -191,7 +191,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
-  font: 500 11.5px/16px Inter, system-ui, sans-serif;
+  font: 500 11.5px/16px var(--ui);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -214,7 +214,7 @@
 .dictation-languages :is(button, select) {
   min-width: 0;
   padding: 8px 3px;
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
   background: transparent;
   color: #bcbcbc;
   color-scheme: dark;
@@ -242,14 +242,14 @@
   padding: 12px 4px 4px;
   border-top: 1px solid rgb(255 255 255 / 6%);
   color: #efefef;
-  font: 500 13px/19px Inter, system-ui, sans-serif;
+  font: 500 13px/19px var(--ui);
   cursor: pointer;
 }
 
 .dictation-polish small {
   display: block;
   margin-top: 4px;
-  font: 400 12px/17px Inter, system-ui, sans-serif;
+  font: 400 12px/17px var(--ui);
   color: #ababab;
 }
 

@@ -5,23 +5,7 @@
     <title>Zipply</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' https: blob:; media-src 'self' blob:" />
-    <link rel="stylesheet" href="./src/assets/window.css" />
-    <link rel="stylesheet" href="./src/assets/startup-loader.css" />
-    <link rel="stylesheet" href="./src/assets/sidebar.css" />
-    <link rel="stylesheet" href="./src/assets/workspace-panel.css" />
-    <link rel="stylesheet" href="./src/assets/text-reel.css" />
-    <link rel="stylesheet" href="./src/assets/composer.css" />
-    <link rel="stylesheet" href="./src/assets/composer-actions.css" />
-    <link rel="stylesheet" href="./src/assets/model-picker.css" />
-    <link rel="stylesheet" href="./src/assets/appearance-picker.css" />
-    <link rel="stylesheet" href="./src/assets/settings-view.css" />
-    <link rel="stylesheet" href="./src/assets/chat.css" />
-    <link rel="stylesheet" href="./src/assets/syntax.css" />
-    <link rel="stylesheet" href="./src/assets/dictation.css" />
-    <link rel="stylesheet" href="./src/assets/plugins-workspace.css" />
-    <link rel="stylesheet" href="./src/assets/icons.css" />
-    <link rel="stylesheet" href="./src/assets/auth-gate.css" />
-    <link rel="stylesheet" href="./src/assets/app-status.css" />
+    <link rel="stylesheet" href="./src/assets/base.css" />
   </head>
   <body>
     <div class="app-status-bar" id="app-status-bar" role="status" aria-live="polite" hidden>
@@ -144,6 +128,12 @@
       </nav>
       <div class="sidebar-body window-panel">
         <section class="sidebar-chats" id="sidebar-chats" aria-label="Чаты" hidden inert>
+          <div class="task-filter" id="task-filter" role="search" hidden>
+            <span class="ui-icon pack-icon icon-search" aria-hidden="true"></span>
+            <input id="task-query" type="search" autocomplete="off" spellcheck="false" aria-label="Найти чат или проект" placeholder="Поиск" />
+            <button type="button" id="task-clear" aria-label="Закрыть поиск"><span class="ui-icon pack-icon icon-close" aria-hidden="true"></span></button>
+          </div>
+          <p class="task-empty" id="task-empty" role="status" hidden></p>
           <button class="sidebar-new-chat" type="button">
             <span class="ui-icon pack-icon icon-new-chat" aria-hidden="true"></span>
             Новый чат
@@ -166,9 +156,9 @@
               <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
             </button>
           </div>
-          <ul class="sidebar-chat-list zipply-scroll" aria-label="Список чатов"></ul>
+          <ul id="standalone-chats" class="sidebar-chat-list zipply-scroll" aria-label="Список чатов"></ul>
         </section>
-        <section class="sidebar-settings-nav" id="sidebar-settings-nav" aria-label="Разделы настроек" hidden inert>
+        <section class="sidebar-settings-nav settings-pane" id="sidebar-settings-nav" aria-label="Разделы настроек" hidden inert>
           <p class="sidebar-group-label">Настройки</p>
           <div class="settings-tablist zipply-scroll" role="tablist" aria-label="Разделы настроек" aria-orientation="vertical">
             <button class="settings-tab" id="settings-tab-account" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-account" data-panel="account">
@@ -385,6 +375,7 @@
                 <button type="button" id="window-maximize" aria-label="Развернуть или восстановить окно" title="Развернуть или восстановить">
                   <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
                     <rect x="6" y="6" width="12" height="12" rx="2" />
+                    <path class="restore-mark" d="M8.5 7V5.8a1.8 1.8 0 0 1 1.8-1.8h7.9A1.8 1.8 0 0 1 20 5.8v7.9a1.8 1.8 0 0 1-1.8 1.8H17M6 9h7.5a1.5 1.5 0 0 1 1.5 1.5V18a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18v-7.5A1.5 1.5 0 0 1 6 9Z" display="none" />
                   </svg>
                 </button>
                 <button type="button" id="window-close" aria-label="Закрыть окно" title="Закрыть">
@@ -494,7 +485,7 @@
               </button>
             </div>
 
-            <form class="auth-gate-pane auth-gate-guest-form" id="auth-gate-guest-form" hidden>
+            <form novalidate class="auth-gate-pane auth-gate-guest-form" id="auth-gate-guest-form" hidden>
               <div class="auth-gate-field">
                 <span class="auth-gate-label">Провайдер</span>
                 <div class="zipply-select auth-gate-select" id="auth-guest-preset-select" data-value="custom">
@@ -550,7 +541,7 @@
           </div>
         </div>
       </section>
-      <section class="chat-feed zipply-scroll" id="chat-feed" role="log" aria-label="Переписка">
+      <section class="chat-feed zipply-scroll" id="chat-feed" data-empty role="log" aria-label="Переписка">
         <div class="chat-welcome">
           <div class="chat-welcome-content">
             <img class="chat-welcome-mark" src="./src/assets/model-icons/zipply.svg" alt="" />
@@ -561,32 +552,35 @@
       </section>
       <main class="composer" aria-label="Ввод сообщения">
         <form id="message-form">
-          <div class="composer-field">
-            <button type="button" class="composer-plan-chip" id="composer-plan-chip" hidden aria-label="Отключить планирование для следующего запроса">
-              <span class="ui-icon pack-icon icon-plan" aria-hidden="true"></span>
-              Только план
-              <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
-            </button>
-            <div class="composer-attachments zipply-scroll" aria-label="Прикреплённые файлы"></div>
-            <button class="composer-add" type="button" aria-label="Действия" aria-haspopup="dialog" popovertarget="composer-actions">
-              <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
-            </button>
-            <div
-              class="composer-input zipply-scroll"
-              contenteditable="plaintext-only"
-              role="textbox"
-              aria-multiline="true"
-              aria-label="Сообщение"
-              placeholder="Напишите сообщение"
-              data-empty="true"
-            ></div>
-            <button class="composer-mic" type="button" aria-label="Голосовой ввод" aria-pressed="false" title="Голосовой ввод">
-              <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
-            </button>
-            <button type="button" class="composer-stop-extra" aria-label="Остановить работу" title="Остановить работу (Esc)" hidden></button>
-            <button class="composer-send" type="submit" aria-label="Отправить сообщение" disabled>
-              <span class="ui-icon pack-icon icon-send" aria-hidden="true"></span>
-            </button>
+          <div class="composer-stack">
+            <div class="model-cost-hint" role="status"></div>
+            <div class="composer-field">
+              <button type="button" class="composer-plan-chip" id="composer-plan-chip" hidden aria-label="Отключить планирование для следующего запроса">
+                <span class="ui-icon pack-icon icon-plan" aria-hidden="true"></span>
+                <span class="composer-plan-label">Только план</span>
+                <span class="ui-icon pack-icon icon-close" aria-hidden="true"></span>
+              </button>
+              <div class="composer-attachments zipply-scroll" aria-label="Прикреплённые файлы"></div>
+              <button class="composer-add" type="button" aria-label="Действия" aria-haspopup="dialog" popovertarget="composer-actions">
+                <span class="ui-icon pack-icon icon-add" aria-hidden="true"></span>
+              </button>
+              <div
+                class="composer-input zipply-scroll"
+                contenteditable="plaintext-only"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Сообщение"
+                placeholder="Напишите сообщение"
+                data-empty="true"
+              ></div>
+              <button class="composer-mic" type="button" aria-label="Голосовой ввод" aria-pressed="false" title="Голосовой ввод">
+                <span class="ui-icon pack-icon icon-voice" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="composer-stop-extra" aria-label="Остановить работу" title="Остановить работу (Esc)" hidden></button>
+              <button class="composer-send" type="submit" aria-label="Отправить сообщение" disabled>
+                <span class="ui-icon pack-icon icon-send" aria-hidden="true"></span>
+              </button>
+            </div>
           </div>
           <div class="composer-meta">
             <div class="composer-context-wrap" id="composer-context-wrap">
@@ -633,8 +627,8 @@
                 <span class="composer-meta-value composer-access-value" id="composer-access-label">С подтверждением</span>
               </button>
               <div class="composer-access-menu" id="composer-access-menu" inert>
-                <section class="composer-access-card" role="radiogroup" aria-label="Режим безопасности">
-                  <div class="composer-access-head">Режим безопасности</div>
+                <section class="composer-access-card" role="radiogroup" aria-label="Для чатов этого окна">
+                  <div class="composer-access-head">Для чатов этого окна</div>
                   <button type="button" class="composer-access-option" role="radio" aria-checked="false" data-access-mode="read-only">
                     <span class="composer-access-option-head">
                       <span class="composer-access-option-title">Только чтение</span>
@@ -802,7 +796,7 @@
         </aside>
       </main>
       <section class="plugins-workspace" id="plugins-workspace" aria-label="Плагины и MCP" hidden inert></section>
-      <section class="settings-workspace" id="settings-workspace" aria-labelledby="settings-title" data-active-panel="account" hidden inert>
+      <section class="settings-workspace settings-pane" id="settings-workspace" aria-labelledby="settings-title" data-active-panel="account" hidden inert>
         <div class="settings-topbar-wrap">
           <div class="settings-topbar window-panel">
             <span class="settings-topbar-label text-reel" id="settings-topbar-label">Аккаунт</span>
@@ -949,24 +943,86 @@
               </section>
               <section class="settings-panel" id="settings-panel-themes" role="tabpanel" aria-labelledby="settings-tab-themes" data-panel-label="Темы" hidden>
                 <p class="settings-panel-section-label" hidden>Темы</p>
-                <div class="settings-card settings-card-soon" id="settings-themes-stub-card">
-                  <div class="settings-card-header-row">
-                    <h4 class="settings-card-title">Темы оформления</h4>
-                    <span class="settings-value-tag">Скоро</span>
+                <p class="desktop-appearance-error" role="status" hidden></p>
+                <div class="settings-card desktop-appearance" id="desktop-appearance">
+                  <div class="settings-row theme-row">
+                    <div class="settings-row-info"><span class="settings-row-label" id="theme-label">Тема</span></div>
+                    <div class="theme-options" role="group" aria-labelledby="theme-label">
+                      <button type="button" data-theme-option="light"><span class="theme-preview" aria-hidden="true"><i></i></span>Светлая</button>
+                      <button type="button" data-theme-option="dark"><span class="theme-preview" aria-hidden="true"><i class="night"></i></span>Тёмная</button>
+                      <button type="button" data-theme-option="system"><span class="theme-preview" aria-hidden="true"><i></i><i class="night"></i></span>Системная</button>
+                    </div>
                   </div>
-                  <p class="settings-row-desc">В следующих обновлениях появятся встроенные темы и пользовательские палитры интерфейса.</p>
-                  <div class="settings-theme-stub-grid" aria-disabled="true" inert>
-                    <div class="settings-theme-stub-item is-active">
-                      <span class="settings-theme-stub-swatch is-dark" aria-hidden="true"></span>
-                      <span class="settings-theme-stub-name">Тёмная Zipply</span>
+                </div>
+                <div class="interface-sample" aria-hidden="true">
+                  <div class="sample-list">
+                    <div><span class="ui-icon pack-icon icon-folder"></span>Zipply</div>
+                    <div class="sample-task"><span>Поиск в чатах<small>Как открыть поиск?</small></span></div>
+                  </div>
+                  <div class="sample-thread">
+                    <span>Как открыть поиск?</span>
+                    <span>Нажми <kbd id="settings-example-search">Ctrl + K</kbd></span>
+                  </div>
+                </div>
+                <div class="settings-card">
+                  <label class="settings-row" for="style-messages">
+                    <span class="settings-row-label">Сообщения</span>
+                    <span class="settings-select">
+                      <select id="style-messages" data-style="messages">
+                        <option value="neutral">Нейтральные</option>
+                        <option value="blue">Синие</option>
+                      </select>
+                    </span>
+                  </label>
+                  <label class="settings-row" for="style-size">
+                    <span class="settings-row-label">Размер текста</span>
+                    <span class="settings-select">
+                      <select id="style-size" data-style="size">
+                        <option value="14">14 px</option>
+                        <option value="15">15 px</option>
+                        <option value="15.5">15,5 px</option>
+                        <option value="16">16 px</option>
+                        <option value="17">17 px</option>
+                      </select>
+                    </span>
+                  </label>
+                  <label class="settings-row" for="style-list">
+                    <span class="settings-row-label">Вид списка</span>
+                    <span class="settings-select">
+                      <select id="style-list" data-style="list">
+                        <option value="projects">По проектам</option>
+                        <option value="status">Со статусами</option>
+                        <option value="preview">С превью</option>
+                      </select>
+                    </span>
+                  </label>
+                  <label class="settings-row" for="style-density">
+                    <span class="settings-row-label">Плотность списка</span>
+                    <span class="settings-select">
+                      <select id="style-density" data-style="density">
+                        <option value="compact">Компактно</option>
+                        <option value="normal">Обычно</option>
+                        <option value="roomy">Свободно</option>
+                      </select>
+                    </span>
+                  </label>
+                </div>
+                <div class="settings-card">
+                  <h4 id="settings-access-heading" class="settings-card-title">Универсальный доступ</h4>
+                  <div class="settings-row-group" role="group" aria-labelledby="settings-access-heading">
+                    <div class="settings-row">
+                      <div class="settings-row-info">
+                        <span class="settings-row-label" id="style-motion-label">Уменьшить движение</span>
+                        <span class="settings-row-desc" id="style-motion-system" hidden>Включено в системе</span>
+                      </div>
+                      <button class="settings-switch" type="button" data-style="motion" role="switch" aria-checked="false" aria-labelledby="style-motion-label" aria-describedby="style-motion-system"></button>
                     </div>
-                    <div class="settings-theme-stub-item">
-                      <span class="settings-theme-stub-swatch is-light" aria-hidden="true"></span>
-                      <span class="settings-theme-stub-name">Светлая · Скоро</span>
-                    </div>
-                    <div class="settings-theme-stub-item">
-                      <span class="settings-theme-stub-swatch is-contrast" aria-hidden="true"></span>
-                      <span class="settings-theme-stub-name">Контрастная · Скоро</span>
+                    <div class="settings-row">
+                      <div class="settings-row-info">
+                        <span class="settings-row-label" id="style-contrast-label">Повысить контраст</span>
+                        <span class="settings-row-desc" id="style-contrast-system" hidden>Включено в системе</span>
+                      </div>
+                      <button class="settings-switch" type="button" data-style="contrast" role="switch" aria-checked="false" aria-labelledby="style-contrast-label" aria-describedby="style-contrast-system"></button>
                     </div>
                   </div>
                 </div>
@@ -1039,8 +1095,9 @@
                 <div class="settings-card" id="settings-guest-connection-card">
                   <div class="settings-card-header-row">
                     <h4 class="settings-card-title">Подключение своего API</h4>
-                    <button class="settings-action-btn settings-action-subtle" id="settings-guest-import-models" type="button">Импортировать модели</button>
+                    <button class="settings-action-btn settings-action-subtle" id="settings-guest-import-models" type="button" aria-describedby="settings-guest-import-hint">Получить модели</button>
                   </div>
+                  <p class="settings-row-desc" id="settings-guest-import-hint">При успешном запросе списка моделей приложение сохранит адрес и ключ для этого провайдера.</p>
                   <div class="settings-row" id="settings-router-preset-row">
                     <div class="settings-row-info">
                       <label class="settings-row-label" for="settings-router-preset-trigger">Пресет API</label>
@@ -1178,7 +1235,7 @@
                   <div class="settings-row settings-row-stacked">
                     <div class="settings-row-info">
                       <span class="settings-row-label">Режим доступа</span>
-                      <p class="settings-row-desc">Насколько самостоятельно агент может менять файлы и запускать команды</p>
+                      <p class="settings-row-desc">Для всех чатов этого окна, включая текущие задачи. У расписания свои правила.</p>
                     </div>
                     <div class="settings-segments" role="radiogroup" aria-label="Режим доступа" data-setting="accessMode">
                       <button class="settings-segment" type="button" role="radio" aria-checked="false" data-value="read-only">Только чтение</button>
@@ -1538,6 +1595,7 @@
         </div>
       </section>
     </div>
+    <script type="module" src="./src/settings/appearance.ts"></script>
     <script type="module" src="./src/startup-loader.ts"></script>
     <script type="module" src="./src/chat-welcome.ts"></script>
     <script type="module" src="./src/window-controls.ts"></script>

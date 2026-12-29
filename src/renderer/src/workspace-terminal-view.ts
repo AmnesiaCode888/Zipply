@@ -1,5 +1,11 @@
-import { terminalPalette } from './terminal-ansi'
+import {
+  newOutput, pendingTerminal, queueOutput, reconcileTerminals, rememberTerminals, resumeTerminals,
+  terminalReplay, terminalState, terminalTheme, type PendingTerminal, type SessionChange
+} from './terminal-display'
+import { askDecision } from './decision-dialog'
+import { reducedMotion } from './motion-preference'
 import { controlIcon } from './control-icon'
+import { registerExitCheck } from './window-lifecycle'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal } from '@xterm/xterm'
@@ -11,6 +17,7 @@ import {
   type DetectedShellInfo,
   type TerminalLaunchOptions,
   type TerminalSessionSummary,
+  type TerminalSessionSnapshot,
   type TerminalShellPreference
 } from '../../shared/terminal'
 import { showContextMenu, type ContextMenuEntry } from './context-menu'
@@ -21,7 +28,9 @@ import {
   consumePendingOpenWorkspaceTerminal,
   getActiveWorkspaceContext,
   subscribeOpenWorkspaceTerminal,
-  subscribeWorkspaceContext
+  subscribeWorkspaceContext,
+  workspacePathKey,
+  type ActiveWorkspaceContext
 } from './services/workspaceContext'
 import type { MountedViewHandle } from './workspace-diff-view'
 
@@ -41,16 +50,6 @@ const FALLBACK_SHELL_OPTIONS: Array<{ id: TerminalShellPreference; label: string
       { id: 'sh', label: terminalShells.sh }
     ]
 
-const ZIPPLY_XTERM_THEME = {
-  background: '#00000000',
-  foreground: '#d8d8dc',
-  cursor: '#ececf0',
-  cursorAccent: '#171717',
-  selectionBackground: 'rgba(255, 255, 255, 0.16)',
-  selectionInactiveBackground: 'rgba(255, 255, 255, 0.10)',
-  ...terminalPalette
-} as const
-
 function formatChipExitCode(code: number): string {
   if (code === -1073741510 || code === 3221225786) return '^C'
   if (Math.abs(code) > 999) return 'err'
@@ -68,9 +67,19 @@ function toLaunchOptions(settings: AppSettings): TerminalLaunchOptions {
 
 const AI_HISTORY_ID = '__ai_history__'
 
-export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewHandle {
+export interface WorkspaceTerminalHandle extends MountedViewHandle {
+  reveal: (terminalId?: string) => void
+}
+
+interface TerminalOwner {
+  context: ActiveWorkspaceContext
+  terminalId?: string
+  restored: boolean
+}
+
+export function mountWorkspaceTerminalView(container: HTMLElement, owner?: TerminalOwner): WorkspaceTerminalHandle {
   let destroyed = false
-  let context = getActiveWorkspaceContext()
+  let context = owner?.context ?? getActiveWorkspaceContext()
   let sessions: TerminalSessionSummary[] = []
   let detectedShells: DetectedShellInfo[] = []
   let activeId: string | null = null
@@ -78,6 +87,24 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   let historyDismissedForKey = ''
   let autoCreateAttemptedForKey = ''
   let creating = false
+  let readyId = ''
+  let lastGridId = ''
+  let ownerVersion = 0
+  let inputVersion = 0
+  let listSeq = 0
+  let pendingList: SessionChange[] | undefined
+  const lifetime = new AbortController()
+  const busy = new Set<string>()
+  const contextKey = (): string => JSON.stringify([context.sessionId, workspacePathKey(context.folderPath ?? '')])
+  const matchingSession = (requested: string): TerminalSessionSummary | undefined => {
+    const exact = sessions.find(s => s.id === requested)
+    if (exact) return exact
+    const partial = sessions.filter(s => s.id.startsWith(requested))
+    return partial.length === 1 ? partial[0] : undefined
+  }
+  const unregisterExit = registerExitCheck({
+    risks: () => creating || sessions.some(session => isTerminalLive(session.status)) ? ['terminal'] : []
+  })
   let attachSeq = 0
   let rawCursor = 0
   let fitRaf: number | undefined
@@ -87,6 +114,28 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   const root = document.createElement('div')
   root.className = 'ws-terminal'
   container.replaceChildren(root)
+  const visible = (): boolean => !destroyed && root.isConnected && !root.closest('[hidden], [inert]') &&
+    (!owner || getActiveWorkspaceContext().sessionId === context.sessionId)
+  const notice = document.createElement('div')
+  notice.className = 'ws-inline-notice ws-terminal-notice'
+  notice.hidden = true
+  notice.role = 'status'
+  const reason = (error: unknown, fallback: string): string => error instanceof Error && error.message
+    ? error.message : fallback
+  const report = (message: string, retry?: () => void, label = 'Повторить', isError = true): void => {
+    if (destroyed) return
+    notice.hidden = !message
+    notice.dataset.kind = isError ? 'error' : 'info'
+    notice.replaceChildren(message)
+    if (retry) {
+      const action = document.createElement('button')
+      action.type = 'button'
+      action.className = 'ws-link-btn'
+      action.textContent = label
+      action.addEventListener('click', retry, { once: true })
+      notice.append(action)
+    }
+  }
 
   // Minimal header bar matching Files / Changes
   const bar = document.createElement('div')
@@ -151,14 +200,24 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   const newBtn = document.createElement('button')
   newBtn.type = 'button'
   newBtn.className = 'ws-icon-btn ws-term-new-btn'
-  newBtn.title = 'Создать терминал (ПКМ — выбрать оболочку)'
+  newBtn.title = 'Создать терминал · правый клик или Alt + ↓ для выбора оболочки'
+  if (!owner) newBtn.ariaHasPopup = 'menu'
   newBtn.ariaLabel = 'Создать терминал'
   const newIcon = document.createElement('span')
   newIcon.className = 'ui-icon pack-icon icon-add'
   newIcon.ariaHidden = 'true'
   newBtn.append(newIcon)
 
+  const shellsBtn = document.createElement('button')
+  shellsBtn.type = 'button'
+  shellsBtn.className = 'ws-icon-btn ws-term-shells-btn'
+  shellsBtn.title = 'Выбрать оболочку'
+  shellsBtn.ariaLabel = shellsBtn.title
+  shellsBtn.ariaHasPopup = 'menu'
+  shellsBtn.append(controlIcon('chevron'))
+
   tools.append(sigintBtn, stopBtn, clearBtn, newBtn)
+  if (owner) tools.append(shellsBtn)
   bar.append(stripWrap, tools)
 
   const stage = document.createElement('div')
@@ -184,7 +243,14 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
 
   screen.append(xtermHost)
   stage.append(screen, scrollBottomBtn, emptyState)
-  root.append(bar, stage)
+  const meta = document.createElement('div')
+  meta.className = 'ws-term-meta'
+  const location = document.createElement('span')
+  const state = document.createElement('span')
+  meta.append(location, state)
+  meta.hidden = true
+  root.append(bar, notice, stage)
+  if (owner) root.append(meta)
 
   const initialSettings = loadSettings()
   const xterm = new Terminal({
@@ -196,8 +262,8 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     fontSize: initialSettings.terminalFontSize,
     lineHeight: initialSettings.terminalLineHeight,
     scrollback: initialSettings.terminalScrollback,
-    smoothScrollDuration: 90,
-    theme: ZIPPLY_XTERM_THEME
+    smoothScrollDuration: reducedMotion.matches ? 0 : 90,
+    theme: terminalTheme()
   })
 
   const fitAddon = new FitAddon()
@@ -207,6 +273,11 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   xterm.loadAddon(fitAddon)
   xterm.loadAddon(webLinksAddon)
   xterm.open(xtermHost)
+  const onThemeChange = (): void => {
+    xterm.options.theme = terminalTheme()
+    xterm.options.smoothScrollDuration = reducedMotion.matches ? 0 : 90
+  }
+  window.addEventListener('zipply:theme-change', onThemeChange)
 
   const activeSession = (): TerminalSessionSummary | undefined =>
     sessions.find(s => s.id === activeId)
@@ -214,12 +285,12 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   const sendInput = (chars: string): void => {
     const active = activeSession()
     // Guard AI sessions from accidental keystrokes that would corrupt activeSentinel parsing.
-    if (!active || active.origin === 'ai' || !isTerminalLive(active.status) || !context.sessionId || !chars) return
+    if (!visible() || !active || active.id !== readyId || active.origin === 'ai' || !isTerminalLive(active.status) || !context.sessionId || !chars) return
     window.api?.terminal?.write?.(context.sessionId, active.id, chars, context.folderPath)
   }
 
   const focusTerminal = (): void => {
-    if (!screen.hidden) xterm.focus()
+    if (!screen.hidden && screen.isConnected && !screen.closest("[inert], [hidden]")) xterm.focus()
   }
 
   const syncScrollBottomBtn = (): void => {
@@ -243,7 +314,9 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   const flushPtyResize = (cols: number, rows: number): void => {
     const active = activeSession()
     if (!active || !isTerminalLive(active.status) || !context.sessionId) return
-    if (cols === lastSentGrid.cols && rows === lastSentGrid.rows) return
+    if (!isScreenMeasurable() || active.id !== readyId) return
+    if (active.id === lastGridId && cols === lastSentGrid.cols && rows === lastSentGrid.rows) return
+    lastGridId = active.id
     lastSentGrid = { cols, rows }
     window.api?.terminal?.resize?.(context.sessionId, active.id, cols, rows, context.folderPath)
   }
@@ -302,15 +375,21 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     const hasChat = Boolean(context.sessionId && window.api?.terminal)
     const active = activeSession()
     const live = Boolean(active && isTerminalLive(active.status))
-    const writable = Boolean(active && active.origin !== 'ai' && live)
+    const writable = Boolean(active && active.id === readyId && active.origin !== 'ai' && live)
     xterm.options.disableStdin = !writable
 
-    newBtn.disabled = !hasChat || creating
     sigintBtn.hidden = !live
-    sigintBtn.disabled = !live
+    sigintBtn.disabled = !live || Boolean(activeId && busy.has(activeId))
     stopBtn.hidden = !live
-    stopBtn.disabled = !live
-    clearBtn.disabled = !active
+    stopBtn.disabled = sigintBtn.disabled
+    clearBtn.disabled = !active || readyId !== activeId
+    meta.hidden = !active
+    location.textContent = active?.cwd || context.folderPath || ''
+    location.title = location.textContent
+    state.textContent = active ? active.id === AI_HISTORY_ID ? 'Сохранённый вывод' : terminalState(active) : ''
+    state.dataset.status = active?.status ?? ''
+    newBtn.disabled = !hasChat || !!pendingList || creating || typeof window.api?.terminal?.create !== 'function'
+    shellsBtn.disabled = newBtn.disabled
 
     if (!window.api?.terminal) {
       emptyState.hidden = false
@@ -320,10 +399,15 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       emptyState.hidden = false
       emptyState.textContent = 'Откройте чат, чтобы запустить терминал.'
       screen.hidden = true
-    } else if (sessions.length === 0 && !creating) {
+    } else if (!active || activeId !== readyId) {
       emptyState.hidden = false
-      emptyState.textContent = 'Нет открытых терминалов. Нажмите «+».'
+      emptyState.textContent = creating ? 'Открываем терминал…'
+        : pendingRead ? 'Загружаем вывод…'
+        : pendingList ? 'Загружаем сеансы…'
+          : active ? 'Сеанс не подключён.'
+            : sessions.length ? 'Выберите сеанс выше.' : 'Нет открытых терминалов. Нажмите «+».'
       screen.hidden = true
+      scrollBottomBtn.hidden = true
     } else {
       emptyState.hidden = true
       screen.hidden = false
@@ -345,6 +429,20 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       selectBtn.className = 'ws-term-chip-btn'
       selectBtn.role = 'tab'
       selectBtn.ariaSelected = String(s.id === activeId)
+      selectBtn.tabIndex = s.id === (activeId || sessions[0]?.id) ? 0 : -1
+      selectBtn.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+        const n = sessions.length
+        const i = sessions.findIndex(item => s.id === item.id)
+        const index = event.key === 'Home' ? 0 : event.key === 'End' ? n - 1
+          : (i + (event.key === 'ArrowLeft' ? -1 : 1) + n) % n
+        event.preventDefault()
+        event.stopPropagation()
+        const next = sessions[index]
+        if (next) void attachSession(next.id).then(() => {
+          if (!destroyed && activeId === next.id) sessionStrip.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+        })
+      })
       const displayTitle = (s.title || s.shell).replace(/^(?:ИИ|AI)\s*·\s*/i, '')
       selectBtn.title = s.command && s.command !== s.shell ? `${s.command}\n${s.cwd}` : `${displayTitle}\n${s.cwd}`
 
@@ -369,7 +467,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       }
 
       selectBtn.addEventListener('click', () => {
-        if (activeId !== s.id) {
+        if (activeId !== s.id || readyId !== s.id) {
           void attachSession(s.id).then(() => {
             if (!destroyed) focusTerminal()
           })
@@ -421,42 +519,66 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     }
   }
 
+  let pendingRead: PendingTerminal | undefined
+  let pendingStart: PendingTerminal | undefined
+
+  const paintSnapshot = async (id: string, snapshot: TerminalSessionSnapshot, pending: PendingTerminal): Promise<void> => {
+    // Drain queued writes from the previous session before resetting xterm.
+    await new Promise<void>(resolve => xterm.write('', resolve))
+    if (destroyed || pendingRead !== pending || activeId !== id) return
+    const { text, cursor } = terminalReplay(snapshot, pending.chunks)
+    pendingRead = undefined
+    readyId = id
+    rawCursor = cursor
+    lastGridId = ''
+    xterm.reset()
+    if (text) xterm.write(text)
+    renderSessionStrip()
+    scheduleFit(true)
+  }
+
   const attachSession = async (terminalId: string): Promise<void> => {
-    if (!context.sessionId || !window.api?.terminal) return
-    if (terminalId === AI_HISTORY_ID) {
-      activeId = AI_HISTORY_ID
-      xterm.reset()
-      if (cachedAiLog) xterm.write(cachedAiLog)
-      rawCursor = cachedAiLog.length
-      renderSessionStrip()
-      scheduleFit(false)
-      return
-    }
+    if (!context.sessionId || !window.api?.terminal || destroyed) return
+    if (activeId === terminalId && (readyId === terminalId || pendingRead?.id === terminalId)) return
     const seq = ++attachSeq
     activeId = terminalId
-    xterm.reset()
+    readyId = ''
     rawCursor = 0
+    const pending = pendingTerminal(terminalId)
+    pendingRead = pending
+    report('')
     renderSessionStrip()
-
     try {
-      const snap = await window.api.terminal.attach(context.sessionId, terminalId, context.folderPath)
+      const current = activeSession()
+      const snap = terminalId === AI_HISTORY_ID && current
+        ? { ...current, rawBuffer: cachedAiLog, rawCursor: cachedAiLog.length }
+        : await window.api.terminal.attach(context.sessionId, terminalId, context.folderPath)
       if (destroyed || seq !== attachSeq || activeId !== terminalId) return
+      if (snap.id !== terminalId) throw new Error('Сеанс уже недоступен.')
       const idx = sessions.findIndex(s => s.id === snap.id)
-      if (idx !== -1) sessions[idx] = snap
-      else sessions.push(snap)
-      xterm.reset()
-      if (snap.rawBuffer) xterm.write(snap.rawBuffer)
-      rawCursor = snap.rawCursor
-      renderSessionStrip()
-      scheduleFit(true)
-    } catch {
-      if (!destroyed && seq === attachSeq) syncControls()
+      if (idx !== -1) {
+        const newer = sessions[idx]
+        sessions[idx] = !isTerminalLive(newer.status) && isTerminalLive(snap.status) ? newer : snap
+      } else sessions.push(snap)
+      await paintSnapshot(terminalId, snap, pending)
+    } catch (error) {
+      if (destroyed || seq !== attachSeq || activeId !== terminalId) return
+      pendingRead = undefined
+      report(reason(error, 'Не удалось прочитать вывод.'), () => void attachSession(terminalId))
+      syncControls()
     }
   }
 
   const createSession = async (shell?: TerminalShellPreference): Promise<void> => {
-    if (!context.sessionId || !window.api?.terminal || creating) return
+    const api = window.api?.terminal
+    if (!context.sessionId || !api || pendingList || creating || !visible()) return
+    const token = ownerVersion
+    const selection = attachSeq
+    const start = pendingTerminal()
+    pendingStart = start
     creating = true
+    ++listSeq
+    report('')
     syncControls()
     const settings = loadSettings()
     const dims = isScreenMeasurable() ? fitAddon.proposeDimensions() : undefined
@@ -465,116 +587,167 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     lastSentGrid = { cols, rows }
     const chosenShell = shell ?? settings.terminalShell
     try {
-      const snap = await window.api.terminal.create(
-        context.sessionId,
-        context.folderPath,
-        cols,
-        rows,
-        chosenShell,
-        toLaunchOptions(settings)
-      )
-      if (destroyed) return
+      const snap = await api.create(context.sessionId, context.folderPath, cols, rows, chosenShell, toLaunchOptions(settings))
+      if (destroyed || ownerVersion !== token) return
       if (!sessions.some(s => s.id === snap.id)) sessions.push(snap)
+      if (selection !== attachSeq && activeId && activeId !== snap.id) {
+        renderSessionStrip()
+        return
+      }
       activeId = snap.id
-      xterm.reset()
-      if (snap.rawBuffer) xterm.write(snap.rawBuffer)
-      rawCursor = snap.rawCursor
-      renderSessionStrip()
-      scheduleFit(true)
-      focusTerminal()
+      readyId = ''
+      attachSeq++
+      pendingRead = start.id === snap.id ? start : pendingTerminal(snap.id)
+      pendingStart = undefined
+      await paintSnapshot(snap.id, snap, pendingRead)
+      if (activeId === snap.id && readyId === snap.id) focusTerminal()
+    } catch (error) {
+      if (!destroyed && ownerVersion === token) {
+        // The host may have launched the shell despite an interrupted reply.
+        // Checking the list is safe. Retrying create automatically is not.
+        report(reason(error, 'Не удалось подтвердить запуск оболочки.'), () => void refreshSessions(), 'Обновить список')
+      }
     } finally {
-      creating = false
-      syncControls()
+      if (!destroyed && ownerVersion === token) {
+        pendingStart = undefined
+        creating = false
+        syncControls()
+      }
     }
   }
 
-  const closeSession = async (terminalId: string): Promise<void> => {
-    if (!context.sessionId || !window.api?.terminal) return
-    if (terminalId === AI_HISTORY_ID) {
-      historyDismissedForKey = `${context.sessionId}::${context.folderPath ?? ''}`
-      cachedAiLog = ''
-    } else {
-      await window.api.terminal.close(context.sessionId, terminalId, context.folderPath).catch(() => {})
-      if (destroyed) return
-    }
+  const forgetSession = (terminalId: string): void => {
     sessions = sessions.filter(s => s.id !== terminalId)
     if (activeId === terminalId) {
       const next = sessions.findLast(s => isTerminalLive(s.status)) ?? sessions.at(-1)
-      activeId = next?.id ?? null
-      if (activeId) void attachSession(activeId)
-      else {
-        xterm.reset()
-        rawCursor = 0
-        renderSessionStrip()
-      }
-    } else {
-      renderSessionStrip()
+      activeId = null
+      readyId = ''
+      pendingRead = undefined
+      attachSeq++
+      if (next) { void attachSession(next.id); return }
+      xterm.reset()
+      rawCursor = 0
     }
+    renderSessionStrip()
   }
 
-  const refreshSessions = async (preferTerminalId?: string | null): Promise<void> => {
+  const control = async (id: string, operation: 'close' | 'SIGINT' | 'SIGKILL'): Promise<void> => {
+    const api = window.api?.terminal
+    const session = sessions.find(s => s.id === id)
+    if (!session || !api || !context.sessionId || !visible() || busy.has(id)) return
+    const live = isTerminalLive(session.status)
+    if (operation !== 'close' && !live) return
+    const token = ownerVersion
+    const stillCurrent = (): boolean => !destroyed && token === ownerVersion && sessions.some(s => s.id === id)
+    busy.add(id)
+    syncControls()
+    try {
+      if (live && owner && operation !== 'SIGINT') {
+        const confirmed = await askDecision({
+          title: operation === 'close' ? 'Закрыть активный сеанс?' : 'Завершить процесс?',
+          detail: 'Работающая команда прервётся. Чтобы оставить её запущенной, скройте рабочую область.',
+          subject: session.title || session.shell, confirm: operation === 'close' ? 'Закрыть сеанс' : 'Завершить',
+          danger: true, signal: lifetime.signal, ownerDocument: root.ownerDocument
+        })
+        if (!confirmed || !stillCurrent() || !visible()) return
+      }
+      if (id === AI_HISTORY_ID) {
+        historyDismissedForKey = contextKey()
+        cachedAiLog = ''
+        forgetSession(id)
+        return
+      }
+      const result = operation === 'close' ? await api.close(context.sessionId, id, context.folderPath)
+        : await api.signal(context.sessionId, id, operation, context.folderPath)
+      if (!stillCurrent()) return
+      if (result?.ok === false) throw new Error(operation === 'close'
+        ? 'Не удалось закрыть сеанс.' : 'Терминал не подтвердил прерывание.')
+      if (operation === 'close') forgetSession(id)
+      else focusTerminal()
+    } catch (error) {
+      if (stillCurrent()) report(reason(error, 'Команда терминала не выполнена.'))
+    } finally {
+      busy.delete(id)
+      if (!destroyed && ownerVersion === token) syncControls()
+    }
+  }
+  const closeSession = (id: string): Promise<void> => control(id, 'close')
+
+  const refreshSessions = async (preferTerminalId?: string | null, startIfEmpty = false): Promise<void> => {
     const api = window.api?.terminal
     const sessionId = context.sessionId
+    const seq = ++listSeq
+    const valid = (): boolean => !destroyed && seq === listSeq
+    report('')
+    pendingList = undefined
     if (!api || !sessionId) {
       sessions = []
       activeId = null
+      readyId = ''
       xterm.reset()
       rawCursor = 0
       renderSessionStrip()
       return
     }
+    const changes: SessionChange[] = []
+    pendingList = changes
+    syncControls()
     try {
       const list = await api.list(sessionId, context.folderPath)
-      if (destroyed || context.sessionId !== sessionId) return
-      const autoKey = `${sessionId}::${context.folderPath ?? ''}`
-      const hasLiveAi = list.some(s => s.origin === 'ai')
-      let nextSessions: TerminalSessionSummary[] = [...list]
-      if (!hasLiveAi && historyDismissedForKey !== autoKey && api.getAiLog) {
-        const aiLog = await api.getAiLog(sessionId, context.folderPath).catch(() => '')
-        if (destroyed || context.sessionId !== sessionId) return
-        if (aiLog && aiLog.trim().length > 0) {
-          cachedAiLog = aiLog
-          nextSessions.unshift({
-            id: AI_HISTORY_ID,
-            origin: 'ai',
-            title: 'История',
-            command: '',
-            cwd: context.folderPath || '',
-            shell: 'История ИИ',
-            tty: true,
-            status: 'stopped',
-            exitCode: null,
-            signal: null,
-            startedAt: 0
-          })
-        } else {
-          cachedAiLog = ''
-        }
+      if (!valid()) return
+      const autoKey = contextKey()
+      const hasAi = list.some(s => s.origin === 'ai')
+      const nextSessions: TerminalSessionSummary[] = [...list]
+      if (!hasAi && historyDismissedForKey !== autoKey && api.getAiLog) {
+        const aiLog = await api.getAiLog(sessionId, context.folderPath)
+        if (!valid()) return
+        cachedAiLog = aiLog ?? ''
+        if (cachedAiLog.trim()) nextSessions.unshift({
+          id: AI_HISTORY_ID, origin: 'ai', title: 'История', command: '', cwd: context.folderPath || '',
+          shell: 'История ИИ', tty: true, status: 'stopped', exitCode: null, signal: null, startedAt: 0
+        })
       }
-      sessions = nextSessions
-
-      const requested = preferTerminalId && (
-        sessions.find(s => s.id === preferTerminalId || s.id.startsWith(preferTerminalId)) ??
-        sessions.find(s => s.id === AI_HISTORY_ID)
-      )
-      const keepCurrent = activeId && sessions.find(s => s.id === activeId)
-      const fallback = sessions.findLast(s => isTerminalLive(s.status)) ?? sessions.at(-1)
-      const target = requested ?? keepCurrent ?? fallback
-
-      if (target) {
-        if (target.id !== activeId || rawCursor === 0) await attachSession(target.id)
-        else renderSessionStrip()
+      pendingList = undefined
+      sessions = reconcileTerminals(nextSessions, changes)
+      if (sessions.some(session => session.origin === 'ai' && session.id !== AI_HISTORY_ID)) {
+        sessions = sessions.filter(session => session.id !== AI_HISTORY_ID)
+      }
+      if (!activeSession() && activeId) {
+        activeId = null
+        pendingRead = undefined
+        readyId = ''
+        attachSeq++
+      }
+      resumeTerminals(context)
+      const matched = preferTerminalId ? matchingSession(preferTerminalId) : undefined
+      const requested = matched ?? (preferTerminalId ? sessions.find(s => s.id === AI_HISTORY_ID) : undefined)
+      if (preferTerminalId && !requested) {
+        report('Для этой команды вывод не сохранился. Повторного запуска не было.')
+        renderSessionStrip()
         return
       }
-
+      const target = requested ?? activeSession() ?? sessions.findLast(s => isTerminalLive(s.status)) ?? sessions.at(-1)
+      if (target) {
+        if (target.id !== activeId || readyId !== target.id) await attachSession(target.id)
+        else renderSessionStrip()
+        if (valid() && preferTerminalId && !matched && target.id === AI_HISTORY_ID && activeId === target.id) {
+          report('Сеанс завершён. Открыта общая история команд задачи.', undefined, '', false)
+        }
+        return
+      }
       activeId = null
+      readyId = ''
       renderSessionStrip()
-      if (autoCreateAttemptedForKey !== autoKey) {
+      if (startIfEmpty && !changes.length && visible() && autoCreateAttemptedForKey !== autoKey) {
         autoCreateAttemptedForKey = autoKey
         await createSession()
       }
-    } catch {
-      if (!destroyed) syncControls()
+    } catch (error) {
+      if (valid()) {
+        pendingList = undefined
+        report(reason(error, 'Не удалось получить список сеансов.'), () => void refreshSessions(preferTerminalId))
+        syncControls()
+      }
     }
   }
 
@@ -617,7 +790,11 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
 
   screen.addEventListener('contextmenu', event => {
     const active = activeSession()
-    if (!active) return
+    if (!active || active.id !== readyId) return
+    const version = inputVersion
+    const selection = attachSeq
+    const current = (): boolean => visible() && version === inputVersion && selection === attachSeq &&
+      activeId === active.id && readyId === active.id
     event.preventDefault()
     const selected = xterm.getSelection()
     const live = isTerminalLive(active.status)
@@ -626,32 +803,42 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       items.push({
         label: 'Копировать',
         icon: 'icon-copy',
-        action: () => { void copyTextToClipboard(selected) }
+        action: () => { void copyTextToClipboard(selected).then(ok => { if (!ok && current()) report('Не удалось скопировать текст.') }) }
       })
       items.push({
         label: 'Добавить в чат',
         icon: 'icon-terminal',
         action: () => {
-          dispatchAddTerminalOutputToChat({ text: selected, title: active.title })
+          if (!current()) return
+          if (!dispatchAddTerminalOutputToChat({ sessionId: context.sessionId, text: selected, title: active.title })) {
+            report('Сейчас нельзя изменить черновик. Завершите ввод и повторите попытку.', undefined, '', false)
+          }
         }
       })
     }
-    if (live && active.origin !== 'ai') {
+    if (!selected && live && active.origin !== 'ai') {
       items.push({
         label: 'Вставить',
         icon: 'icon-edit',
         action: () => {
           void readTextFromClipboard().then(text => {
+            if (!current() || !isTerminalLive(activeSession()?.status ?? 'exited')) return
             if (text) xterm.paste(text)
+            else report('В буфере обмена нет доступного текста.', undefined, '', false)
             focusTerminal()
           })
         }
       })
     }
+    if (selected) {
+      showContextMenu(event, items, xterm.textarea ?? screen)
+      return
+    }
     items.push({
       label: 'Выделить всё',
       icon: 'icon-format',
       action: () => {
+        if (!current()) return
         xterm.selectAll()
         focusTerminal()
       }
@@ -661,7 +848,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
         label: 'Прервать (Ctrl+C)',
         icon: 'icon-stop',
         action: () => {
-          if (context.sessionId) void window.api?.terminal?.signal?.(context.sessionId, active.id, 'SIGINT', context.folderPath)
+          if (current()) void control(active.id, 'SIGINT')
         }
       })
     }
@@ -669,12 +856,13 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       label: 'Очистить экран',
       icon: 'icon-format',
       action: () => {
+        if (!current()) return
         xterm.clear()
         syncScrollBottomBtn()
         focusTerminal()
       }
     })
-    showContextMenu(event, items)
+    showContextMenu(event, items, xterm.textarea ?? screen)
   })
 
   scrollBottomBtn.addEventListener('click', () => {
@@ -684,8 +872,8 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   })
 
   newBtn.addEventListener('click', () => void createSession())
-  newBtn.addEventListener('contextmenu', event => {
-    event.preventDefault()
+  const showShells = (event: MouseEvent | { x: number; y: number }, trigger = newBtn): void => {
+    if (newBtn.disabled) return
     const settings = loadSettings()
     const currentPref = settings.terminalShell
     const defaultShell = detectedShells.find(s => s.isDefault)
@@ -696,7 +884,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     const items: ContextMenuEntry[] = [
       {
         label: autoLabel,
-        icon: currentPref === 'auto' ? 'icon-complete' : 'icon-terminal',
+        checked: currentPref === 'auto', icon: 'icon-terminal',
         action: () => void createSession('auto')
       }
     ]
@@ -706,9 +894,10 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       : FALLBACK_SHELL_OPTIONS.map(o => ({ ...o, path: '', available: true }))
 
     for (const opt of list) {
+      if (opt.id === 'auto' || opt.id === 'custom') continue
       items.push({
         label: opt.label,
-        icon: opt.id === currentPref ? 'icon-complete' : 'icon-terminal',
+        checked: opt.id === currentPref, icon: 'icon-terminal',
         action: () => void createSession(opt.id)
       })
     }
@@ -716,24 +905,38 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     if (settings.terminalCustomShellPath) {
       items.push({
         label: terminalShells.custom,
-        icon: currentPref === 'custom' ? 'icon-complete' : 'icon-terminal',
+        checked: currentPref === 'custom', icon: 'icon-terminal',
         action: () => void createSession('custom')
       })
     }
-    showContextMenu(event, items)
+    showContextMenu(event, items, trigger)
+  }
+  shellsBtn.addEventListener('click', () => {
+    const { left, bottom } = shellsBtn.getBoundingClientRect()
+    showShells({ x: left, y: bottom + 4 }, shellsBtn)
+  })
+  newBtn.addEventListener('contextmenu', event => {
+    event.preventDefault()
+    showShells(event)
+  })
+  newBtn.addEventListener('keydown', event => {
+    if ((event.key === 'ArrowDown' && event.altKey) || (event.shiftKey && event.key === 'F10')) {
+      event.preventDefault()
+      const rect = newBtn.getBoundingClientRect()
+      showShells({ x: rect.left, y: rect.bottom + 4 })
+    }
   })
 
   sigintBtn.addEventListener('click', () => {
     const active = activeSession()
     if (!active || !isTerminalLive(active.status) || !context.sessionId) return
-    void window.api?.terminal?.signal?.(context.sessionId, active.id, 'SIGINT', context.folderPath)
-    focusTerminal()
+    void control(active.id, 'SIGINT')
   })
 
   stopBtn.addEventListener('click', () => {
     const active = activeSession()
     if (!active || !isTerminalLive(active.status) || !context.sessionId) return
-    void window.api?.terminal?.signal?.(context.sessionId, active.id, 'SIGKILL', context.folderPath)
+    void control(active.id, 'SIGKILL')
   })
 
   clearBtn.addEventListener('click', () => {
@@ -753,10 +956,10 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
   }, { passive: false })
   sessionStrip.addEventListener('scroll', syncStripArrows)
   scrollLeftBtn.addEventListener('click', () => {
-    sessionStrip.scrollBy({ left: -140, behavior: 'smooth' })
+    sessionStrip.scrollBy({ left: -140, behavior: reducedMotion.matches ? 'instant' : 'smooth' })
   })
   scrollRightBtn.addEventListener('click', () => {
-    sessionStrip.scrollBy({ left: 140, behavior: 'smooth' })
+    sessionStrip.scrollBy({ left: 140, behavior: reducedMotion.matches ? 'instant' : 'smooth' })
   })
 
   const resizeObserver = new ResizeObserver(() => {
@@ -783,25 +986,29 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     if (!destroyed && Array.isArray(list)) detectedShells = list
   }).catch(() => {})
 
-  const unsubTerminal = window.api?.terminal?.onEvent?.(({ sessionId, event }) => {
-    if (destroyed || sessionId !== context.sessionId) return
+  const unsubTerminal = window.api?.terminal?.onEvent?.(({ sessionId, workspace, event }) => {
+    if (destroyed || sessionId !== context.sessionId ||
+      (workspace && context.folderPath && workspacePathKey(workspace) !== workspacePathKey(context.folderPath))) return
 
+    if (event.type !== 'session_output') pendingList?.push(event)
     if (event.type === 'session_created') {
-      if (!sessions.some(s => s.id === event.session.id)) sessions.push(event.session)
-      const current = activeSession()
-      if (!current || (!isTerminalLive(current.status) && event.session.origin === 'ai')) {
-        void attachSession(event.session.id)
-      } else {
+      if (!sessions.some(s => s.id === event.session.id)) sessions.push({ ...event.session })
+      if (pendingStart && !pendingStart.id && event.session.origin === 'user') {
+        pendingStart.id = event.session.id
         renderSessionStrip()
-      }
+      } else if (!activeSession() && !creating && !pendingList) void attachSession(event.session.id)
+      else renderSessionStrip()
       return
     }
 
     if (event.type === 'session_output') {
-      if (event.terminalId !== activeId) return
-      if (event.cursor <= rawCursor) return
-      const overlap = rawCursor - (event.cursor - event.chunk.length)
-      const delta = overlap > 0 ? event.chunk.slice(overlap) : event.chunk
+      const queued = pendingStart?.id === event.terminalId ? pendingStart : pendingRead
+      if (queued?.id === event.terminalId) {
+        queueOutput(queued, event)
+        return
+      }
+      if (event.terminalId !== activeId || activeId !== readyId || event.cursor <= rawCursor) return
+      const delta = newOutput(rawCursor, event)
       rawCursor = event.cursor
       if (delta) xterm.write(delta)
       return
@@ -820,26 +1027,23 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
       return
     }
 
-    if (event.type === 'session_closed') {
-      sessions = sessions.filter(s => s.id !== event.terminalId)
-      if (activeId === event.terminalId) {
-        const next = sessions.findLast(s => isTerminalLive(s.status)) ?? sessions.at(-1)
-        activeId = next?.id ?? null
-        if (activeId) void attachSession(activeId)
-        else {
-          xterm.reset()
-          renderSessionStrip()
-        }
-      } else {
-        renderSessionStrip()
-      }
-    }
+    if (event.type === 'session_closed') forgetSession(event.terminalId)
   }) ?? (() => {})
 
   const unsubContext = subscribeWorkspaceContext(next => {
+    if (next.sessionId !== context.sessionId || next.folderPath !== context.folderPath) inputVersion++
+    if (owner && next.sessionId !== owner.context.sessionId) return
     const changed = next.sessionId !== context.sessionId || next.folderPath !== context.folderPath
+    if (changed) rememberTerminals(context, sessions)
     context = next
     if (changed) {
+      ownerVersion++
+      attachSeq++
+      listSeq++
+      pendingRead = pendingStart = undefined
+      creating = false
+      busy.clear()
+      readyId = ''
       activeId = null
       sessions = []
       cachedAiLog = ''
@@ -849,22 +1053,29 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     }
   })
 
-  const unsubOpenRequest = subscribeOpenWorkspaceTerminal(terminalId => {
+  const reveal = (terminalId?: string): void => {
     if (!terminalId) {
       focusTerminal()
       return
     }
-    const existing = sessions.find(s => s.id === terminalId || s.id.startsWith(terminalId))
+    const existing = matchingSession(terminalId)
     if (existing) void attachSession(existing.id)
     else void refreshSessions(terminalId)
-  })
+  }
+  const unsubOpenRequest = owner ? () => {} : subscribeOpenWorkspaceTerminal(reveal)
 
-  const pendingTerminalId = consumePendingOpenWorkspaceTerminal()
-  void refreshSessions(pendingTerminalId)
+  const pendingTerminalId = owner ? owner.terminalId : consumePendingOpenWorkspaceTerminal()
+  void refreshSessions(pendingTerminalId, !pendingTerminalId && !owner?.restored)
 
   return {
+    reveal,
+    isSaving: () => creating,
     destroy: () => {
       destroyed = true
+      lifetime.abort()
+      rememberTerminals(context, sessions)
+      window.removeEventListener('zipply:theme-change', onThemeChange)
+      unregisterExit()
       if (fitRaf !== undefined) cancelAnimationFrame(fitRaf)
       if (ptyResizeTimer !== undefined) window.clearTimeout(ptyResizeTimer)
       resizeObserver.disconnect()

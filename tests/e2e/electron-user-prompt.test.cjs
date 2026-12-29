@@ -58,7 +58,7 @@ test('Electron Settings edits user-prompt.md on disk, syncs live updates, and cl
 
     await page.getByRole('tab', { name: 'Система' }).click()
     await page.locator('#settings-reset').click()
-    await page.locator('#settings-reset').click()
+    await page.locator('.decision-dialog[open]').getByRole('button', { name: 'Сбросить', exact: true }).click()
     await page.getByRole('tab', { name: 'Агент' }).click()
     await page.waitForFunction(
       () => document.querySelector('#settings-user-prompt-counter')?.textContent === '0 / 4096 Б'
@@ -131,7 +131,7 @@ test('Electron clicking user-prompt.md in chat opens and edits it cleanly, and i
     await promptLink.waitFor({ state: 'visible' })
     await promptLink.click()
 
-    const viewer = page.locator('.ws-viewer')
+    const viewer = page.locator('.ws-viewer:visible')
     await viewer.waitFor({ state: 'visible' })
     await page.waitForFunction(() => document.querySelector('.ws-markdown-preview')?.textContent?.includes('Без воды'))
     assert.equal(await viewer.locator('.ws-inline-notice').isHidden(), true)
@@ -151,7 +151,7 @@ test('Electron clicking user-prompt.md in chat opens and edits it cleanly, and i
     // Disallowed external file shows error notice without bogus "Бинарный файл (0 Б)."
     const otherLink = page.locator('.activity-action-file-link', { hasText: 'other-secret.txt' })
     await otherLink.click()
-    await page.waitForFunction(() => document.querySelector('.ws-viewer .ws-inline-notice')?.getAttribute('data-kind') === 'error')
+    await viewer.locator('.ws-inline-notice[data-kind="error"]').waitFor()
     assert.match(await viewer.locator('.ws-inline-notice').textContent(), /Недопустимый путь/)
     assert.doesNotMatch(await viewer.textContent(), /Бинарный файл/)
     assert.match(await viewer.locator('.ws-empty-state').textContent(), /Предпросмотр файла недоступен/)

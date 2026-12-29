@@ -1,0 +1,39 @@
+/* Load the release styles in their original order. */
+@import './window.css' layer(base);
+@import './startup-loader.css' layer(base);
+@import './sidebar.css' layer(base);
+@import './workspace-panel.css' layer(base);
+@import './text-reel.css' layer(base);
+@import './composer.css' layer(base);
+@import './composer-actions.css' layer(base);
+@import './model-picker.css' layer(base);
+@import './appearance-picker.css' layer(base);
+@import './settings-view.css' layer(base);
+@import './chat.css' layer(base);
+@import './syntax.css' layer(base);
+@import './dictation.css' layer(base);
+@import './plugins-workspace.css' layer(base);
+@import './icons.css' layer(base);
+@import './auth-gate.css' layer(base);
+@import './app-status.css' layer(base);
+
+@import './settings/theme.css';
+@import './settings/scheme.css';
+@import './settings/settings.css';
+@import './settings/settings-controls.css';
+@import './settings/appearance.css';
+@import './settings/settings-details.css';
+@import './interaction.css';
+@import './search.css';
+@import './workspace/groups.css';
+@import './workspace/work-tools.css';
+@import './workspace/comparison.css';
+@import './workspace/tree.css';
+@import './workspace/document.css';
+@import './workspace/reading.css';
+@import './workspace/table.css';
+@import './workspace/terminal.css';
+@import './workspace/agents.css';
+@import './workspace/activity.css';
+
+[hidden]:not([hidden="until-found"]) { display: none !important; }

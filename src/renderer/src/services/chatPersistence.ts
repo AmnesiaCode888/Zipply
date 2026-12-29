@@ -1,4 +1,7 @@
 import { readPlanSnapshot, showPlanSnapshot } from '../agent-plan'
+import { decisionBlock, readDecision } from './interactionReply'
+import { actionFor, blockFor, rememberBlock, rememberMessage, restoreAction, saveBlock, saveMessage, storedIcon,
+  type ActivityRecord } from './timelineRecords'
 import type { AgentHistoryMessage } from '../../../shared/agentEvents'
 import { isValidChatSessions } from '../../../shared/chatValidation'
 import { CHAT_STORAGE_KEY } from '../../../shared/chatSession'
@@ -11,6 +14,7 @@ import {
   createAssistantAttachmentsReply,
   createStageView,
   createUserMessageView,
+  markTurnTime,
   setReplyAttachments,
   USER_ENTRY_SELECTOR
 } from '../chat-timeline'
@@ -60,8 +64,7 @@ export function serializeContainerToMessages(
   history?: AgentHistoryMessage[]
 ): PersistedChatMessage[] {
   const messages: PersistedChatMessage[] = []
-  let seq = 0
-  const nextId = (prefix: string) => `${prefix}_${++seq}`
+  const nextId = (prefix: string) => prefix + '_' + crypto.randomUUID()
 
   const turns = Array.from(container.querySelectorAll<HTMLElement>('.chat-turn'))
   for (const turn of turns) {
@@ -69,18 +72,19 @@ export function serializeContainerToMessages(
     let assistantContent = ''
     let assistantAttachments: ChatAttachment[] = []
     let assistantVotes: (number | null)[] = []
-    let stageSeq = 0
+    let assistantOwner: Element | undefined
 
     const flushAssistant = (): void => {
       if (!assistantBlocks.length && !assistantContent && !assistantAttachments.length) return
-      messages.push({
+      messages.push(saveMessage(assistantOwner ?? turn, {
         id: nextId('msg'),
         role: 'assistant',
         content: assistantContent,
         ...(assistantAttachments.length ? { attachments: assistantAttachments } : {}),
         ...(assistantBlocks.length ? { blocks: assistantBlocks } : {}),
         ...(assistantVotes.some(vote => vote !== null) ? { pollVotes: assistantVotes } : {})
-      })
+      }))
+      assistantOwner = undefined
       assistantBlocks = []
       assistantContent = ''
       assistantAttachments = []
@@ -89,13 +93,20 @@ export function serializeContainerToMessages(
 
     const entries = Array.from(turn.children).filter((el): el is HTMLElement => el.classList.contains('chat-entry'))
     for (const entry of entries) {
+      if (!entry.querySelector(USER_ENTRY_SELECTOR)) assistantOwner ??= entry
+      const decision = entry.querySelector<HTMLElement>('.approval-card, .decision-history')
+      if (decision) {
+        const saved = decisionBlock(decision, nextId('blk'))
+        if (saved) assistantBlocks.push(saved)
+        continue
+      }
       const subagent = entry.querySelector<HTMLElement>('.subagent-card')
       if (subagent) {
         const snapshot = getSubagentSnapshot(subagent)
         if (snapshot) {
-          assistantBlocks.push({ type: 'subagent', id: nextId('blk'), agent: snapshot })
+          assistantBlocks.push(saveBlock(subagent, { type: 'subagent', id: subagent.dataset.blockId ?? nextId('blk'), agent: snapshot }))
         } else if (subagent.dataset.subagent) {
-          try { assistantBlocks.push({ type: 'subagent', id: nextId('blk'), agent: JSON.parse(subagent.dataset.subagent) as SubagentSnapshot }) } catch { /* ignore malformed local UI state */ }
+          try { assistantBlocks.push(saveBlock(subagent, { type: 'subagent', id: nextId('blk'), agent: JSON.parse(subagent.dataset.subagent) as SubagentSnapshot })) } catch { /* ignore malformed local UI state */ }
         }
         continue
       }
@@ -118,20 +129,23 @@ export function serializeContainerToMessages(
           const historyLength = typeof rawHistoryLen === 'number' && Number.isInteger(rawHistoryLen) && rawHistoryLen >= 0
             ? rawHistoryLen
             : undefined
-          messages.push({
+          messages.push(saveMessage(entry, {
             id: nextId('msg'),
             role: 'user',
             ...toPersistedUserFields(payload),
+            ...(isFirstUserInTurn && turn.dataset.startedAt ? { startedAt: Number(turn.dataset.startedAt) } : {}),
             ...(checkpointId ? { checkpointId } : {}),
             ...(historyLength !== undefined ? { historyLength } : {})
-          })
+          }))
         }
         continue
       }
 
       const stage = entry.querySelector<HTMLElement>('.activity-stage')
       if (stage) {
-        const roundId = `stage_${++stageSeq}`
+        const saved = blockFor(stage)
+        const roundId = saved && 'roundId' in saved && saved.roundId || stage.dataset.roundId || nextId('stage')
+        stage.dataset.roundId = roundId
         const stageTitle = (
           stage.dataset.stageTitle
           || stage.querySelector('.stage-message .activity-message-copy')?.textContent
@@ -140,33 +154,39 @@ export function serializeContainerToMessages(
         const stageAttachments = normalizeAttachmentList(undefined, stage.dataset.attachments)
         const plan = readPlanSnapshot(stage)
         if (stageTitle || stageAttachments.length || plan) {
-          assistantBlocks.push({
+          assistantBlocks.push(saveBlock(stage, {
             type: 'text',
-            id: nextId('blk'),
+            id: stage.dataset.blockId ?? nextId('blk'),
             content: stageTitle || 'Файлы этапа',
             ...(stage.dataset.autoStage ? { autoStage: true } : {}),
-            ...(plan ? { plan } : {}),
+            ...plan,
             isActivity: true,
             roundId,
             ...(stageAttachments.length ? { attachments: stageAttachments } : {})
-          })
+          }))
         }
         const items = Array.from(stage.querySelectorAll<HTMLElement>('.activity-actions > li'))
         for (const itemEl of items) {
           if (itemEl.classList.contains('activity-commentary')) {
             const note = (itemEl.dataset.commentary || itemEl.textContent || '').trim()
             if (note) {
-              assistantBlocks.push({
+              assistantBlocks.push(saveBlock(itemEl, {
                 type: 'thinking',
                 id: nextId('blk'),
                 content: note,
                 isActivity: true,
                 roundId
-              })
+              }))
             }
             continue
           }
           if (!itemEl.classList.contains('activity-action')) continue
+          const model = actionFor(itemEl)
+          if (model) {
+            assistantBlocks.push(saveBlock(itemEl, { type: 'tool', id: nextId('blk'), roundId, tool: { ...model } }))
+            continue
+          }
+          // Compatibility with old, already-mounted action views.
           const actionEl = itemEl
           const toolId = nextId('tool')
           const label = (actionEl.dataset.toolLabel || actionEl.querySelector('.activity-action-message .activity-message-copy')?.textContent || actionEl.textContent || 'Действие').trim()
@@ -177,7 +197,7 @@ export function serializeContainerToMessages(
           const removed = actionEl.dataset.diffRemoved !== undefined ? Number(actionEl.dataset.diffRemoved) : undefined
           const hasDiff = (Number.isFinite(added) && (added ?? 0) > 0) || (Number.isFinite(removed) && (removed ?? 0) > 0)
           const status = actionEl.dataset.toolStatus === 'error' ? 'error' : 'completed'
-          assistantBlocks.push({
+          assistantBlocks.push(saveBlock(itemEl, {
             type: 'tool',
             id: nextId('blk'),
             roundId,
@@ -197,7 +217,7 @@ export function serializeContainerToMessages(
                 }
               } : {})
             }
-          })
+          }))
         }
         continue
       }
@@ -221,13 +241,13 @@ export function serializeContainerToMessages(
           }
         }
         if (markdown || replyAtts.length) {
-          assistantBlocks.push({
+          assistantBlocks.push(saveBlock(replyEl, {
             type: 'text',
             id: nextId('blk'),
             content: markdown,
             isActivity: false,
             ...(replyAtts.length ? { attachments: replyAtts } : {})
-          })
+          }))
         }
       }
     }
@@ -246,7 +266,8 @@ export function serializeContainerToMessages(
 export function restoreMessagesToContainer(
   container: HTMLElement,
   messages: PersistedChatMessage[],
-  folderPath?: string
+  folderPath?: string,
+  sessionCreatedAt?: number
 ): AgentHistoryMessage[] {
   container.replaceChildren()
   let currentTurn: HTMLElement | undefined
@@ -271,6 +292,8 @@ export function restoreMessagesToContainer(
       currentTurn = document.createElement('article')
       currentTurn.className = 'chat-turn'
       currentTurn.dataset.settled = ''
+      const started = (msg as PersistedChatMessage & { startedAt?: number }).startedAt
+      markTurnTime(currentTurn, started ?? (container.firstElementChild ? undefined : sessionCreatedAt), container.lastElementChild)
       if (msg.checkpointId) currentTurn.dataset.checkpointId = msg.checkpointId
       if (typeof msg.historyLength === 'number') currentTurn.dataset.historyLength = String(msg.historyLength)
       const payload = normalizeUserEntryPayload({
@@ -279,17 +302,19 @@ export function restoreMessagesToContainer(
         segments: msg.segments
       })
       if (payload.hasContentOrAttachments) {
-        appendChatEntry(currentTurn, createUserMessageView(payload.text, {
+        const entry = appendChatEntry(currentTurn, createUserMessageView(payload.text, {
           attachments: payload.attachments,
           segments: payload.segments,
           folderPath
         }))
+        rememberMessage(entry, msg)
       }
       container.append(currentTurn)
       continue
     }
 
     const turn = ensureTurn()
+    const previousTail = turn.lastElementChild
     const blocks = Array.isArray(msg.blocks) ? msg.blocks : []
     const stageViews = new Map<string, ReturnType<typeof createStageView>>()
     let orphanStage: ReturnType<typeof createStageView> | undefined
@@ -329,14 +354,23 @@ export function restoreMessagesToContainer(
     }
 
     for (const block of blocks) {
+      const decision = readDecision(block)
+      if (decision) {
+        appendChatEntry(turn, decision)
+        continue
+      }
       if (block.type === 'subagent') {
         const normalized = normalizeSubagentSnapshot(block.agent, { interrupted: true })
         const subView = createSubagentView(normalized, undefined, true)
+        subView.element.dataset.blockId = block.id
         appendChatEntry(turn, subView.element, subView.stamp)
+        rememberBlock(subView.element, block)
       } else if (block.type === 'text' && block.isActivity) {
         const view = createStageView(block.content, 'done')
+        view.stageItem.dataset.blockId = block.id
+        rememberBlock(view.stageItem, block)
         if (block.autoStage) view.stageItem.dataset.autoStage = 'true'
-        if (block.plan) showPlanSnapshot(view.stageItem, block.plan)
+        if (block.plan) showPlanSnapshot(view.stageItem, block.plan, block.planTotals)
         if (block.attachments?.length) {
           view.addAttachments(normalizeAttachmentList(block.attachments), folderPath)
         }
@@ -352,13 +386,12 @@ export function restoreMessagesToContainer(
           orphanStage = view
         }
         view.addCommentary(block.content)
+        if (view.actions.lastElementChild) rememberBlock(view.actions.lastElementChild, block)
       } else if (block.type === 'tool') {
         const view = (block.roundId ? stageViews.get(block.roundId) : undefined) ?? orphanStage
-        const actionInput = {
-          label: block.tool.label,
-          ...(block.tool.targetName ? { target: block.tool.targetName } : {})
-        }
-        const iconClass = block.tool.icon ? 'icon-' + block.tool.icon : restoreToolIconClass(block.tool.type, block.tool.label, block.tool.status)
+        const tool: ActivityRecord = block.tool
+        const actionInput = restoreAction(tool)
+        const iconClass = storedIcon(tool) ?? restoreToolIconClass(tool.type, tool.label, tool.status)
         let row
         if (view) {
           row = view.addAction(actionInput, iconClass)
@@ -368,6 +401,17 @@ export function restoreMessagesToContainer(
           fallbackView.entry = appendChatEntry(turn, fallbackView.stageItem, fallbackView.stamp)
           orphanStage = fallbackView
         }
+        rememberBlock(row.element, block)
+        if (tool.status === 'running') {
+          row.element.dataset.interrupted = 'true'
+          const stopped = document.createElement('span')
+          stopped.className = 'activity-interruption'
+          stopped.textContent = 'Выполнение прервано'
+          row.element.append(stopped)
+        }
+        if (typeof tool.diagnosticsCount === 'number' && Number.isSafeInteger(tool.diagnosticsCount) && tool.diagnosticsCount > 0) {
+          row.setResultDetails({ diagnosticsCount: tool.diagnosticsCount })
+        }
         if (block.tool.imagePaths?.length) row.setResultDetails({ imagePaths: block.tool.imagePaths, folderPath, iconClass: 'icon-image' })
         if (block.tool.terminalSessionId) row.setResultDetails({ terminalSessionId: block.tool.terminalSessionId })
         if (block.tool.diff) {
@@ -375,7 +419,7 @@ export function restoreMessagesToContainer(
             diff: {
               additions: block.tool.diff.added ?? 0,
               deletions: block.tool.diff.removed ?? 0
-            }
+            }, animateDiff: false
           })
         }
       } else if (block.type === 'text' && !block.isActivity) {
@@ -384,6 +428,8 @@ export function restoreMessagesToContainer(
         if (part || blockAtts.length > 0) {
           renderedSeparateText++
           appendReplyBubble(part, blockAtts)
+          const reply = turn.lastElementChild?.querySelector('.chat-reply')
+          if (reply) rememberBlock(reply, block)
         }
       }
     }
@@ -406,6 +452,8 @@ export function restoreMessagesToContainer(
       attachedToReply = true
     }
 
+    const first = previousTail ? previousTail.nextElementSibling : turn.firstElementChild
+    if (first) rememberMessage(first, msg)
     currentTurn = undefined
   }
 

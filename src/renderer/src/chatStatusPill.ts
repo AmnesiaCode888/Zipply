@@ -158,6 +158,7 @@ export function initChatStatusPill(): void {
     const statusChanged = currentStatus !== displayText
     if (titleChanged || statusChanged) {
       titleEl.textContent = title
+      pill.title = title
       if (statusChanged) rollText(stateEl, displayText, currentStatus)
       cardTitle.textContent = title
       cardState.textContent = displayText
@@ -186,6 +187,8 @@ export function initChatStatusPill(): void {
     if (section === 'workspace') {
       measure()
       requestAnimationFrame(() => measure())
+    } else {
+      showDetails(false)
     }
   })
 

@@ -33,6 +33,8 @@ function sanitize(snapshot: ComposerDraftSnapshot): ComposerDraftSnapshot {
 
 export function createPersistedComposerDrafts(storage: Pick<Storage, 'getItem' | 'setItem'>) {
   const drafts = new Map<string, Entry>()
+  const incomplete = new Set<string>()
+  let writeFailed = false
   try {
     const parsed: unknown = JSON.parse(storage.getItem(key) ?? '[]')
     if (Array.isArray(parsed)) {
@@ -52,22 +54,28 @@ export function createPersistedComposerDrafts(storage: Pick<Storage, 'getItem' |
   const write = (): void => {
     try {
       storage.setItem(key, JSON.stringify([...drafts.values()]))
+      writeFailed = false
     } catch (error) {
+      writeFailed = true
       console.warn('Не удалось сохранить черновики.', error)
     }
   }
   const remove = (id: string): void => {
-    if (drafts.delete(id)) write()
+    incomplete.delete(id)
+    if (drafts.delete(id) || writeFailed) write()
   }
   return {
+    hasUnstoredData: (): boolean => writeFailed || incomplete.size > 0,
     get: (id: string): ComposerDraftSnapshot | undefined => drafts.get(id)?.snapshot,
     unsentChats: (): ComposerDraftChat[] => [...drafts.values()].filter(entry => entry.isDraft)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map(({ id, isDraft, folderPath, updatedAt }) => ({ id, isDraft, folderPath, updatedAt })),
     save(chat: ComposerDraftChat, snapshot: ComposerDraftSnapshot): void {
       const cleaned = sanitize(snapshot)
+      if (cleaned.items.length !== snapshot.items.length) incomplete.add(chat.id)
+      else incomplete.delete(chat.id)
       if (!cleaned.items.length && !cleaned.segments.length) {
-        remove(chat.id)
+        if (drafts.delete(chat.id) || writeFailed) write()
         return
       }
       const { id, isDraft, folderPath } = chat

@@ -1,3 +1,4 @@
+import type { WindowCommand, WindowLeave } from '../shared/windowUi'
 import type { ChatSessionSummary, PersistedChatSession } from '../shared/chatSession'
 import type { TelegramBotState, TelegramSettingsActionResult } from '../shared/telegram'
 import type { AgentEvent, AgentHistoryMessage, AgentSteerPayload, QuestionAnswer } from '../shared/agentEvents'
@@ -126,6 +127,11 @@ export interface WindowApi {
   minimize: () => void
   maximize: () => void
   close: () => void
+  onWindowLeave?: (check: (kind: WindowLeave, requestAttention: () => void) => Promise<boolean>) => void
+  onWindowCommand?: (callback: (command: WindowCommand) => void) => void
+  onWindowMaximized?: (callback: (maximized: boolean) => void) => void
+  requestDocumentView?: () => Promise<string | null>
+  showDocumentView?: (ticket: string) => Promise<boolean>
   setInterfaceScale?: (scale: InterfaceScale) => void
   zoomIn?: () => void
   zoomOut?: () => void

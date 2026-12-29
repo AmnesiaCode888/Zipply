@@ -5,6 +5,7 @@ import {
 } from '../../../shared/localSttModels'
 import { dictationLanguage, dictationOptions, rankedModels } from './dictation-options'
 import { saveVoiceModel } from '../services/settingsService'
+import { connectionFeedback } from '../services/connectionFeedback'
 
 export const STT_ONBOARDING_DONE_KEY = 'zipply:stt-onboarding-done'
 export const RECOMMENDED_STT_MODEL_ID = 'gigaam-v4'
@@ -45,9 +46,12 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
   let disposed = false
   let checked = false
   let dialogEl: HTMLDialogElement | null = null
+  let unsubProgress: (() => void) | undefined
 
   const cleanup = (): void => {
     disposed = true
+    unsubProgress?.()
+    unsubProgress = undefined
     window.removeEventListener('zipply:auth-gate-changed', onGateChange)
     dialogEl?.remove()
     dialogEl = null
@@ -59,7 +63,7 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
     let selectedId = getRecommendedModelId()
     let showExtra = false
     let downloading = false
-    let unsubProgress: (() => void) | undefined
+    const ready = new Set(models.filter(model => model.installed).map(model => model.id))
 
     const dialog = document.createElement('dialog')
     dialog.id = 'stt-onboarding-dialog'
@@ -72,12 +76,14 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
     const title = document.createElement('h2')
     title.id = 'stt-onboarding-title'
     title.className = 'stt-onboarding-title'
-    title.textContent = 'Модель распознавания речи'
+    title.textContent = 'Голосовой ввод'
 
     const desc = document.createElement('p')
     desc.className = 'stt-onboarding-desc'
     desc.textContent =
-      'Выберите язык диктовки. После загрузки модели речь распознаётся на устройстве.'
+      'Для диктовки нужна локальная модель. Аудио обрабатывается на устройстве. Настроить это можно и позже в разделе «Голос».'
+    desc.id = 'stt-onboarding-desc'
+    dialog.setAttribute('aria-describedby', desc.id)
     header.append(title, desc)
 
     const listWrap = document.createElement('div')
@@ -99,14 +105,16 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
     const progressLabel = document.createElement('span')
     progressLabel.textContent = 'Загрузка модели…'
     const progressValue = document.createElement('span')
-    progressValue.textContent = '1%'
+    progressValue.textContent = ''
     progressHeader.append(progressLabel, progressValue)
 
     const progressTrack = document.createElement('div')
+    progressTrack.role = 'progressbar'
+    progressTrack.ariaLabel = 'Загрузка модели'
     progressTrack.className = 'settings-limit-track'
     const progressFill = document.createElement('div')
     progressFill.className = 'settings-limit-fill'
-    progressFill.style.width = '1%'
+    progressFill.style.width = '0%'
     progressTrack.append(progressFill)
     progressWrap.append(progressHeader, progressTrack)
 
@@ -134,6 +142,7 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
     const controls = dictationOptions(() => {
       selectedId = available()[0]?.id ?? ''
       showExtra = false
+      errorBox.hidden = true
       syncControls()
     })
     dialog.append(header, controls.languages, listWrap, extraToggle, controls.polish, progressWrap, errorBox, footer)
@@ -143,17 +152,19 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
 
     const available = () => rankedModels(catalogList, dictationLanguage())
     selectedId = available()[0]?.id ?? selectedId
-    const getSelectedEntry = (): LocalSttModelCatalogEntry =>
-      catalogList.find(m => m.id === selectedId) ?? catalogList[0]
+    const getSelectedEntry = (): LocalSttModelCatalogEntry | undefined =>
+      available().find(m => m.id === selectedId)
 
     const syncControls = (): void => {
       const selected = getSelectedEntry()
       controls.lock(downloading)
       const primary = available().filter(m => m.tier === 'primary')
       const extra = available().filter(m => m.tier !== 'primary')
-      const visible = showExtra ? [...primary, ...extra] : primary
+      const visible = showExtra || !primary.length ? [...primary, ...extra] : primary
+      if (visible.length && !visible.some(model => model.id === selectedId)) selectedId = visible[0].id
 
-      extraToggle.hidden = extra.length === 0 || downloading
+      extraToggle.hidden = !primary.length || !extra.length || downloading
+      extraToggle.ariaExpanded = String(showExtra)
       extraToggle.textContent = showExtra ? 'Скрыть другие модели' : `Другие модели (${extra.length})`
 
       listWrap.replaceChildren(
@@ -165,6 +176,7 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
           btn.dataset.modelId = entry.id
           const checkedOpt = entry.id === selectedId
           btn.setAttribute('aria-checked', String(checkedOpt))
+          btn.tabIndex = checkedOpt ? 0 : -1
           btn.disabled = downloading
 
           const top = document.createElement('div')
@@ -192,18 +204,25 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
             selectedId = entry.id
             errorBox.hidden = true
             syncControls()
+            listWrap.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true })
           })
           return btn
         })
       )
 
       if (!downloading) {
-        confirmBtn.disabled = false
-        confirmBtn.textContent = `Скачать · ${formatSizeMb(selected.sizeMb)}`
+        const current = getSelectedEntry()
+        confirmBtn.disabled = !current
+        confirmBtn.textContent = !current ? 'Нет модели' : ready.has(current.id)
+          ? 'Выбрать' : `Скачать · ${formatSizeMb(current.sizeMb)}`
+        if (!current) {
+          errorBox.textContent = 'Для этого языка нет доступных моделей. Выберите другой язык.'
+          errorBox.hidden = false
+        }
         laterBtn.textContent = 'Позже'
       } else {
         confirmBtn.disabled = true
-        confirmBtn.textContent = 'Скачивание…'
+        confirmBtn.textContent = selected && ready.has(selected.id) ? 'Выбор…' : 'Скачивание…'
         laterBtn.textContent = 'Продолжить в фоне'
       }
     }
@@ -225,8 +244,25 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
       if (dialogEl === dialog) dialogEl = null
     }
 
+    listWrap.addEventListener('keydown', event => {
+      if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || downloading) return
+      const radios = Array.from(listWrap.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+      const i = radios.indexOf(event.target as HTMLButtonElement)
+      if (i < 0) return
+      const target = event.key === 'Home' ? radios[0] : event.key === 'End' ? radios.at(-1)
+        : ['ArrowDown', 'ArrowRight'].includes(event.key) ? radios[(i + 1) % radios.length]
+          : ['ArrowUp', 'ArrowLeft'].includes(event.key) ? radios[(i + radios.length - 1) % radios.length] : null
+      if (!target) return
+      event.preventDefault()
+      target.click()
+      listWrap.querySelector<HTMLElement>('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' })
+    })
+
     extraToggle.addEventListener('click', () => {
       showExtra = !showExtra
+      if (!showExtra && getSelectedEntry()?.tier !== 'primary') {
+        selectedId = available().find(model => model.tier === 'primary')?.id ?? selectedId
+      }
       syncControls()
     })
 
@@ -237,27 +273,34 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
     confirmBtn.addEventListener('click', async () => {
       if (downloading) return
       const chosen = getSelectedEntry()
+      if (!chosen) return
       downloading = true
       errorBox.hidden = true
-      progressWrap.hidden = false
+      progressWrap.hidden = ready.has(chosen.id)
       progressLabel.textContent = `Скачивание ${chosen.label}…`
-      progressValue.textContent = '1%'
-      progressFill.style.width = '1%'
+      progressValue.textContent = ''
+      progressTrack.removeAttribute('aria-valuenow')
+      progressFill.style.width = '0%'
       syncControls()
-
-      void saveVoiceModel(chosen.id).catch(() => {})
-
+      laterBtn.focus()
       unsubProgress?.()
       unsubProgress = voiceApi.onSttDownloadProgress?.(progress => {
         if (progress.modelId !== chosen.id) return
-        const pct = Math.max(1, Math.min(100, progress.percent || 1))
+        const pct = Math.max(0, Math.min(100, Math.round(progress.percent || 0)))
+        progressTrack.ariaValueNow = String(pct)
         progressFill.style.width = `${pct}%`
         progressValue.textContent =
           progress.downloadedMb > 0 ? `${pct}% · ${progress.downloadedMb} МБ` : `${pct}%`
       })
 
       try {
-        await voiceApi.downloadSttModel!(chosen.id)
+        if (!ready.has(chosen.id)) {
+          const updated = await voiceApi.downloadSttModel!(chosen.id)
+          if (disposed) return
+          if (!updated.some(model => model.id === chosen.id && model.installed)) throw new Error('incomplete')
+          ready.add(chosen.id)
+        }
+        await saveVoiceModel(chosen.id)
         if (disposed) return
         window.dispatchEvent(new CustomEvent('zipply:stt-models-changed'))
         closeModal(true)
@@ -267,11 +310,17 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
         unsubProgress?.()
         unsubProgress = undefined
         progressWrap.hidden = true
-        const msg = err instanceof Error ? err.message : 'Не удалось скачать модель'
-        errorBox.textContent = msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, '')
+        const message = ready.has(chosen.id) ? 'Модель скачана, но её не удалось выбрать. Повторите попытку.'
+          : connectionFeedback(err, 'Не удалось скачать модель. Проверьте подключение и свободное место на диске.')
+        if (!dialog.isConnected) {
+          window.dispatchEvent(new CustomEvent('zipply:stt-setup-error', { detail: message }))
+          return
+        }
+        errorBox.textContent = message
         errorBox.hidden = false
         syncControls()
         confirmBtn.textContent = 'Повторить'
+        confirmBtn.focus()
       }
     })
 

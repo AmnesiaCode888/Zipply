@@ -1,3 +1,6 @@
+import { showContextMenu } from './context-menu'
+import { reducedMotion } from './motion-preference'
+import { deliverReply } from './services/interactionReply'
 import type { AgentUsage } from '../../shared/agentEvents'
 import {
   isSubagentActiveStatus,
@@ -17,7 +20,7 @@ import {
 import { renderMarkdown } from './markdown'
 import { handleMarkdownClick } from './markdown-actions'
 
-const STATUS_LABELS: Record<SubagentStatus, string> = {
+export const subagentStatus: Record<SubagentStatus, string> = {
   queued: 'Ожидает',
   running: 'Работает',
   waiting_reply: 'Ожидает ответа',
@@ -38,11 +41,14 @@ const SUBAGENT_TOOL_ICON_MAP: Record<string, string> = {
 
 const SNAPSHOTS = new WeakMap<HTMLElement, NormalizedSubagentSnapshot>()
 const STOP_HANDLERS = new WeakMap<HTMLElement, () => void>()
+const DISCLOSURES = new WeakMap<HTMLElement, (result: boolean) => void>()
+
+export function restoreSubagent(card: HTMLElement, result: boolean): void {
+  DISCLOSURES.get(card)?.(result)
+}
+
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000
 let nextSubagentBodyId = 1
-const reducedMotion = typeof window !== 'undefined'
-  ? window.matchMedia('(prefers-reduced-motion: reduce)')
-  : ({ matches: false } as MediaQueryList)
 
 export function getSubagentSnapshot(card: HTMLElement): NormalizedSubagentSnapshot | undefined {
   return SNAPSHOTS.get(card)
@@ -97,13 +103,13 @@ export interface SubagentCardController {
 
 export function createSubagentView(
   initial: SubagentSnapshot,
-  onStop?: () => void,
+  onStop?: () => unknown,
   interrupted = false
 ): SubagentCardController {
   const initialNorm = normalizeSubagentSnapshot(initial, { interrupted })
   const initialDate = resolveTimestampDate(initialNorm.updatedAt ?? initialNorm.createdAt) ?? new Date()
   const initialActive = isSubagentActiveStatus(initialNorm.status)
-  const initialGoal = initialNorm.task || initialNorm.name || STATUS_LABELS[initialNorm.status]
+  const initialGoal = initialNorm.task || initialNorm.name || subagentStatus[initialNorm.status]
 
   const stageView = createStageView(initialGoal, initialActive ? 'working' : 'done', initialDate)
   const element = stageView.stageItem
@@ -150,11 +156,34 @@ export function createSubagentView(
   stopBtn.type = 'button'
   stopBtn.className = 'subagent-stop'
   stopBtn.textContent = 'Остановить'
+  const announceChange = (): void => {
+    element.dispatchEvent(new CustomEvent('zipply-subagent-update', { bubbles: true }))
+  }
   const triggerStop = (event?: Event): void => {
     event?.stopPropagation()
-    if (!onStop || stopBtn.hidden || stopBtn.disabled) return
+    if (!onStop || !element.isConnected || stopBtn.hidden || stopBtn.disabled) return
     stopBtn.disabled = true
-    onStop()
+    element.dataset.stop = 'pending'
+    stopBtn.textContent = 'Остановка…'
+    stopBtn.ariaLabel = stopBtn.textContent + ' · ' + currentSnapshot.name
+    stopBtn.title = ''
+    announceChange()
+    void deliverReply(onStop).then(result => {
+      if (!isSubagentActiveStatus(currentSnapshot.status)) return
+      if (result.state === 'failed') {
+        element.dataset.stop = 'failed'
+        stopBtn.disabled = false
+        stopBtn.textContent = 'Повторить'
+        stopBtn.ariaLabel = stopBtn.textContent + ' · ' + currentSnapshot.name
+        stopBtn.title = result.message || 'Не удалось остановить'
+        stateEl.textContent = 'Сбой остановки'
+      } else if (result.state === 'expired') {
+        element.dataset.stop = 'expired'
+        stopBtn.hidden = true
+        stateEl.textContent = 'Запрос закрыт'
+      }
+      announceChange()
+    })
   }
   stopBtn.addEventListener('click', triggerStop)
   if (onStop) STOP_HANDLERS.set(element, () => triggerStop())
@@ -189,6 +218,16 @@ export function createSubagentView(
 
   const footer = stageView.stamp.parentElement
   footer?.insertBefore(stateEl, stageView.stamp)
+  const reportMenu = (event: MouseEvent): void => {
+    if (!element.closest('.chat-messages')) return
+    event.preventDefault()
+    showContextMenu(event, [{
+      icon: 'icon-agents', label: 'Открыть отчёт во вкладке',
+      action: () => { window.dispatchEvent(new CustomEvent('zipply:open-agent', { detail: element })) }
+    }], toggleHeaderBtn)
+  }
+  stateEl.addEventListener('contextmenu', reportMenu)
+  toggleHeaderBtn.addEventListener('contextmenu', reportMenu)
   footer?.insertBefore(usageEl, stageView.stamp)
 
   const toggleBtn = stageView.card.querySelector<HTMLButtonElement>('.activity-toggle')
@@ -238,6 +277,7 @@ export function createSubagentView(
   const setCardExpanded = (expanded: boolean, from = bodyWrap.getBoundingClientRect().height): Animation | undefined => {
     element.dataset.cardExpanded = String(expanded)
     toggleHeaderBtn.setAttribute('aria-expanded', String(expanded))
+    element.dispatchEvent(new CustomEvent('zipply:stage-toggle', { bubbles: true }))
     bodyWrap.inert = !expanded
     return resizeBody(from, expanded ? bodyInner.getBoundingClientRect().height : 0, true)
   }
@@ -291,15 +331,29 @@ export function createSubagentView(
     }, { once: true })
   }
 
-  resultMore.addEventListener('click', () => {
-    resultExpanded = !resultExpanded
+  const setResultExpanded = (expanded: boolean): void => {
+    resultExpanded = expanded
+    element.toggleAttribute('data-result-expanded', expanded)
     syncResultClamp(true)
+    element.dispatchEvent(new CustomEvent('zipply:stage-toggle', { bubbles: true }))
+  }
+  DISCLOSURES.set(element, result => {
+    element.dataset.cardExpanded = 'true'
+    toggleHeaderBtn.ariaExpanded = 'true'
+    bodyWrap.inert = false
+    if (result && !resultExpanded) {
+      resultExpanded = true
+      element.toggleAttribute('data-result-expanded', true)
+      syncResultClamp()
+    }
+  })
+  resultMore.addEventListener('click', () => {
+    setResultExpanded(!resultExpanded)
   })
 
   resultBody.addEventListener('click', event => {
     if (resultBody.dataset.clamped === 'true' && !(event.target instanceof Element && event.target.closest('a, button'))) {
-      resultExpanded = true
-      syncResultClamp(true)
+      setResultExpanded(true)
     }
   })
 
@@ -353,8 +407,10 @@ export function createSubagentView(
     roleSep.hidden = !agent.roleLabel || !agent.name
 
     const active = isSubagentActiveStatus(agent.status)
-    stopBtn.hidden = !onStop || !active || interrupted
-    if (active) stopBtn.disabled = false
+    if (!active) delete element.dataset.stop
+    stopBtn.hidden = !onStop || !active || interrupted || element.dataset.stop === 'expired'
+    stopBtn.disabled = element.dataset.stop === 'pending'
+    stopBtn.ariaLabel = stopBtn.textContent + ' · ' + agent.name
 
     const toolActivities = agent.activities.filter(item => item.kind === 'tool')
     for (const act of toolActivities) syncToolActivity(act)
@@ -364,14 +420,16 @@ export function createSubagentView(
 
     stageView.counter.setCount(stageView.actions.querySelectorAll('.activity-action').length)
 
-    const goalTitle = agent.task || agent.name || STATUS_LABELS[agent.status]
+    const goalTitle = agent.task || agent.name || subagentStatus[agent.status]
     const stampDate = resolveTimestampDate(agent.updatedAt ?? agent.createdAt)
     enqueueStageRewrite(goalTitle, active ? 'working' : 'done', stampDate)
     syncStageIcon()
 
     const showStatus = agent.status !== 'completed'
     stateEl.hidden = !showStatus
-    stateEl.textContent = STATUS_LABELS[agent.status]
+    stateEl.textContent = element.dataset.stop === 'failed' ? 'Сбой остановки' :
+      element.dataset.stop === 'expired' ? 'Запрос закрыт' : subagentStatus[agent.status]
+    toggleHeaderBtn.ariaLabel = [agent.name, agent.roleLabel, subagentStatus[agent.status]].filter(Boolean).join(' · ')
     const usageText = active ? formatUsage(agent.usage, agent.elapsedMs) : ''
     usageEl.hidden = !usageText
     usageEl.textContent = usageText
@@ -396,7 +454,7 @@ export function createSubagentView(
       })
     }
 
-    element.dispatchEvent(new CustomEvent('zipply-subagent-update', { bubbles: true }))
+    announceChange()
   }
 
   update(initial)

@@ -1,3 +1,5 @@
+import { bindSettingList } from './dropdown'
+
 export type SettingsStatusState = 'neutral' | 'success' | 'error'
 
 export interface SelectOptionItem {
@@ -19,11 +21,26 @@ export function selectSegment(group: HTMLElement | null, value: string): void {
   if (!group) return
   for (const button of group.querySelectorAll<HTMLButtonElement>('[role="radio"]')) {
     button.setAttribute('aria-checked', String(button.dataset.value === value))
+    button.tabIndex = button.dataset.value === value ? 0 : -1
   }
 }
 
 export function bindSegmentGroup(group: HTMLElement | null, onSelect: (value: string) => void): void {
   if (!group) return
+  const radios = (): HTMLButtonElement[] => [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    .filter(button => !button.disabled && !button.hidden && button.ariaDisabled !== 'true')
+  group.addEventListener('keydown', event => {
+    const buttons = radios()
+    const index = buttons.indexOf(event.target as HTMLButtonElement)
+    if (index < 0 || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+    const to = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : ['ArrowRight','ArrowDown'].includes(event.key) ? (index + 1) % buttons.length
+        : ['ArrowLeft','ArrowUp'].includes(event.key) ? (index + buttons.length - 1) % buttons.length : -1
+    if (to < 0) return
+    event.preventDefault()
+    buttons[to].focus()
+    buttons[to].click()
+  })
   group.addEventListener('click', event => {
     const target = (event.target as Element | null)?.closest<HTMLButtonElement>('[role="radio"]')
     const value = target?.dataset.value
@@ -51,20 +68,21 @@ export function bindCustomSelect(
 
   const close = (): void => {
     if (menu.hidden) return
+    list.hide()
     menu.hidden = true
     trigger.setAttribute('aria-expanded', 'false')
     openDropdownMenus.delete(close)
     onOpenChange?.(false)
   }
 
-  const open = (): void => {
+  const list = bindSettingList(root, trigger, menu, close)
+  const open = (start?: 'first' | 'last'): void => {
     closeAllSettingsDropdowns()
     menu.hidden = false
     trigger.setAttribute('aria-expanded', 'true')
     openDropdownMenus.add(close)
     onOpenChange?.(true)
-    const selected = menu.querySelector<HTMLButtonElement>('[aria-selected="true"]')
-    selected?.scrollIntoView({ block: 'nearest' })
+    list.show(start)
   }
 
   const syncSelection = (value: string): void => {
@@ -101,6 +119,7 @@ export function bindCustomSelect(
       btn.className = 'zipply-dropdown-option'
       btn.setAttribute('role', 'option')
       btn.dataset.value = item.value
+      btn.tabIndex = -1
       if (item.disabled) {
         btn.dataset.locked = 'true'
         btn.setAttribute('aria-disabled', 'true')
@@ -135,41 +154,20 @@ export function bindCustomSelect(
     if (!opt || val === undefined || opt.dataset.locked === 'true' || opt.getAttribute('aria-disabled') === 'true') return
     syncSelection(val)
     close()
+    trigger.focus({ preventScroll: true })
     onChange(val)
-    trigger.focus()
   })
 
   trigger.addEventListener('keydown', event => {
-    if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
-      if (menu.hidden) {
-        event.preventDefault()
-        open()
-        const active =
-          menu.querySelector<HTMLButtonElement>('[aria-selected="true"]') ||
-          menu.querySelector<HTMLButtonElement>('[role="option"]')
-        active?.focus()
-      }
-    } else if (event.key === 'Escape' && !menu.hidden) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      event.stopPropagation()
-      close()
+      if (menu.hidden) open(event.key === 'ArrowDown' ? 'first' : event.key === 'ArrowUp' ? 'last' : undefined)
+      return
     }
-  })
-
-  menu.addEventListener('keydown', event => {
-    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-    const idx = options.indexOf(document.activeElement as HTMLButtonElement)
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      options[(idx + 1) % options.length]?.focus()
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      options[(idx - 1 + options.length) % options.length]?.focus()
-    } else if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !menu.hidden) {
       event.preventDefault()
       event.stopPropagation()
       close()
-      trigger.focus()
     }
   })
 
@@ -226,6 +224,7 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly Mo
         btn.className = 'zipply-dropdown-option'
         btn.setAttribute('role', 'option')
         btn.dataset.value = opt.value
+        btn.tabIndex = -1
         btn.setAttribute('aria-selected', String(!opt.disabled && opt.value === current))
         if (opt.disabled) {
           btn.dataset.locked = 'true'
@@ -249,17 +248,20 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly Mo
   }
 
   const close = (): void => {
+    list.hide()
     menu.hidden = true
     toggle.setAttribute('aria-expanded', 'false')
     openDropdownMenus.delete(close)
   }
 
-  const open = (): void => {
+  const list = bindSettingList(root, toggle, menu, close, input)
+  const open = (start?: 'first' | 'last'): void => {
     closeAllSettingsDropdowns()
     renderMenu()
     menu.hidden = false
     toggle.setAttribute('aria-expanded', 'true')
     openDropdownMenus.add(close)
+    list.show(start)
   }
 
   toggle.addEventListener('click', event => {
@@ -269,10 +271,9 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly Mo
   })
 
   input.addEventListener('keydown', event => {
-    if (event.key === 'ArrowDown' && menu.hidden) {
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && menu.hidden) {
       event.preventDefault()
-      open()
-      menu.querySelector<HTMLButtonElement>('[role="option"]')?.focus()
+      open(event.key === 'ArrowDown' ? 'first' : 'last')
     } else if (event.key === 'Escape' && !menu.hidden) {
       event.preventDefault()
       event.stopPropagation()
@@ -291,23 +292,6 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly Mo
     input.focus()
   })
 
-  menu.addEventListener('keydown', event => {
-    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-    const idx = options.indexOf(document.activeElement as HTMLButtonElement)
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      options[(idx + 1) % options.length]?.focus()
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      options[(idx - 1 + options.length) % options.length]?.focus()
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-      input.focus()
-    }
-  })
-
   return {
     setPresets(nextPresets: readonly ModelComboboxPreset[]) {
       currentPresets = [...nextPresets]
@@ -316,7 +300,17 @@ export function bindModelCombobox(root: HTMLElement | null, presets: readonly Mo
   }
 }
 
+export function hideSecrets(root: HTMLElement): void {
+  for (const button of root.querySelectorAll<HTMLButtonElement>('.settings-secret-toggle[data-secret-for]')) {
+    const input = root.querySelector<HTMLInputElement>('#' + CSS.escape(button.dataset.secretFor!))
+    if (input) input.type = 'password'
+    button.textContent = 'Показать'
+    button.setAttribute('aria-pressed', 'false')
+  }
+}
+
 export function bindSecretToggles(root: HTMLElement): void {
+  hideSecrets(root)
   root.addEventListener('click', event => {
     const btn = (event.target as Element | null)?.closest<HTMLButtonElement>('.settings-secret-toggle')
     const targetId = btn?.dataset.secretFor
@@ -326,6 +320,7 @@ export function bindSecretToggles(root: HTMLElement): void {
     const reveal = input.type === 'password'
     input.type = reveal ? 'text' : 'password'
     btn.textContent = reveal ? 'Скрыть' : 'Показать'
+    btn.setAttribute('aria-pressed', String(reveal))
   })
 }
 

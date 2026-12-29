@@ -23,6 +23,8 @@ let avatarCache: AvatarCache | undefined
 let ipcSubscribers = 0
 let stopAuthEvents: (() => void) | undefined
 let latestState: ZipplyAuthState | null = null
+let signInAttempt = 0
+let stateRevision = 0
 
 export function isElectronAuthAvailable(): boolean {
   return typeof window !== 'undefined' && typeof window.api?.auth?.getState === 'function'
@@ -33,6 +35,7 @@ export function getCachedAuthState(): ZipplyAuthState {
 }
 
 function publishState(state: ZipplyAuthState): ZipplyAuthState {
+  stateRevision++
   latestState = state
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent(AUTH_STATE_CHANGED_EVENT, { detail: state }))
@@ -42,8 +45,9 @@ function publishState(state: ZipplyAuthState): ZipplyAuthState {
 
 export async function loadAuthState(): Promise<ZipplyAuthState> {
   if (!isElectronAuthAvailable()) return publishState({ ...DEFAULT_BROWSER_STATE })
+  const before = stateRevision
   const state = await window.api!.auth!.getState()
-  return publishState(state)
+  return before === stateRevision ? publishState(state) : getCachedAuthState()
 }
 
 export function subscribeAuthState(callback: (state: ZipplyAuthState) => void): () => void {
@@ -122,29 +126,43 @@ export function bindAuthAvatar(img: HTMLImageElement | null): (state: ZipplyAuth
   }
 }
 
+async function resolveSignIn(run: () => Promise<ZipplyAuthState>): Promise<ZipplyAuthState> {
+  const attempt = ++signInAttempt
+  try {
+    const result = await run()
+    return attempt === signInAttempt ? publishState(result) : getCachedAuthState()
+  } catch (error) {
+    if (attempt !== signInAttempt) return getCachedAuthState()
+    throw error
+  }
+}
+
 export async function startZipplySignIn(): Promise<ZipplyAuthState> {
   if (!isElectronAuthAvailable()) return publishState({ ...DEFAULT_BROWSER_STATE })
-  return publishState(await window.api!.auth!.signIn())
+  return resolveSignIn(() => window.api!.auth!.signIn())
 }
 
 export async function startZipplyDeviceSignIn(): Promise<ZipplyAuthState> {
   if (!isElectronAuthAvailable() || !window.api?.auth?.signInDevice) {
     return publishState({ ...DEFAULT_BROWSER_STATE })
   }
-  return publishState(await window.api.auth.signInDevice())
+  return resolveSignIn(() => window.api!.auth!.signInDevice!())
 }
 
 export function cancelZipplySignIn(): void {
   if (!isElectronAuthAvailable()) return
+  signInAttempt++
   window.api!.auth!.cancelSignIn()
 }
 
 export async function signOutZipply(): Promise<ZipplyAuthState> {
+  signInAttempt++
   if (!isElectronAuthAvailable()) return publishState({ ...DEFAULT_BROWSER_STATE })
   return publishState(await window.api!.auth!.signOut())
 }
 
 export async function enterGuestMode(): Promise<ZipplyAuthState> {
+  signInAttempt++
   if (!isElectronAuthAvailable()) return publishState({ ...DEFAULT_BROWSER_STATE })
   return publishState(await window.api!.auth!.enterGuestMode())
 }

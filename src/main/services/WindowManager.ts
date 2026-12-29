@@ -6,6 +6,10 @@ import { fileURLToPath } from 'url'
 import { is } from '@electron-toolkit/utils'
 import icon from '../../../resources/icon.png?asset'
 import { MAX_INTERFACE_SCALE, type InterfaceScale } from '../../shared/appearanceSettings'
+import { bindWorkspaceWindows } from './WorkspaceWindows'
+import { bindWindowClose } from './WindowClose'
+import { installMacWindowMenu } from './MacWindowMenu'
+import type { WindowLeave } from '../../shared/windowUi'
 
 export function sanitizeExternalHttpUrl(rawUrl: string): string | null {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null
@@ -51,6 +55,7 @@ export class WindowManager {
   private mainWindow: BrowserWindow | null = null
   private interfaceScale: InterfaceScale = null
   private quitting = false
+  private canLeave?: (kind: WindowLeave) => boolean
   private lifecycleHooks: WindowLifecycleHooks = {
     shouldHideOnClose: () => false,
     shouldHideOnMinimize: () => false
@@ -58,6 +63,10 @@ export class WindowManager {
 
   public setLifecycleHooks(hooks: WindowLifecycleHooks): void {
     this.lifecycleHooks = hooks
+  }
+
+  public prepareQuit(): boolean {
+    return this.quitting || !this.canLeave || this.canLeave('quit')
   }
 
   public markQuitting(quitting = true): void {
@@ -117,18 +126,20 @@ export class WindowManager {
 
   public createMainWindow(options: { startHidden?: boolean } = {}): BrowserWindow {
     const startHidden = options.startHidden === true
+    const mac = process.platform === 'darwin'
     const window = new BrowserWindow({
       width: 1000,
       height: 700,
       minWidth: 320,
       minHeight: 300,
       show: false,
-      frame: false,
+      frame: mac,
+      ...(mac ? { titleBarStyle: 'hidden' as const, trafficLightPosition: { x: 16, y: 19 } } : {}),
       transparent: false,
-      backgroundColor: '#101010',
+      backgroundColor: '#121212',
       icon,
-      roundedCorners: false,
-      hasShadow: false,
+      roundedCorners: mac,
+      hasShadow: mac,
       autoHideMenuBar: true,
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
@@ -138,10 +149,20 @@ export class WindowManager {
       }
     })
     this.mainWindow = window
+    installMacWindowMenu(window, () => this.mainWindow ?? this.createMainWindow())
 
     const syncZoom = (): void => this.syncZoom(window)
     window.on('resize', syncZoom)
     window.webContents.on('did-finish-load', syncZoom)
+    if (!mac) {
+      const syncMaximize = (): void => {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) return
+        window.webContents.send('window:maximized', window.isMaximized())
+      }
+      window.on('maximize', syncMaximize)
+      window.on('unmaximize', syncMaximize)
+      window.webContents.on('did-finish-load', syncMaximize)
+    }
     window.once('ready-to-show', () => {
       syncZoom()
       if (!startHidden) {
@@ -155,6 +176,8 @@ export class WindowManager {
         event.preventDefault()
         window.hide()
         this.lifecycleHooks.onHiddenToTray?.()
+      } else if (this.canLeave && !this.canLeave('close')) {
+        event.preventDefault()
       }
     })
 
@@ -177,10 +200,9 @@ export class WindowManager {
       const safeUrl = sanitizeExternalHttpUrl(url)
       if (safeUrl) void shell.openExternal(safeUrl).catch(error => console.warn('Не удалось открыть ссылку.', error))
     }
-    window.webContents.setWindowOpenHandler((details) => {
-      openExternal(details.url)
-      return { action: 'deny' }
-    })
+    const trusted = (url: string): boolean => isAllowedRendererNavigation(url, rendererRoot, devRendererUrl)
+    bindWorkspaceWindows(window, trusted, openExternal)
+    this.canLeave = bindWindowClose(window, trusted, () => this.showMainWindow(), () => this.quitting)
 
     const guardNavigation = (event: Electron.Event, url: string): void => {
       if (isAllowedRendererNavigation(url, rendererRoot, devRendererUrl)) return
@@ -216,9 +238,17 @@ export class WindowManager {
         if (devRendererUrl) await window.loadURL(devRendererUrl)
         else await window.loadFile(join(rendererRoot, 'index.html'))
       } catch (error) {
-        if (id === loadId) recover(error)
+        if (id !== loadId || !isActive()) return
+        // A manual reload can replace the initial navigation before the last
+        // assets finish. It must not schedule a second reload over new edits.
+        const replaced = error instanceof Error && 'code' in error && error.code === 'ERR_ABORTED'
+        if (replaced && (window.webContents.isLoadingMainFrame() || trusted(window.webContents.getURL()))) return
+        recover(error)
       }
     }
+    window.webContents.on('did-fail-load', (_event, code, message, url, main) => {
+      if (main && code !== -3 && trusted(url)) recover(new Error(message))
+    })
     window.webContents.on('render-process-gone', (_event, details) => {
       if (details.reason !== 'clean-exit') recover(new Error(`Процесс интерфейса завершён (${details.reason}, код ${details.exitCode}).`))
     })
@@ -227,6 +257,7 @@ export class WindowManager {
 
     window.on('closed', () => {
       clearTimeout(recoveryTimer)
+      this.canLeave = undefined
       this.mainWindow = null
     })
 

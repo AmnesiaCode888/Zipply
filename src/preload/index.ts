@@ -1,3 +1,4 @@
+import type { WindowCommand, WindowLeave } from '../shared/windowUi'
 import type { ChatSessionSummary, PersistedChatSession } from '../shared/chatSession'
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import { TELEGRAM_CHANNELS, type TelegramBotState, type TelegramSettingsActionResult } from '../shared/telegram'
@@ -153,6 +154,23 @@ const api = {
   minimize: (): void => ipcRenderer.send('window:minimize'),
   maximize: (): void => ipcRenderer.send('window:maximize'),
   close: (): void => ipcRenderer.send('window:close'),
+  onWindowLeave: (check: (kind: WindowLeave, requestAttention: () => void) => Promise<boolean>): void => {
+    ipcRenderer.on('window:prepare', async (_, key: string, kind: WindowLeave) => {
+      const notify = (): void => ipcRenderer.send('window:prepared', key, 'attention')
+      let allowed = false
+      try { allowed = await check(kind, notify) === true }
+      finally { ipcRenderer.send('window:prepared', key, allowed) }
+    })
+    ipcRenderer.send('window:ready')
+  },
+  onWindowCommand: (callback: (command: WindowCommand) => void): void => {
+    ipcRenderer.on('window:command', (_, command: WindowCommand) => callback(command))
+  },
+  onWindowMaximized: (callback: (maximized: boolean) => void): void => {
+    ipcRenderer.on('window:maximized', (_, maximized: boolean) => callback(maximized))
+  },
+  requestDocumentView: (): Promise<string | null> => ipcRenderer.invoke('window:requestDocumentView'),
+  showDocumentView: (ticket: string): Promise<boolean> => ipcRenderer.invoke('window:showDocumentView', ticket),
   setInterfaceScale: (scale: InterfaceScale): void => ipcRenderer.send('window:setInterfaceScale', scale),
   zoomIn: (): void => webFrame.setZoomFactor(Number((webFrame.getZoomFactor() + 0.1).toFixed(2))),
   zoomOut: (): void => webFrame.setZoomFactor(Math.max(0.6, Number((webFrame.getZoomFactor() - 0.1).toFixed(2)))),
@@ -480,13 +498,16 @@ const api = {
   }
 }
 
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('api', api)
-  } catch (error) {
-    console.error(error)
+// An about:blank document view uses only its existing editor's event handlers.
+if (process.isMainFrame && location.protocol !== 'about:') {
+  if (process.contextIsolated) {
+    try {
+      contextBridge.exposeInMainWorld('api', api)
+    } catch (error) {
+      console.error(error)
+    }
+  } else {
+    // @ts-ignore
+    window.api = api
   }
-} else {
-  // @ts-ignore
-  window.api = api
 }

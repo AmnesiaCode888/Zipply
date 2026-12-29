@@ -1,11 +1,9 @@
+import { capturePatch, requestReplyComparison } from './services/replyEdits'
+import { reducedMotion } from './motion-preference'
 import { controlIcon } from './control-icon'
+import { actionFor, rememberAction, webAddress, type ActionInput, type ActionTargets } from './services/timelineRecords'
 import { anchorChatFeedScroll } from './chat-scroll-anchor'
-import type {
-  AgentApprovalKind,
-  QuestionAnswer,
-  QuestionItem,
-  QuestionRequest
-} from '../../shared/agentEvents'
+import { createFileBadgeNode } from './file-badge'
 import { isSafeAttachmentRelativePath, isSafeUploadRelativePath, type AttachmentKind, type ChatAttachment, type UserMessageSegment } from '../../shared/attachments'
 import { formatByteSize } from '../../shared/formatBytes'
 import { createActivityCounter } from './activity-counter'
@@ -30,12 +28,9 @@ import {
   resolveUserMediaLayout
 } from './user-attachment-layout'
 
-export interface TimelineActionInput {
-  label: string
-  target?: string
-}
+export type TimelineActionInput = ActionInput
 
-export interface TimelineActionDetails {
+export interface TimelineActionDetails extends ActionTargets {
   diff?: {
     additions: number
     deletions: number
@@ -43,7 +38,7 @@ export interface TimelineActionDetails {
   animateDiff?: boolean
   imagePaths?: string[]
   folderPath?: string
-  diagnosticsCount?: number
+  status?: ActionInput['status']
   iconClass?: string
   terminalSessionId?: string
 }
@@ -54,31 +49,6 @@ export interface TimelineActionRow {
   setResultDetails: (details: TimelineActionDetails) => void
   setProgressBadge: (elapsedSeconds?: number) => void
   setStreaming: (streaming: boolean) => void
-}
-
-export interface ApprovalCardInput {
-  approvalId: string
-  kind?: AgentApprovalKind
-  command: string
-  target?: string
-  cwd?: string
-  details?: string
-  trustFolder?: string
-  serverId?: string
-  toolId?: string
-  toolName?: string
-  rememberKey?: string
-  rememberLabel?: string
-}
-
-export interface ApprovalCardController {
-  element: HTMLDivElement
-  resolve: (state: 'approved' | 'rejected' | 'cancelled') => void
-}
-
-export interface QuestionCardController {
-  element: HTMLDivElement
-  cancel: () => void
 }
 
 export interface PendingPlaceholderController {
@@ -106,6 +76,7 @@ export interface StageView {
   stamp: HTMLTimeElement
   actions: HTMLUListElement
   entry?: HTMLElement
+  restoreExpansion: () => void
   addAction: (action: TimelineActionInput, iconClass: string) => TimelineActionRow
   appendAction: (row: TimelineActionRow, iconClass: string) => void
   removeAction: (row: TimelineActionRow) => void
@@ -130,7 +101,6 @@ export interface ReplyStreamController {
 const timeFormat = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' })
 const timeSelector = 'time.activity-meta'
 let nextActivityDetailsId = 1
-let nextQuestionBodyId = 1
 
 export interface UserMessageRenderOptions {
   attachments?: readonly ChatAttachment[]
@@ -904,7 +874,9 @@ export function createAssistantMessageReply(
     setReplyAttachments(reply, options.attachments, options.folderPath)
   }
   const surface = reply.querySelector<HTMLElement>('.chat-assistant-group') ?? message ?? reply
-  return options.pending ? options.pending.replaceWith(reply, stamp, surface) : appendChatEntry(turn, reply, stamp)
+  const entry = options.pending ? options.pending.replaceWith(reply, stamp, surface) : appendChatEntry(turn, reply, stamp)
+
+  return entry
 }
 
 export function createAssistantAttachmentsReply(
@@ -1124,39 +1096,39 @@ function ensureReplyFooter(reply: HTMLElement, stamp?: HTMLTimeElement): void {
   }
 }
 
+export function markTurnTime(turn: HTMLElement, value: unknown, previous?: Element | null): void {
+  if (typeof value !== 'number' || value <= 0 || !Number.isFinite(value)) return
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return
+  const today = new Date()
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  const day = date.toDateString()
+  const label = day === today.toDateString() ? 'Сегодня' : day === yesterday.toDateString() ? 'Вчера'
+    : date.toLocaleDateString('ru', { day: 'numeric', month: 'long', year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
+  turn.dataset.startedAt = String(value)
+  turn.dataset.startLabel = label + ', ' + timeFormat.format(date)
+  const last = previous instanceof HTMLElement ? Number(previous.dataset.startedAt) : 0
+  turn.toggleAttribute('data-new-day', Boolean(last && day !== new Date(last).toDateString()))
+}
+
 export function appendChatEntry(turn: HTMLElement, item: HTMLElement, stamp?: HTMLTimeElement): HTMLElement {
   const hasUserBubble = Boolean(turn.querySelector(USER_ENTRY_SELECTOR))
   const entry = document.createElement('div')
   entry.className = 'chat-entry'
   entry.append(item)
   if (item.classList.contains('chat-user-group') || item.classList.contains('chat-message-user')) {
+    if (!hasUserBubble && !turn.hasAttribute('data-settled') && !turn.dataset.startedAt) {
+      markTurnTime(turn, Date.now(), turn.previousElementSibling)
+    }
     entry.append(createMessageActions({ role: 'user', allowRevert: !hasUserBubble }))
   } else if (item.classList.contains('chat-reply')) {
     ensureReplyFooter(item, stamp)
+
   }
   turn.append(entry)
   if (stamp) syncAdjacentTimes(entry, stamp)
   return entry
-}
-
-function createFileBadgeNode(target: string, toolIconClass?: string): HTMLElement | null {
-  const resolved = resolveTargetFileIcon(target, toolIconClass)
-  if (!resolved) return null
-  if (resolved.url) {
-    const img = document.createElement('img')
-    img.className = 'activity-file-icon'
-    img.src = resolved.url
-    img.alt = ''
-    img.draggable = false
-    return img
-  }
-  if (resolved.fallbackClass) {
-    const span = document.createElement('span')
-    span.className = `activity-file-icon pack-icon ${resolved.fallbackClass}`
-    span.ariaHidden = 'true'
-    return span
-  }
-  return null
 }
 
 const OPENABLE_FILE_ICONS = new Set(['icon-document', 'icon-image', 'icon-edit', 'icon-patch', 'icon-code', 'icon-branch'])
@@ -1166,8 +1138,10 @@ function isOpenableFilePathCandidate(candidate: string): boolean {
 }
 
 function resolveOpenableActionTargets(action: TimelineActionInput, iconClass: string): string[] {
+  if (action.status === 'error' || action.change?.status === 'deleted' || action.toolName === 'delete_file') return []
+  if (!action.toolName && !action.change && (action.label.startsWith('Ошибка:') || action.label.startsWith('Удаляю'))) return []
+  if (action.filePaths?.length) return action.filePaths.filter(isOpenableFilePathCandidate)
   if (!action.target) return []
-  if (action.label.startsWith('Ошибка:') || action.label.startsWith('Удаляю')) return []
   if (iconClass === 'icon-folder') {
     if (!action.target.includes('→')) return []
     const dst = action.target.split('→').pop()!.trim()
@@ -1177,16 +1151,8 @@ function resolveOpenableActionTargets(action: TimelineActionInput, iconClass: st
 
   const raw = action.target.trim()
   if (!raw) return []
-  if (raw.includes(',')) {
-    const parts = raw
-      .split(',')
-      .map((part, idx, arr) => {
-        const trimmed = part.trim()
-        return idx === arr.length - 1 ? trimmed.replace(/…+$/u, '').trim() : trimmed
-      })
-      .filter(isOpenableFilePathCandidate)
-    return parts
-  }
+  // Legacy targets can be a single filename or a flattened list. Never guess.
+  if (raw.includes(',') || raw.endsWith('…')) return []
   return isOpenableFilePathCandidate(raw) ? [raw] : []
 }
 
@@ -1194,6 +1160,7 @@ function createActionFileButton(displayText: string, filePath: string, iconClass
   const button = document.createElement('button')
   button.type = 'button'
   button.className = 'activity-action-target activity-action-file-link'
+  button.dataset.filePath = filePath
   button.title = `Открыть ${filePath} во вкладке «Файлы»`
   button.addEventListener('click', () => {
     // Only paths already presented in this tool's image gallery are attachments.
@@ -1223,10 +1190,21 @@ function createActionFileButton(displayText: string, filePath: string, iconClass
 function renderActionContent(action: TimelineActionInput, iconClass: string): HTMLElement {
   const content = document.createElement('span')
   content.append(renderInlineMarkdown(action.label))
-  if (action.target) {
+  if (action.target || action.sourceUrl || action.filePaths?.length) {
     content.append(document.createTextNode(' '))
     const openableTargets = resolveOpenableActionTargets(action, iconClass)
-    if (openableTargets.length > 1) {
+    const source = webAddress(action.sourceUrl)
+    const target = action.target ?? action.filePaths?.join(', ') ?? ''
+    if (source) {
+      const link = document.createElement('a')
+      link.className = 'activity-action-target activity-source-link md-link'
+      link.href = source
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.title = source
+      link.textContent = target || new URL(source).hostname
+      content.append(link)
+    } else if (openableTargets.length > 1) {
       openableTargets.forEach((filePath, idx) => {
         if (idx > 0) content.append(document.createTextNode(', '))
         content.append(createActionFileButton(filePath, filePath, iconClass))
@@ -1235,14 +1213,14 @@ function renderActionContent(action: TimelineActionInput, iconClass: string): HT
       const targetPath = openableTargets[0]
       const displayLabel = isUserPromptFilePath(targetPath) || (looksLikeUserPromptFilePath(targetPath) && /^(?:[a-zA-Z]:[\\/]|\/)/.test(targetPath))
         ? USER_PROMPT_FILENAME
-        : action.target
+        : action.filePaths?.length && target !== targetPath ? targetPath : target
       content.append(createActionFileButton(displayLabel, targetPath, iconClass))
     } else {
       const targetWrap = document.createElement('span')
       targetWrap.className = 'activity-action-target'
-      const fileBadge = createFileBadgeNode(action.target, iconClass)
+      const fileBadge = createFileBadgeNode(target, iconClass)
       if (fileBadge) targetWrap.append(fileBadge)
-      targetWrap.append(document.createTextNode(action.target))
+      targetWrap.append(document.createTextNode(target))
       content.append(targetWrap)
     }
   }
@@ -1329,7 +1307,10 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
   let currentAction = action
   let currentIcon = iconClass
   const syncDataset = (next: TimelineActionInput, nextIcon: string): void => {
-    currentAction = next
+    const record = rememberAction(item, next, nextIcon)
+    currentAction = { ...next, change: record.change, toolName: record.toolName, sourceUrl: record.sourceUrl, filePaths: record.filePaths, status: record.status }
+    if (record.status === 'running') item.dataset.toolStatus = 'running'
+    if (record.status === 'error') item.dataset.toolStatus = 'error'
     currentIcon = nextIcon
     item.dataset.toolIcon = nextIcon
     item.dataset.toolLabel = next.label
@@ -1396,6 +1377,23 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
   }
   const addCounter = createDiffCounter('add', '+')
   const delCounter = createDiffCounter('del', '-')
+  const comparison = document.createElement('button')
+  comparison.type = 'button'
+  comparison.className = 'activity-comparison'
+  comparison.addEventListener('click', () => requestReplyComparison(item))
+  const syncComparison = (): void => {
+    const record = actionFor(item)
+    const change = record?.change
+    const available = Boolean(change && record?.status === 'completed')
+    item.toggleAttribute('data-reply-edit', available)
+    if (!available || !change) { comparison.remove(); return }
+    comparison.title = 'Изменения за ответ · ' + change.path
+    comparison.ariaLabel = comparison.title + (record?.diff ? ', +' + (record.diff.added ?? 0) + ' −' + (record.diff.removed ?? 0) : '')
+    if (!comparison.childElementCount) comparison.textContent = 'Сравнить'
+    if (!comparison.parentNode) badges.prepend(comparison)
+    badges.hidden = false
+  }
+  syncComparison()
 
   rowHead.append(message.element, badges)
   item.append(rowHead)
@@ -1408,12 +1406,11 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
   return {
     element: item,
     rewrite: async (nextAction, nextIcon) => {
-      syncDataset(nextAction, nextIcon)
-      if (nextIcon === 'icon-close' && nextAction.label.startsWith('Ошибка:')) {
-        item.dataset.toolStatus = 'error'
-      } else {
-        delete item.dataset.toolStatus
-      }
+      const status = nextAction.status ?? (nextIcon === 'icon-close' && nextAction.label.startsWith('Ошибка:') ? 'error' : 'completed')
+      syncDataset({ ...nextAction, status }, nextIcon)
+      syncComparison()
+      item.dispatchEvent(new CustomEvent('zipply:action-update', { bubbles: true }))
+      if (status === 'completed') delete item.dataset.toolStatus
       const nextLabel = nextAction.target ? `${nextAction.label} ${nextAction.target}` : nextAction.label
       await message.rewrite(nextLabel, () => message.setIcon(nextIcon))
     },
@@ -1421,18 +1418,35 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       if (streaming) item.dataset.streaming = 'true'
       else delete item.dataset.streaming
     },
-    setResultDetails: ({ diff, animateDiff = true, diagnosticsCount, iconClass: nextIcon, terminalSessionId, imagePaths, folderPath }) => {
+    setResultDetails: ({ diff, change, animateDiff = true, diagnosticsCount, iconClass: nextIcon, terminalSessionId, imagePaths, folderPath, sourceUrl, filePaths, status }) => {
+      const record = actionFor(item)!
+      if (status) {
+        record.status = status
+        currentAction.status = status
+        if (status === 'completed') delete item.dataset.toolStatus
+        else item.dataset.toolStatus = status
+      }
+      if (change) record.change = currentAction.change = change
+      if (filePaths || sourceUrl || change) {
+        if (sourceUrl) record.sourceUrl = currentAction.sourceUrl = sourceUrl
+        if (filePaths) record.filePaths = currentAction.filePaths = filePaths
+        const caption = message.element.querySelector('.activity-message-copy')
+        caption?.replaceChildren(renderActionContent(currentAction, nextIcon ?? currentIcon))
+      }
       if (imagePaths?.length && !item.dataset.imagePaths) {
         const paths = [...new Set(imagePaths)]
+        record.imagePaths = paths
         item.dataset.imagePaths = JSON.stringify(paths)
         item.append(createReadImages(paths, folderPath))
       }
       if (nextIcon) {
+        record.displayIcon = nextIcon.replace(/^icon-/, '')
         currentIcon = nextIcon
         item.dataset.toolIcon = nextIcon
         message.setIcon(nextIcon)
       }
       if (terminalSessionId) {
+        record.terminalSessionId = terminalSessionId
         item.dataset.terminalSessionId = terminalSessionId
         const targetEl = message.element.querySelector<HTMLElement>('.activity-action-target')
         if (targetEl && !(targetEl instanceof HTMLButtonElement)) {
@@ -1447,20 +1461,23 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
       }
 
       if (diff !== undefined) {
+        record.diff = { added: diff.additions, removed: diff.deletions }
         item.dataset.diffAdded = String(diff.additions)
         item.dataset.diffRemoved = String(diff.deletions)
-        if (addCounter.update(diff.additions, animateDiff)) {
-          if (!addCounter.element.parentElement) badges.prepend(addCounter.element)
+        const target = record.change ? comparison : badges
+        if (target === comparison && !comparison.childElementCount) comparison.replaceChildren()
+        if (addCounter.update(diff.additions, animateDiff) && addCounter.element.parentNode !== target) {
+          target.prepend(addCounter.element)
         }
-        if (delCounter.update(diff.deletions, animateDiff)) {
-          if (!delCounter.element.parentElement) {
-            if (addCounter.element.parentElement) addCounter.element.after(delCounter.element)
-            else badges.prepend(delCounter.element)
-          }
+        if (delCounter.update(diff.deletions, animateDiff) && delCounter.element.parentNode !== target) {
+          if (addCounter.element.parentElement) addCounter.element.after(delCounter.element)
+          else target.prepend(delCounter.element)
         }
+        if (record.change) capturePatch(item, diff)
       }
 
       if (diagnosticsCount !== undefined) {
+        record.diagnosticsCount = diagnosticsCount
         badges.querySelector('.activity-diag-badge')?.remove()
         if (diagnosticsCount > 0) {
           const warning = document.createElement('span')
@@ -1471,7 +1488,9 @@ export function createActionRow(action: TimelineActionInput, iconClass: string):
         }
       }
 
+      syncComparison()
       syncBadgesVisibility()
+      item.dispatchEvent(new CustomEvent('zipply:action-update', { bubbles: true }))
     },
     setProgressBadge: elapsedSeconds => {
       const existing = badges.querySelector<HTMLElement>('.activity-progress-badge')
@@ -1536,419 +1555,6 @@ function animateLayoutChange(element: HTMLElement, change: () => void): void {
     { blockSize: before, overflow: 'clip' },
     { blockSize: 'auto', overflow: 'clip' }
   ], { duration: 220, easing })
-}
-
-export function createApprovalCard(
-  request: ApprovalCardInput,
-  onDecision: (approved: boolean, trustFolder?: string, remember?: boolean) => void
-): ApprovalCardController {
-  const card = document.createElement('div')
-  card.className = 'approval-card'
-  card.dataset.status = 'pending'
-  card.dataset.approvalId = request.approvalId
-
-  const header = document.createElement('div')
-  header.className = 'approval-card-header'
-
-  const icon = document.createElement('span')
-  const iconClass = request.kind === 'command' ? 'icon-terminal'
-    : request.kind === 'network' ? 'icon-preview'
-    : request.kind === 'mcp' ? 'icon-plugins'
-    : request.kind === 'mcp_connection' ? 'icon-link'
-    : 'icon-document'
-  icon.className = `ui-icon pack-icon ${iconClass} approval-card-icon`
-  icon.ariaHidden = 'true'
-
-  const title = document.createElement('span')
-  title.className = 'approval-card-title'
-  title.textContent = request.kind === 'command'
-    ? 'Подтвердите запуск команды'
-    : request.kind === 'network'
-      ? 'Подтвердите сетевой запрос'
-      : request.kind === 'mcp'
-        ? 'Подтвердите действие MCP'
-        : request.kind === 'mcp_connection'
-          ? 'Подтвердите подключение MCP'
-          : request.kind === 'scheduled_task'
-            ? 'Подтвердите действие с отложенной задачей'
-            : 'Подтвердите доступ к файлу'
-
-  const statusBadge = document.createElement('span')
-  statusBadge.className = 'approval-card-status'
-  statusBadge.textContent = 'Ожидает решения'
-
-  header.append(icon, title, statusBadge)
-
-  const body = document.createElement('div')
-  body.className = 'approval-card-body'
-
-  const commandText = request.command?.trim() || ''
-  const targetText = request.target?.trim() || ''
-  const showTarget = Boolean(targetText && targetText !== commandText)
-
-  if (commandText || !showTarget) {
-    const summary = document.createElement('div')
-    summary.className = 'approval-card-command'
-    summary.textContent = commandText || 'Операция'
-    body.append(summary)
-  }
-
-  if (showTarget) {
-    const targetEl = document.createElement('div')
-    targetEl.className = 'approval-card-target'
-    const fileBadge = createFileBadgeNode(targetText, request.kind === 'file' ? 'icon-document' : undefined)
-    if (fileBadge) targetEl.append(fileBadge)
-    const targetLabel = document.createElement('span')
-    targetLabel.className = 'approval-card-target-text'
-    targetLabel.textContent = targetText
-    targetEl.append(targetLabel)
-    body.append(targetEl)
-  }
-
-  if (request.details) {
-    const detailsEl = document.createElement('div')
-    detailsEl.className = 'approval-card-details zipply-scroll'
-    detailsEl.textContent = request.details
-    body.append(detailsEl)
-  }
-
-  const actions = document.createElement('div')
-  actions.className = 'approval-card-actions'
-
-  const rejectBtn = document.createElement('button')
-  rejectBtn.type = 'button'
-  rejectBtn.className = 'approval-btn approval-btn-reject'
-  rejectBtn.textContent = 'Отклонить'
-
-  const trustFolder = typeof request.trustFolder === 'string' && request.trustFolder.trim()
-    ? request.trustFolder.trim()
-    : undefined
-  const canRememberMcp = Boolean(
-    !trustFolder &&
-    (request.kind === 'mcp' || request.kind === 'mcp_connection') &&
-    typeof request.rememberKey === 'string' && request.rememberKey.trim() &&
-    typeof request.serverId === 'string' && request.serverId.trim() &&
-    typeof request.toolName === 'string' && request.toolName.trim()
-  )
-  let trustBtn: HTMLButtonElement | undefined
-  if (trustFolder) {
-    trustBtn = document.createElement('button')
-    trustBtn.type = 'button'
-    trustBtn.className = 'approval-btn approval-btn-trust'
-    trustBtn.textContent = 'Доверять папке'
-    trustBtn.title = `Не спрашивать подтверждение для папки ${trustFolder}`
-  } else if (canRememberMcp) {
-    trustBtn = document.createElement('button')
-    trustBtn.type = 'button'
-    trustBtn.className = 'approval-btn approval-btn-trust'
-    trustBtn.textContent = request.rememberLabel?.trim() || 'Запомнить инструмент'
-    trustBtn.title = 'Не спрашивать повторно, пока схема и описание инструмента не изменились'
-  }
-
-  const approveBtn = document.createElement('button')
-  approveBtn.type = 'button'
-  approveBtn.className = 'approval-btn approval-btn-approve'
-  approveBtn.textContent = 'Разрешить'
-
-  let resolved = false
-  const resolve = (
-    state: 'approved' | 'rejected' | 'cancelled',
-    trusted = false,
-    remembered = false
-  ): void => {
-    if (resolved) return
-    resolved = true
-    card.dataset.status = state
-    approveBtn.disabled = true
-    rejectBtn.disabled = true
-    if (trustBtn) trustBtn.disabled = true
-    animateLayoutChange(card, () => { actions.hidden = true })
-    statusBadge.textContent = state === 'approved'
-      ? (trusted ? 'Разрешено для папки' : remembered ? 'Запомнено для инструмента' : 'Разрешено')
-      : state === 'rejected'
-        ? 'Отклонено'
-        : 'Отменено'
-    window.setTimeout(() => {
-      if (!card.isConnected) return
-      if (document.hidden || reducedMotion.matches || typeof card.animate !== 'function') {
-        card.remove()
-        return
-      }
-      const before = getComputedStyle(card).blockSize
-      const easing = getComputedStyle(card).getPropertyValue('--chat-motion-ease').trim() || 'ease-out'
-      const anim = card.animate([
-        { blockSize: before, opacity: 1, overflow: 'clip' },
-        { blockSize: '0px', opacity: 0, overflow: 'clip' }
-      ], { duration: 200, easing, fill: 'forwards' })
-      anim.addEventListener('finish', () => card.remove(), { once: true })
-    }, 350)
-  }
-
-  approveBtn.addEventListener('click', () => {
-    if (resolved) return
-    resolve('approved')
-    onDecision(true)
-  })
-  trustBtn?.addEventListener('click', () => {
-    if (resolved) return
-    if (trustFolder) {
-      resolve('approved', true, false)
-      onDecision(true, trustFolder)
-      return
-    }
-    if (canRememberMcp) {
-      resolve('approved', false, true)
-      onDecision(true, undefined, true)
-    }
-  })
-  rejectBtn.addEventListener('click', () => {
-    if (resolved) return
-    resolve('rejected')
-    onDecision(false)
-  })
-
-  if (trustBtn) actions.append(rejectBtn, trustBtn, approveBtn)
-  else actions.append(rejectBtn, approveBtn)
-  card.append(header, body, actions)
-
-  return { element: card, resolve }
-}
-
-export function createQuestionCard(
-  questionId: string,
-  request: QuestionRequest,
-  onAnswer: (answer: QuestionAnswer) => void
-): QuestionCardController {
-  const isBatch = 'questions' in request
-  const items: QuestionItem[] = isBatch ? request.questions : [request]
-  const selections = new Array<string>(items.length).fill('')
-
-  const card = document.createElement('div')
-  card.className = 'approval-card question-card'
-  card.dataset.status = 'pending'
-  card.dataset.questionId = questionId
-
-  const header = document.createElement('button')
-  header.type = 'button'
-  header.className = 'approval-card-header question-card-toggle'
-  header.disabled = true
-
-  const icon = document.createElement('span')
-  icon.className = 'ui-icon pack-icon icon-thinking approval-card-icon'
-  icon.ariaHidden = 'true'
-
-  const title = document.createElement('span')
-  title.className = 'approval-card-title'
-  title.textContent = items.length > 1 ? 'Уточните детали' : 'Уточнение'
-
-  const statusBadge = document.createElement('span')
-  statusBadge.className = 'approval-card-status'
-  statusBadge.setAttribute('role', 'status')
-
-  const chevron = document.createElement('span')
-  chevron.className = 'ui-icon pack-icon icon-chevron question-card-chevron'
-  chevron.ariaHidden = 'true'
-  chevron.hidden = true
-
-  header.append(icon, title, statusBadge, chevron)
-
-  const bodyWrap = document.createElement('div')
-  bodyWrap.className = 'question-card-collapse'
-  bodyWrap.id = `question-card-body-${nextQuestionBodyId++}`
-
-  const bodyInner = document.createElement('div')
-  bodyInner.className = 'question-card-collapse-inner'
-
-  const body = document.createElement('div')
-  body.className = 'approval-card-body question-card-body'
-
-  const allControls: Array<HTMLButtonElement | HTMLInputElement> = []
-  let resolved = false
-  let collapseAnimation: Animation | undefined
-  let collapseTargetHeight = 0
-
-  const isExpanded = (): boolean => card.dataset.expanded === 'true'
-
-  const resizeBody = (from: number, to: number): Animation | undefined => {
-    if (Math.abs(to - collapseTargetHeight) < 0.5 && collapseAnimation) return collapseAnimation
-    collapseAnimation?.cancel()
-    collapseAnimation = undefined
-    collapseTargetHeight = to
-    if (!bodyWrap.isConnected || document.hidden || reducedMotion.matches || Math.abs(to - from) < 0.5) return undefined
-
-    const animation = bodyWrap.animate([{ blockSize: `${from}px` }, { blockSize: `${to}px` }], {
-      duration: 170,
-      easing: 'cubic-bezier(0.42, 0, 0.58, 1)'
-    })
-    collapseAnimation = animation
-    animation.addEventListener('finish', () => {
-      if (collapseAnimation === animation) collapseAnimation = undefined
-    }, { once: true })
-    return animation
-  }
-
-  const setExpanded = (expanded: boolean, from = bodyWrap.getBoundingClientRect().height): Animation | undefined => {
-    card.dataset.expanded = String(expanded)
-    header.setAttribute('aria-expanded', String(expanded))
-    bodyWrap.inert = !expanded
-    return resizeBody(from, expanded ? bodyInner.getBoundingClientRect().height : 0)
-  }
-
-  const renderCompletedSummary = (state: 'answered' | 'cancelled', summaryLabel: string): void => {
-    const summaryRows = items.map((item, qIdx) => {
-      const row = document.createElement('div')
-      row.className = 'question-summary-item'
-
-      const prompt = document.createElement('div')
-      prompt.className = 'approval-card-command question-summary-prompt'
-      prompt.textContent = item.question
-
-      const answerEl = document.createElement('div')
-      answerEl.className = 'question-summary-answer'
-      const chosen = state === 'answered' ? selections[qIdx]?.trim() : ''
-      if (chosen) {
-        answerEl.textContent = chosen
-      } else {
-        answerEl.dataset.empty = 'true'
-        answerEl.textContent = state === 'cancelled' ? summaryLabel : 'Не указано'
-      }
-
-      row.append(prompt, answerEl)
-      return row
-    })
-    body.classList.add('question-card-summary')
-    body.replaceChildren(...summaryRows)
-  }
-
-  const completeCard = (state: 'answered' | 'cancelled', summaryLabel: string): void => {
-    if (resolved) return
-    resolved = true
-    const from = bodyWrap.getBoundingClientRect().height
-    card.dataset.status = state
-    for (const ctrl of allControls) ctrl.disabled = true
-    renderCompletedSummary(state, summaryLabel)
-    footerActions.remove()
-    statusBadge.textContent = summaryLabel
-    statusBadge.title = summaryLabel
-    header.disabled = false
-    header.setAttribute('aria-controls', bodyWrap.id)
-    chevron.hidden = false
-    setExpanded(false, from)
-  }
-
-  const finishWith = (state: 'answered' | 'cancelled', payload: QuestionAnswer, summaryLabel: string): void => {
-    if (resolved) return
-    completeCard(state, summaryLabel)
-    onAnswer(payload)
-  }
-
-  header.addEventListener('click', () => {
-    if (!resolved) return
-    anchorChatFeedScroll(header, () => setExpanded(!isExpanded()))
-  })
-
-  const syncSubmitState = (): void => {
-    submitBtn.disabled = resolved || selections.some(val => !val.trim())
-  }
-
-  items.forEach((item, qIdx) => {
-    const block = document.createElement('div')
-    block.className = 'question-item'
-
-    const qText = document.createElement('div')
-    qText.className = 'approval-card-command question-item-prompt'
-    qText.textContent = item.question
-    block.append(qText)
-
-    const optRow = document.createElement('div')
-    optRow.className = 'question-options'
-    const optBtns: HTMLButtonElement[] = []
-
-    const customInput = document.createElement('input')
-    customInput.type = 'text'
-    customInput.className = 'question-custom-input'
-    customInput.placeholder = 'Свой вариант…'
-    customInput.ariaLabel = `Свой ответ на «${item.question}»`
-
-    const setSelection = (val: string, chosenBtn?: HTMLButtonElement): void => {
-      selections[qIdx] = val
-      for (const button of optBtns) button.ariaPressed = String(button === chosenBtn)
-      if (chosenBtn) customInput.value = ''
-      syncSubmitState()
-    }
-
-    for (const optionText of item.options) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'question-option-btn'
-      btn.ariaPressed = 'false'
-      btn.textContent = optionText
-      btn.addEventListener('click', () => {
-        if (resolved) return
-        setSelection(optionText, btn)
-        if (!isBatch) {
-          finishWith('answered', optionText, optionText)
-        } else if (selections.every(v => v.trim())) {
-          finishWith('answered', selections.map(v => v.trim()), 'Отправлено')
-        }
-      })
-      optBtns.push(btn)
-      allControls.push(btn)
-      optRow.append(btn)
-    }
-
-    customInput.addEventListener('input', () => {
-      setSelection(customInput.value.trim())
-    })
-    customInput.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && customInput.value.trim()) {
-        event.preventDefault()
-        if (!isBatch) {
-          finishWith('answered', customInput.value.trim(), customInput.value.trim())
-        } else if (selections.every(v => v.trim())) {
-          finishWith('answered', selections.map(v => v.trim()), 'Отправлено')
-        }
-      }
-    })
-    allControls.push(customInput)
-    block.append(optRow, customInput)
-    body.append(block)
-  })
-
-  const footerActions = document.createElement('div')
-  footerActions.className = 'approval-card-actions'
-
-  const skipBtn = document.createElement('button')
-  skipBtn.type = 'button'
-  skipBtn.className = 'approval-btn approval-btn-reject'
-  skipBtn.textContent = 'Пропустить'
-  skipBtn.addEventListener('click', () => finishWith('cancelled', null, 'Пропущено'))
-
-  const submitBtn = document.createElement('button')
-  submitBtn.type = 'button'
-  submitBtn.className = 'approval-btn approval-btn-approve'
-  submitBtn.textContent = 'Ответить'
-  submitBtn.disabled = true
-  submitBtn.addEventListener('click', () => {
-    if (selections.some(v => !v.trim())) return
-    if (isBatch) {
-      finishWith('answered', selections.map(v => v.trim()), 'Отправлено')
-    } else {
-      finishWith('answered', selections[0].trim(), selections[0].trim())
-    }
-  })
-  allControls.push(skipBtn, submitBtn)
-  footerActions.append(skipBtn, submitBtn)
-
-  bodyInner.append(body, footerActions)
-  bodyWrap.append(bodyInner)
-  card.append(header, bodyWrap)
-  return {
-    element: card,
-    cancel: () => {
-      completeCard('cancelled', 'Отменено')
-    }
-  }
 }
 
 export function createPendingPlaceholder(turn: HTMLElement, performanceLabel = ''): PendingPlaceholderController {
@@ -2017,7 +1623,6 @@ export function createPendingPlaceholder(turn: HTMLElement, performanceLabel = '
   }
 }
 
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
 const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -2228,6 +1833,11 @@ function createStreamTextBuffer(initialText: string, blockSyntax: boolean): Stre
   }
 }
 
+const stageViews = new WeakMap<Element, StageView>()
+export function restoreStageExpansion(element: Element): void {
+  stageViews.get(element)?.restoreExpansion()
+}
+
 export function createStageView(
   title: string,
   state: 'working' | 'done',
@@ -2235,6 +1845,7 @@ export function createStageView(
 ): StageView {
   const stageItem = document.createElement('div')
   stageItem.className = 'activity-stage'
+  stageItem.dataset.blockId = crypto.randomUUID()
   stageItem.dataset.stageTitle = title
   const card = document.createElement('div')
   card.className = 'activity-card'
@@ -2405,6 +2016,7 @@ export function createStageView(
   toggle.addEventListener('click', () => {
     if (actions.childElementCount > 0) {
       anchorChatFeedScroll(toggle, () => setExpanded(!isExpanded()))
+      stageItem.dispatchEvent(new CustomEvent('zipply:stage-toggle', { bubbles: true }))
     }
   })
 
@@ -2427,6 +2039,14 @@ export function createStageView(
     status,
     stamp,
     actions,
+    restoreExpansion: () => {
+      if (!actions.childElementCount || isExpanded()) return
+      toggle.ariaExpanded = 'true'
+      details.inert = false
+      stickDetailsToBottom = false
+      detailsTargetHeight = getTargetDetailsHeight()
+      detailsObserver.observe(actions)
+    },
     addAction: (action, iconClass) => {
       const row = createActionRow(action, iconClass)
       view.appendAction(row, iconClass)
@@ -2587,6 +2207,7 @@ export function createStageView(
       }
     }
   }
+  stageViews.set(stageItem, view)
   return view
 }
 
@@ -2808,6 +2429,7 @@ export function createReplyStream(
       if (finished) return
       finished = true
       cleanupObserver()
+
       if (completedAt) {
         setTime(stamp, completedAt)
         syncAdjacentTimes(entry, stamp)

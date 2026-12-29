@@ -1,4 +1,5 @@
 import { initTrayBridge, updateTrayActiveSection } from './tray-bridge'
+import { bindSettingsNavigation } from './settings/sheet'
 import type { AppSection } from '../../shared/tray'
 import type { PluginsWorkspaceHandle } from './plugins/plugins-view'
 
@@ -56,6 +57,7 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
   let pluginsHandle: PluginsWorkspaceHandle | undefined
   let pluginsLoadPromise: Promise<PluginsWorkspaceHandle> | undefined
   let switchSequence = 0
+  const settings = settingsHost && bindSettingsNavigation(settingsHost, sidebarPanel)
 
   const workspaceElements = WORKSPACE_VIEW_SELECTORS
     .map(selector => document.querySelector<HTMLElement>(selector))
@@ -68,12 +70,6 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     }
   }
 
-  const setSettingsVisible = (visible: boolean): void => {
-    if (!settingsHost) return
-    settingsHost.hidden = !visible
-    settingsHost.inert = !visible
-  }
-
   const ensurePluginsHandle = (): Promise<PluginsWorkspaceHandle | null> => {
     if (!pluginsHost) return Promise.resolve(null)
     if (pluginsHandle) return Promise.resolve(pluginsHandle)
@@ -81,6 +77,9 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
       pluginsLoadPromise = import('./plugins/plugins-view').then(module => {
         pluginsHandle = module.mountPluginsWorkspace(pluginsHost)
         return pluginsHandle
+      }).catch(error => {
+        pluginsLoadPromise = undefined
+        throw error
       })
     }
     return pluginsLoadPromise
@@ -104,9 +103,12 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     if (activeSection === next) return
     const previous = activeSection
     const sequence = ++switchSequence
+    if (next === 'settings') settings?.rememberFocus()
     activeSection = next
     document.body.dataset.sectionAnimated = 'true'
     closeOpenPopovers()
+    if (previous === 'settings') settings?.hide()
+    document.body.dataset.switchingSection = ''
 
     const isMobile = window.matchMedia('(max-width: 629px)').matches
 
@@ -117,15 +119,14 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
       }
     }
 
-
     if (next === 'plugins') {
       sidebarPanel?.setOpen(false)
       workspacePanel?.setOpen(false)
-      setSettingsVisible(false)
       syncSectionButtons('plugins')
       syncSidebarContent?.(false, 'plugins')
       setWorkspaceViewsVisible(false)
       syncCollapsedActions?.(true)
+      delete document.body.dataset.switchingSection
       window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: 'plugins' } }))
       onSectionChange?.('plugins')
 
@@ -136,29 +137,31 @@ export function bindSectionSwitcher(options: SectionSwitcherOptions) {
     }
 
     pluginsHandle?.deactivate()
-
     if (next === 'settings') {
       workspacePanel?.setOpen(false)
       syncSectionButtons('settings')
       sidebarPanel?.setOpen(!isMobile)
-      syncSidebarContent?.(sidebarPanel?.isOpen() ?? false, 'settings')
+      syncSidebarContent?.(!isMobile, 'settings')
+      syncCollapsedActions?.(!isMobile)
       setWorkspaceViewsVisible(false)
-      setSettingsVisible(true)
-      syncCollapsedActions?.(sidebarPanel?.isOpen() ?? false)
-      window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: 'settings' } }))
-      onSectionChange?.('settings')
+      settings?.show()
+      delete document.body.dataset.switchingSection
+      window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: next } }))
+      onSectionChange?.(next)
+      settings?.focus()
       return
     }
 
-    setSettingsVisible(false)
     syncSectionButtons('workspace')
     setWorkspaceViewsVisible(true)
     sidebarPanel?.setOpen(isMobile ? false : savedPanels.sidebar)
     syncSidebarContent?.(sidebarPanel?.isOpen() ?? false, 'workspace')
     workspacePanel?.setOpen(isMobile ? false : savedPanels.workspace)
     syncCollapsedActions?.(sidebarPanel?.isOpen() ?? false)
+    delete document.body.dataset.switchingSection
     window.dispatchEvent(new CustomEvent('zipply:section-change', { detail: { section: 'workspace' } }))
     onSectionChange?.('workspace')
+    if (previous === 'settings') settings?.restoreFocus()
   }
 
   initTrayBridge()

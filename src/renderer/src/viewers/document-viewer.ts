@@ -1,3 +1,4 @@
+import { reducedMotion } from '../motion-preference'
 import { controlIcon } from '../control-icon'
 import type {
   DocumentHeading,
@@ -67,7 +68,7 @@ function isSafeImageSrc(raw: string): boolean {
 }
 
 function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  return reducedMotion.matches
 }
 
 function sanitizeDocumentBody(

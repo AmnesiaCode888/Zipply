@@ -16,7 +16,7 @@
   overflow: hidden;
   background: transparent;
   color: #efefef;
-  font: 400 15px/22px Inter, system-ui, sans-serif;
+  font: 400 15px/22px var(--ui);
   font-synthesis: none;
   user-select: none;
   -webkit-app-region: no-drag;
@@ -110,7 +110,7 @@
   flex: 1 1 auto;
   min-inline-size: 0;
   color: #efefef;
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
   padding-inline-end: 6px;
 }
 
@@ -198,7 +198,7 @@
 .settings-panel-heading {
   margin: 0;
   color: #f5f5f5;
-  font: 700 26px/32px Inter, system-ui, sans-serif;
+  font: 700 26px/32px var(--ui);
   letter-spacing: -0.02em;
 }
 
@@ -220,7 +220,7 @@
 .settings-stub-note {
   margin: 4px 0 0;
   color: var(--text-muted);
-  font: 400 14px/20px Inter, system-ui, sans-serif;
+  font: 400 14px/20px var(--ui);
 }
 
 .settings-stub-note:empty {
@@ -235,7 +235,7 @@
   border-radius: 14px;
   background: rgb(255 255 255 / 5%);
   color: var(--text-secondary);
-  font: 400 13.5px/19px Inter, system-ui, sans-serif;
+  font: 400 13.5px/19px var(--ui);
 }
 
 .settings-status:empty {
@@ -307,7 +307,7 @@
     & :is(#settings-models-card, #settings-tavily-card) { grid-column: 2; }
 
     & .settings-card-title {
-      font: 600 16px/24px Inter, system-ui, sans-serif;
+      font: 600 16px/24px var(--ui);
       color: var(--text-primary);
     }
   }
@@ -335,7 +335,7 @@
 .settings-panel-section-label {
   margin: 10px 0 -4px 4px;
   color: var(--text-muted);
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
 }
 
 .settings-panel-section-label[hidden] {
@@ -357,7 +357,7 @@
 .settings-card-title {
   margin: 0;
   color: var(--text-secondary);
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
 }
 
 .settings-card-header-row {
@@ -389,13 +389,13 @@
 .settings-row-label {
   display: block;
   color: #f2f2f2;
-  font: 500 15px/22px Inter, system-ui, sans-serif;
+  font: 500 15px/22px var(--ui);
 }
 
 .settings-row-desc {
   margin: 3px 0 0;
   color: var(--text-muted);
-  font: 400 13.5px/20px Inter, system-ui, sans-serif;
+  font: 400 13.5px/20px var(--ui);
 }
 
 .settings-access-hint {
@@ -404,7 +404,7 @@
   border-radius: 12px;
   background: rgb(255 255 255 / 4%);
   color: var(--text-secondary);
-  font: 400 13.5px/20px Inter, system-ui, sans-serif;
+  font: 400 13.5px/20px var(--ui);
 }
 
 .settings-value-tag {
@@ -413,7 +413,7 @@
   border-radius: 999px;
   background: var(--selected-fill);
   color: var(--text-secondary);
-  font: 500 12.5px/17px Inter, system-ui, sans-serif;
+  font: 500 12.5px/17px var(--ui);
   white-space: nowrap;
 }
 
@@ -431,7 +431,7 @@
   border-radius: 12px;
   background: rgb(255 255 255 / 7%);
   color: #efefef;
-  font: 500 13.5px/19px Inter, system-ui, sans-serif;
+  font: 500 13.5px/19px var(--ui);
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, transform 90ms ease;
@@ -500,7 +500,7 @@
   border-radius: 9px;
   background: transparent;
   color: var(--text-muted);
-  font: 500 13.5px/18px Inter, system-ui, sans-serif;
+  font: 500 13.5px/18px var(--ui);
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, transform 90ms ease;
@@ -569,7 +569,7 @@
   border-radius: 14px;
   background: rgb(0 0 0 / 28%);
   color: #f0f0f0;
-  font: 400 15px/22px Inter, system-ui, sans-serif;
+  font: 400 15px/22px var(--ui);
   resize: vertical;
   user-select: text;
   transition: background-color 140ms ease;
@@ -600,7 +600,7 @@
   border-radius: 14px;
   background: rgb(0 0 0 / 28%);
   color: #f0f0f0;
-  font: 400 15px/22px Inter, system-ui, sans-serif;
+  font: 400 15px/22px var(--ui);
   user-select: text;
   transition: background-color 140ms ease;
 }
@@ -638,7 +638,7 @@
   border-radius: 9px;
   background: rgb(255 255 255 / 6%);
   color: var(--text-secondary);
-  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  font: 500 12.5px/16px var(--ui);
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 }
@@ -669,7 +669,7 @@
   border-radius: 12px;
   background: rgb(0 0 0 / 28%);
   color: #efefef;
-  font: 500 14px/20px Inter, system-ui, sans-serif;
+  font: 500 14px/20px var(--ui);
   text-align: start;
   cursor: pointer;
   transition: background-color 140ms ease;
@@ -800,7 +800,7 @@
   border-radius: 10px;
   background: transparent;
   color: #dcdcdc;
-  font: 400 14px/19px Inter, system-ui, sans-serif;
+  font: 400 14px/19px var(--ui);
   text-align: start;
   cursor: pointer;
 }
@@ -820,7 +820,7 @@
 .zipply-dropdown-group {
   padding: 6px 10px 3px;
   color: var(--text-muted);
-  font: 600 11px/14px Inter, system-ui, sans-serif;
+  font: 600 11px/14px var(--ui);
   letter-spacing: 0.02em;
   user-select: none;
 }
@@ -907,7 +907,7 @@
   border-radius: 8px;
   background: rgb(255 255 255 / 8%);
   color: #dcdcdc;
-  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  font: 500 12.5px/16px var(--ui);
   cursor: pointer;
 }
 
@@ -955,7 +955,7 @@
 .settings-account-name {
   min-inline-size: 0;
   color: #f5f5f5;
-  font: 600 19px/25px Inter, system-ui, sans-serif;
+  font: 600 19px/25px var(--ui);
   letter-spacing: -0.015em;
   overflow-wrap: anywhere;
 }
@@ -972,7 +972,7 @@
 .settings-account-meta {
   margin: 0;
   color: var(--text-secondary);
-  font: 400 13.5px/19px Inter, system-ui, sans-serif;
+  font: 400 13.5px/19px var(--ui);
   overflow-wrap: anywhere;
 }
 
@@ -1057,7 +1057,7 @@
 
 .settings-theme-stub-name {
   color: var(--text-secondary);
-  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  font: 500 12.5px/16px var(--ui);
   text-align: center;
 }
 
@@ -1108,7 +1108,7 @@
 
 .settings-vector-item-name {
   color: #f0f0f0;
-  font: 500 13.5px/18px Inter, system-ui, sans-serif;
+  font: 500 13.5px/18px var(--ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1116,7 +1116,7 @@
 
 .settings-vector-item-meta {
   color: var(--text-muted);
-  font: 400 12px/16px Inter, system-ui, sans-serif;
+  font: 400 12px/16px var(--ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1146,7 +1146,7 @@
     inset 0 0 0 0.4px var(--control-outline),
     0 24px 60px rgb(0 0 0 / 65%);
   color: #efefef;
-  font: 400 14px/20px Inter, system-ui, sans-serif;
+  font: 400 14px/20px var(--ui);
   user-select: none;
 }
 
@@ -1168,14 +1168,14 @@
 .stt-onboarding-title {
   margin: 0;
   color: #f5f5f5;
-  font: 600 18px/24px Inter, system-ui, sans-serif;
+  font: 600 18px/24px var(--ui);
   letter-spacing: -0.015em;
 }
 
 .stt-onboarding-desc {
   margin: 0;
   color: var(--text-secondary);
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
 }
 
 .stt-onboarding-list {
@@ -1237,7 +1237,7 @@
   justify-content: space-between;
   gap: 10px;
   color: var(--text-secondary);
-  font: 500 12.5px/17px Inter, system-ui, sans-serif;
+  font: 500 12.5px/17px var(--ui);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1247,7 +1247,7 @@
   border-radius: 11px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
 }
 
 .stt-onboarding-error[hidden] {
@@ -1288,13 +1288,13 @@
 
 .settings-limit-label {
   color: #efefef;
-  font: 500 13.5px/18px Inter, system-ui, sans-serif;
+  font: 500 13.5px/18px var(--ui);
   font-variant-numeric: tabular-nums;
 }
 
 .settings-limit-reset {
   color: var(--text-muted);
-  font: 400 12px/16px Inter, system-ui, sans-serif;
+  font: 400 12px/16px var(--ui);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1312,7 +1312,7 @@
   align-items: center;
   gap: 6px;
   color: var(--text-muted);
-  font: 400 11px/14px Inter, system-ui, sans-serif;
+  font: 400 11px/14px var(--ui);
 }
 
 .settings-activity-legend-dots {
@@ -1343,7 +1343,7 @@
   box-shadow:
     inset 0 0 0 0.4px var(--control-outline),
     0 10px 26px rgb(0 0 0 / 50%);
-  font: 400 12px/16px Inter, system-ui, sans-serif;
+  font: 400 12px/16px var(--ui);
   white-space: nowrap;
   pointer-events: none;
   transform: translateX(-50%);
@@ -1425,7 +1425,7 @@
   inline-size: 100%;
   margin-top: 8px;
   color: var(--text-muted);
-  font: 400 11.5px/16px Inter, system-ui, sans-serif;
+  font: 400 11.5px/16px var(--ui);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1440,7 +1440,7 @@
   border-radius: 12px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 400 12.5px/17px Inter, system-ui, sans-serif;
+  font: 400 12.5px/17px var(--ui);
 }
 
 .settings-account-alert[hidden] {
@@ -1488,7 +1488,7 @@
   border-radius: 12px;
   background: rgb(255 255 255 / 4%);
   color: #d8d8d8;
-  font: 400 13.5px/20px Inter, system-ui, sans-serif;
+  font: 400 13.5px/20px var(--ui);
   overflow-wrap: anywhere;
 }
 
@@ -1528,7 +1528,7 @@
   border-radius: 6px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 500 11.5px/16px Inter, system-ui, sans-serif;
+  font: 500 11.5px/16px var(--ui);
 }
 
 .zipply-dropdown-option[data-locked='true'] {
@@ -1566,13 +1566,13 @@
   border-radius: 999px;
   background: rgb(255 255 255 / 7%);
   color: #d4d4d4;
-  font: 500 11.5px/16px Inter, system-ui, sans-serif;
+  font: 500 11.5px/16px var(--ui);
 }
 
 .settings-model-meta-desc {
   margin: 0;
   color: var(--text-secondary);
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
 }
 
 .settings-search-empty {
@@ -1582,7 +1582,7 @@
   box-shadow: inset 0 0 0 0.4px var(--control-outline);
   color: var(--text-muted);
   text-align: center;
-  font: 400 15px/22px Inter, system-ui, sans-serif;
+  font: 400 15px/22px var(--ui);
 }
 
 .settings-search-empty[hidden] {

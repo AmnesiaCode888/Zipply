@@ -15,7 +15,7 @@
 
 .appearance-scale-row output {
   color: #c9c9c9;
-  font: 500 12.5px/16px Inter, system-ui, sans-serif;
+  font: 500 12.5px/16px var(--ui);
   font-variant-numeric: tabular-nums;
 }
 
@@ -25,7 +25,7 @@
   border-radius: 7px;
   background: transparent;
   color: var(--text-muted);
-  font: 500 12px/16px Inter, system-ui, sans-serif;
+  font: 500 12px/16px var(--ui);
   transition: background-color 140ms ease, color 140ms ease;
 }
 

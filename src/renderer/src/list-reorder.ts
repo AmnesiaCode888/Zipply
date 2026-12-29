@@ -1,6 +1,4 @@
-const reducedMotion = typeof window !== 'undefined'
-  ? window.matchMedia('(prefers-reduced-motion: reduce)')
-  : undefined
+import { reducedMotion } from './motion-preference'
 
 const REORDER_ANIMATION_ID = 'sidebar-reorder'
 

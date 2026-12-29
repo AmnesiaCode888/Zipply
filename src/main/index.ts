@@ -424,7 +424,6 @@ app.whenReady().then(async () => {
       }
     },
     requestQuit: () => {
-      windowManager.markQuitting(true)
       app.quit()
     },
     notificationsEnabledInEnv: notificationsEnabled
@@ -645,6 +644,10 @@ app.on('window-all-closed', () => {
 let stoppingProcesses = false
 let shutdownServices: (() => Promise<void>) | undefined
 app.on('before-quit', (event) => {
+  if (!windowManager.prepareQuit()) {
+    event.preventDefault()
+    return
+  }
   windowManager.markQuitting(true)
   if (stoppingProcesses) return
   event.preventDefault()

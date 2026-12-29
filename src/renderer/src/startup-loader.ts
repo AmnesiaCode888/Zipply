@@ -1,3 +1,4 @@
+import { reducedMotion } from './motion-preference'
 import { lineWipe } from './line-wipe'
 
 const PHRASE_INTERVAL_MS = 1_150
@@ -38,7 +39,7 @@ let safetyTimer: number | undefined
 let activeRewrite: { previous: HTMLSpanElement; animations: Animation[] } | undefined
 
 const prefersReducedMotion = (): boolean =>
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  reducedMotion.matches
 
 function createDots(): HTMLSpanElement {
   const dots = document.createElement('span')

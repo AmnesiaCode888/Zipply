@@ -26,7 +26,29 @@ function accentText(color: string): string {
     return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
   })
   const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-  return luminance > 0.19 ? '#101010' : '#fff'
+  // Near the crossover between white and dark ink, pure black keeps
+  // normal-size labels legible against user-picked accent colours.
+  if (luminance <= 0.18) return '#fff'
+  return luminance < 0.20 ? '#000' : '#101010'
+}
+
+// Previously saved colours remain valid verbatim. Values outside this palette
+// use the custom colour well, including choices made in the classic layout.
+function settingsSwatches(group: HTMLElement, custom: HTMLElement): void {
+  const palette = [
+    [DEFAULT_ACCENT, 'Синий'], ['#9e3da5', 'Фиолетовый'], ['#f64e9d', 'Розовый'],
+    ['#e63939', 'Красный'], ['#ff8200', 'Оранжевый'], ['#ffcb21', 'Жёлтый'],
+    ['#5bb841', 'Зелёный'], ['#98989b', 'Графитовый']
+  ]
+  const buttons = palette.map(([value, name]) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'appearance-swatch'
+    button.dataset.accent = value
+    button.ariaLabel = button.title = name
+    return button
+  })
+  group.replaceChildren(...buttons, custom)
 }
 
 const picker = document.querySelector<HTMLElement>('#appearance-picker')
@@ -40,6 +62,8 @@ const status = picker?.querySelector<HTMLElement>('.appearance-save-status')
 if (picker && range && value && auto && custom && customLabel && status) {
   const root = document.documentElement
   const setNativeScale = window.api?.setInterfaceScale
+  const group = picker.querySelector<HTMLElement>('.appearance-swatches')
+  if (group) settingsSwatches(group, customLabel)
   const swatches = [...picker.querySelectorAll<HTMLButtonElement>('button[data-accent]')]
   let settings = loadAppearance()
 
@@ -118,6 +142,13 @@ if (picker && range && value && auto && custom && customLabel && status) {
     if (isInterfaceScale(percent)) chooseScale(percent)
   })
   auto.addEventListener('click', () => chooseScale(null))
+  window.addEventListener('zipply:window-command', event => {
+    const command = (event as CustomEvent<string>).detail
+    if (!command.startsWith('zoom-')) return
+    const base = settings.scale ?? Math.round((window.api?.getZoom?.() ?? 1) * 100)
+    const percent = command === 'zoom-reset' ? 100 : base + (command === 'zoom-in' ? 10 : -10)
+    chooseScale(Math.min(MAX_INTERFACE_SCALE, Math.max(MIN_INTERFACE_SCALE, percent)))
+  })
   if (workspaceSection) {
     new MutationObserver(() => {
       if (!workspaceSection.hidden) syncScale()

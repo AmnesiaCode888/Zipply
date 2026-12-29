@@ -1,0 +1,163 @@
+:where(.settings-pane) .settings-actions, :where(.settings-pane) .settings-key-header { max-width: 100%; flex-wrap: wrap; }
+:where(.settings-pane) .zipply-dropdown-menu[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-width: calc(100vw - 16px);
+  transition: opacity var(--press);
+}
+:where(.settings-pane) .zipply-dropdown-menu[popover]:not(:popover-open) { display: none; }
+:where(.settings-pane) .zipply-dropdown-menu[popover] .zipply-dropdown-option {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:where(.settings-pane) .zipply-dropdown-menu[popover] .zipply-dropdown-option::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+:where(.settings-pane) .zipply-dropdown-menu[popover] .zipply-dropdown-option[aria-selected="true"]::before {
+  background: currentColor;
+  clip-path: polygon(0 53%, 10% 42%, 38% 70%, 89% 6%, 100% 16%, 40% 91%);
+}
+:where(.settings-pane) .zipply-dropdown-menu[popover] .zipply-dropdown-option:focus-visible {
+  outline-offset: -2px;
+  color: var(--selection-ink);
+  background-color: var(--selection);
+}
+:where(.settings-pane) .zipply-dropdown-menu[popover] .zipply-dropdown-option[data-locked="true"] {
+  color: var(--text-muted);
+  background: transparent;
+}
+:where(.settings-pane) .settings-switch {
+  width: 32px;
+  height: 20px;
+  background: light-dark(#c0c1c6, #505054);
+  transition: background-color var(--fade);
+}
+:where(.settings-pane) .settings-switch::after {
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  width: 16px;
+  height: 16px;
+  background: white;
+  box-shadow: 0 1px 3px #0003;
+  transition: transform 165ms var(--ease);
+}
+:where(.settings-pane) .settings-switch[aria-checked="true"] { background: var(--button-fill); }
+:where(.settings-pane) .settings-switch[aria-checked="true"]::after { transform: translateX(12px); background: white; }
+:where(.settings-pane) .settings-switch:disabled { opacity: .62; }
+:where(.settings-pane) .settings-select { display: inline-flex; position: relative; max-width: 100%; }
+:where(.settings-pane) .settings-select select, :where(.settings-pane) .zipply-select-trigger, :where(.settings-pane) .settings-action-btn {
+  max-width: 100%;
+  appearance: none;
+  border: none;
+  border-radius: 9px;
+  background: var(--prefs-button, var(--raised));
+  color: var(--text-primary);
+  min-height: 26px;
+  padding: 4px 11px;
+  box-shadow: var(--control-stroke), 0 1px 1px rgb(0 0 0 / 6%);
+  font: 500 13px/18px var(--ui);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: filter var(--press), transform var(--press);
+}
+:where(.settings-pane) .settings-select select {
+  min-height: 24px;
+  padding: 3px 25px 3px 10px;
+  font-weight: 400;
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  field-sizing: content;
+}
+:where(.settings-pane) .settings-select::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  translate: 0 -50%;
+  pointer-events: none;
+  width: 8px;
+  height: 12px;
+  background: currentColor;
+  clip-path: polygon(0 32%, 50% 0, 100% 32%, 89% 41%, 50% 18%, 11% 41%, 0 32%, 0 68%, 11% 59%, 50% 82%, 89% 59%, 100% 68%, 50% 100%, 0 68%);
+}
+:where(.settings-pane) .settings-select select option { background: var(--popup); }
+:where(.settings-pane) .settings-action-primary { background: var(--button-fill); color: var(--accent-text); }
+:where(.settings-pane) .settings-action-danger, :where(.settings-pane) .settings-trusted-remove { color: light-dark(var(--negative), #ff928a); }
+:where(.settings-pane) .settings-action-danger[data-confirming="true"] { background: light-dark(#bd2821,#c72b24); color: white; }
+:where(.settings-pane) .settings-select select:enabled:hover, :where(.settings-pane) .zipply-select-trigger:enabled:hover, :where(.settings-pane) .settings-action-btn:enabled:hover {
+  filter: brightness(1.09);
+}
+:where(.settings-pane) .settings-action-btn:active:enabled, :where(.settings-pane) .settings-segment:active:enabled { transform: scale(.989); filter: brightness(.91); }
+:where(.settings-pane) .settings-action-btn:disabled { opacity: .62; }
+:where(.settings-pane) .settings-segments {
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hover-fill);
+  max-width: 100%;
+  gap: 2px;
+}
+:where(.settings-pane) .settings-segment {
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font: 500 12px/17px var(--ui);
+  flex: 1 1 auto;
+  white-space: normal;
+}
+:where(.settings-pane) .settings-segment:hover { color: var(--text-primary); }
+:where(.settings-pane) .settings-segment[aria-checked="true"] {
+  box-shadow: 0 1px 2px #0002;
+  background: light-dark(white,#4c4a49);
+  color: var(--text-primary);
+}
+:where(.settings-pane) .settings-input, :where(.settings-pane) .settings-textarea {
+  box-shadow: var(--control-stroke);
+  border: none;
+  background: var(--prefs-field, var(--editor));
+  border-radius: 9px;
+  color: var(--text-primary);
+  font: 400 13px/18px var(--ui);
+  padding: 7px 10px;
+  min-height: 32px;
+  max-width: 100%;
+  min-width: 0;
+}
+:where(.settings-pane) .settings-textarea { min-height: 96px; }
+:where(.settings-pane) .settings-input::placeholder, :where(.settings-pane) .settings-textarea::placeholder { color: var(--text-muted); }
+:where(.settings-pane) .settings-input:focus, :where(.settings-pane) .settings-textarea:focus { box-shadow: inset 0 0 0 1px var(--accent-ink); }
+:where(.settings-pane) .settings-input[readonly] { color: var(--text-secondary); }
+:where(.settings-pane) .zipply-select { min-width: 0; max-width: min(100%, 260px); }
+:where(.settings-pane) .zipply-select-trigger { text-align: left; min-height: 28px; }
+:where(.settings-pane) .zipply-select-chevron, :where(.settings-pane) .settings-secret-toggle, :where(.settings-pane) .zipply-combobox-toggle { color: var(--text-secondary); }
+:where(.settings-pane) .settings-secret-toggle:hover, :where(.settings-pane) .zipply-combobox-toggle:hover { color: var(--text-primary); }
+:where(.settings-pane) .zipply-dropdown-menu { box-shadow: var(--popup-shadow); background: var(--popup); border-radius: 13px; padding: 5px; }
+:where(.settings-pane) .zipply-dropdown-option { color: var(--text-primary); padding: 6px 9px; font: 400 13px/18px var(--ui); border-radius: 8px; }
+:where(.settings-pane) .zipply-dropdown-option:is(:hover,[data-focused="true"]) { color: var(--selection-ink); background: var(--selection); }
+:where(.settings-pane) .zipply-dropdown-group { color: var(--text-secondary); font: 500 12px/16px var(--ui); }
+:where(.settings-pane) .settings-value-tag { font: 400 12.5px/17px var(--ui); color: var(--text-secondary); background: none; padding: 0; }
+:where(.settings-pane) .settings-value-tag:is([data-saved="true"],[data-state="success"]) { color: var(--positive); }
+.settings-workspace.settings-pane :is(button,input,textarea,select):focus-visible { outline: var(--focus-outline); outline-offset: 1px; }
+@container settings-main (max-width: 440px) {
+  :where(.settings-pane) .settings-row { gap: 8px; }
+  :where(.settings-pane) .settings-segments { width: 100%; }
+  :where(.settings-pane) .settings-row > .zipply-select, :where(.settings-pane) .settings-row > .zipply-combobox { width: 100%; max-width: 100%; }
+}
+@media (pointer: coarse) {
+  :where(.settings-pane) .settings-switch::before { content: ""; position: absolute; inset: -10px -5px; }
+  :where(.settings-pane) .settings-action-btn, :where(.settings-pane) .settings-select select, :where(.settings-pane) .settings-segment { min-height: 38px; }
+}

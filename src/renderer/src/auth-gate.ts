@@ -1,3 +1,5 @@
+import { connectionFeedback, endpointIssue } from './services/connectionFeedback'
+import { reducedMotion } from './motion-preference'
 import {
   API_PRESETS,
   getApiPreset,
@@ -28,7 +30,6 @@ import { registerStartupTask } from './startup-loader'
 import { rollText } from './text-reel'
 
 const CANCELLED_MESSAGE = 'Авторизация отменена.'
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
 const gateEl = document.getElementById('auth-gate')
 const cardEl = gateEl?.querySelector('.auth-gate-card') as HTMLElement | null
@@ -67,9 +68,12 @@ let selectedGuestPresetId: ApiPresetId = 'custom'
 let guestModelEditedManually = false
 let busy = false
 let cancelledByUser = false
+let signInSequence = 0
+let prefillSequence = 0
 let stageHeightTimer: number | undefined
 let lastGateLocked: boolean | null = null
 let lastGateView: string | null = null
+let gateState = getCachedAuthState()
 
 function transitionStageTo(previousView: string | null, nextView: string, applyDomChanges: () => void): void {
   if (!stageEl || previousView === null || previousView === nextView || reducedMotion.matches) {
@@ -118,9 +122,14 @@ function setErrorMessage(message: string | null): void {
 
 function setControlsBusy(nextBusy: boolean): void {
   busy = nextBusy
-  for (const btn of [zipplySignInBtn, openGuestBtn, guestSubmitBtn, guestSkipBtn, guestBackBtn]) {
+  if (cardEl) cardEl.ariaBusy = String(nextBusy)
+  for (const btn of [zipplySignInBtn, deviceSignInBtn, openGuestBtn, guestSubmitBtn, guestSkipBtn,
+    guestBackBtn, guestBaseUrlInput, guestApiKeyInput, guestModelInput,
+    document.getElementById('auth-guest-preset-trigger') as HTMLButtonElement | null]) {
     if (btn) btn.disabled = nextBusy
   }
+  if (guestSubmitBtn) guestSubmitBtn.textContent = guestFormOpen && nextBusy ? 'Подключение…' : 'Продолжить'
+  if (deviceSignInBtn) deviceSignInBtn.hidden = !window.api?.auth?.signInDevice
 }
 
 const applyGuestPresetSelection = (presetId: ApiPresetId, updateUrlAndModel: boolean): void => {
@@ -173,8 +182,10 @@ guestBaseUrlInput?.addEventListener('input', () => {
 })
 
 async function prefillGuestInputs(): Promise<void> {
+  const sequence = ++prefillSequence
   try {
     const status = await loadRouterStatus()
+    if (prefillSequence !== sequence || !guestFormOpen) return
     if (guestBaseUrlInput && !guestBaseUrlInput.value.trim() && status.baseUrl && status.authMode === 'guest') {
       guestBaseUrlInput.value = status.baseUrl
       const matched = isApiPresetId(status.presetId) ? status.presetId : matchApiPresetByBaseUrl(status.baseUrl)
@@ -186,6 +197,7 @@ async function prefillGuestInputs(): Promise<void> {
       guestModelInput.value = status.model || getApiPreset(selectedGuestPresetId).defaultModels.model
     }
   } catch {
+    if (prefillSequence !== sequence || !guestFormOpen) return
     if (guestModelInput && !guestModelInput.value.trim()) {
       guestModelInput.value = 'gpt-4.1'
     }
@@ -221,6 +233,7 @@ function syncSidebarProfile(state: ZipplyAuthState): void {
 }
 
 function applyGateView(state: ZipplyAuthState): void {
+  gateState = state
   syncSidebarProfile(state)
 
   if (!gateEl) return
@@ -228,9 +241,15 @@ function applyGateView(state: ZipplyAuthState): void {
   gateEl.hidden = !visible
   if (visible) {
     document.body.setAttribute('data-auth-gate', 'true')
+    if (document.body.dataset.section === 'settings' || document.body.dataset.section === 'plugins') {
+      window.dispatchEvent(new CustomEvent('zipply:set-section', { detail: { section: 'workspace' } }))
+    }
+    if (deviceSignInBtn) deviceSignInBtn.hidden = !window.api?.auth?.signInDevice
   } else {
     document.body.removeAttribute('data-auth-gate')
     guestFormOpen = false
+    if (guestApiKeyInput) guestApiKeyInput.value = ''
+    if (deviceCodeEl) deviceCodeEl.textContent = ''
   }
 
   const isAuthorizing = state.sessionStatus === 'authorizing'
@@ -253,7 +272,7 @@ function applyGateView(state: ZipplyAuthState): void {
   }
 
   if (!visible) {
-    closeAllSettingsDropdowns()
+    if (prevGateView !== null) closeAllSettingsDropdowns()
     if (stageEl) stageEl.dataset.dropdownOpen = 'false'
     return
   }
@@ -266,6 +285,16 @@ function applyGateView(state: ZipplyAuthState): void {
     if (authorizingPane) authorizingPane.hidden = !isAuthorizing
     if (guestFormPane) guestFormPane.hidden = isAuthorizing || !guestFormOpen
   })
+  if (prevGateView !== viewMode) {
+    closeAllSettingsDropdowns()
+    gateEl.scrollTop = 0
+    gateEl.ownerDocument?.defaultView?.requestAnimationFrame(() => {
+      if (prevGateView === null || gateEl.hidden || lastGateView !== viewMode || gateEl.contains(document.activeElement)) return
+      const first = isAuthorizing ? cancelAuthBtn : guestFormOpen
+        ? document.getElementById('auth-guest-preset-trigger') : zipplySignInBtn
+      first?.focus({ preventScroll: true })
+    })
+  }
 
   if (titleEl && subtitleEl) {
     let nextTitle = 'Как войдешь?'
@@ -302,7 +331,7 @@ function applyGateView(state: ZipplyAuthState): void {
     }
   }
 
-  const nextZipplyLabel = isExpired ? 'Снова через Zipply' : 'Через Zipply'
+  const nextZipplyLabel = isExpired ? 'Войти снова' : 'Через Zipply'
   if (zipplySignInLabelEl) {
     zipplySignInLabelEl.textContent = nextZipplyLabel
   } else if (zipplySignInBtn) {
@@ -311,27 +340,27 @@ function applyGateView(state: ZipplyAuthState): void {
 
   if (!guestFormOpen) {
     const cleanErr = cancelledByUser && state.lastError === CANCELLED_MESSAGE ? null : state.lastError
-    setErrorMessage(cleanErr)
+    setErrorMessage(cleanErr ? connectionFeedback(cleanErr, 'Не удалось войти. Повторите попытку.') : null)
   }
 }
 
-async function handleStartZipplySignIn(): Promise<void> {
+async function startSignIn(device = false): Promise<void> {
   if (busy) return
+  const sequence = ++signInSequence
   cancelledByUser = false
   guestFormOpen = false
   setErrorMessage(null)
   setControlsBusy(true)
   try {
-    const next = await startZipplySignIn()
-    applyGateView(next)
-  } catch (err) {
-    if (cancelledByUser && err instanceof Error && err.message === CANCELLED_MESSAGE) {
-      setErrorMessage(null)
-    } else {
-      setErrorMessage(err instanceof Error ? err.message : 'Не удалось выполнить вход через Zipply.')
+    await (device ? startZipplyDeviceSignIn() : startZipplySignIn())
+  } catch (error) {
+    if (sequence !== signInSequence) return
+    if (getCachedAuthState().sessionStatus === 'authorizing') {
+      applyGateView({ ...getCachedAuthState(), sessionStatus: 'signed_out', lastError: null })
     }
+    setErrorMessage(connectionFeedback(error, device ? 'Не удалось войти по коду.' : 'Не удалось войти через Zipply.'))
   } finally {
-    setControlsBusy(false)
+    if (sequence === signInSequence) setControlsBusy(false)
   }
 }
 
@@ -345,8 +374,10 @@ async function handleGuestSubmit(event: SubmitEvent): Promise<void> {
   const preset = getApiPreset(selectedGuestPresetId)
   const model = guestModelInput?.value.trim() || preset.defaultModels.model
 
-  if (!baseUrl) {
-    setErrorMessage('Укажите Base URL OpenAI-совместимого API или нажмите «Настроить позже».')
+  const issue = endpointIssue(baseUrl)
+  if (issue) {
+    setErrorMessage(issue)
+    guestBaseUrlInput?.focus()
     return
   }
 
@@ -361,10 +392,9 @@ async function handleGuestSubmit(event: SubmitEvent): Promise<void> {
       model,
       ...(apiKey ? { apiKey } : {})
     })
-    const state = await enterGuestMode()
-    applyGateView(state)
+    await enterGuestMode()
   } catch (err) {
-    setErrorMessage(err instanceof Error ? err.message : 'Не удалось сохранить настройки гостевого API.')
+    setErrorMessage(connectionFeedback(err, 'Не удалось сохранить подключение. Проверьте адрес сервера и модель.'))
   } finally {
     setControlsBusy(false)
   }
@@ -375,10 +405,9 @@ async function handleGuestSkip(): Promise<void> {
   setErrorMessage(null)
   setControlsBusy(true)
   try {
-    const state = await enterGuestMode()
-    applyGateView(state)
+    await enterGuestMode()
   } catch (err) {
-    setErrorMessage(err instanceof Error ? err.message : 'Не удалось переключиться в гостевой режим.')
+    setErrorMessage(connectionFeedback(err, 'Не удалось перейти в гостевой режим.'))
   } finally {
     setControlsBusy(false)
   }
@@ -390,61 +419,42 @@ function openGuestForm(): void {
   guestFormOpen = true
   setErrorMessage(null)
   void prefillGuestInputs()
-  applyGateView(getCachedAuthState())
+  applyGateView(gateState)
 }
 
-async function handleStartZipplyDeviceSignIn(): Promise<void> {
-  if (busy) return
-  cancelledByUser = false
-  guestFormOpen = false
-  setErrorMessage(null)
-  setControlsBusy(true)
-  try {
-    const next = await startZipplyDeviceSignIn()
-    applyGateView(next)
-  } catch (err) {
-    if (cancelledByUser && err instanceof Error && err.message === CANCELLED_MESSAGE) {
-      setErrorMessage(null)
-    } else {
-      setErrorMessage(err instanceof Error ? err.message : 'Не удалось выполнить вход по коду.')
-    }
-  } finally {
-    setControlsBusy(false)
-  }
-}
-
-zipplySignInBtn?.addEventListener('click', () => {
-  void handleStartZipplySignIn()
-})
-
-deviceSignInBtn?.addEventListener('click', () => {
-  void handleStartZipplyDeviceSignIn()
-})
-
-openGuestBtn?.addEventListener('click', openGuestForm)
-
-cancelAuthBtn?.addEventListener('click', () => {
+function cancelSignIn(useGuest: boolean): void {
+  if (cancelledByUser) return
   cancelledByUser = true
+  signInSequence++
   cancelZipplySignIn()
   setControlsBusy(false)
+  guestFormOpen = useGuest
   setErrorMessage(null)
-})
-
-authGuestFallbackBtn?.addEventListener('click', () => {
-  cancelledByUser = true
-  cancelZipplySignIn()
-  setControlsBusy(false)
-  guestFormOpen = true
-  setErrorMessage(null)
-  void prefillGuestInputs()
+  if (useGuest) void prefillGuestInputs()
   applyGateView({ ...getCachedAuthState(), sessionStatus: 'signed_out', lastError: null })
+}
+
+zipplySignInBtn?.addEventListener('click', () => void startSignIn())
+deviceSignInBtn?.addEventListener('click', () => void startSignIn(true))
+openGuestBtn?.addEventListener('click', openGuestForm)
+cancelAuthBtn?.addEventListener('click', () => cancelSignIn(false))
+authGuestFallbackBtn?.addEventListener('click', () => cancelSignIn(true))
+
+gateEl?.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+      stageEl?.dataset.dropdownOpen === 'true') return
+  event.preventDefault()
+  event.stopPropagation()
+  if (lastGateView === 'authorizing') cancelAuthBtn?.click()
+  else if (guestFormOpen) guestBackBtn?.click()
 })
 
 guestBackBtn?.addEventListener('click', () => {
   closeAllSettingsDropdowns()
   guestFormOpen = false
+  if (guestApiKeyInput) guestApiKeyInput.value = ''
   setErrorMessage(null)
-  applyGateView(getCachedAuthState())
+  applyGateView(gateState)
 })
 
 guestSkipBtn?.addEventListener('click', () => {
@@ -461,15 +471,9 @@ subscribeAuthState(state => {
 
 registerStartupTask(
   loadAuthState()
-    .then(state => {
-      applyGateView(state)
-    })
     .catch(() => {
-      if (gateEl) gateEl.hidden = true
-      document.body.removeAttribute('data-auth-gate')
-      if (lastGateLocked !== false) {
-        lastGateLocked = false
-        window.dispatchEvent(new CustomEvent('zipply:auth-gate-changed', { detail: { locked: false } }))
-      }
+      if (!isElectronAuthAvailable()) return
+      applyGateView({ ...getCachedAuthState(), authMode: 'unselected', sessionStatus: 'signed_out', lastError: null })
+      setErrorMessage('Не удалось проверить вход. Войдите снова или подключите свой API.')
     })
 )

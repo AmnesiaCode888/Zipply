@@ -1,3 +1,6 @@
+import { reducedMotion } from './motion-preference'
+import { hasEditorChanges } from './workspace-drafts'
+import { registerExitCheck } from './window-lifecycle'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { normalizeProjectFolderKey, resolveNewChatFolder } from '../../shared/chatProject'
 import { chooseChatTitle, cleanGeneratedTitle } from '../../shared/chatTitle'
@@ -5,6 +8,10 @@ import { appendSeedTurn } from './chat-demo'
 import { createDemoSeedChats } from './chat-demo-seeds'
 import type { ChatTurnHandle } from './chat-live'
 import { showContextMenu } from './context-menu'
+import { askDecision } from './decision-dialog'
+import { updateTaskSignal } from './task-signals'
+import { bindTaskRecency } from './task-recency'
+import { bindHistoryFeedback } from './history-feedback'
 import { clearHoverMarquee, syncHoverMarquee } from './hover-marquee'
 import { animateListReorder } from './list-reorder'
 import {
@@ -19,6 +26,7 @@ import {
 } from './services/chatPersistence'
 import type { ComposerDraftChat } from './services/composerDrafts'
 import { createFeedSaves } from './services/feedSaves'
+import { bindReadingState } from './services/readingState'
 import { loadSettings } from './services/settingsService'
 import { registerStartupTask } from './startup-loader'
 import { rollText } from './text-reel'
@@ -43,6 +51,10 @@ export interface DemoChatSession {
   unopenedMessages?: PersistedChatSession['messages']
   loadFromDisk?: boolean
   row?: HTMLLIElement
+  hasDraft?: boolean
+  failed?: boolean
+  saveFailed?: boolean
+  preview?: string
 }
 
 interface ChatSessionsOptions {
@@ -54,6 +66,7 @@ interface ChatSessionsOptions {
   standaloneNewChatButton?: HTMLButtonElement
   hasProjectFolder?: (folderPath: string) => boolean
   onCreateChatInProject?: (folderPath: string) => void
+  hasStoredDraft?: (id: string) => boolean
   onDeleteChat?: (chat: DemoChatSession) => void
   onSessionsChange?: () => void
   onActiveChange: () => void
@@ -132,6 +145,7 @@ export function bindDemoChatSessions({
   extraNewChatButtons,
   standaloneNewChatButton,
   hasProjectFolder,
+  hasStoredDraft,
   onCreateChatInProject,
   onDeleteChat,
   onSessionsChange,
@@ -142,17 +156,8 @@ export function bindDemoChatSessions({
 }: ChatSessionsOptions) {
   const chats: DemoChatSession[] = []
   const deleting = new Set<string>()
-  let persistenceNotice: HTMLElement | undefined
-  const showPersistenceError = (message: string, detail: unknown): void => {
-    console.warn(message, detail)
-    if (!persistenceNotice) {
-      persistenceNotice = document.createElement('p')
-      persistenceNotice.className = 'chat-persistence-notice'
-      persistenceNotice.setAttribute('role', 'alert')
-      feedList.before(persistenceNotice)
-    }
-    persistenceNotice.textContent = message
-  }
+  const reading = bindReadingState(feed, feedList)
+  const { showPersistenceError, setPending } = bindHistoryFeedback(feedList, onFocusInput)
   let activeChat: DemoChatSession = {
     id: crypto.randomUUID(),
     title: 'Новый чат',
@@ -178,10 +183,11 @@ export function bindDemoChatSessions({
     const isActive = chat === activeChat
     row.toggleAttribute('data-working', Boolean(chat.activeTurn))
     if (button) {
-      button.ariaCurrent = isActive ? 'true' : 'false'
-      button.title = chat.title
+      const selected = isActive ? 'true' : 'false'
+      if (button.ariaCurrent !== selected) button.ariaCurrent = selected
     }
-    if (title) {
+    updateTaskSignal(chat)
+    if (title && (title.dataset.reelValue !== chat.title || title.querySelector('.text-reel-track'))) {
       const visible = title.isConnected && title.getClientRects().length > 0
       if (title.dataset.reelValue !== chat.title) {
         if (!animateTitle || !visible) delete title.dataset.reelValue
@@ -243,6 +249,7 @@ export function bindDemoChatSessions({
   const createRow = (chat: DemoChatSession): HTMLLIElement => {
     const row = document.createElement('li')
     row.className = 'sidebar-chat-item'
+    chat.hasDraft ??= !!hasStoredDraft?.(chat.id)
     row.dataset.chatId = chat.id
 
     const button = document.createElement('button')
@@ -256,8 +263,12 @@ export function bindDemoChatSessions({
     const title = document.createElement('span')
     title.className = 'sidebar-chat-title text-reel'
     button.append(indicator, title)
+    const detail = document.createElement('span')
+    detail.className = 'task-description'
+    detail.ariaHidden = 'true'
+    button.append(detail)
 
-    const openMenuAt = (anchor: MouseEvent | { x: number; y: number }): void => {
+    const openMenuAt = (anchor: MouseEvent | { x: number; y: number }, trigger?: HTMLElement): void => {
       showContextMenu(anchor, [
         {
           label: 'Переименовать',
@@ -271,7 +282,7 @@ export function bindDemoChatSessions({
           danger: true,
           action: () => { void removeChat(chat) }
         }
-      ])
+      ], trigger)
     }
 
     const syncMarquee = (): void => {
@@ -365,6 +376,7 @@ export function bindDemoChatSessions({
     chats.forEach(chat => syncRowState(chat))
     onSessionsChange?.()
   }
+  const recency = bindTaskRecency(chats, renderList)
 
   const revealStandaloneChat = (chat: DemoChatSession): void => {
     const row = chat.row
@@ -383,9 +395,11 @@ export function bindDemoChatSessions({
   const refreshDates = (): void => {
     if (today !== localMidnight()) renderStandaloneChats()
     window.clearTimeout(rolloverTimer)
-    rolloverTimer = window.setTimeout(refreshDates, localMidnight(1) - Date.now())
+    rolloverTimer = window.setTimeout(refreshDates, Math.min(60_000, localMidnight(1) - Date.now()))
+    if (!document.hidden) chats.forEach(updateTaskSignal)
   }
   refreshDates()
+  window.addEventListener('zipply:interface-change', () => chats.forEach(updateTaskSignal))
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refreshDates()
   })
@@ -393,12 +407,21 @@ export function bindDemoChatSessions({
   // Keep the most recent two idle feeds warm. Never tear down interactive
   // controls whose closures cannot be recreated from a saved transcript.
   const detached = new Set<DemoChatSession>()
-  const unsaved = new WeakSet<DemoChatSession>()
+  const refreshSaveNotice = (): void => {
+    const target = activeChat.saveFailed ? activeChat : chats.find(chat => chat.saveFailed && !deleting.has(chat.id))
+    setPending(target && !deleting.has(target.id) ? {
+      title: target.title,
+      busy: saves.busy(target),
+      retry: () => {
+        if (!saves.busy(target)) persistChat(target)
+      }
+    } : undefined)
+  }
   const trimDetached = (): void => {
     if (detached.size <= 2) return
     for (const chat of detached) {
       if (detached.size <= 2) break
-      if (chat.activeTurn || deleting.has(chat.id) || saves.busy(chat) || unsaved.has(chat)) continue
+      if (chat.activeTurn || deleting.has(chat.id) || saves.busy(chat) || chat.saveFailed) continue
       detached.delete(chat)
       if (chat === activeChat || chat.unopenedMessages || !chat.storage.childElementCount) continue
       if (chat.storage.querySelector('.chat-restart-row, .zipply-topup, .approval-card')) continue
@@ -427,6 +450,7 @@ export function bindDemoChatSessions({
     if (pending) return pending
     const load = readPersistedSession(chat.id).then(record => {
       chat.unopenedMessages = record.messages
+      chat.preview = previewOf(record.messages)
       chat.loadFromDisk = false
     }).finally(() => pendingHistory.delete(chat))
     pendingHistory.set(chat, load)
@@ -437,7 +461,7 @@ export function bindDemoChatSessions({
     if (chat.loadFromDisk) throw new Error('Переписку ещё нужно загрузить.')
     if (chat === activeChat) return feedList
     if (chat.unopenedMessages) {
-      chat.history = restoreMessagesToContainer(chat.storage, chat.unopenedMessages, chat.folderPath)
+      chat.history = restoreMessagesToContainer(chat.storage, chat.unopenedMessages, chat.folderPath, chat.createdAt)
       chat.unopenedMessages = undefined
     }
     return chat.storage
@@ -461,6 +485,7 @@ export function bindDemoChatSessions({
     }
     const previous = activeChat
     previous.scrollTop = feed.scrollTop
+    reading.leave()
     markSettled(feedList)
     previous.storage.replaceChildren(...feedList.childNodes)
 
@@ -469,16 +494,17 @@ export function bindDemoChatSessions({
     detached.delete(next)
     rememberDetached(previous)
     feedList.replaceChildren(...nextContainer.childNodes)
-    feed.scrollTop = next.scrollTop
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    refreshSaveNotice()
+    reading.restore(next.id, next.scrollTop)
+    if (!reducedMotion.matches) {
       const content = feedList.childElementCount ? feedList : feed.querySelector<HTMLElement>('.chat-welcome')
       if (content) {
         for (const motion of content.getAnimations()) {
           if (motion.id === 'chat-switch') motion.cancel()
         }
         content.animate(
-          [{ opacity: .45, translate: '8px 0' }, { opacity: 1, translate: '0 0' }],
-          { id: 'chat-switch', duration: 210, easing: 'cubic-bezier(.18,.8,.24,1)' }
+          [{ opacity: .6, translate: '3px 0' }, { opacity: 1, translate: '0 0' }],
+          { id: 'chat-switch', duration: 155, easing: 'cubic-bezier(.18,.8,.24,1)' }
         )
       }
     }
@@ -488,7 +514,7 @@ export function bindDemoChatSessions({
   }
 
   const leaveSettingsIfOpen = (): void => {
-    if (document.body.dataset.section === 'settings') {
+    if (document.body.dataset.section === 'settings' || document.body.dataset.overlay) {
       window.dispatchEvent(new CustomEvent('zipply:set-section', { detail: { section: 'workspace' } }))
     }
   }
@@ -505,6 +531,10 @@ export function bindDemoChatSessions({
     return switched
   }
 
+  function previewOf(messages: PersistedChatSession['messages']): string | undefined {
+    return messages.findLast(item => item.content?.trim())?.content?.slice(0, 144).replace(/\s+/g, ' ').trim()
+  }
+
   const toPersistedSession = (chat: DemoChatSession): PersistedChatSession => {
     const now = Date.now()
     const createdAt = chat.createdAt ?? now
@@ -512,6 +542,9 @@ export function bindDemoChatSessions({
     chat.createdAt = createdAt
     chat.updatedAt = updatedAt
     const container = chat === activeChat ? feedList : chat.storage
+    const messages = chat.unopenedMessages ?? serializeContainerToMessages(container, chat.history)
+    chat.preview = previewOf(messages)
+    updateTaskSignal(chat)
     return {
       id: chat.id,
       title: chat.title || temporaryTitle,
@@ -519,7 +552,7 @@ export function bindDemoChatSessions({
       updatedAt,
       ...(chat.folderPath ? { folderPath: chat.folderPath } : {}),
       contextStatus: chat.contextStatus,
-      messages: chat.unopenedMessages ?? serializeContainerToMessages(container, chat.history)
+      messages
     }
   }
 
@@ -529,20 +562,39 @@ export function bindDemoChatSessions({
       if (chat.loadFromDisk) await loadHistory(chat)
       if (deleting.has(chat.id) || !chats.includes(chat)) return
       await savePersistedSession(toPersistedSession(chat))
-      unsaved.delete(chat)
+      if (chat.saveFailed) {
+        chat.saveFailed = false
+        syncRowState(chat)
+        refreshSaveNotice()
+      }
     },
     (chat, error) => {
-      unsaved.add(chat)
-      if (!deleting.has(chat.id) && chats.includes(chat)) showPersistenceError('Не удалось сохранить чат.', error)
+      if (!chats.includes(chat)) return
+      chat.saveFailed = true
+      console.warn('Не удалось сохранить чат.', error)
+      syncRowState(chat)
     },
-    chat => rememberDetached(chat)
+    chat => {
+      rememberDetached(chat)
+      if (chat.saveFailed) refreshSaveNotice()
+    }
   )
   window.addEventListener('beforeunload', saves.flush)
+  registerExitCheck({
+    prepare: () => {
+      for (const chat of chats) {
+        if (chat.saveFailed && !saves.busy(chat)) saves.request(chat)
+      }
+      return saves.drain(2500)
+    },
+    risks: () => chats.some(chat => chat.saveFailed) ? ['history'] : []
+  })
 
   const persistChat = (chat: DemoChatSession, touchUpdated = false): void => {
     if (!isSessionPersistenceAvailable() || chat.isDraft || !chats.includes(chat) || deleting.has(chat.id)) return
     if (touchUpdated) touchChat(chat)
     saves.request(chat)
+    if (chat.saveFailed) refreshSaveNotice()
   }
 
   const standaloneNeighbor = (chat: DemoChatSession): DemoChatSession | undefined => {
@@ -554,6 +606,19 @@ export function bindDemoChatSessions({
 
   const removeChat = async (chat: DemoChatSession): Promise<void> => {
     if (!chats.includes(chat) || deleting.has(chat.id)) return
+    if (hasEditorChanges(chat.id)) {
+      showPersistenceError('В чате «' + chat.title + '» есть правки. Сохраните или закройте изменённые файлы перед удалением чата.', '')
+      return
+    }
+    if (!await askDecision({
+      title: 'Удалить чат «' + chat.title + '»?',
+      detail: chat.activeTurn
+        ? 'Текущий запрос будет остановлен. История и черновик удалятся, файлы проекта останутся.'
+        : 'История и черновик удалятся. Файлы проекта останутся.',
+      confirm: 'Удалить',
+      danger: true
+    })) return
+    if (!chats.includes(chat) || deleting.has(chat.id) || hasEditorChanges(chat.id)) return
     deleting.add(chat.id)
     const hadPendingSave = saves.cancelPending(chat)
     const activeTurn = chat.activeTurn
@@ -562,7 +627,7 @@ export function bindDemoChatSessions({
       if (!chat.isDraft) await deletePersistedSession(chat.id)
     } catch (error) {
       deleting.delete(chat.id)
-      if (hadPendingSave || unsaved.has(chat) || (activeTurn && !chat.activeTurn)) persistChat(chat, true)
+      if (hadPendingSave || chat.saveFailed || (activeTurn && !chat.activeTurn)) persistChat(chat, true)
       showPersistenceError('Не удалось удалить чат.', error)
       return
     }
@@ -570,8 +635,12 @@ export function bindDemoChatSessions({
     const neighbor = chat === activeChat ? standaloneNeighbor(chat) : undefined
     const index = chats.indexOf(chat)
     chats.splice(index, 1)
+    recency.forget(chat)
+    if (chat.saveFailed) refreshSaveNotice()
     detached.delete(chat)
     clearTitleTimer(chat)
+    reading.forget(chat.id)
+    window.dispatchEvent(new CustomEvent('zipply:chat-deleted', { detail: chat.id }))
     window.api?.agent?.discardSession?.(chat.id)
     onDeleteChat?.(chat)
 
@@ -599,6 +668,13 @@ export function bindDemoChatSessions({
     } else {
       renderList()
     }
+    requestAnimationFrame(() => {
+      const next = activeChat.row?.querySelector<HTMLButtonElement>('.sidebar-chat-button')
+      const fallback = document.querySelector<HTMLElement>('.sidebar-new-chat')
+      if (next?.getClientRects().length) next.focus({ preventScroll: true })
+      else if (fallback?.getClientRects().length) fallback.focus({ preventScroll: true })
+      else onFocusInput()
+    })
   }
 
   const createChatInFolder = (folderPath?: string): void => {
@@ -684,13 +760,15 @@ export function bindDemoChatSessions({
       if (!chat.customTitle) chat.title = temporaryTitle
     }
     chat.updatedAt = Date.now()
+    chat.hasDraft = false
     const index = chats.indexOf(chat)
-    if (index !== 0) {
+    const deferred = recency.deferPromotion(chat)
+    if (index < 0 || (index > 0 && !deferred)) {
       if (index > 0) chats.splice(index, 1)
       chats.unshift(chat)
     }
     renderList()
-    if (index !== 0 || wasDraft) revealStandaloneChat(chat)
+    if (!deferred && (index !== 0 || wasDraft)) revealStandaloneChat(chat)
     if (wasDraft && !chat.customTitle && loadSettings().autoTitle) {
       schedulePermanentTitle(chat, text)
     }
@@ -698,6 +776,7 @@ export function bindDemoChatSessions({
   }
 
   const setActiveTurn = (chat: DemoChatSession, turn: ChatTurnHandle | undefined): void => {
+    chat.failed = !turn && !!chat.activeTurn?.failed
     chat.activeTurn = turn
     syncRowState(chat)
     if (!turn) persistChat(chat, true)
@@ -716,6 +795,7 @@ export function bindDemoChatSessions({
           history: [], storage: document.createElement('div')
         })
       }
+      recency.restore(saved)
       for (const item of saved) {
         chats.push({
           id: item.id,
@@ -729,7 +809,7 @@ export function bindDemoChatSessions({
           history: [],
           contextStatus: item.contextStatus,
           storage: document.createElement('div'),
-          ...('messages' in item ? { unopenedMessages: item.messages } : { loadFromDisk: true })
+          ...('messages' in item ? { unopenedMessages: item.messages, preview: previewOf(item.messages) } : { loadFromDisk: true })
         })
       }
       renderList()
@@ -763,6 +843,11 @@ export function bindDemoChatSessions({
     standaloneNewChatButton.addEventListener('click', () => createChatInFolder(undefined))
   }
   feedList.addEventListener('chat-poll-vote', () => persistChat(activeChat))
+  window.addEventListener('zipply:turn-decision', event => {
+    const { sessionId, requestId } = (event as CustomEvent<{ sessionId: string; requestId: string }>).detail
+    const chat = chats.find(item => item.id === sessionId)
+    if (chat?.activeTurn?.requestId === requestId && chat) updateTaskSignal(chat)
+  })
   renderList()
 
   return {
@@ -773,6 +858,17 @@ export function bindDemoChatSessions({
     loadHistory,
     getOrCreateRow: (chat: DemoChatSession) => chat.row ?? createRow(chat),
     selectChat,
+    rename: beginRename,
+    remove: removeChat,
+    markDraft: (hasDraft: boolean) => {
+      if (activeChat.hasDraft === hasDraft) return
+      activeChat.hasDraft = hasDraft
+      if (hasDraft && activeChat.isDraft && !chats.includes(activeChat)) {
+        chats.unshift(activeChat)
+        renderList()
+      }
+      updateTaskSignal(activeChat)
+    },
     createChatInFolder,
     renderList,
     clearFolderFromChats: (folderPath: string) => {

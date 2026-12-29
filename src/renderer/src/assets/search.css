@@ -1,0 +1,49 @@
+.task-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 8px 4px;
+  margin: 1px 0 10px;
+  height: 31px;
+  border-radius: 16px;
+  box-shadow: var(--control-stroke);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+:root:is([data-keyboard], [data-contrast]) .task-filter:has(input:focus-visible) { outline: var(--focus-outline); }
+.task-filter input { flex: 1; min-width: 0; outline: none; background: none; border: 0; font: 400 13px/18px var(--ui); color: var(--text-primary); }
+.task-filter .ui-icon { width: 16px; height: 16px; }
+.task-filter input::-webkit-search-cancel-button { display: none; }
+#task-clear { color: inherit; padding: 4px; display: grid; border-radius: 50%; }
+#task-clear:hover { background: var(--active-fill); }
+.task-empty { color: var(--text-secondary); font: 400 13px/18px var(--ui); }
+.sidebar-project-item[data-search-hit] > .sidebar-project-collapse { grid-template-rows: 1fr; opacity: 1; }
+.sidebar-project-item[data-search-hit] .sidebar-project-sublist { transform: none; }
+.sidebar-chats[data-searching] :is(.sidebar-chat-empty,.sidebar-chat-date,.sidebar-project-empty) { display: none; }
+.task-description, .folder-status, .sidebar-chat-indicator .ui-icon { display: none; }
+:root[data-density="compact"] .sidebar-chat-item .sidebar-chat-button { min-block-size: 30px; }
+:root[data-density="roomy"] .sidebar-chat-item .sidebar-chat-button { min-block-size: 41px; }
+:root:not([data-list-style="projects"]) .sidebar-chat-item .sidebar-chat-button {
+  flex-wrap: wrap;
+  min-block-size: var(--task-detail-height);
+  align-content: center;
+}
+:root:not([data-list-style="projects"]) .task-description {
+  display: block;
+  flex: 1 0 100%;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: 400 12px/16px var(--ui);
+}
+:root:not([data-list-style="projects"]) .folder-status[data-signal] {
+  display: inline-flex;
+  color: var(--accent-ink);
+}
+#task-clear { border: none; background: transparent; }
+.voice-error:empty { display: none; }
+.voice-error:not(:empty) { display: block; padding: 3px 12px; color: var(--negative); font: 400 12px/17px var(--ui); overflow-wrap: anywhere; }
+.activity-comparison { border: none; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.activity-comparison:hover { text-decoration: underline; }

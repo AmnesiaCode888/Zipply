@@ -23,7 +23,7 @@
   overflow: hidden;
   background: transparent;
   color: #efefef;
-  font: 400 15px/22px Inter, system-ui, sans-serif;
+  font: 400 15px/22px var(--ui);
   font-synthesis: none;
   user-select: none;
   -webkit-app-region: no-drag;
@@ -114,7 +114,7 @@
 
 .plugins-topbar-label {
   color: #efefef;
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
   white-space: nowrap;
 }
 
@@ -176,14 +176,14 @@
 .plugins-title {
   margin: 0;
   color: #f5f5f5;
-  font: 600 24px/30px Inter, system-ui, sans-serif;
+  font: 600 24px/30px var(--ui);
   letter-spacing: -0.02em;
 }
 
 .plugins-subtitle {
   margin: 3px 0 0;
   color: var(--text-muted);
-  font: 400 13.5px/19px Inter, system-ui, sans-serif;
+  font: 400 13.5px/19px var(--ui);
 }
 
 .plugins-header-actions {
@@ -201,7 +201,7 @@
   border-radius: 14px;
   background: rgb(255 255 255 / 5%);
   color: var(--text-secondary);
-  font: 400 13.5px/19px Inter, system-ui, sans-serif;
+  font: 400 13.5px/19px var(--ui);
   opacity: 1;
   transform: none;
   transition:
@@ -411,7 +411,7 @@
 .plugins-editor-title {
   margin: 0;
   color: #f2f2f2;
-  font: 600 19px/26px Inter, system-ui, sans-serif;
+  font: 600 19px/26px var(--ui);
   min-inline-size: 0;
   max-inline-size: 100%;
   white-space: nowrap;
@@ -460,7 +460,7 @@
   border-radius: 11px;
   background: rgb(255 255 255 / 4%);
   color: var(--text-secondary);
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, transform 90ms ease;
 }
@@ -556,7 +556,7 @@
   border-radius: 12px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
 }
 
 .plugins-json-input {
@@ -571,7 +571,7 @@
   border-radius: 12px;
   background: rgb(255 255 255 / 4%);
   color: var(--text-secondary);
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
   transition: background-color 160ms ease, color 160ms ease;
 }
 
@@ -594,7 +594,7 @@
 .plugins-presets-label {
   margin: 0 0 14px;
   color: #ddd;
-  font: 500 15px/20px Inter, system-ui, sans-serif;
+  font: 500 15px/20px var(--ui);
 }
 
 .plugins-presets-grid,
@@ -646,13 +646,13 @@
 }
 
 .plugins-preset-name {
-  font: 600 15px/20px Inter, system-ui, sans-serif;
+  font: 600 15px/20px var(--ui);
   color: #f4f4f4;
 }
 
 .plugins-preset-desc {
   color: var(--text-muted);
-  font: 400 13.5px/19px Inter, system-ui, sans-serif;
+  font: 400 13.5px/19px var(--ui);
 }
 
 /* Server list & smooth card lifecycle */
@@ -666,7 +666,7 @@
 
 .plugins-summary-text {
   color: var(--text-muted);
-  font: 500 13px/18px Inter, system-ui, sans-serif;
+  font: 500 13px/18px var(--ui);
 }
 
 .plugins-server-list {
@@ -773,7 +773,7 @@
 .plugins-server-name {
   margin: 0;
   color: #f4f4f4;
-  font: 600 15px/21px Inter, system-ui, sans-serif;
+  font: 600 15px/21px var(--ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -799,7 +799,7 @@
 .plugins-server-probe {
   margin: 0;
   color: var(--text-muted);
-  font: 400 13px/18px Inter, system-ui, sans-serif;
+  font: 400 13px/18px var(--ui);
   transition: color 160ms ease;
 }
 
@@ -871,13 +871,13 @@
   border-radius: 999px;
   background: var(--hover-fill);
   color: var(--text-primary);
-  font: 500 11px/15px Inter, system-ui, sans-serif;
+  font: 500 11px/15px var(--ui);
 }
 
 .plugins-tool-desc {
   margin: 0;
   color: var(--text-muted);
-  font: 400 12.5px/17px Inter, system-ui, sans-serif;
+  font: 400 12.5px/17px var(--ui);
 }
 
 /* Responsive rules */

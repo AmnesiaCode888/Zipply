@@ -14,6 +14,7 @@ import { renderPathBadgeIcon } from './code-preview-helpers'
 import { isFormattedPreviewCapable, renderPreviewContent } from './preview-router'
 
 export interface UniversalPreviewModalOptions {
+  ownerDocument?: Document
   title: string
   filePath?: string
   folderPath?: string
@@ -27,14 +28,15 @@ export interface UniversalPreviewModalOptions {
   onReveal?: () => void
 }
 
-let activeClose: (() => void) | null = null
+const activeClose = new WeakMap<Document, () => void>()
 
 /**
  * Opens a full-viewport `.media-lightbox.doc-lightbox` modal for any `WorkspaceFilePreview`
  * (used for chat attachments, file chips, and workspace/demo previews).
  */
 export function openUniversalPreviewModal(opts: UniversalPreviewModalOptions): { close: () => void } {
-  activeClose?.()
+  const document = opts.ownerDocument ?? window.document
+  activeClose.get(document)?.()
 
   const effectivePath = opts.filePath || opts.title
   let destroyed = false
@@ -114,8 +116,8 @@ export function openUniversalPreviewModal(opts: UniversalPreviewModalOptions): {
     const extBtn = document.createElement('button')
     extBtn.type = 'button'
     extBtn.className = 'media-lightbox-btn doc-lightbox-action-btn'
-    extBtn.textContent = 'Открыть в программе ОС'
-    extBtn.title = 'Открыть файл в системном приложении'
+    extBtn.title = extBtn.ariaLabel = 'Открыть в программе ОС'
+    extBtn.append(controlIcon('arrow-right'), extBtn.title)
     extBtn.addEventListener('click', opts.onOpenExternal)
     controls.append(extBtn)
   }
@@ -124,8 +126,8 @@ export function openUniversalPreviewModal(opts: UniversalPreviewModalOptions): {
     const revealBtn = document.createElement('button')
     revealBtn.type = 'button'
     revealBtn.className = 'media-lightbox-btn doc-lightbox-action-btn'
-    revealBtn.textContent = 'Показать в папке'
-    revealBtn.title = 'Показать файл в проводнике'
+    revealBtn.title = revealBtn.ariaLabel = 'Показать в папке'
+    revealBtn.append(controlIcon('folder'), revealBtn.title)
     revealBtn.addEventListener('click', opts.onReveal)
     controls.append(revealBtn)
   }
@@ -152,11 +154,11 @@ export function openUniversalPreviewModal(opts: UniversalPreviewModalOptions): {
     cleanupRender()
     if (dialog.open) dialog.close()
     dialog.remove()
-    if (activeClose === close) {
-      activeClose = null
-    }
+    if (activeClose.get(document) === close) activeClose.delete(document)
+    document.defaultView?.removeEventListener('pagehide', close)
   }
-  activeClose = close
+  activeClose.set(document, close)
+  document.defaultView?.addEventListener('pagehide', close, { once: true })
 
   const syncModeButtons = (): void => {
     const capable = currentPreview ? isFormattedPreviewCapable(effectivePath, currentPreview) : false

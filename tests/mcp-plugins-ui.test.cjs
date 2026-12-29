@@ -72,6 +72,10 @@ function createFakeDomEnvironment() {
       this.listeners = new Map()
       this.focused = false
     }
+    get textContent() { return (this._text || '') + this.children.map(c=>c.textContent).join('') }
+    set textContent(value) { this._text = String(value ?? ''); this.children = [] }
+    showModal() { this.open = true; this.setAttribute('open','') }
+    close(value) { this.returnValue = value; this.open = false; this.removeAttribute('open') }
     get className() { return this._className }
     set className(val) { this.classList.setFromString(val) }
     get parentElement() { return this.parentNode }
@@ -120,7 +124,7 @@ function createFakeDomEnvironment() {
     append(...nodes) {
       for (const node of nodes) {
         if (typeof node === 'string') {
-          this.textContent += node
+          this._text += node
           continue
         }
         if (node.parentNode) {
@@ -209,6 +213,7 @@ function createFakeDomEnvironment() {
 
   const doc = {
     body: null,
+    documentElement: new FakeElement('html', null),
     activeElement: null,
     createElement(tag) { return new FakeElement(tag, doc) },
     querySelector(sel) { return doc.body.querySelector(sel) },
@@ -217,6 +222,7 @@ function createFakeDomEnvironment() {
   doc.body = new FakeElement('body', doc)
 
   const win = {
+    document: doc,
     matchMedia: () => ({ matches: false }),
     localStorage: {
       getItem: k => storageMap.get(k) ?? null,
@@ -317,7 +323,7 @@ test('Plugins workspace mounts empty state, applies quick presets, saves HTTP & 
           serverRecords.set(id, {
             id,
             name,
-            enabled: true,
+            enabled: cfg.enabled ?? true,
             transport: cfg.url ? 'http' : 'stdio',
             trustPolicy: 'ask',
             ...(cfg.url ? { url: cfg.url } : {}),
@@ -375,6 +381,13 @@ test('Plugins workspace mounts empty state, applies quick presets, saves HTTP & 
 
   // Test server button discovers tools and allows toggling drawer
   const testBtn = host.querySelector('.plugins-server-test')
+  assert.equal(testBtn.disabled, true)
+  assert.equal([...serverRecords.values()][0].enabled, false)
+  host.querySelector('.settings-switch').click()
+  assert.equal([...serverRecords.values()][0].enabled, false)
+  doc.querySelector('.decision-allow').click()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal([...serverRecords.values()][0].enabled, true)
   testBtn.click()
   await new Promise(r => setTimeout(r, 15))
   const toolsToggle = host.querySelector('.plugins-server-tools-toggle')
@@ -396,6 +409,7 @@ test('Plugins workspace mounts empty state, applies quick presets, saves HTTP & 
   host.querySelector('#plugins-json-submit').click()
   await new Promise(r => setTimeout(r, 15))
   assert.equal(host.querySelectorAll('.plugins-server-card').length, 2)
+  assert.equal(serverRecords.get('linear').enabled, false)
 
   // Verify in-place toggle updates switch without replacing card DOM node
   const cardBeforeToggle = host.querySelector('.plugins-server-card')
@@ -404,12 +418,12 @@ test('Plugins workspace mounts empty state, applies quick presets, saves HTTP & 
   assert.equal(host.querySelector('.plugins-server-card'), cardBeforeToggle)
   assert.equal(cardBeforeToggle.dataset.enabled, 'false')
 
-  // 2-click delete safety
+  // Removing a server requires confirmation in a separate dialog.
   const delBtn = host.querySelector('.plugins-server-delete')
   delBtn.click()
-  assert.equal(delBtn.dataset.confirming, 'true')
+  assert.equal(doc.querySelector('.decision-dialog').open, true)
   assert.equal(host.querySelectorAll('.plugins-server-card').length, 2)
-  delBtn.click()
+  doc.querySelector('.decision-danger').click()
   await new Promise(r => setTimeout(r, 15))
   assert.equal(host.querySelectorAll('.plugins-server-card').length, 1)
 

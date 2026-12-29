@@ -1,4 +1,4 @@
-import { isAgentPlan, planProgress, type PlanStep } from '../../shared/agentPlan'
+import { isAgentPlan, isPlanTotals, planProgress, type PlanStep, type PlanTotals } from '../../shared/agentPlan'
 import { bindPlanDisclosure, updatePlanRows } from './agent-plan-motion'
 import { rollText } from './text-reel'
 
@@ -69,14 +69,15 @@ function syncStep(item: HTMLLIElement, step: PlanStep): void {
   }
 }
 
-const snapshots = new WeakMap<HTMLElement, PlanStep[]>()
+type PlanSnapshot = { plan: PlanStep[]; planTotals?: PlanTotals }
+const snapshots = new WeakMap<HTMLElement, PlanSnapshot>()
 
-export function readPlanSnapshot(stage: HTMLElement): PlanStep[] | undefined {
+export function readPlanSnapshot(stage: HTMLElement): PlanSnapshot | undefined {
   return snapshots.get(stage)
 }
 
 /** The first plan owns the turn's checklist. Updating its list preserves focus and disclosure state. */
-export function showPlanSnapshot(stage: HTMLElement, steps: unknown): boolean {
+export function showPlanSnapshot(stage: HTMLElement, steps: unknown, totals?: unknown): boolean {
   if (!isAgentPlan(steps)) return false
   const turn = stage.closest('.chat-turn')
   let details = turn?.querySelector<HTMLDetailsElement>('.agent-plan')
@@ -106,13 +107,16 @@ export function showPlanSnapshot(stage: HTMLElement, steps: unknown): boolean {
   }))
   const owner = details.closest<HTMLElement>('.activity-stage') ?? stage
   const previous = snapshots.get(owner)
-  if (JSON.stringify(previous) === JSON.stringify(display)) return true
-  snapshots.set(owner, display)
+  const snapshot: PlanSnapshot = { plan: display }
+  if (isPlanTotals(totals, steps)) snapshot.planTotals = { completed: totals.completed, total: totals.total }
+  snapshots.set(owner, snapshot)
   const count = details.querySelector<HTMLElement>('summary > span')!
-  rollText(count, planProgress(steps), previous && details.isConnected && !document.hidden ? planProgress(previous) : '')
+  rollText(count, planProgress(steps, snapshot.planTotals),
+    previous && details.isConnected && !document.hidden ? planProgress(previous.plan, previous.planTotals) : '')
+  if (JSON.stringify(previous?.plan) === JSON.stringify(display)) return true
   const list = details.querySelector('ol')!
   updatePlanRows(details, list, () => {
-    const rows = new Map(previous?.map((step, index) => [step.id ?? index, list.children[index] as HTMLLIElement]))
+    const rows = new Map(previous?.plan.map((step, index) => [step.id ?? index, list.children[index] as HTMLLIElement]))
     for (const [index, step] of steps.entries()) {
       const item = rows.get(step.id ?? index) ?? document.createElement('li')
       syncStep(item, step)

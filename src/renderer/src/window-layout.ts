@@ -2,6 +2,7 @@ import { bindResizablePanel } from './panel-resize'
 import { bindSectionSwitcher, type PanelHandle } from './section-switcher'
 import { subscribeOpenWorkspaceFile, subscribeOpenWorkspaceTerminal } from './services/workspaceContext'
 import { bindWorkspaceTabs } from './workspace-tabs'
+import { bindWorkspaceActions } from './workspace-group-actions'
 
 const mobileLayoutQuery = window.matchMedia('(max-width: 629px)')
 // Two minimum panel widths, the chat column and their gutters need 830px.
@@ -40,6 +41,8 @@ let syncCollapsedControlsFn: ((open: boolean) => void) | undefined
 let syncSidebarContentFn: ((open: boolean, section?: string) => void) | undefined
 
 const syncBackdrops = (): void => {
+  document.body.toggleAttribute('data-sidebar-open', Boolean(sidebarPanelHandle?.isOpen()))
+  document.body.toggleAttribute('data-work-open', Boolean(workspacePanelHandle?.isOpen()))
   const isMobile = mobileLayoutQuery.matches
   if (sidebarBackdrop) {
     sidebarBackdrop.hidden = !(isMobile && Boolean(sidebarPanelHandle?.isOpen()))
@@ -110,6 +113,7 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
   syncCollapsedControls(sidebarPanel.isOpen())
   mobileSettingsNavBtn?.addEventListener('click', () => {
     sidebarPanel.setOpen(true)
+    settingsNav?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
   })
   settingsSearchTrigger?.addEventListener('click', () => {
     sidebarPanel.setOpen(true)
@@ -124,6 +128,8 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
   })
   sidebarBackdrop?.addEventListener('click', () => {
     sidebarPanel.setOpen(false)
+    const opener = document.body.dataset.section === 'settings' ? mobileSettingsNavBtn : sidebarToggle
+    opener?.focus({ preventScroll: true })
   })
   sidebarExpand?.addEventListener('click', event => {
     sidebarPanel.setOpen(true)
@@ -146,9 +152,9 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
 
 if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) {
   let closePanel = (_fromPointer: boolean): void => {}
-  const tabs = bindWorkspaceTabs(panel, tools, {
-    onEmpty: fromPointer => closePanel(fromPointer)
-  })
+  const onEmpty = (fromPointer: boolean): void => closePanel(fromPointer)
+  const tabs = bindWorkspaceTabs(panel, tools, { onEmpty })
+  let actions: ReturnType<typeof bindWorkspaceActions> | undefined
   const workspacePanel = bindResizablePanel({
     host: workspace,
     toggle: workspaceToggle,
@@ -158,8 +164,8 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
     side: 'right',
     storageKey: 'zipply_workspace_width_v1',
     onOpenChange: open => {
+      actions?.visible(open)
       if (open) {
-        tabs.ensureDefaultTab()
         if (singlePanelQuery.matches && sidebarPanelHandle?.isOpen()) {
           sidebarPanelHandle.setOpen(false)
         }
@@ -175,24 +181,52 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
     workspacePanel.setOpen(false)
     if (!fromPointer) workspaceToggle.focus({ preventScroll: true })
   }
+  actions = bindWorkspaceActions(panel, tools, workspaceToggle, tabs, workspacePanel, closePanel)
   subscribeOpenWorkspaceFile(() => {
     workspacePanel.setOpen(true)
-    tabs.openFilesTab()
+    actions?.active().openFilesTab()
   })
   subscribeOpenWorkspaceTerminal(() => {
     workspacePanel.setOpen(true)
-    tabs.openTerminalTab()
+    actions?.active().openTerminalTab()
   })
   if (workspacePanel.isOpen()) tabs.ensureDefaultTab()
 }
 
-window.addEventListener('zipply:chat-selected', () => {
-  if (mobileLayoutQuery.matches && sidebarPanelHandle?.isOpen()) {
-    sidebarPanelHandle.setOpen(false)
+// At phone widths the backdrop covers the underlying controls. Keyboard
+// focus must stay in the same accessible area as pointer input.
+const drawerOpen = (): boolean => mobileLayoutQuery.matches && Boolean(sidebarPanelHandle?.isOpen()) &&
+  document.body.dataset.section !== 'plugins' && !document.body.dataset.overlay && document.body.dataset.authGate !== 'true'
+document.addEventListener('focusin', event => {
+  if (drawerOpen() && event.target instanceof Element && event.target.closest('.chat-feed, .composer, .window-header, .settings-workspace') &&
+      !event.target.closest('dialog[open], :popover-open, .zipply-context-menu')) {
+    const target = document.body.dataset.section === 'settings' ? settingsSearchInput : sidebarToggle
+    target?.focus({ preventScroll: true })
+  }
+})
+window.addEventListener('keydown', event => {
+  if (!mobileLayoutQuery.matches || event.defaultPrevented || event.isComposing || document.body.dataset.overlay ||
+      document.querySelector('dialog[open], :popover-open, .zipply-context-menu')) return
+  if (event.key === 'Escape' && drawerOpen() && document.body.dataset.section !== 'settings') {
+    event.preventDefault()
+    sidebarPanelHandle?.setOpen(false)
+    sidebarToggle?.focus({ preventScroll: true })
+  } else if (event.key === 'Escape' && workspacePanelHandle?.isOpen() &&
+      !(event.target as Element)?.closest?.('.xterm, .ws-editor')) {
+    event.preventDefault()
+    workspacePanelHandle.setOpen(false)
+    workspaceToggle?.focus({ preventScroll: true })
+  } else if (event.key === 'Tab' && drawerOpen() && sidebar) {
+    const targets = [...sidebar.querySelectorAll<HTMLElement>('button:enabled, input:enabled, [tabindex="0"]')]
+      .filter(el => el.tabIndex >= 0 && !el.closest('[hidden], [inert]') && el.getClientRects().length > 0)
+    if (targets.length && document.activeElement === (event.shiftKey ? targets[0] : targets.at(-1))) {
+      event.preventDefault()
+      ;(event.shiftKey ? targets.at(-1) : targets[0])?.focus()
+    }
   }
 })
 
-window.addEventListener('zipply:settings-tab-selected', () => {
+window.addEventListener('zipply:chat-selected', () => {
   if (mobileLayoutQuery.matches && sidebarPanelHandle?.isOpen()) {
     sidebarPanelHandle.setOpen(false)
   }
@@ -204,7 +238,15 @@ singlePanelQuery.addEventListener('change', event => {
   }
 })
 
+window.addEventListener('zipply:settings-tab-selected', () => {
+  if (mobileLayoutQuery.matches && sidebarPanelHandle?.isOpen()) {
+    sidebarPanelHandle.setOpen(false)
+    mobileSettingsNavBtn?.focus({ preventScroll: true })
+  }
+})
+
 mobileLayoutQuery.addEventListener('change', () => {
+  if (document.body.dataset.section === 'settings') sidebarPanelHandle?.setOpen(!mobileLayoutQuery.matches)
   syncCollapsedControlsFn?.(sidebarPanelHandle?.isOpen() ?? false)
   syncBackdrops()
 })

@@ -32,7 +32,7 @@
   border: 0;
   background: var(--control-surface);
   color: #efefef;
-  font: 400 15px/20px Inter, system-ui, sans-serif;
+  font: 400 15px/20px var(--ui);
   opacity: 0;
   pointer-events: none;
   transform: translateY(var(--composer-actions-offset));
@@ -185,7 +185,7 @@
   background: #1c1c1c;
   box-shadow: none;
   color: #efefef;
-  font: 400 13px/17px Inter, system-ui, sans-serif;
+  font: 400 13px/17px var(--ui);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   cursor: pointer;

@@ -1,0 +1,174 @@
+const { renderer, chat } = require('./renderer-fixture.cjs')
+const assert = require('node:assert/strict')
+
+const approval = {type:'approval_request', approvalId:'p1', kind:'command', command:'node --test',
+  cwd:'C:\\FakeOnly\\A', trustFolder:'C:\\FakeOnly\\A'}
+const question = {type:'question_request', questionId:'q1', question:'Какие файлы?', options:['Все','Только фотографии']}
+const confirm = '.decision-dialog[open] .decision-allow'
+async function emit(page, ...events) {
+  await page.evaluate(events => {
+    const { requestId } = window.probe.calls[0]
+    for (const event of events) window.emitToRenderer({...event,requestId})
+  }, events)
+}
+async function start(page, ...events) {
+  await chat(page,'A')
+  await page.evaluate(() => {
+    const s = window.probe
+    s.answers = []
+    s.grants = []
+    const send = bucket => (...args) => {
+      bucket.push(args)
+      if (s.behavior === 'throw') throw new Error('test failure')
+      if (s.behavior === 'pending') return new Promise(resolve => { window.complete = resolve })
+      return s.behavior
+    }
+    window.api.agent.approve = send(s.grants)
+    window.api.agent.answer = send(s.answers)
+  })
+  const input = page.locator('.composer-input')
+  await input.fill('Проверь галерею')
+  await input.press('Enter')
+  await page.waitForFunction(() => window.probe.calls[0])
+  await emit(page, ...events)
+}
+const behavior = (page, value) => page.evaluate(v => { window.probe.behavior = v }, value)
+const settings = page => page.evaluate(() => JSON.parse(localStorage.getItem('zipply_app_settings_v1') || '{}'))
+async function trust(page) {
+  await page.locator('.approval-btn-trust').click()
+  await page.locator(confirm).waitFor()
+}
+
+renderer('one-way approvals show dispatch only and never grant twice, including after reload', async page => {
+  await start(page, approval, approval)
+  assert.equal(await page.locator('.approval-card').count(), 1)
+  await page.locator('.approval-btn-approve').click()
+  await emit(page, approval)
+  assert.equal(await page.locator('.approval-card').getAttribute('data-status'),'sent')
+  assert.equal(await page.locator('.approval-card-status').innerText(),'Решение отправлено')
+  assert.equal(await page.evaluate(() => window.probe.grants.length), 1)
+  assert.equal((await settings(page)).trustedFolders?.length || 0, 0)
+  await emit(page, question, {type:'done'})
+  await page.waitForFunction(() => sessionStorage.getItem('saved-A')?.includes('Решение отправлено'))
+  await page.reload()
+  await chat(page,'A')
+  assert.match((await page.locator('.decision-history').first().innerText()), /Решение отправлено/)
+  assert.equal(await page.locator('.approval-card, .decision-history button').count(), 0)
+  assert.equal(await page.evaluate(() => window.probe.calls.length), 0)
+})
+
+renderer('persistent trust requires an extra decision and ignores a late acknowledgement after cancellation', async page => {
+  await start(page, approval)
+  await trust(page)
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Отмена')
+  assert.equal(await page.locator('.decision-dialog code').innerText(), approval.cwd)
+  await page.keyboard.press('Escape')
+  assert.equal(await page.evaluate(() => window.probe.grants.length), 0)
+  await behavior(page, 'pending')
+  await trust(page)
+  await page.locator(confirm).click()
+  await page.waitForFunction(() => window.complete)
+  assert.equal(await page.locator('.approval-btn-approve').isDisabled(), true)
+  await page.locator('.approval-btn-approve').evaluate(n=>n.click())
+  await emit(page,{type:'approval_cancelled',approvalId:'p1'})
+  await page.evaluate(() => window.complete(true))
+  assert.equal(await page.evaluate(() => window.probe.grants.length), 1)
+  assert.equal((await settings(page)).trustedFolders?.length || 0, 0)
+  assert.equal(await page.locator('.approval-card').getAttribute('data-status'),'cancelled')
+})
+
+renderer('negative and failed grants remain retryable and persist only the approved folder', async page => {
+  await start(page, approval)
+  for (const value of [false,'throw']) {
+    await behavior(page,value)
+    await trust(page)
+    await page.locator(confirm).click()
+    await page.locator('.decision-error').waitFor()
+    assert.equal((await settings(page)).trustedFolders?.length || 0, 0)
+    assert.equal(await page.locator('.approval-card').getAttribute('data-status'),'pending')
+  }
+  await behavior(page,{accepted:true})
+  await trust(page)
+  await page.locator(confirm).click()
+  await page.locator('.approval-card[data-status="approved"]').waitFor()
+  assert.deepEqual((await settings(page)).trustedFolders, [approval.cwd])
+  assert.equal(await page.evaluate(() => window.probe.grants.length), 3)
+})
+
+renderer('UTF-16 answer limit, composition, failed submission, retry and reload keep exactly one answer', async page => {
+  await start(page, question, question)
+  const input = page.locator('.question-custom-input')
+  const submit = page.locator('.question-card .approval-btn-approve')
+  for (const length of [3999,4000,4001]) {
+    await input.fill('🫧' + 'x'.repeat(length - 2))
+    assert.equal(await submit.isEnabled(), length <= 4000)
+  }
+  await input.press('Enter')
+  assert.equal(await page.evaluate(()=>window.probe.answers.length), 0)
+  assert.match(await page.locator('.question-limit').innerText(), /4000/)
+  await input.fill('Мой ответ')
+  await input.evaluate(n=>n.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true})))
+  assert.equal(await page.evaluate(()=>window.probe.answers.length), 0)
+  await behavior(page,{accepted:false, error:'Повторите отправку'})
+  await input.press('Enter')
+  assert.equal(await page.locator('.decision-error').innerText(), 'Повторите отправку')
+  assert.equal(await input.inputValue(),'Мой ответ')
+  await behavior(page,true)
+  await submit.click()
+  await emit(page,{type:'done'})
+  await page.waitForFunction(()=>sessionStorage.getItem('saved-A')?.includes('Мой ответ'))
+  await page.reload()
+  await chat(page,'A')
+  await page.locator('.decision-history summary').click()
+  assert.equal(await page.locator('.decision-history p').last().innerText(),'Мой ответ')
+  assert.equal(await page.locator('.question-custom-input').count(),0)
+})
+
+renderer('a steer is bound to the exact pending decisions and preserves the draft until confirmed', async page => {
+  await start(page, approval, question)
+  const field = page.locator('.composer-input')
+  await field.fill('Проверь только фотографии')
+  await page.locator('.question-custom-input').fill('Отложенный ответ')
+  await field.press('Enter')
+  await page.locator(confirm).waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await page.locator('.question-custom-input').inputValue(), 'Отложенный ответ')
+  assert.equal(await page.evaluate(() => window.probe.steer.length), 0)
+  await field.press('Enter')
+  await page.locator(confirm).waitFor()
+  await emit(page, {...approval, approvalId:'p2'})
+  await page.locator(confirm).waitFor({state:'detached'})
+  assert.equal(await field.innerText(),'Проверь только фотографии')
+  assert.equal(await page.evaluate(() => window.probe.steer.length), 0)
+  await field.press('Enter')
+  await page.locator(confirm).click()
+  await page.waitForFunction(() => window.probe.steer.length)
+  assert.equal(await page.evaluate(() => window.probe.steer.length), 1)
+  assert.equal(await page.locator('.approval-card[data-status="cancelled"]').count(),3)
+  assert.equal(await page.evaluate(() => window.probe.grants.length + window.probe.answers.length),0)
+})
+
+renderer('an interrupted request is shown as unknown after relaunch without executing a command', async page => {
+  await start(page, approval)
+  await page.waitForFunction(() => sessionStorage.getItem('saved-A')?.includes('Ожидает решения'))
+  await page.reload()
+  await chat(page,'A')
+  assert.match(await page.locator('.decision-history').innerText(),/Результат неизвестен/)
+  assert.equal(await page.locator('.approval-card, .decision-history button').count(),0)
+  assert.equal(await page.evaluate(()=>window.probe.calls.length),0)
+})
+
+renderer('switching to unrestricted access requires a decision for every chat', async page => {
+  const trigger = page.locator('#composer-access-trigger')
+  await trigger.click()
+  await page.locator('[data-access-mode="unrestricted"]').click()
+  assert.match(await page.locator('.decision-dialog p').innerText(),/всех чатах/)
+  await page.keyboard.press('Escape')
+  assert.equal(await trigger.getAttribute('data-access-mode'),'confirm')
+  assert.notEqual((await settings(page)).accessMode,'unrestricted')
+  await trigger.click()
+  await page.locator('[data-access-mode="unrestricted"]').click()
+  await page.locator(confirm).click()
+  await page.waitForFunction(() => document.querySelector('#composer-access-trigger').dataset.accessMode === 'unrestricted')
+  assert.equal((await settings(page)).accessMode,'unrestricted')
+})

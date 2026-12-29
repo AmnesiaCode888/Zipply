@@ -1,6 +1,10 @@
 import { subscribeAuthState } from './services/authService'
-import { modelAdvice } from '../../shared/modelQuote'
-import { chooseHistory, selectedModel, historySize, oversized } from './model-handoff'
+import { bindDraftInsert, revealChat } from './services/draftInsert'
+import { askDecision } from './decision-dialog'
+import { registerExitCheck, type ExitRisk } from './window-lifecycle'
+import { expandsAccess, confirmAccess } from './settings/access'
+import { modelAdvice, type ModelQuote } from '../../shared/modelQuote'
+import { chooseHistory, registerHandoff, selectedModel, historyQuote, historySize, oversized } from './model-handoff'
 import { allowsImages, imageWarning } from '../../shared/modelImages'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { normalizeProjectFolderKey } from '../../shared/chatProject'
@@ -10,6 +14,7 @@ import { openUniversalPreviewModal } from './viewers/universal-preview-modal'
 import { addDemoTurn } from './chat-demo'
 import { isLiveAgentAvailable, startLiveTurn, type ChatTurnHandle, type LiveTurnOptions, type UserTurnPayloadOptions } from './chat-live'
 import { bindDemoChatSessions, type DemoChatSession } from './chat-sessions'
+import { bindTaskNavigation } from './task-navigation'
 import { revokeFolderPreviewCache } from './chat-timeline'
 import { createComposerEditor, type ComposerAttachmentItem } from './composer-editor'
 import {
@@ -54,6 +59,7 @@ const mic = form?.querySelector<HTMLButtonElement>('.composer-mic')
 const send = form?.querySelector<HTMLButtonElement>('.composer-send')
 const sendIcon = send?.querySelector<HTMLElement>('.ui-icon')
 const stopExtra = form?.querySelector<HTMLButtonElement>('.composer-stop-extra')
+const stack = form?.querySelector<HTMLElement>('.composer-stack')
 const field = form?.querySelector<HTMLElement>('.composer-field')
 const contextValue = form?.querySelector<HTMLElement>('#composer-context')
 const contextWrap = form?.querySelector<HTMLElement>('#composer-context-wrap')
@@ -74,7 +80,17 @@ const chatList = document.querySelector<HTMLElement>('.sidebar-chat-list')
 const contextPercent = new Intl.NumberFormat('ru', { style: 'percent', maximumFractionDigits: 1 })
 const contextTokens = new Intl.NumberFormat('ru')
 
-if (form && input && tray && send && field && header && feed && list) {
+function compactModelAdvice(quote: ModelQuote): string {
+  if (quote.minWallet > quote.cash) return 'Недостаточно лимитов для этой задачи'
+  if (quote.wallet > quote.cash) return 'На эту задачу может не хватить лимита'
+  if (!quote.included) return 'Модель вне тарифа. Оплата из кошелька'
+  if (quote.minWallet > 0) return 'Для ответа нужна доплата из кошелька'
+  if (quote.wallet > 0) return 'Может потребоваться доплата из кошелька'
+  if (quote.allowance > 0 && quote.reference >= quote.allowance / 5) return 'Высокая стоимость ответа для вашего тарифа'
+  return 'На эту задачу может не хватить лимита'
+}
+
+if (form && input && tray && send && stack && field && header && feed && list) {
   let fallbackTurn: ChatTurnHandle | undefined
   let fallbackHistory: AgentHistoryMessage[] = []
   let fallbackContext: AgentContextStatus | undefined
@@ -106,6 +122,8 @@ if (form && input && tray && send && field && header && feed && list) {
   let syncSendButton = (): void => {}
   let syncModelHint = (): void => {}
   let draftRevision = 0
+  let refreshNavigation = (): void => {}
+  let markDraft = (): void => {}
   let getActiveFolderPath = (): string | undefined => fallbackWorkspacePath
   const composerEditor = createComposerEditor({
     inputEl: input,
@@ -115,6 +133,7 @@ if (form && input && tray && send && field && header && feed && list) {
       draftRevision++
       syncModelHint()
       scheduleDraftSave()
+      markDraft()
     },
     onOpenImage: itemId => {
       const media = composerEditor.getItems().filter(item => (item.kind === 'image' || item.kind === 'video') && item.previewUrl)
@@ -189,8 +208,11 @@ if (form && input && tray && send && field && header && feed && list) {
     }
   })
 
+  let cancelVoice: (() => void) | undefined
+  let cancelRevert: (() => void) | undefined
+  let steerPrompt: AbortController | undefined
   if (composer && mic) {
-    initComposerVoice({
+    cancelVoice = initComposerVoice({
       composer,
       field,
       input,
@@ -200,7 +222,7 @@ if (form && input && tray && send && field && header && feed && list) {
         getDisplayText: () => composerEditor.getPlainText(),
         captureSelection: () => composerEditor.captureSelectionSegments(),
         applyDictation: (prefix, suffix, text) => composerEditor.applyVoiceDictation(prefix, suffix, text),
-        restoreCaptured: (prefix, suffix) => composerEditor.applySegments([...prefix, ...suffix]),
+        revision: () => draftRevision,
         focus: () => input.focus({ preventScroll: true })
       }
     })
@@ -209,18 +231,21 @@ if (form && input && tray && send && field && header && feed && list) {
 
   const contextPctEl = document.querySelector<HTMLElement>('#composer-context-pct')
   const contextBarFillEl = document.querySelector<HTMLElement>('#composer-context-bar-fill')
+  const syncMenu = (details: HTMLElement, visible: boolean): void => { details.inert = !visible }
 
   const syncContext = (): void => {
     if (!contextValue) return
     const status = sessions ? sessions.getActiveChat().contextStatus : fallbackContext
     contextValue.classList.toggle('composer-meta-empty', !status)
-    if (!status) {
-      rollText(contextValue, '0%')
-      contextValue.ariaLabel = 'Память диалога: 0%'
+    if (!status || !Number.isFinite(status.limit) || status.limit <= 0 ||
+        !Number.isFinite(status.promptTokens ?? status.estimatedTokens)) {
+      const blank = (status || (sessions?.getActiveChat().history ?? fallbackHistory).length) ? '—' : '0%'
+      rollText(contextValue, blank)
+      contextValue.ariaLabel = 'Память диалога: ' + (blank === '—' ? 'нет данных' : blank)
       contextValue.removeAttribute('title')
-      if (contextPctEl) contextPctEl.textContent = '0%'
+      if (contextPctEl) contextPctEl.textContent = blank
       if (contextBarFillEl) contextBarFillEl.style.width = '0%'
-      if (contextWindowEl) contextWindowEl.textContent = 'Пока пусто'
+      if (contextWindowEl) contextWindowEl.textContent = blank === '—' ? 'Нет данных' : 'Пока пусто'
       return
     }
 
@@ -247,7 +272,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const showContextDetails = (shown: boolean): void => {
       window.clearTimeout(closeTimer)
       contextTrigger.ariaExpanded = String(shown)
-      contextDetails.inert = !shown
+      syncMenu(contextDetails, shown)
       if (shown) {
         closeAccessMenu()
       } else {
@@ -256,7 +281,8 @@ if (form && input && tray && send && field && header && feed && list) {
     }
     closeContextDetails = () => showContextDetails(false)
     contextWrap.addEventListener('pointerenter', event => {
-      if (event.pointerType !== 'touch') showContextDetails(true)
+      if (event.pointerType !== 'touch' && accessTrigger?.ariaExpanded !== 'true' &&
+          !document.querySelector('.model-menu:popover-open, .composer-actions:popover-open, dialog[open]')) showContextDetails(true)
     })
     contextWrap.addEventListener('pointerleave', () => {
       if (pinned || contextTrigger.ariaExpanded !== 'true' || contextDetails.contains(document.activeElement)) return
@@ -298,7 +324,7 @@ if (form && input && tray && send && field && header && feed && list) {
     }
     const showAccessMenu = (shown: boolean): void => {
       accessTrigger.ariaExpanded = String(shown)
-      accessMenu.inert = !shown
+      syncMenu(accessMenu, shown)
       if (shown) {
         closeContextDetails()
         syncAccessMode()
@@ -312,16 +338,27 @@ if (form && input && tray && send && field && header && feed && list) {
       if (nextOpen) {
         const activeOption = accessOptions.find(opt => opt.getAttribute('aria-checked') === 'true') ?? accessOptions[0]
         activeOption?.focus({ preventScroll: true })
+        activeOption?.scrollIntoView({ block: 'nearest' })
       }
     })
 
-    const applyAccessMode = (nextMode: AccessMode, focusTarget: 'input' | 'trigger' = 'input'): void => {
-      const current = loadSettings()
-      if (current.accessMode !== nextMode) {
-        saveSettings({ ...current, accessMode: nextMode })
+    const applyAccessMode = async (nextMode: AccessMode, focusTarget: 'input' | 'trigger' = 'input'): Promise<void> => {
+      const current = loadSettings().accessMode
+      showAccessMenu(false)
+      if (current !== nextMode) {
+        if (expandsAccess(current, nextMode)) {
+          accessTrigger.focus({ preventScroll: true })
+          const accepted = await confirmAccess(nextMode)
+          if (!accepted || loadSettings().accessMode !== current) return
+        }
+        if (!saveSettings({ ...loadSettings(), accessMode: nextMode })) {
+          syncAccessMode()
+          showWarning('Не удалось сохранить режим доступа. Повторите попытку.')
+          accessTrigger.focus({ preventScroll: true })
+          return
+        }
       }
       syncAccessMode(nextMode)
-      showAccessMenu(false)
       if (focusTarget === 'trigger') accessTrigger.focus({ preventScroll: true })
       else input.focus({ preventScroll: true })
     }
@@ -329,7 +366,7 @@ if (form && input && tray && send && field && header && feed && list) {
     for (const option of accessOptions) {
       option.addEventListener('click', () => {
         const mode = option.dataset.accessMode as AccessMode | undefined
-        if (mode && mode in ACCESS_MODE_LABELS) applyAccessMode(mode)
+        if (mode && mode in ACCESS_MODE_LABELS) void applyAccessMode(mode)
       })
     }
 
@@ -346,6 +383,7 @@ if (form && input && tray && send && field && header && feed && list) {
             ? (currentIndex + 1) % accessOptions.length
             : (currentIndex <= 0 ? accessOptions.length : currentIndex) - 1
       accessOptions[nextIndex]?.focus({ preventScroll: true })
+      accessOptions[nextIndex]?.scrollIntoView({ block: 'nearest' })
     })
 
     accessWrap.addEventListener('focusout', event => {
@@ -421,6 +459,7 @@ if (form && input && tray && send && field && header && feed && list) {
       stopExtra.toggleAttribute('data-resume', Boolean(paused))
     }
     send.disabled = resumeMode ? Boolean(paused?.dataset.resuming) : !hasSendable && !stopMode
+    if (!busy && document.getElementById('composer-model')?.hasAttribute('data-saving')) send.disabled = true
     send.type = stopMode || resumeMode ? 'button' : 'submit'
     delete send.dataset.stop
     delete send.dataset.resume
@@ -466,6 +505,15 @@ if (form && input && tray && send && field && header && feed && list) {
     draftSaveTimer = window.setTimeout(flushDraft, 350)
   }
   window.addEventListener('beforeunload', flushDraft)
+  registerExitCheck({
+    prepare: flushDraft,
+    risks: () => {
+      const risks: ExitRisk[] = []
+      if (persistedDrafts.hasUnstoredData()) risks.push('draft')
+      if (fallbackTurn || sessions?.getChats().some(chat => chat.activeTurn)) risks.push('request')
+      return risks
+    }
+  })
   let requestScheduledTasks = (): void => {}
   getActiveFolderPath = () => (sessions ? sessions.getActiveChat().folderPath : fallbackWorkspacePath)
   const syncActiveWorkspace = (): void => {
@@ -488,6 +536,7 @@ if (form && input && tray && send && field && header && feed && list) {
       })
     }
     const projectName = projects.getProjectName(getActiveFolderPath())
+    refreshNavigation()
     if (newChatButton) {
       if (projectName) newChatButton.title = `Новый чат в проекте «${projectName}»`
       else newChatButton.removeAttribute('title')
@@ -501,6 +550,9 @@ if (form && input && tray && send && field && header && feed && list) {
     const next = sessions?.getActiveChat()
     const nextId = next?.id ?? fallbackSessionId
     if (nextId === currentDraftSessionId) return
+    cancelRevert?.()
+    steerPrompt?.abort()
+    cancelVoice?.()
     flushDraft()
     const persisted = draftStore.peek(nextId) ?? persistedDrafts.get(nextId)
     if (persisted) draftStore.set(nextId, persisted)
@@ -544,6 +596,7 @@ if (form && input && tray && send && field && header && feed && list) {
         extraNewChatButtons: quickNewChatButton ? [quickNewChatButton] : [],
         standaloneNewChatButton: standaloneNewChatButton ?? undefined,
         hasProjectFolder: projects.hasFolder,
+        hasStoredDraft: id => Boolean(persistedDrafts.get(id)),
         onCreateChatInProject: folderPath => projects.expandFolder(folderPath),
         restoreUnsentDrafts: persistedDrafts.unsentChats,
         shouldRestorePreviousChat: () => !composerEditor.snapshotDraft().segments.length && !composerEditor.getItems().length,
@@ -588,6 +641,12 @@ if (form && input && tray && send && field && header && feed && list) {
   currentDraftChat = sessions?.getActiveChat()
   currentDraftSessionId = currentDraftChat?.id ?? fallbackSessionId
   if (sessions) projects.attachSessions(sessions)
+  if (sessions) {
+    refreshNavigation = bindTaskNavigation(sessions, projects)
+    markDraft = () => {
+      if (!switchingDraft) sessions?.markDraft(!!composerEditor.getPlainText().trim() || composerEditor.getItems().length > 0)
+    }
+  }
   const liveTurnOptions = (chat: DemoChatSession, list: HTMLElement, workspacePath?: string) => ({
     list,
     sessionId: chat.id,
@@ -882,7 +941,7 @@ if (form && input && tray && send && field && header && feed && list) {
     return history
   }
 
-  initMessageActions({
+  cancelRevert = initMessageActions({
     feedList: list,
     getContext: () => {
       if (sessions) {
@@ -890,16 +949,20 @@ if (form && input && tray && send && field && header && feed && list) {
         return {
           sessionId: chat.id,
           folderPath: chat.folderPath,
+          draftRevision,
           hasActiveTurn: Boolean(chat.activeTurn)
         }
       }
       return {
         sessionId: fallbackSessionId,
         folderPath: fallbackWorkspacePath,
+        draftRevision,
         hasActiveTurn: Boolean(fallbackTurn)
       }
     },
-    onRevertChat: (turn, reverted) => {
+    onRevertChat: (sessionId, turn, reverted) => {
+      if (sessionId !== draftKey() || turn.parentElement !== list) return
+      cancelVoice?.()
       const countRemainingUsers = (): number => Array.from(list.querySelectorAll<HTMLElement>('.chat-entry'))
         .filter(entry => Boolean(entry.querySelector('.chat-user-group, .chat-message-user')))
         .length
@@ -993,11 +1056,41 @@ if (form && input && tray && send && field && header && feed && list) {
   }
 
   const modelLabel = document.getElementById('composer-model')
-  const modelHint = document.createElement('div')
-  modelHint.className = 'composer-image-warning model-cost-hint'
-  modelHint.setAttribute('role', 'status')
-  form.prepend(modelHint)
+  const modelHint = stack.querySelector<HTMLElement>('.model-cost-hint')!
   const previousModels = new Map<string, string>()
+  let prepared: {
+    key: string
+    model: string
+    source: readonly AgentHistoryMessage[]
+    size: number
+    chosen: readonly AgentHistoryMessage[]
+  } | undefined
+  function preparedHistory(history: readonly AgentHistoryMessage[]): readonly AgentHistoryMessage[] | undefined {
+    return prepared && prepared.source === history && prepared.size === history.length &&
+      prepared.key === draftKey() && prepared.model === selectedModel() ? prepared.chosen : undefined
+  }
+  registerHandoff(async target => {
+    const current = sessions?.getActiveChat()
+    const history = current ? current.history : fallbackHistory
+    const status = current ? current.contextStatus : fallbackContext
+    const key = draftKey()
+    const old = selectedModel()
+    const sourceModel = status?.modelId || previousModels.get(key) || old
+    if (!history.length || sourceModel === target.id || (current ? current.activeTurn : fallbackTurn)) {
+      return () => { prepared = undefined }
+    }
+    const size = history.length
+    const chosen = await chooseHistory(history, status, false, composerEditor.getPlainText(), target)
+    if (!chosen || key !== draftKey() || old !== selectedModel() || history.length !== size ||
+        history !== (current ? current.history : fallbackHistory) || current?.activeTurn) return false
+    return () => {
+      if (key !== draftKey() || selectedModel() !== target.id) return
+      prepared = { key, model: target.id, source: history, size, chosen }
+      hintKey = ''
+      syncModelHint()
+    }
+  })
+  window.addEventListener('zipply:model-saving', () => syncSendButton())
   const changedModel = (): boolean => {
     const chat = sessions?.getActiveChat()
     const history = chat ? chat.history : fallbackHistory
@@ -1023,11 +1116,15 @@ if (form && input && tray && send && field && header && feed && list) {
     const current = ++revision
     window.clearTimeout(hintTimer)
     modelHint.removeAttribute('data-alert')
-    modelHint.textContent = changed ? 'Новой модели может потребоваться заново прочитать переписку. Перед отправкой можно выбрать объём истории.' : ''
-    const quote = window.api?.provider?.quoteHistory
+    modelHint.removeAttribute('title')
+    const choice = preparedHistory(history)
+    if (choice) modelHint.textContent = choice === history
+      ? 'Со следующим запросом передадим всю историю.' : 'Со следующим запросом передадим краткую сводку.'
+    else modelHint.textContent = changed ? 'Новой модели может потребоваться заново прочитать переписку. Перед отправкой можно выбрать объём истории.' : ''
+    const quote = historyQuote()
     if (!quote || !model || busy) return
     hintTimer = window.setTimeout(async () => {
-      const bytes = historySize(history, composerEditor.serialize().plainText)
+      const bytes = historySize(choice ?? history, composerEditor.serialize().plainText)
       // Leave room under the 60/minute quote limit for model handoff requests.
       if (bytes <= 4000000) nextQuoteAt = Date.now() + 1250
       const result = bytes > 4000000 ? null : await quote(model, bytes).catch(() => null)
@@ -1035,7 +1132,8 @@ if (form && input && tray && send && field && header && feed && list) {
       const advice = result ? modelAdvice(result, changed) : changed && bytes > 4000000 ? oversized : ''
       if (advice) {
         modelHint.dataset.alert = 'true'
-        modelHint.textContent = advice
+        modelHint.textContent = result ? compactModelAdvice(result) : advice
+        if (result) modelHint.title = advice
       }
     }, Math.max(500, nextQuoteAt - Date.now()))
   }
@@ -1052,11 +1150,14 @@ if (form && input && tray && send && field && header && feed && list) {
   warning.setAttribute('role', 'status')
   form.prepend(warning)
   let warningTimer: number | undefined
-  function blockImage(): boolean {
-    if (allowsImages(modelLabel?.dataset.modelId)) return false
-    warning.textContent = imageWarning
+  function showWarning(text: string): void {
+    warning.textContent = text
     window.clearTimeout(warningTimer)
     warningTimer = window.setTimeout(() => { warning.textContent = '' }, 6000)
+  }
+  function blockImage(): boolean {
+    if (allowsImages(modelLabel?.dataset.modelId)) return false
+    showWarning(imageWarning)
     return true
   }
   if (modelLabel) new MutationObserver(records => {
@@ -1200,18 +1301,24 @@ if (form && input && tray && send && field && header && feed && list) {
     return attachRawEntries(entries, insertInline)
   }
 
+  // A native picker, clipboard read or drag payload may finish after a switch.
+  let fileOwner: string | undefined
+  document.getElementById('composer-file-input')?.addEventListener('click', () => { fileOwner = draftKey() })
   document.addEventListener('zipply:composer-add-files', event => {
     const files = (event as CustomEvent<{ files?: File[] }>).detail?.files
-    if (files?.length) void attachFiles(files, false)
+    const owner = fileOwner
+    fileOwner = undefined
+    if ((!owner || owner === draftKey()) && files?.length && !input.inert) void attachFiles(files, false)
   })
 
-  document.addEventListener('zipply:composer-add-terminal-output', event => {
-    const detail = (event as CustomEvent<{ text?: string; title?: string }>).detail
-    const raw = detail?.text?.replace(/\r\n/g, '\n').trimEnd()
-    if (!raw?.trim()) return
-    const fence = raw.includes('```') ? '````' : '```'
-    const header = detail?.title?.trim() ? `# ${detail.title.trim()}\n` : ''
-    composerEditor.appendText(`${fence}\n${header}${raw}\n${fence}`)
+  bindDraftInsert((owner, text) => {
+    const current = (): boolean => owner === draftKey() && !switchingDraft && !input.inert && !steerPrompt &&
+      !document.querySelector('.decision-dialog[open], .model-handoff[open], .revert-confirm-dialog[open]')
+    if (!current()) return false
+    revealChat()
+    if (!current() || input.closest('[inert], [hidden]')) return false
+    composerEditor.appendText(text)
+    return true
   })
 
   input.addEventListener('paste', event => {
@@ -1239,8 +1346,9 @@ if (form && input && tray && send && field && header && feed && list) {
     const plain = dt?.getData('text/plain') ?? ''
     if (!plain && window.api?.workspace?.readClipboardFiles) {
       event.preventDefault()
+      const owner = draftKey()
       void window.api.workspace.readClipboardFiles().then(res => {
-        if (res?.files?.length) void attachRawByteFiles(res.files, true)
+        if (owner === draftKey() && !input.inert && res?.files?.length) void attachRawByteFiles(res.files, true)
       }).catch(() => {})
     }
   })
@@ -1295,7 +1403,8 @@ if (form && input && tray && send && field && header && feed && list) {
 
   const measuredElements = new Map<Element | null | undefined, string>([
     [header, '--chat-top-inset'],
-    [field, '--chat-bottom-inset'],
+    [stack, '--chat-bottom-inset'],
+    [field, '--chat-field-inset'],
     [contextDetails, '--context-menu-height'],
     [accessMenu, '--access-menu-height']
   ])
@@ -1303,6 +1412,7 @@ if (form && input && tray && send && field && header && feed && list) {
     for (const { target, borderBoxSize: [size] } of entries) {
       const property = measuredElements.get(target)
       if (property) (workspace ?? feed).style.setProperty(property, `${size.blockSize}px`)
+      if (target === field) field?.toggleAttribute('data-multiline', size.blockSize > 49)
     }
   })
   for (const element of measuredElements.keys()) {
@@ -1331,7 +1441,7 @@ if (form && input && tray && send && field && header && feed && list) {
   field.addEventListener('pointerdown', event => {
     const target = event.target as HTMLElement | null
     if (!target || target === input || input.contains(target)) return
-    if (target.closest('button, .composer-attachments, .composer-dune')) return
+    if (input.inert || target.closest('button, .composer-attachments, .composer-dune')) return
     event.preventDefault()
     input.focus({ preventScroll: true })
     const sel = window.getSelection()
@@ -1345,6 +1455,7 @@ if (form && input && tray && send && field && header && feed && list) {
   })
 
   input.addEventListener('keydown', event => {
+    if (input.inert || event.defaultPrevented) return
     if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
       const activeTurn = sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
       if (activeTurn?.cancel) {
@@ -1359,7 +1470,8 @@ if (form && input && tray && send && field && header && feed && list) {
   })
   form.addEventListener('submit', async event => {
     event.preventDefault()
-    if (document.querySelector('.model-handoff[open]')) return
+    if (input.inert || steerPrompt || document.querySelector('.decision-dialog[open], .model-handoff[open], .revert-confirm-dialog[open]')) return
+    if (modelLabel?.hasAttribute('data-saving')) return
     if (composerEditor.getItems().some(item => item.status !== 'ready')) return
     const serialized = composerEditor.serialize()
     const readyAttachments = serialized.attachments.filter(att => {
@@ -1385,9 +1497,7 @@ if (form && input && tray && send && field && header && feed && list) {
       }
     }
     if (totalAttachmentBytes > MAX_TOTAL_SEND_BYTES) {
-      warning.textContent = 'Суммарный размер вложений превышает 25 МБ. Удалите лишние файлы.'
-      window.clearTimeout(warningTimer)
-      warningTimer = window.setTimeout(() => { warning.textContent = '' }, 6000)
+      showWarning('Суммарный размер вложений превышает 25 МБ. Удалите лишние файлы.')
       return
     }
 
@@ -1395,7 +1505,7 @@ if (form && input && tray && send && field && header && feed && list) {
     const filteredSegments = serialized.segments.filter(seg => seg.type === 'text' || readyIds.has(seg.attachmentId))
     const rawText = serialized.plainText
     const hasReadyAttachments = readyAttachments.length > 0
-    if (!rawText && !hasReadyAttachments) return
+    if (!rawText.trim() && !hasReadyAttachments) return
 
     const contentParts = hasReadyAttachments
       ? buildContextualModelParts(filteredSegments, readyAttachments)
@@ -1411,15 +1521,45 @@ if (form && input && tray && send && field && header && feed && list) {
       : undefined
 
     const key = draftKey()
+    const submissionRevision = draftRevision
     const model = selectedModel()
+    const active = (): ChatTurnHandle | undefined => sessions ? sessions.getActiveChat().activeTurn : fallbackTurn
+    const turn = active()
+    if (turn?.decision) {
+      if (turn.answering) {
+        showWarning('Дождитесь отправки ответа.')
+        return
+      }
+      const pending = turn.decisionKey
+      const controller = new AbortController()
+      steerPrompt = controller
+      const isCurrent = (): boolean => active() === turn && turn.decisionKey === pending && key === draftKey()
+      window.addEventListener('zipply:turn-decision', () => {
+        if (!isCurrent()) controller.abort()
+      }, { signal: controller.signal })
+      try {
+        const accepted = await askDecision({
+          title: 'Добавить в работу?',
+          detail: 'Уточнение отменит все ожидающие подтверждения и вопросы этой задачи. Введённые в них ответы не отправятся.',
+          confirm: 'Добавить в работу',
+          signal: controller.signal
+        })
+        if (!accepted || !isCurrent() || turn.answering ||
+            submissionRevision !== draftRevision || model !== selectedModel()) return
+      } finally {
+        controller.abort()
+        steerPrompt = undefined
+      }
+    }
     let chosen: readonly AgentHistoryMessage[] | undefined
     if (changedModel()) {
       const current = sessions?.getActiveChat()
       const history = current ? current.history : fallbackHistory
-      chosen = await chooseHistory(history, current ? current.contextStatus : fallbackContext, false, rawText)
-      if (!chosen || key !== draftKey() || model !== selectedModel() || current?.activeTurn ||
+      chosen = preparedHistory(history) ?? await chooseHistory(history, current ? current.contextStatus : fallbackContext, false, rawText)
+      if (!chosen || submissionRevision !== draftRevision || key !== draftKey() || model !== selectedModel() || current?.activeTurn ||
         history !== (current ? current.history : fallbackHistory)) return
     }
+    prepared = undefined
     if (model && !(sessions?.getActiveChat().activeTurn || fallbackTurn)) previousModels.set(key, model)
     const planMode = planningChats.delete(draftKey())
     syncPlan(false)

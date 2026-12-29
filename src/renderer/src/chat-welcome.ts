@@ -1,3 +1,4 @@
+import { reducedMotion } from './motion-preference'
 import {
   type GreetingPeriod,
   greetingForTime,
@@ -72,7 +73,7 @@ if (greeting) {
     if (
       !greeting.isConnected
       || !isActiveVisible()
-      || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      || reducedMotion.matches
     ) {
       setImmediate(content)
       return

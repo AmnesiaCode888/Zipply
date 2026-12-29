@@ -264,6 +264,7 @@ function createDomEnv(t) {
 
   const documentMock = {
     body,
+    documentElement: new FakeElement('html'),
     createElement: tag => new FakeElement(tag),
     querySelector: sel => body.querySelector(sel),
     querySelectorAll: sel => body.querySelectorAll(sel),
@@ -271,6 +272,7 @@ function createDomEnv(t) {
     removeEventListener: (type, fn) => docEmitter.removeListener(type, fn)
   }
   const windowMock = {
+    document: documentMock,
     addEventListener: (type, fn) => winEmitter.on(type, fn),
     removeEventListener: (type, fn) => winEmitter.removeListener(type, fn),
     dispatchEvent: ev => { winEmitter.emit(ev.type, ev); return true },
@@ -508,7 +510,9 @@ test('initSttOnboarding prompts on first run with GigaAM v4 recommended, streams
     },
     voice: {
       listSttModels: async () => sttList,
-      downloadSttModel: async id => new Promise(res => { resolveDownload = () => res(sttList) }),
+      downloadSttModel: async id => new Promise(res => {
+        resolveDownload = () => res(sttList.map(model=>({...model, installed:model.id===id})))
+      }),
       onSttDownloadProgress: cb => { progressCb = cb; return () => {} }
     }
   }
@@ -524,7 +528,7 @@ test('initSttOnboarding prompts on first run with GigaAM v4 recommended, streams
 
   dialog.querySelector('#stt-onboarding-confirm').click()
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.deepEqual(savedVoiceModels, ['gigaam-v4'])
+  assert.deepEqual(savedVoiceModels, [], 'Selection must wait for a successful download')
   assert.equal(dialog.querySelector('#stt-onboarding-progress').hidden, false)
 
   progressCb({ modelId: 'gigaam-v4', percent: 62, downloadedMb: 80, totalMb: 130 })
@@ -532,6 +536,7 @@ test('initSttOnboarding prompts on first run with GigaAM v4 recommended, streams
 
   resolveDownload()
   await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(savedVoiceModels, ['gigaam-v4'])
   assert.equal(dom.localStorageMock.getItem(STT_ONBOARDING_DONE_KEY), '1')
   assert.equal(dom.body.querySelector('#stt-onboarding-dialog'), null)
   handle.destroy()

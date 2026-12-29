@@ -1,3 +1,4 @@
+import { connectionFeedback } from '../../services/connectionFeedback'
 import { appStorage } from '../../services/appStorage'
 import { formatWallet, limitsFreshness, usageLabels as names } from '../../services/usage'
 import type {
@@ -20,7 +21,8 @@ import {
 import { bindTopUp } from '../../services/topUp'
 import { CHAT_STORAGE_KEY } from '../../../../shared/chatSession'
 import { loadPersistedSessions } from '../../services/chatPersistence'
-import { bindConfirmButton, type SettingsStatusState } from '../settings-controls'
+import type { SettingsStatusState } from '../settings-controls'
+import { askDecision } from '../../decision-dialog'
 
 export interface AccountSectionContext {
   root: HTMLElement
@@ -328,7 +330,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
         metaEl.textContent = handle
         metaEl.dataset.accent = state.profile.username ? 'true' : 'false'
       } else if (isExpired) {
-        metaEl.textContent = state.lastError || 'Сессия истекла'
+        metaEl.textContent = 'Сессия истекла'
         metaEl.dataset.accent = 'false'
       } else {
         metaEl.textContent = 'Гостевой режим • свой API'
@@ -437,21 +439,21 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
       const next = await refreshProfileAndLimits()
       applyState(next)
       if (next.sessionStatus === 'expired') {
-        showStatus(next.lastError || 'Сессия Zipply истекла — войдите снова', 'error')
+        showStatus('Сессия Zipply истекла. Войдите снова.', 'error')
       } else if (next.limitsStale) {
         showStatus('Не удалось обновить баланс и лимиты.', 'error')
       } else {
         showStatus('')
       }
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось обновить лимиты', 'error')
+      showStatus(connectionFeedback(error, 'Не удалось обновить лимиты'), 'error')
     } finally {
       setButtonsDisabled(false)
     }
   })
 
   webBtn?.addEventListener('click', () => {
-    void openZipplySessionsWeb()
+    void openZipplySessionsWeb().catch(() => showStatus('Не удалось открыть список сеансов.', 'error'))
   })
 
   signInBtn?.addEventListener('click', async () => {
@@ -469,10 +471,10 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
         showStatus('Вход через Zipply выполнен', 'success')
         onModeChanged?.()
       } else if (next.lastError) {
-        showStatus(next.lastError, 'error')
+        showStatus(connectionFeedback(next.lastError, 'Не удалось войти в Zipply.'), 'error')
       }
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось выполнить вход', 'error')
+      showStatus(connectionFeedback(error, 'Не удалось выполнить вход'), 'error')
     } finally {
       setButtonsDisabled(false)
     }
@@ -480,6 +482,12 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
 
   switchGuestBtn?.addEventListener('click', async () => {
     if (busy) return
+    const account = accountId
+    if (!await askDecision({
+      title: 'Перейти в гостевой режим?',
+      detail: 'Для следующих запросов понадобится своё подключение API. История чатов останется на устройстве.',
+      confirm: 'Перейти'
+    }) || busy || account !== accountId || root.hidden) return
     setButtonsDisabled(true)
     try {
       const next = await enterGuestMode()
@@ -487,14 +495,20 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
       showStatus('Включён гостевой режим со своим API', 'success')
       onModeChanged?.()
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось переключиться в гостевой режим', 'error')
+      showStatus(connectionFeedback(error, 'Не удалось переключиться в гостевой режим'), 'error')
     } finally {
       setButtonsDisabled(false)
     }
   })
 
-  bindConfirmButton(signOutBtn, async () => {
+  signOutBtn?.addEventListener('click', async () => {
     if (busy) return
+    const account = accountId
+    if (!await askDecision({
+      title: 'Выйти из аккаунта?',
+      detail: 'Запросы к моделям Zipply могут прерваться. Для доступа к ним потребуется снова войти. Локальная история сохранится.',
+      confirm: 'Выйти', danger: true
+    }) || busy || account !== accountId || root.hidden) return
     setButtonsDisabled(true)
     try {
       const next = await signOutZipply()
@@ -502,7 +516,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
       showStatus('Вы вышли из аккаунта Zipply', 'neutral')
       onModeChanged?.()
     } catch (error) {
-      showStatus(error instanceof Error ? error.message : 'Не удалось выйти из аккаунта', 'error')
+      showStatus(connectionFeedback(error, 'Не удалось выйти из аккаунта'), 'error')
     } finally {
       setButtonsDisabled(false)
     }

@@ -15,7 +15,7 @@ export interface ComposerVoiceAdapter {
   getDisplayText: () => string
   captureSelection: () => { prefix: UserMessageSegment[]; suffix: UserMessageSegment[] }
   applyDictation: (prefix: readonly UserMessageSegment[], suffix: readonly UserMessageSegment[], text: string) => void
-  restoreCaptured: (prefix: readonly UserMessageSegment[], suffix: readonly UserMessageSegment[]) => void
+  revision: () => number
   focus: () => void
 }
 
@@ -55,11 +55,10 @@ function mergeChunks(chunks: readonly Float32Array[]): Float32Array {
   return merged
 }
 
-export function initComposerVoice(options: ComposerVoiceOptions): void {
+export function initComposerVoice(options: ComposerVoiceOptions): () => void {
   const { field, input, micButton, adapter } = options
   const voiceApi = typeof window !== 'undefined' ? window.api?.voice : undefined
   const agentApi = typeof window !== 'undefined' ? window.api?.agent : undefined
-  const dune = createComposerDune({ field })
   const readInputValue = (): string => adapter
     ? adapter.getDisplayText()
     : ((input as unknown as { value?: string }).value ?? input.textContent ?? '')
@@ -96,8 +95,15 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
   let revision = 0
   let capturedRevision = 0
   input.addEventListener('input', () => { revision++ })
+  const draftRevision = (): number => adapter?.revision() ?? revision
   const unchanged = () => draft === (adapter?.draftKey() ?? '') &&
-    revision === capturedRevision && readInputValue() === lastAppliedValue
+    draftRevision() === capturedRevision && readInputValue() === lastAppliedValue
+  let starting = false
+  const dune = createComposerDune({ field })
+  const errorNotice = document.createElement('span')
+  errorNotice.className = 'voice-error'
+  errorNotice.setAttribute('role', 'alert')
+  field.parentElement?.insertBefore(errorNotice, field.nextSibling)
 
   let recording = false
   let finalizing = false
@@ -135,13 +141,18 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     window.clearTimeout(errorTimer)
     micButton.dataset.error = 'true'
     micButton.title = message
+    errorNotice.textContent = message
     errorTimer = window.setTimeout(() => {
       delete micButton.dataset.error
+      errorNotice.textContent = ''
       if (!recording && !finalizing) {
         micButton.title = 'Голосовой ввод'
       }
     }, 3500)
   }
+  window.addEventListener('zipply:stt-setup-error', event => {
+    showTransientError((event as CustomEvent<string>).detail)
+  })
 
   const updateDictatedSegment = (rawText: string): void => {
     const text = rawText.trim()
@@ -168,16 +179,6 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     }
   }
 
-  const restoreOriginalInput = (): void => {
-    if (adapter) {
-      adapter.restoreCaptured(prefixSegments, suffixSegments)
-      lastAppliedValue = adapter.getDisplayText()
-      return
-    }
-    const restored = `${prefixText}${suffixText}`
-    writeInputValue(restored, prefixText.length)
-    lastAppliedValue = restored
-  }
 
   // One native Chromium edit keeps Ctrl+Z and redo scoped to the dictated text.
   const replaceTranscript = (raw: string, polished: string): void => {
@@ -254,16 +255,20 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
   }
 
   const syncMicState = (): void => {
-    micButton.disabled = finalizing
+    micButton.disabled = finalizing || starting
     micButton.setAttribute('aria-pressed', String(recording))
-    const active = recording || finalizing
+    const active = recording || finalizing || starting
+    input.inert = active
+    for (const control of field.querySelectorAll<HTMLElement>('.composer-send, .composer-stop-extra, .composer-attachments, .composer-plan-chip')) {
+      control.inert = active
+    }
     if (micIcon) micIcon.hidden = active
     miniEq.hidden = !active
 
     if (addButton) {
       if (active) {
         addButton.removeAttribute('popovertarget')
-        addButton.disabled = finalizing
+        addButton.disabled = false
         addButton.setAttribute('aria-label', 'Отменить запись')
         addButton.title = 'Отменить запись (Esc)'
       } else {
@@ -282,10 +287,10 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       micButton.setAttribute('aria-label', 'Остановить запись')
       micButton.title = 'Остановить запись (Esc — отмена)'
       dune.setPhase('listening')
-    } else if (finalizing) {
+    } else if (finalizing || starting) {
       delete micButton.dataset.recording
       micButton.dataset.busy = 'true'
-      micButton.setAttribute('aria-label', 'Обработка…')
+      micButton.setAttribute('aria-label', starting ? 'Подключаю микрофон…' : 'Распознаю речь…')
       micButton.title = 'Обработка речи…'
       dune.setPhase('processing')
     } else {
@@ -317,29 +322,34 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
         preferLocal: true
       })
       if (recording && id === recordingId && unchanged() && res?.text?.trim()) {
-        updateDictatedSegment(res.text)
+        // Streaming text is a preview. The editor (including the selected
+        // text and attachment chips) is committed exactly once on completion.
+        dune.setText(res.text.trim())
       }
     } catch {
       /* ignore transient chunk errors */
     } finally {
-      streamInFlight = false
+      if (id === recordingId) streamInFlight = false
     }
   }
 
-  const cancelRecording = (): void => {
-    if (!recording) return
+  const cancelRecording = (focus = true): void => {
+    if (!starting && !recording && !finalizing) return
+    ++recordingId
+    starting = false
+    finalizing = false
     recording = false
     recordedChunks = []
     totalRecordedSamples = 0
     lastStreamedSamples = 0
     cleanupAudio()
-    if (unchanged()) restoreOriginalInput()
     syncMicState()
-    input.focus()
+    if (focus) input.focus({ preventScroll: true })
   }
 
   const stopAndTranscribe = async (): Promise<void> => {
     if (!recording) return
+    const id = recordingId
     recording = false
     const sampleRate = activeSampleRate || activeCtx?.sampleRate || TARGET_SAMPLE_RATE
     const chunks = recordedChunks
@@ -356,6 +366,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
     for (const c of chunks) totalLen += c.length
     if (totalLen < sampleRate * 0.2) {
       syncMicState()
+      showTransientError('Запись слишком короткая. Попробуйте ещё раз.')
       return
     }
 
@@ -375,51 +386,75 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       })
 
       const finalRaw = res?.text?.trim() || ''
-      if (!unchanged()) return
+      if (id !== recordingId || !unchanged()) return
+      finalizing = false
+      syncMicState()
       input.focus({ preventScroll: true })
       if (finalRaw) {
         updateDictatedSegment(finalRaw)
+        capturedRevision = draftRevision()
         if (polishEnabled() && agentApi?.polishVoiceText && finalRaw.length <= 8000) {
           const snapshotBeforePolish = input.innerHTML
           const polished = await agentApi.polishVoiceText(finalRaw).catch(() => null)
-          if (polished?.trim() && polished.trim() !== finalRaw && unchanged() && polishEnabled() &&
+          if (id === recordingId && polished?.trim() && polished.trim() !== finalRaw && unchanged() && polishEnabled() &&
               input.innerHTML === snapshotBeforePolish && document.activeElement === input) {
             replaceTranscript(finalRaw, polished.trim())
           }
         }
-      }
+      } else showTransientError('Речь не распознана. Попробуйте ещё раз.')
 
     } catch (err) {
+      if (id !== recordingId) return
       const msg = err instanceof Error ? err.message : 'Не удалось распознать речь'
       showTransientError(msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, ''))
     } finally {
-      finalizing = false
-      syncMicState()
+      if (id === recordingId && finalizing) {
+        finalizing = false
+        syncMicState()
+      }
     }
   }
 
   const startRecording = async (): Promise<void> => {
-    if (recording || finalizing) return
+    if (starting || recording || finalizing) return
     if (!voiceApi?.transcribe) {
       showTransientError('Голосовой ввод доступен только в приложении Zipply.')
       return
     }
 
 
+    errorNotice.textContent = ''
+    window.clearTimeout(errorTimer)
+    const id = ++recordingId
+    draft = adapter?.draftKey() ?? ''
+    capturedRevision = draftRevision()
+    lastAppliedValue = readInputValue()
+    if (adapter) {
+      const captured = adapter.captureSelection()
+      prefixSegments = captured.prefix
+      suffixSegments = captured.suffix
+    } else {
+      const target = input as unknown as { selectionStart?: number; selectionEnd?: number }
+      const start = target.selectionStart ?? lastAppliedValue.length
+      prefixText = lastAppliedValue.slice(0, start)
+      suffixText = lastAppliedValue.slice(target.selectionEnd ?? start)
+    }
+    const current = (): boolean => id === recordingId && unchanged()
     const lang = dictationLanguage()
     language = lang === 'auto' ? undefined : lang
-    const { supported, models } = await getInstalledLocalModels()
-    if (supported && !rankedModels(models, lang).some(m => m.installed)) {
-      initSttOnboarding(true)
-      return
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      showTransientError('Микрофон недоступен в этом окружении.')
-      return
-    }
-
+    starting = true
+    syncMicState()
     try {
+      const { supported, models } = await getInstalledLocalModels()
+      if (!current()) return
+      if (supported && !rankedModels(models, lang).some(m => m.installed)) {
+        initSttOnboarding(true)
+        return
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        showTransientError('Микрофон недоступен в этом окружении.')
+        return
+      }
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
@@ -427,8 +462,14 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
           noiseSuppression: true
         }
       })
-      const ctx = new AudioContext()
+      if (!current()) {
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
+      activeStream = stream
+      const ctx = activeCtx = new AudioContext()
       if (ctx.state === 'suspended') await ctx.resume()
+      if (!current()) return
       const source = ctx.createMediaStreamSource(stream)
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 512
@@ -436,23 +477,6 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
       const silentGain = ctx.createGain()
       silentGain.gain.value = 0
 
-      recordingId++
-      draft = adapter?.draftKey() ?? ''
-      capturedRevision = revision
-      if (adapter) {
-        const captured = adapter.captureSelection()
-        prefixSegments = captured.prefix
-        suffixSegments = captured.suffix
-        lastAppliedValue = readInputValue()
-      } else {
-        const rawVal = readInputValue()
-        const target = input as unknown as { selectionStart?: number; selectionEnd?: number }
-        const selStart = typeof target.selectionStart === 'number' ? target.selectionStart : rawVal.length
-        const selEnd = typeof target.selectionEnd === 'number' ? target.selectionEnd : rawVal.length
-        prefixText = rawVal.slice(0, selStart)
-        suffixText = rawVal.slice(selEnd)
-        lastAppliedValue = rawVal
-      }
 
       recordedChunks = []
       totalRecordedSamples = 0
@@ -467,6 +491,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
               ? new URL('./audio/dictation-processor.js', window.location.href).href
               : './audio/dictation-processor.js'
           await ctx.audioWorklet.addModule(workletUrl)
+          if (!current()) return
           const worklet = new AudioWorkletNode(ctx, 'dictation-resampler', {
             numberOfInputs: 1,
             numberOfOutputs: 1,
@@ -478,7 +503,7 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
             }
           })
           worklet.port.onmessage = (event: MessageEvent) => {
-            if (!recording || !(event.data instanceof Float32Array)) return
+            if (!recording || id !== recordingId || !(event.data instanceof Float32Array)) return
             const chunk = new Float32Array(event.data.length)
             chunk.set(event.data)
             recordedChunks.push(chunk)
@@ -504,10 +529,11 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
         }
       }
 
+      if (!current()) return
       if (!captureAttached) {
         const processor = ctx.createScriptProcessor(4096, 1, 1)
         processor.onaudioprocess = event => {
-          if (!recording) return
+          if (!recording || id !== recordingId) return
           const ch = event.inputBuffer.getChannelData(0)
           recordedChunks.push(new Float32Array(ch))
           totalRecordedSamples += ch.length
@@ -528,31 +554,34 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
         }
       }
 
-      activeStream = stream
-      activeCtx = ctx
+      starting = false
       activeAnalyser = analyser
       recording = true
       delete micButton.dataset.error
 
       syncMicState()
-      dune.setText(readInputValue())
+      micButton.focus({ preventScroll: true })
+      dune.setText('')
       startVisualizerLoop()
 
       streamTimer = window.setInterval(() => {
         void runStreamPass(activeSampleRate)
       }, STREAM_INTERVAL_MS)
     } catch (err) {
-      cleanupAudio()
-      const msg = err instanceof Error ? err.message : 'Нет доступа к микрофону'
-      showTransientError(msg)
+      if (id !== recordingId) return
+      const denied = err instanceof Error && (err.name === 'NotAllowedError' || err.name === 'SecurityError')
+      showTransientError(denied ? 'Доступ к микрофону запрещён. Проверьте системные настройки.'
+        : 'Не удалось включить микрофон. Проверьте подключение и доступ к нему.')
+    } finally {
+      if (starting && id === recordingId) cancelRecording(false)
     }
   }
 
   addButton?.addEventListener('click', event => {
-    if (!recording && !finalizing) return
+    if (!starting && !recording && !finalizing) return
     event.preventDefault()
     event.stopPropagation()
-    if (recording) cancelRecording()
+    cancelRecording()
   })
 
   micButton.addEventListener('click', () => {
@@ -565,12 +594,21 @@ export function initComposerVoice(options: ComposerVoiceOptions): void {
 
 
   window.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && recording) {
-      event.preventDefault()
-      event.stopPropagation()
-      cancelRecording()
-    }
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+    if (!recording && !starting && !finalizing) return
+    if (document.querySelector(':popover-open, dialog[open], .zipply-context-menu')) return
+    event.preventDefault()
+    event.stopPropagation()
+    cancelRecording()
   })
 
   syncMicState()
+  return () => {
+    cancelRecording(false)
+    errorNotice.textContent = ''
+    window.clearTimeout(errorTimer)
+    delete micButton.dataset.error
+    // An optional polish pass can still be in flight after visible recording ends.
+    ++recordingId
+  }
 }

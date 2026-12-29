@@ -1,0 +1,73 @@
+/* readingAnchor pins an entry as streamed content changes the reverse feed. */
+.chat-feed { overflow-anchor: none; }
+/* Feedback for actions introduced after 0.2.9. Existing conversation and approval styles stay in chat.css. */
+.question-limit { color: var(--text-muted); font: 400 12px/16px var(--ui); }
+.question-limit:empty, .decision-error:empty { display: none; }
+.decision-error { padding: 0 15px 10px; font: 400 13px/18px var(--ui); }
+.question-custom-input[aria-invalid="true"] + .question-limit, .decision-error { color: var(--negative); }
+
+.decision-dialog {
+  color: var(--text-primary);
+  background: var(--dialog);
+  border: 0;
+  border-radius: 19px;
+  box-shadow: var(--popup-shadow);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  box-sizing: border-box;
+}
+.decision-dialog::backdrop { background: rgb(0 0 0 / 36%); }
+.decision-dialog { padding: 20px; width: min(372px, 100vw - 24px); }
+.decision-dialog h2 { font: 600 16px/21px var(--ui); letter-spacing: -.27px; margin: 0; overflow-wrap: anywhere; }
+.decision-dialog p { font: 400 13px/18px var(--ui); color: var(--text-secondary); margin: 10px 0 0; }
+.decision-dialog code { margin-top: 10px; padding: 7px 10px; border-radius: 8px; background: var(--hover-fill); display: block; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.decision-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; margin-top: 18px; }
+.decision-dialog button { min-height: 30px; border-radius: 9px; background: var(--active-fill); color: var(--text-primary); border: 0; padding: 5px 13px; font: 500 13px/18px var(--ui); }
+.decision-dialog .decision-allow { background: var(--button-fill); color: var(--accent-text); }
+.decision-dialog .decision-danger { background: light-dark(#c22723,#c82b27); color: white; }
+.decision-dialog button:hover { filter: brightness(1.09); }
+.decision-dialog:has(.decision-paths) { width: min(440px, 100vw - 24px); }
+.decision-dialog .decision-paths {
+  border-radius: 9px;
+  background: var(--hover-fill);
+  font: 400 12px/17px var(--mono);
+  padding: 4px 10px;
+  margin: 11px 0 0;
+  max-height: min(240px, 32dvh);
+  overflow: auto;
+  list-style: none;
+  user-select: text;
+}
+.decision-paths li { overflow-wrap: anywhere; white-space: pre-wrap; padding: 4px 0; unicode-bidi: isolate; }
+.decision-paths li + li { box-shadow: inset 0 var(--pixel) var(--outline); }
+.shortcuts-dialog dl { display: grid; grid-template-columns: 1fr max-content; gap: 8px; font: 400 13px/18px var(--ui); }
+.shortcuts-dialog dd { text-align: end; margin: 0; color: var(--text-secondary); font-weight: 500; }
+.handoff-choice {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: 10px;
+  background: var(--hover-fill);
+  margin: 14px 0;
+  padding: 2px;
+}
+.handoff-choice button {
+  padding: 4px 6px;
+  background: transparent;
+  color: var(--text-primary);
+  min-height: 27px;
+  font: 500 12.5px/16px var(--ui);
+  border-radius: 8px;
+  transition: background-color var(--press), box-shadow var(--press);
+}
+.handoff-choice button[aria-checked=true] {
+  background: light-dark(#fff, #555);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 19%);
+}
+.handoff-choice button:not([aria-checked=true]):hover { background-color: var(--hover-fill); }
+
+:root[data-message-fill="neutral"] :is(.chat-user-group, .chat-message-user) {
+  --accent: light-dark(#dedede, #3b3b3b);
+  --accent-text: light-dark(#161616, #f5f5f5);
+}
+
+.model-selection-error { margin: 4px 12px; color: var(--negative); font: 400 12px/16px var(--ui); }

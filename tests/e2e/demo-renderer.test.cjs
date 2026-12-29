@@ -1,4 +1,4 @@
-const { after, before, test } = require('node:test')
+const { after, test } = require('node:test')
 const assert = require('node:assert/strict')
 const { existsSync } = require('node:fs')
 const { join } = require('node:path')
@@ -9,29 +9,31 @@ const browserPath = [
   process.env.CHROME_PATH,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/usr/bin/google-chrome',
   '/usr/bin/chromium'
 ].find(candidate => candidate && existsSync(candidate))
-const rendererUrl = pathToFileURL(join(__dirname, '../../out/renderer/index.html')).href
+const rendererUrl = pathToFileURL(join(process.env.ZIPP_RENDER || join(__dirname, '../../out/renderer'), 'index.html')).href
 let browser
 
-before(async () => {
-  if (browserPath) {
-    browser = await chromium.launch({
-      executablePath: browserPath,
-      args: ['--allow-file-access-from-files'],
-      ignoreDefaultArgs: ['--hide-scrollbars']
-    })
-  }
-})
 
 after(async () => {
   await browser?.close()
 })
 
+async function showHistory(page) {
+  const button = page.locator('#sidebar-workspace')
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click()
+}
+
 function rendererTest(name, run) {
   test(name, { skip: !browserPath && 'Chromium executable is unavailable', timeout: 15000 }, async context => {
-    const page = await browser.newPage({ viewport: { width: 960, height: 700 }, reducedMotion: 'reduce' })
+    browser ??= await chromium.launch({
+      executablePath: browserPath,
+      args: ['--allow-file-access-from-files'],
+      ignoreDefaultArgs: ['--hide-scrollbars']
+    })
+    const page = await browser.newPage({ viewport: { width: 960, height: 700 }, reducedMotion: 'reduce', colorScheme:'dark' })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     try {
@@ -132,9 +134,10 @@ rendererTest('failed attachment prevents repeated Enter from sending an incomple
     const style = getComputedStyle(node)
     return [style.backgroundColor, style.boxShadow, style.borderWidth]
   })
-  assert.deepEqual(await cardStyle(), ['rgb(28, 28, 28)', 'none', '0px'])
+  const before = await cardStyle()
+  assert.deepEqual(before, ['rgb(28, 28, 28)', 'none', '0px'])
   await failed.hover()
-  assert.deepEqual((await cardStyle()).slice(1), ['none', '0px'])
+  assert.deepEqual((await cardStyle()).slice(1), before.slice(1))
   await field.press('Enter')
   await field.press('Enter')
   assert.equal(await page.locator('.chat-message-user').count(), 0)
@@ -494,13 +497,13 @@ rendererTest('removing an attachment preserves and focuses the neighboring row',
   })))
   const rows = page.locator('.composer-file')
   const neighbor = await rows.nth(151).elementHandle()
-  await rows.nth(150).getByRole('button').press('Enter')
+  await rows.nth(150).getByRole('button',{name:'Убрать файл attachment-150.txt'}).press('Enter')
   assert.equal(await rows.count(), 299)
   assert.equal(await page.locator('.composer-file-remove:focus').count(), 1)
   const preserved = await rows.nth(150).evaluate((row, original) => row === original, neighbor)
   context.diagnostic(`Original neighboring row preserved: ${preserved}`)
   assert.equal(preserved, true)
-  assert.equal(await rows.nth(150).getByRole('button').evaluate(button => button === document.activeElement), true)
+  assert.equal(await rows.nth(150).getByRole('button',{name:'Убрать файл attachment-151.txt'}).evaluate(button => button === document.activeElement), true)
 })
 
 rendererTest('growing replies keep the chat at the end until the reader scrolls up', async (page, context) => {
@@ -984,6 +987,7 @@ rendererTest('opening history preserves the scroll position and a new chat revea
   // The next visible chat can differ from the next record in storage.
   await list.locator('[aria-current=true]').click({ button: 'right' })
   await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Удалить' }).click()
+  await page.locator('.decision-dialog').getByRole('button', { name: 'Удалить' }).click()
   assert.equal(await list.locator('[aria-current=true]').textContent(), 'Тема 59')
 })
 
@@ -1063,6 +1067,7 @@ rendererTest('stub chats switch messages, run in background, rename, create new,
 
   await buttons.first().click({ button: 'right' })
   await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Удалить' }).click()
+  await page.locator('.decision-dialog').getByRole('button', { name: 'Удалить' }).click()
   assert.equal(await items.count(), 4)
   assert.equal(await buttons.first().getAttribute('aria-current'), 'true')
 })
@@ -1095,7 +1100,7 @@ rendererTest('opening the workspace creates a default tab and closing the last t
 
 rendererTest('context menus open at the pointer even near the bottom edge and switches have no artificial delay', async page => {
   await page.goto(rendererUrl)
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   await sendMessage(page, 'Проверка меню')
   const chat = page.locator('.sidebar-chat-button').first()
   await chat.waitFor()
@@ -1119,11 +1124,12 @@ rendererTest('context menus open at the pointer even near the bottom edge and sw
   await page.keyboard.press('Escape')
   await page.locator('#sidebar-profile').click()
   const timings = await page.evaluate(() => {
-    const settings = getComputedStyle(document.querySelector('.settings-workspace'))
+    const settings = getComputedStyle(document.querySelector('#settings-workspace'))
     const knob = getComputedStyle(document.querySelector('.settings-switch'), '::after')
     return [settings.transitionProperty, knob.transitionDelay]
   })
   assert.match(timings[0], /transform/)
+  assert.match(timings[0], /opacity/)
   assert.ok(timings[1].split(',').every(t => parseFloat(t) === 0))
 })
 
@@ -1244,8 +1250,8 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   assert.equal(tabLabels.length, 9)
   assert.ok(tabLabels.some(label => label.trim() === 'Telegram'))
   assert.equal(tabLabels[0].trim(), 'Аккаунт')
-  assert.equal(tabLabels[1].trim(), 'Основные')
-  assert.equal(tabLabels[2].trim(), 'Темы')
+  assert.equal(tabLabels[1].trim(), 'Общие')
+  assert.equal(tabLabels[2].trim(), 'Оформление')
   assert.equal(await settingsNav.getByRole('tab', { name: 'Аккаунт' }).getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('#settings-panel-account').isVisible(), true)
 
@@ -1262,13 +1268,14 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   assert.equal(accountLayout.avatarInCard, false)
   assert.ok(accountLayout.footerTop > accountLayout.headerBottom)
 
-  await settingsNav.getByRole('tab', { name: 'Темы' }).click()
+  await settingsNav.getByRole('tab', { name: 'Оформление' }).click()
   assert.equal(await settingsView.locator('#settings-panel-themes').isVisible(), true)
-  assert.equal(await settingsView.locator('#settings-themes-stub-card').isVisible(), true)
-  await settingsView.locator('button[data-accent="#8b6de9"]').click()
-  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#8b6de9')
+  assert.equal(await settingsView.locator('#desktop-layout').count(), 0)
+  assert.equal(await settingsView.locator('#style-messages').isVisible(), true)
+  await settingsView.locator('button[data-accent="#9e3da5"]').click()
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#9e3da5')
 
-  await settingsNav.getByRole('tab', { name: 'Основные' }).click()
+  await settingsNav.getByRole('tab', { name: 'Общие' }).click()
   assert.equal(await settingsView.locator('#settings-panel-general').isVisible(), true)
   assert.equal(await settingsView.locator('#settings-panel-general #appearance-picker').count(), 0)
 
@@ -1278,14 +1285,14 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   assert.equal(await autoTitleSwitch.getAttribute('aria-checked'), 'false')
 
   await settingsView.locator('.settings-content').evaluate(node => { node.scrollTop = 120 })
-  const generalTab = settingsNav.getByRole('tab', { name: 'Основные' })
+  const generalTab = settingsNav.getByRole('tab', { name: 'Общие' })
   await generalTab.focus()
   await page.keyboard.press('ArrowDown')
-  const themesTab = settingsNav.getByRole('tab', { name: 'Темы' })
+  const themesTab = settingsNav.getByRole('tab', { name: 'Оформление' })
   assert.equal(await themesTab.getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
   await page.keyboard.press('ArrowDown')
-  const providersTab = settingsNav.getByRole('tab', { name: 'Провайдер и модели' })
+  const providersTab = settingsNav.getByRole('tab', { name: 'Модели' })
   assert.equal(await providersTab.getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
   assert.equal(await settingsView.locator('#settings-panel-providers').isVisible(), true)
@@ -1344,12 +1351,13 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   assert.equal(await settingsView.locator('#settings-panel-agent').isVisible(), true)
   const autoAccess = settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' })
   await autoAccess.click()
+  await page.locator('.decision-dialog .decision-allow').click()
   const promptField = settingsView.locator('#settings-system-prompt')
   await promptField.fill('Тестовая инструкция')
 
   await page.reload()
   await profileBtn.click()
-  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Провайдер и модели' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Модели' }).click()
   assert.equal(await settingsView.locator('#settings-router-base-url').inputValue(), 'http://localhost:11434/v1')
   assert.equal(await settingsView.locator('#settings-model-main-select').getAttribute('data-value'), 'openai/gpt-5.4')
   assert.equal(await settingsView.locator('#settings-model-fast-select').getAttribute('data-value'), 'gpt-4.1-mini')
@@ -1360,8 +1368,8 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Система' }).click()
   assert.equal((await settingsView.locator('#settings-app-version').textContent()).trim(), `Zipply ${require('../../package.json').releaseVersion}`)
   await settingsView.locator('#settings-reset').click()
-  await settingsView.locator('#settings-reset').click()
-  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
+  await page.locator('.decision-dialog .decision-danger').click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Общие' }).click()
   assert.equal(await settingsView.getByRole('switch', { name: 'Автоматическое название чатов' }).getAttribute('aria-checked'), 'true')
   await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Агент' }).click()
   assert.equal(await settingsView.getByRole('radiogroup', { name: 'Режим доступа' }).getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'false')
@@ -1370,7 +1378,8 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   await settingsView.locator('.settings-close').click()
   assert.equal(await settingsView.isVisible(), false)
 
-  // Clicking a chat while settings are open must close settings and switch back to workspace.
+  // The sidebar back control returns to the current workspace.
+  await page.setViewportSize({ width: 1440, height: 860 })
   if (await sidebarToggle.getAttribute('aria-expanded') !== 'true') {
     await sidebarToggle.click()
   }
@@ -1383,7 +1392,7 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   await page.evaluate(() => localStorage.clear())
 })
 
-rendererTest('settings open smoothly with topbar exit+search, Account first, and micro-thin 0.4px Zipply outlines', async page => {
+rendererTest('settings replace the chat in its existing column, with Account first, a stable header, search and an accessible exit', async page => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(rendererUrl)
   await page.evaluate(() => localStorage.clear())
@@ -1395,7 +1404,7 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   await settingsView.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true }).map(a => a.finished)))
 
   const topBarLayout = await page.evaluate(() => {
-    const sections = document.querySelector('.sidebar-sections').getBoundingClientRect()
+    const sections = document.querySelector('.sidebar-sections-settings').getBoundingClientRect()
     const exit = document.querySelector('#settings-back-sidebar').getBoundingClientRect()
     const searchWrap = document.querySelector('.sidebar-sections-settings .settings-search-wrap').getBoundingClientRect()
     const searchStyle = getComputedStyle(document.querySelector('.sidebar-sections-settings .settings-search-wrap'))
@@ -1407,12 +1416,12 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
       searchBorder: searchStyle.borderTopWidth
     }
   })
-  assert.ok(topBarLayout.exit.left >= topBarLayout.sections.left - 1)
+  assert.ok(topBarLayout.exit.right <= topBarLayout.sections.right)
   assert.ok(topBarLayout.searchWrap.left >= topBarLayout.exit.right)
-  assert.ok(topBarLayout.searchWrap.right <= topBarLayout.sections.right + 1)
-  assert.ok(Math.abs(topBarLayout.exit.top - topBarLayout.searchWrap.top) <= 1)
+  assert.ok(topBarLayout.searchWrap.right <= topBarLayout.sections.right)
+  assert.ok(topBarLayout.searchWrap.top >= topBarLayout.sections.top)
   assert.equal(topBarLayout.searchBorder, '0px')
-  assert.match(topBarLayout.searchShadow, /0\.4px/)
+  assert.match(topBarLayout.searchShadow, /inset/)
 
   const profileMetrics = await page.evaluate(() => {
     const header = document.querySelector('#settings-panel-account .settings-account-header')
@@ -1442,10 +1451,10 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   assert.equal(profileMetrics.headerShadow, 'none')
   assert.ok(profileMetrics.cardWidth <= 543)
   assert.equal(profileMetrics.cardBorder, '0px')
-  assert.match(profileMetrics.cardShadow, /0\.4px/)
+  assert.equal(profileMetrics.cardShadow, 'none')
   assert.ok(profileMetrics.footerTop >= profileMetrics.cardBottom - 1)
   assert.equal(profileMetrics.btnBorder, '0px')
-  assert.match(profileMetrics.btnShadow, /rgba\(255, 255, 255, 0\.07\).*0\.4px inset/)
+  assert.match(profileMetrics.btnShadow, /0\.03\).*1px inset/)
 
   const searchInput = page.locator('#settings-search')
   await searchInput.fill('Гостевой')
@@ -1456,7 +1465,7 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
 
   // Every tab suppresses duplicate in-panel <h2> headings when not searching and keeps .settings-topbar Y stable.
   const initialTopbarTop = await page.evaluate(() => document.querySelector('.settings-topbar').getBoundingClientRect().top)
-  for (const tabName of ['Основные', 'Темы', 'Провайдер и модели', 'Голос', 'Агент', 'Терминал', 'Система', 'Аккаунт']) {
+  for (const tabName of ['Общие', 'Оформление', 'Модели', 'Голос', 'Агент', 'Терминал', 'Система', 'Аккаунт']) {
     await page.locator('#sidebar-settings-nav').getByRole('tab', { name: tabName }).click()
     const tabMetrics = await page.evaluate(() => {
       const topbar = document.querySelector('.settings-topbar').getBoundingClientRect()
@@ -1474,7 +1483,7 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   }
   assert.equal(await page.locator('#composer-model .text-reel-value').textContent(), 'GLM 5.3 Flash')
 
-  // Top-center close button (#settings-back) must sit above any drag strip and close settings cleanly.
+  // Settings title close button (#settings-back) must sit above any drag strip and close settings cleanly.
   const backHit = await page.evaluate(() => {
     const btn = document.querySelector('#settings-back')
     const rect = btn.getBoundingClientRect()
@@ -1486,7 +1495,7 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
       hitClass: hit?.className ?? null
     }
   })
-  assert.ok(backHit.width >= 30 && backHit.height >= 30)
+  assert.ok(backHit.width === 36 && backHit.height === 36)
   assert.equal(backHit.hitsBackBtn, true, `expected #settings-back hit, got ${backHit.hitClass}`)
   const controlsAudit = await page.evaluate(() => {
     const topbarWrap = document.querySelector('.settings-topbar-wrap')
@@ -1521,36 +1530,23 @@ rendererTest('settings open smoothly with topbar exit+search, Account first, and
   await settingsView.waitFor({ state: 'hidden' })
   assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
 
-  // Match Settings Account card X-axis & width cleanly to chat composer column.
-  const sidebarToggle = page.locator('#sidebar-workspace')
-  if (await sidebarToggle.getAttribute('aria-expanded') !== 'true') {
-    await sidebarToggle.click()
-  }
-  await page.waitForFunction(() => document.querySelector('.sidebar')?.getBoundingClientRect().width >= 215)
-  const composerAxis960 = await page.evaluate(() => {
-    const field = document.querySelector('.composer-field').getBoundingClientRect()
-    return { left: field.left, width: field.width }
-  })
+  // Settings share the chat column and never overlap their navigation.
+  await page.locator('#sidebar-workspace').click()
   await page.locator('#sidebar-profile').click()
   await settingsView.waitFor({ state: 'visible' })
-  await settingsView.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true }).map(a => a.finished)))
-  const cardAxis960 = await page.evaluate(() => {
-    const card = document.querySelector('#settings-panel-account #settings-account-activity-card').getBoundingClientRect()
-    return { left: card.left, width: card.width }
-  })
-  assert.ok(Math.abs(cardAxis960.left - composerAxis960.left) <= 1.5, `960px axis mismatch: ${cardAxis960.left} vs ${composerAxis960.left}`)
-  assert.ok(Math.abs(cardAxis960.width - composerAxis960.width) <= 1.5, `960px width mismatch: ${cardAxis960.width} vs ${composerAxis960.width}`)
-
-  // On wider viewports (1280px), Settings matches composer axis (window-centered 542px column).
-  await page.setViewportSize({ width: 1280, height: 720 })
-  const cardAxis1280 = await page.evaluate(() => {
-    const card = document.querySelector('#settings-panel-account #settings-account-activity-card').getBoundingClientRect()
-    return { left: card.left, width: card.width }
-  })
-  assert.ok(Math.abs(cardAxis1280.left - 369) <= 1.5, `1280px axis mismatch: ${cardAxis1280.left}`)
-  assert.ok(Math.abs(cardAxis1280.width - 542) <= 1.5, `1280px width mismatch: ${cardAxis1280.width}`)
-
-  await page.locator('#settings-back-sidebar').click()
+  for (const width of [630, 740, 960, 1280]) {
+    await page.setViewportSize({ width, height: 720 })
+    await settingsView.evaluate(n=>Promise.allSettled(n.getAnimations().map(anim=>anim.finished)))
+    const nav = await page.locator('#sidebar-settings-nav').boundingBox()
+    const bounds = await settingsView.boundingBox()
+    const card = await page.locator('#settings-account-activity-card').boundingBox()
+    assert.ok(bounds.x >= nav.x + nav.width && card.x >= bounds.x && card.x + card.width <= width)
+    if (width >= 960) {
+      assert.equal(card.width, 542)
+      assert.ok(Math.abs(card.x - Math.max(bounds.x + 16, (width - card.width) / 2)) <= 1)
+    }
+  }
+  await page.locator('#settings-back').click()
   await settingsView.waitFor({ state: 'hidden' })
   assert.equal(await page.evaluate(() => document.body.dataset.section), 'workspace')
 })
@@ -1587,7 +1583,7 @@ rendererTest('chat auto-title calls light-model IPC when enabled and skips when 
 
   // Disable autoTitle in Settings and verify subsequent chat keeps temporary title.
   await page.locator('#sidebar-profile').click()
-  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Основные' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Общие' }).click()
   await page.locator('#settings-workspace').getByRole('switch', { name: 'Автоматическое название чатов' }).click()
   await page.locator('#settings-workspace .settings-close').click()
 
@@ -1906,7 +1902,7 @@ rendererTest('live chat renders tool_start inside active stage and formats strea
 
   // Verify Tavily API key field exists in Settings -> Провайдер и модели
   await page.locator('#sidebar-profile').click()
-  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Провайдер и модели' }).click()
+  await page.locator('#sidebar-settings-nav').getByRole('tab', { name: 'Модели' }).click()
   assert.equal(await page.locator('#settings-tavily-api-key').isVisible(), true)
 })
 
@@ -2035,7 +2031,8 @@ rendererTest('responses render nested Markdown, tasks, aligned tables, code, and
   assert.equal(await reply.getByRole('link', { name: 'Рисунок' }).getAttribute('href'), 'https://example.com/image.png')
   assert.equal(await reply.locator('img:not(.apple-emoji, .md-code-icon), a[href^="javascript:"]').count(), 0)
   for (const code of await reply.locator('code').all()) {
-    assert.doesNotMatch(await code.evaluate(node => getComputedStyle(node).fontFamily), /monospace|consolas/u)
+    const family = await code.evaluate(node => getComputedStyle(node).fontFamily)
+    assert.doesNotMatch(family, /monospace|consolas/i)
   }
   assert.equal(await page.locator('.chat-feed').evaluate(feed => feed.scrollWidth <= feed.clientWidth), true)
 })
@@ -2379,6 +2376,7 @@ rendererTest('chat persistence saves/restores turns across reload, scrollbar/bol
   // 5. Delete chat via context menu and verify deleteSession was called
   await firstChat.locator('.sidebar-chat-button').click({ button: 'right' })
   await page.locator('.zipply-context-menu .zipply-menu-item', { hasText: 'Удалить' }).click()
+  await page.locator('.decision-dialog').getByRole('button', { name: 'Удалить' }).click()
   const deleted = await page.evaluate(() => window.__deletedSessions)
   assert.equal(deleted.length, 1)
   await page.evaluate(() => localStorage.clear())
@@ -2587,6 +2585,7 @@ rendererTest('file tool actions render diff badges, expandable inline diff, and 
         discardSession: () => {},
         approve: (requestId, approvalId, approved) => {
           window.__approvalCalls.push({ requestId, approvalId, approved })
+          return true
         },
         generateTitle: async () => null,
         onEvent: cb => {
@@ -2771,6 +2770,7 @@ rendererTest('compact approval cards deduplicate target path and composer securi
         discardSession: () => {},
         approve: (requestId, approvalId, approved) => {
           window.__approvalCalls.push({ requestId, approvalId, approved })
+          return true
         },
         generateTitle: async () => null,
         onEvent: cb => {
@@ -2838,6 +2838,7 @@ rendererTest('compact approval cards deduplicate target path and composer securi
   assert.equal(await accessTrigger.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
   assert.equal(await accessMenu.evaluate(el => getComputedStyle(el).opacity), '1')
   await accessMenu.locator('[data-access-mode="automatic"]').click()
+  await page.locator('.decision-dialog .decision-allow').click()
   assert.equal(await accessTrigger.getAttribute('aria-expanded'), 'false')
   assert.equal(await accessTrigger.getAttribute('data-access-mode'), 'automatic')
   assert.equal(await accessTrigger.locator('.icon-lock').evaluate(el => getComputedStyle(el).color), metaColor)
@@ -3226,6 +3227,7 @@ rendererTest('Файлы tab browses tree, previews/edits files with diagnostics
   assert.equal(await filesPanel.locator('.ws-diff-del').count(), 1)
 
   await filesPanel.getByRole('button', { name: 'Откатить фрагмент' }).click()
+  await page.locator('.decision-dialog .decision-danger').click()
   await page.waitForFunction(() => window.__changesCalls.some(c => c.op === 'revertHunk'))
 
   // Header top region drags window while right panel stays non-draggable; commit input keeps focus across refreshes
@@ -3258,6 +3260,7 @@ rendererTest('Файлы tab browses tree, previews/edits files with diagnostics
 
   await commitInput.fill('feat: update app')
   await filesPanel.getByRole('button', { name: 'Коммит' }).click()
+  await page.locator('.decision-dialog .decision-allow').click()
   await page.waitForFunction(() => window.__changesCalls.some(c => c.op === 'commit' && c.message === 'feat: update app'))
   await filesPanel.locator('.ws-empty-state', { hasText: 'Рабочее дерево чистое' }).waitFor()
   await filesPanel.locator('.ws-inline-notice', { hasText: /Коммит .* создан/ }).waitFor()
@@ -3598,9 +3601,12 @@ rendererTest('right panel Терминал view attaches to AI sessions from tim
   await screen.waitFor()
   await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('PASS all checks'))
 
-  // ANSI green color rendered cleanly on span
-  const passColor = await screen.locator('.xterm-rows span', { hasText: 'PASS' }).evaluate(el => getComputedStyle(el).color)
-  assert.equal(passColor, 'rgb(38, 188, 104)')
+  // xterm replaces spans during the first fit. Locate and sample the live glyph in one frame.
+  const passColor = await page.waitForFunction(() => {
+    const cell = [...document.querySelectorAll('.ws-term-screen .xterm-rows span')].find(el=>el.textContent.includes('PASS'))
+    return cell && getComputedStyle(cell).color
+  })
+  assert.equal(await passColor.jsonValue(), 'rgb(38, 188, 104)')
   assert.equal(await termPanel.locator('.ws-term-origin-badge').textContent(), 'AI')
 
   // Create new interactive user terminal, focus screen directly (no bottom composer bar), type, Ctrl+C, clear, close
@@ -3676,7 +3682,7 @@ rendererTest('right panel Терминал restores saved AI terminal history af
   })
 
   await page.goto(rendererUrl)
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   await page.locator('.sidebar-chat-button', { hasText: 'Restored' }).click()
   await page.locator('#window-workspace').click()
   await page.locator('.workspace-card-picker button', { hasText: 'Терминал' }).click()
@@ -3684,6 +3690,9 @@ rendererTest('right panel Терминал restores saved AI terminal history af
   const termPanel = page.getByRole('tabpanel', { name: 'Терминал', exact: true })
   await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('RESTORED_OK'))
   assert.equal(await termPanel.locator('.ws-term-chip-title').textContent(), 'История')
+  for (const selector of ['.ws-terminal-notice', '.ws-term-empty']) {
+    assert.match(await termPanel.locator(selector).evaluate(node => getComputedStyle(node).fontFamily), /^Inter\b/)
+  }
   assert.equal(await termPanel.locator('.ws-term-origin-badge').textContent(), 'AI')
 })
 
@@ -3892,6 +3901,48 @@ async function setupPersistentAgent(page, withJournal = false) {
   await page.goto(rendererUrl)
 }
 
+rendererTest('phased responses keep one commentary and one final answer with their original ids after reload', async page => {
+  page.setDefaultTimeout(3500)
+  await setupPersistentAgent(page)
+  await sendMessage(page, 'Сравни конфигурации')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  const notes = [
+    { role: 'assistant', phase: 'commentary', isProgressUpdate: true, itemId: 'r1:note', roundId: 'r1', content: 'Порт сервера совпадает в обоих файлах.' },
+    { role: 'assistant', phase: 'final_answer', itemId: 'r2:answer', roundId: 'r2', content: 'Различается только адрес сервера.' }
+  ]
+  await page.evaluate(messages => {
+    const emit = event => window.__emitAgentEvent({ ...event, requestId: window.__chatCalls[0].requestId })
+    const [note, answer] = messages
+    for (let i = 0; i < 2; i++) emit({ type: 'assistant_commentary', ...note })
+    emit({ type: 'token', roundId: 'r1', content: 'Ошибочный черновик' })
+    emit({ type: 'round_end', roundId: 'r1', hasToolCalls: false, discardDraft: true })
+    emit({ type: 'token', roundId: 'r2', content: answer.content })
+    emit({ type: 'round_end', roundId: 'r2', hasToolCalls: false })
+    emit({ type: 'history', messages })
+    emit({ type: 'answer_committed', ...answer })
+    emit({ type: 'done' })
+  }, notes)
+  const assertTimeline = async () => {
+    // The live stream and the restored Markdown use different containers.
+    const final = page.getByText(notes[1].content, { exact: true })
+    await final.first().waitFor()
+    assert.equal(await final.count(), 1)
+    assert.deepEqual(await page.locator('.activity-commentary').allTextContents(), [notes[0].content])
+    assert.equal(await page.getByText('Ошибочный черновик').count(), 0)
+  }
+  await assertTimeline()
+  await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('r2:answer'))
+  await page.reload()
+  if (!await page.getByText(notes[1].content, { exact: true }).count()) {
+    if (await page.locator('#sidebar-workspace').getAttribute('aria-expanded') !== 'true') await page.locator('#sidebar-workspace').click()
+    await page.locator('.sidebar-chat-button').first().click()
+  }
+  await assertTimeline()
+  await sendMessage(page, 'Продолжай')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  assert.deepEqual(await page.evaluate(() => window.__chatCalls[0].history.filter(m => m.phase)), notes)
+})
+
 rendererTest('automatic stages stay on their side of a user correction after reload', async page => {
   page.setDefaultTimeout(3500)
   await setupPersistentAgent(page)
@@ -3919,10 +3970,67 @@ rendererTest('automatic stages stay on their side of a user correction after rel
   assert.deepEqual(await order(), expected)
   await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('after.ts'))
   await page.reload()
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   await page.locator('.sidebar-chat-button').first().click()
   await page.locator('.activity-stage').nth(1).waitFor()
   assert.deepEqual(await order(), expected)
+})
+
+rendererTest('partial update_plan results advance the card without accepting the rejected step', async page => {
+  await setupPersistentAgent(page)
+  await sendMessage(page, 'Сверь правку и результат проверки')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    const emit = event => window.__emitAgentEvent({ ...event, requestId })
+    const plan = [{ id: 'a', text: 'Изменить файл', status: 'completed' },
+      { id: 'b', text: 'Проверить синтаксис', status: 'in_progress' }]
+    emit({ type: 'tool_start', callId: 'mixed', toolName: 'update_plan' })
+    emit({ type: 'tool_result', callId: 'mixed', error: true, result: 'План обновлён частично.', data: {
+      plan, planUpdated: true, planRevision: 2, planTotals: { completed: 1, total: 2 },
+      applied: [{ op: 'complete', id: 'a' }], rejected: [{ op: 'complete', id: 'b', code: 'evidence_pending' }]
+    } })
+    emit({ type: 'tool_start', callId: 'rejected', toolName: 'update_plan' })
+    emit({ type: 'tool_result', callId: 'rejected', error: true, result: 'Нет подтверждения.', data: {
+      planUpdated: false, planRevision: 2, plan: plan.map(step => ({ ...step, status: 'completed' }))
+    } })
+    emit({ type: 'done' })
+  })
+  const card = page.locator('.agent-plan')
+  await card.waitFor()
+  assert.equal(await card.count(), 1)
+  assert.equal(await card.locator('li').count(), 2)
+  assert.equal(await card.locator('summary > span').getAttribute('data-reel-value'), '1 из 2')
+})
+
+rendererTest('the plan counter includes queued steps and survives reload with twelve visible rows', async page => {
+  await setupPersistentAgent(page)
+  await sendMessage(page, 'Сверь четырнадцать файлов')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    const emit = event => window.__emitAgentEvent({ ...event, requestId })
+    const plan = Array.from({ length: 12 }, (_, i) => ({ id: 's' + i, text: 'Прочитать файл ' + i,
+      status: i ? 'pending' : 'in_progress' }))
+    emit({ type: 'tool_start', callId: 'p', toolName: 'update_plan', displayLabel: 'Обновляю план' })
+    emit({ type: 'tool_result', callId: 'p', result: 'ok', data: { plan, planRevision: 1, planTotals: { completed: 1, total: 13 } } })
+    emit({ type: 'plan_progress', planRevision: 2, plan, planTotals: { completed: 2, total: 14 } })
+    emit({ type: 'done' })
+  })
+  const card = page.locator('.agent-plan')
+  const checkCard = async () => {
+    await card.waitFor()
+    assert.equal(await card.locator('li').count(), 12)
+    assert.equal(await card.locator('summary > span').getAttribute('data-reel-value'), '2 из 14')
+  }
+  await checkCard()
+  await page.waitForFunction(() => localStorage.getItem('__mock_saved_sessions')?.includes('planTotals'))
+  await page.reload()
+  if (!await card.count()) {
+    if (await page.locator('#sidebar-workspace').getAttribute('aria-expanded') !== 'true') await page.locator('#sidebar-workspace').click()
+    await page.locator('.sidebar-chat-button').first().click()
+  }
+  await checkCard()
 })
 
 rendererTest('plan mode applies once, replaces steps, and persists the plan and verification links', async page => {
@@ -4316,7 +4424,7 @@ rendererTest('intermediate round narration folds into stage details, final answe
     })
   })
   await page.reload()
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   await page.locator('.sidebar-chat-button', { hasText: 'Multi' }).click()
   assert.equal(await page.locator('.chat-reply').count(), 2)
   await page.locator('.activity-toggle').click()
@@ -4339,7 +4447,7 @@ rendererTest('manual stop via Escape restores the continue button after reload',
     localStorage.setItem('__journal', JSON.stringify({ requestId, checkpointId: requestId, manualStop: true, runId: 'saved', canResume: true, partialText: 'Начало' }))
   }, requestId)
   await page.reload()
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   await page.locator('.sidebar-chat-button').first().click()
   await page.locator('.composer-send[data-resume="true"]').click()
   await page.waitForFunction(() => window.__continued)
@@ -5631,15 +5739,15 @@ rendererTest('Субагенты workspace tab shows live team summary, tasks, r
   const cancelled = await page.evaluate(() => window.__cancelledSubagents)
   assert.deepEqual(cancelled, [[req1, 'a1']])
 
-  // Clicking item jumps focus to the card in the chat feed
   await firstRow.locator('.workspace-agent-main').click()
   const focusedInCard = await page.evaluate(() => Boolean(document.activeElement?.closest('.subagent-card[data-agent-id="a1"]')))
   assert.equal(focusedInCard, true)
 
   // Switching to a new chat clears the right panel to empty state, switching back restores them
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   await page.locator('.sidebar-new-chat').click()
   await agentsPanel.locator('.workspace-agents-empty').waitFor()
+  await showHistory(page)
   await page.locator('.sidebar-chat-button', { hasText: 'Проверь команду' }).click()
   await agentsPanel.locator('.workspace-agent-item').nth(1).waitFor()
 })
@@ -5665,7 +5773,7 @@ rendererTest('project creator creates project by name and optional path and pers
   await page.goto(rendererUrl)
   await page.evaluate(() => localStorage.clear())
   await page.reload()
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   await page.locator('.sidebar-new-project').click()
   await page.locator('#project-create-name').fill('VectorApp')
   assert.match(await page.locator('#project-create-preview').textContent(), /C:\\Users\\demo\\Zipply\\projects\\VectorApp/)
@@ -5681,7 +5789,7 @@ rendererTest('project creator creates project by name and optional path and pers
     'C:\\Users\\demo\\Zipply\\projects\\VectorApp', 'D:\\Projects\\CustomApp'
   ])
   await page.reload()
-  await page.locator('#sidebar-workspace').click()
+  await showHistory(page)
   assert.equal(await page.locator('.sidebar-project-button', { hasText: 'VectorApp' }).count(), 1)
   assert.equal(await page.locator('.sidebar-project-button', { hasText: 'CustomApp' }).count(), 1)
   assert.equal(await page.locator('.sidebar-project-button', { hasText: 'CustomApp' }).getAttribute('title'), 'D:\\Projects\\CustomApp')
@@ -5747,6 +5855,7 @@ rendererTest('silent file updates never flicker top status and Agent settings sy
   const panel = page.locator('#settings-panel-agent')
   assert.equal((await panel.textContent()).includes('BM25'), false)
   await panel.getByRole('radio', { name: 'Автоматически' }).click()
+  await page.locator('.decision-dialog .decision-allow').click()
   assert.equal(await panel.getByRole('radio', { name: 'Автоматически' }).getAttribute('aria-checked'), 'true')
   assert.ok(await page.evaluate(() => window.__accessModes.includes('automatic')))
   await page.reload()
@@ -6112,8 +6221,8 @@ rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 acros
     }
   })
   assert.equal(settingsLayout.overflowX, false)
-  assert.ok(settingsLayout.viewLeft <= 1 && settingsLayout.viewWidth >= 318)
-  assert.ok(settingsLayout.topbarWidth >= 100 && settingsLayout.topbarWidth <= 300)
+  assert.ok(settingsLayout.viewLeft === 0 && settingsLayout.viewWidth === 320, JSON.stringify(settingsLayout))
+  assert.ok(settingsLayout.topbarWidth >= 100 && settingsLayout.topbarWidth <= settingsLayout.viewWidth)
   await page.locator('#settings-back').click()
   await settingsView.waitFor({ state: 'hidden' })
 
@@ -7107,12 +7216,26 @@ rendererTest('chat file cards and composer attachments open inside Zipply by def
   const composerCard = page.locator('.composer-file').first()
   await composerCard.waitFor()
   await page.waitForFunction(() => document.querySelector('.composer-file')?.dataset.status === 'ready')
+  const editor = page.locator('.composer-input')
+  await editor.fill('Текст черновика')
+  await editor.press('ControlOrMeta+a')
   await composerCard.dblclick()
   const docModal = page.locator('.doc-lightbox')
   await docModal.waitFor()
   assert.match(await docModal.locator('.ws-sql-table').textContent(), /ColA.*ColB/)
   await page.keyboard.press('Escape')
   await docModal.waitFor({ state: 'hidden' })
+  assert.equal(await editor.innerText(),'Текст черновика')
+  assert.equal(await editor.locator('.composer-inline-chip').count(),0)
+  const fileButton = composerCard.getByRole('button',{name:'Вставить в текст table.csv'})
+  await fileButton.press('Alt+Enter')
+  await docModal.waitFor()
+  await page.keyboard.press('Escape')
+  await docModal.waitFor({state:'hidden'})
+  assert.equal(await editor.locator('.composer-inline-chip').count(),0)
+  await fileButton.press('Enter')
+  assert.equal(await editor.locator('.composer-inline-chip').count(),1)
+  await editor.fill('')
 
   // 2. Attach PDF, send message, click .chat-file-card -> opens in-app with original displayName, not external openAttachment
   await page.locator('#composer-file-input').setInputFiles({
@@ -7359,7 +7482,7 @@ rendererTest('plugins MCP section opens cleanly, applies quick preset, tests ser
             store.set(id, {
               id,
               name,
-              enabled: true,
+              enabled: cfg.enabled && !cfg.disabled,
               transport: cfg.url ? 'http' : 'stdio',
               trustPolicy: 'ask',
               ...(cfg.url ? { url: cfg.url } : {}),
@@ -7421,16 +7544,23 @@ rendererTest('plugins MCP section opens cleanly, applies quick preset, tests ser
   await page.locator('#plugins-form-save').click()
   await page.locator('.plugins-server-card').first().waitFor({ state: 'visible' })
 
-  // Check design tokens: #171717 surface + zero horizontal overflow
+  // Check design tokens: group surface + zero horizontal overflow
   const cardBg = await page.locator('.plugins-server-card').first().evaluate(el => getComputedStyle(el).backgroundColor)
   assert.equal(cardBg, 'rgb(23, 23, 23)')
 
   // Verify in-place DOM identity across switch toggle & probe
   await page.evaluate(() => { window.__cardNode = document.querySelector('.plugins-server-card') })
-  await page.locator('.plugins-server-card .settings-switch').first().click()
   await page.waitForFunction(() => document.querySelector('.plugins-server-card')?.dataset.enabled === 'false')
+  assert.equal(await page.locator('.plugins-server-test').first().isDisabled(), true)
+  const toggle = page.locator('.plugins-server-card .settings-switch').first()
+  await toggle.click()
+  await page.locator('.decision-dialog .decision-allow').click()
+  await page.waitForFunction(() => document.querySelector('.plugins-server-card')?.dataset.enabled === 'true')
   assert.equal(await page.evaluate(() => window.__cardNode === document.querySelector('.plugins-server-card')), true)
-  await page.locator('.plugins-server-card .settings-switch').first().click()
+  await toggle.click()
+  await page.waitForFunction(() => document.querySelector('.plugins-server-card')?.dataset.enabled === 'false')
+  await toggle.click()
+  await page.locator('.decision-dialog .decision-allow').click()
   await page.waitForFunction(() => document.querySelector('.plugins-server-card')?.dataset.enabled === 'true')
 
   // Test server and view discovered tools
@@ -7446,8 +7576,10 @@ rendererTest('plugins MCP section opens cleanly, applies quick preset, tests ser
       linear: { url: 'https://mcp.linear.app/mcp' }
     }
   }))
+  await page.locator('#plugins-json-preview').filter({ hasText: 'https://mcp.linear.app/mcp' }).waitFor()
   await page.locator('#plugins-json-submit').click()
   await page.waitForFunction(() => document.querySelectorAll('.plugins-server-card').length === 2)
+  assert.equal(await page.locator('.plugins-server-card').last().getAttribute('data-enabled'), 'false')
 
   // Responsive narrow viewport 400x700 should have no horizontal scroll overflow
   await page.setViewportSize({ width: 400, height: 700 })
@@ -7478,6 +7610,7 @@ rendererTest('chat timeline renders tool_search & mcp__* actions with plugin ico
         discardSession: () => {},
         approve: (requestId, approvalId, approved, trustFolder, remember) => {
           window.__approvalCalls.push({ requestId, approvalId, approved, trustFolder, remember })
+          return true
         },
         generateTitle: async () => null,
         onEvent: cb => {
@@ -7555,8 +7688,9 @@ rendererTest('chat timeline renders tool_search & mcp__* actions with plugin ico
   assert.equal(await mcpCard.locator('.approval-card-title').textContent(), 'Подтвердите действие MCP')
   const rememberBtn = mcpCard.locator('.approval-btn-trust')
   assert.equal(await rememberBtn.textContent(), 'Запомнить инструмент')
-
   await rememberBtn.click()
+  assert.equal(await page.evaluate(() => window.__approvalCalls.length), 0)
+  await page.locator('.decision-dialog .decision-allow').click()
   assert.equal(await mcpCard.getAttribute('data-status'), 'approved')
   assert.equal(await mcpCard.locator('.approval-card-status').textContent(), 'Запомнено для инструмента')
   assert.deepEqual(await page.evaluate(() => window.__approvalCalls), [
@@ -7638,7 +7772,7 @@ rendererTest('account top-up opens the browser and refreshes the wallet on focus
   await page.locator('#settings-account-plan').filter({ hasText: '$0.95'}).waitFor({timeout:3000})
 })
 
-rendererTest('composer popovers use an inset outline without clipped shadows', async page => {
+rendererTest('composer popovers use the theme shadow without clipping', async page => {
   await page.goto(rendererUrl)
   for(const width of [960,510,390]){
     await page.setViewportSize({width,height:640})
@@ -7650,12 +7784,14 @@ rendererTest('composer popovers use an inset outline without clipped shadows', a
       const b = await card.boundingBox()
       const t = await trigger.boundingBox()
       assert.ok(b.x >= 0 && b.x+b.width<=width && b.y>=0 && b.y+b.height<t.y)
-      const shadow = await card.evaluate(el=>getComputedStyle(el).boxShadow)
+      const surface = card
+      const shadow = await surface.evaluate(el=>getComputedStyle(el).boxShadow)
       assert.ok(shadow.includes('inset') && !shadow.includes('), rgb'))
       if (name === 'access' && width === 960) {
         const icon = trigger.locator('.icon-lock')
         const before = await icon.evaluate(el=>getComputedStyle(el).maskImage)
         await card.locator('[data-access-mode="unrestricted"]').click()
+        await page.locator('.decision-dialog .decision-allow').click()
         assert.notEqual(await icon.evaluate(el=>getComputedStyle(el).maskImage), before)
       }
       await page.keyboard.press('Escape')
@@ -7685,15 +7821,20 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
   const card = page.locator('#usage-card')
   await trigger.click({ timeout: 3000 })
   await card.getByText('$0.00').waitFor({ timeout: 2000 })
+  await page.evaluate(() => window.__setLimits({ wallet: { balance: 0.9161, reserved: 0.019, available: 0.8971 } }))
+  await card.locator('.usage-available').getByText('$0.8971').waitFor()
+  assert.deepEqual(await card.locator('strong').allTextContents(), ['$0.92', '$0.0190', '$0.8971'])
+  assert.equal(await card.evaluate(node => node.scrollWidth <= node.clientWidth), true)
   assert.equal(await page.locator('#usage-topup').isVisible(), true)
   await page.keyboard.press('Escape')
   await card.waitFor({ state: 'hidden', timeout: 1500 })
   await trigger.click()
   await page.evaluate(() => window.__setLimits({ subscription: { planName: 'Pro', windows: [
-    { window: 'week', remainingPercent: 65 }, { window: 'cycle', remainingPercent: 75 }
+    { window: 'week', remainingPercent: 65, heldPercent: 12 }, { window: 'cycle', remainingPercent: 75 }
   ] } }))
   await card.getByText('Свободно 65%').waitFor({ timeout: 2000 })
   assert.equal(await card.locator('progress').count(), 2)
+  assert.equal(await card.getByText('Временно занято 12%').isVisible(), true)
   assert.equal(await page.locator('#usage-topup').isVisible(), false)
   assert.ok((await card.boundingBox()).y + (await card.boundingBox()).height <= (await trigger.boundingBox()).y)
   await page.locator('#usage-settings').click()
@@ -7745,15 +7886,29 @@ rendererTest('cost hint follows draft bytes and wallet changes and ignores late 
   await page.waitForFunction(() => window.__quotes.length === 2)
   assert.equal(await page.evaluate(() => window.__quotes[1].bytes - window.__quotes[0].bytes), 2000)
   await page.evaluate(() => window.__quotes[1].finish(0))
-  await hint.filter({hasText:'средств не хватит'}).waitFor()
+  const shortfall = 'Недостаточно лимитов для этой задачи'
+  await hint.filter({ hasText: shortfall }).waitFor()
+  assert.match(await hint.getAttribute('title'), /средств не хватит/)
+  const field = await page.locator('.composer-field').boundingBox()
+  const message = await hint.boundingBox()
+  assert.ok(field.height > 49 && message.y + message.height <= field.y + 0.5)
   await page.evaluate(() => window.__quotes[0].finish(500))
-  assert.match(await hint.textContent(), /средств не хватит/)
+  assert.equal(await hint.textContent(), shortfall)
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('zipply:auth-state-changed', {
     detail:{authMode:'zipply',sessionStatus:'authenticated',limits:{wallet:{available:500}}}
   })))
   await page.waitForFunction(() => window.__quotes.length === 3)
   await page.evaluate(() => window.__quotes[2].finish(500))
   assert.equal(await hint.textContent(), '')
+  assert.equal(await hint.getAttribute('title'), null)
+  await page.evaluate(() => {
+    window.api.provider.quoteHistory = async model => ({ model, included: true, hasPlan: true,
+      available: 815400000, plan: 808990000, cash: 0, wallet: 0, minWallet: 0, total: 808990000,
+      minimum: 10000, output: 8192, reference: 1000000, allowance: 10000000000 })
+  })
+  await input.fill('Проверь изменения')
+  await hint.filter({ hasText: 'На эту задачу может не хватить лимита' }).waitFor()
+  assert.match(await hint.getAttribute('title'), /На тарифе осталось/)
   assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
 })
 
@@ -7783,7 +7938,7 @@ rendererTest('model handoff preserves draft on cancel and sends only the chosen 
   await setModel('second')
   await page.locator('.model-cost-hint:not(:empty)').waitFor()
   await page.locator('.model-cost-hint[data-alert]').waitFor()
-  assert.match(await page.locator('.model-cost-hint').innerText(), /дорогая.*не хватит даже на короткий ответ/)
+  assert.match(await page.locator('.model-cost-hint').getAttribute('title'), /дорогая.*не хватит даже на короткий ответ/)
   await sendMessage(page, 'моя правка')
   await page.locator('.model-handoff').waitFor()
   await page.locator('.model-handoff .quote-warning').waitFor()
@@ -7794,6 +7949,8 @@ rendererTest('model handoff preserves draft on cancel and sends only the chosen 
   assert.equal(await page.evaluate(() => window.__chatCalls.length), 1)
   await page.locator('.composer-input').press('Enter')
   await page.locator('.model-handoff button[value="short"]').click()
+  assert.equal(await page.evaluate(() => window.__chatCalls.length), 1)
+  await page.locator('.model-handoff button[value="confirm"]').click()
   await page.waitForFunction(() => window.__chatCalls.length === 2)
   const history = await page.evaluate(() => window.__chatCalls[1].history)
   assert.equal(history[0].name, 'zipply_context_summary')
@@ -7838,7 +7995,9 @@ rendererTest('model handoff works on restart and keeps the full history if reque
   })
   await setModel('second')
   await page.locator('.chat-restart-row button').click()
-  await page.locator('.model-handoff button[value="full"]').click()
+  await page.locator('.model-handoff #model-handoff-detail').filter({ hasText: 'всю историю' }).waitFor()
+  assert.equal(await page.locator('.model-handoff [role=radio]').count(), 0)
+  await page.locator('.model-handoff button[value="confirm"]').click()
   await page.waitForFunction(() => window.__chatCalls.length === 2)
   const calls = await page.evaluate(() => window.__chatCalls)
   assert.deepEqual(calls[0].history, calls[1].history)

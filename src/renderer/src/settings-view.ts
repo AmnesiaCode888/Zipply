@@ -1,7 +1,8 @@
-import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AppSettings } from './services/settingsService'
 import { rollText } from './text-reel'
+import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AppSettings } from './services/settingsService'
 import {
   bindSecretToggles,
+  hideSecrets,
   closeAllSettingsDropdowns,
   initDropdownGlobalDismiss,
   type SettingsStatusState
@@ -15,9 +16,9 @@ import { mountTelegramSection } from './settings/sections/telegram'
 
 const PANEL_META: Record<string, { title: string }> = {
   account: { title: 'Аккаунт' },
-  general: { title: 'Основные' },
-  themes: { title: 'Темы' },
-  providers: { title: 'Провайдер и модели' },
+  general: { title: 'Общие' },
+  themes: { title: 'Оформление' },
+  providers: { title: 'Модели' },
   voice: { title: 'Голос' },
   agent: { title: 'Агент' },
   terminal: { title: 'Терминал' },
@@ -47,13 +48,19 @@ if (workspace && trigger) {
   const status = workspace.querySelector<HTMLElement>('.settings-status')
   const tabs = [...(settingsNav ?? document).querySelectorAll<HTMLButtonElement>('.settings-tab')]
   const panels = [...workspace.querySelectorAll<HTMLElement>('.settings-panel')]
+  for (const tab of tabs) {
+    const label = tab.querySelector<HTMLElement>('span:last-child')
+    const meta = PANEL_META[tab.dataset.panel ?? '']
+    if (label && meta) label.textContent = meta.title
+  }
   const routerSaveButton = workspace.querySelector<HTMLButtonElement>('#settings-router-save')
-  const searchInput = (sidebar ?? document).querySelector<HTMLInputElement>('#settings-search')
-  const searchClear = (sidebar ?? document).querySelector<HTMLButtonElement>('#settings-search-clear')
+  const searchInput = document.querySelector<HTMLInputElement>('#settings-search')
+  const searchClear = document.querySelector<HTMLButtonElement>('#settings-search-clear')
   const searchEmpty = workspace.querySelector<HTMLElement>('#settings-search-empty')
 
   let appSettings: AppSettings = loadSettings()
   let activePanel = 'account'
+  let suspended = false
   let pendingPanel = 'account'
 
   const isOpen = (): boolean => !workspace.hidden
@@ -73,6 +80,7 @@ if (workspace && trigger) {
   }
 
   bindSecretToggles(workspace)
+  window.addEventListener('blur', () => hideSecrets(workspace))
   initDropdownGlobalDismiss(workspace)
 
   const measureTopbarPill = (): void => {
@@ -91,6 +99,9 @@ if (workspace && trigger) {
     topbar.style.setProperty('--settings-topbar-width', `${Math.ceil(textWidth + labelPad + closeWidth + gap + padding)}px`)
   }
 
+  void document.fonts.ready.then(measureTopbarPill)
+  if (backButton) new ResizeObserver(measureTopbarPill).observe(backButton)
+
   const setTopbarLabel = (nextText: string): void => {
     if (!topbarLabel) return
     const current = topbarLabel.dataset.reelValue ?? topbarLabel.textContent?.trim() ?? ''
@@ -106,6 +117,7 @@ if (workspace && trigger) {
     const panelId = PANEL_ALIASES[rawPanelId] ?? rawPanelId
     const meta = PANEL_META[panelId]
     if (!meta) return
+    hideSecrets(workspace)
     activePanel = panelId
     workspace.dataset.activePanel = panelId
     delete workspace.dataset.searching
@@ -137,6 +149,7 @@ if (workspace && trigger) {
     emptyState: searchEmpty,
     heading,
     onSearchLabel: label => {
+      hideSecrets(workspace)
       if (!workspace.dataset.searching) {
         systemData.refreshStorageSize()
       }
@@ -160,6 +173,7 @@ if (workspace && trigger) {
     },
     showStatus,
     onResetAll: () => {
+      window.dispatchEvent(new CustomEvent('zipply:reset-interface'))
       agentTerminal.resetPromptDisplay()
       const defaultSwatch = workspace.querySelector<HTMLButtonElement>('.appearance-swatch[data-accent="#0088ff"]')
       if (defaultSwatch && defaultSwatch.ariaPressed !== 'true') defaultSwatch.click()
@@ -238,11 +252,11 @@ if (workspace && trigger) {
     pendingPanel = 'account'
   }
 
-  const openSettings = (panel = 'account'): void => {
+  const openSettings = (panel = activePanel): void => {
     pendingPanel = PANEL_ALIASES[panel] ?? panel
     if (isOpen()) {
       search.clear()
-      selectTab(pendingPanel)
+      selectTab(pendingPanel, true)
       return
     }
     window.dispatchEvent(new CustomEvent('zipply:set-section', { detail: { section: 'settings' } }))
@@ -256,7 +270,12 @@ if (workspace && trigger) {
 
   trigger.addEventListener('click', () => {
     if (isOpen()) closeSettings()
-    else openSettings('account')
+    else openSettings(suspended ? activePanel : 'account')
+  })
+  window.addEventListener('zipply:suspend-settings', () => {
+    if (!isOpen()) return
+    suspended = true
+    closeSettings()
   })
 
   backButton?.addEventListener('click', closeSettings)
@@ -264,17 +283,26 @@ if (workspace && trigger) {
 
   window.addEventListener('zipply:open-settings', event => {
     const detail = (event as CustomEvent<{ panel?: string }>).detail
-    openSettings(detail?.panel || 'account')
+    openSettings(detail?.panel)
   })
 
   window.addEventListener('zipply:section-change', event => {
     const section = (event as CustomEvent<{ section?: string }>).detail?.section
     if (section === 'settings') {
-      syncAllOnOpen(pendingPanel)
-      requestAnimationFrame(() => measureTopbarPill())
+      if (!suspended) syncAllOnOpen(pendingPanel)
+      else if (activePanel !== pendingPanel) {
+        search.clear()
+        selectTab(pendingPanel)
+      }
+      suspended = false
+      requestAnimationFrame(measureTopbarPill)
     } else {
+      hideSecrets(workspace)
       closeAllSettingsDropdowns()
-      search.clear()
+      if (!suspended) {
+        providersModels.discard()
+        search.clear()
+      }
     }
   })
 
@@ -283,7 +311,7 @@ if (workspace && trigger) {
   })
 
   window.addEventListener('keydown', event => {
-    if (!isOpen() || event.key !== 'Escape' || event.defaultPrevented) return
+    if (!isOpen() || event.isComposing || document.querySelector('dialog[open]') || event.key !== 'Escape' || event.defaultPrevented) return
     if (document.querySelector('#usage-card:popover-open')) return
     if (search.isActive()) {
       event.preventDefault()
@@ -292,7 +320,10 @@ if (workspace && trigger) {
     }
     const target = event.target as HTMLElement | null
     if (target && target.matches('input, textarea')) {
-      target.blur()
+      event.preventDefault()
+      const selected = tabs.find(tab => tab.ariaSelected === 'true')
+      if (selected) selected.focus()
+      else target.blur()
       return
     }
     event.preventDefault()

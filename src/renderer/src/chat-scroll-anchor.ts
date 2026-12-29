@@ -8,6 +8,7 @@ export function anchorChatFeedScroll(anchorEl: HTMLElement, mutate: () => Animat
 
   const beforeTop = anchorEl.getBoundingClientRect().top
   const syncAnchor = (): void => {
+    if (!feed.contains(anchorEl)) return
     const afterTop = anchorEl.getBoundingClientRect().top
     const delta = afterTop - beforeTop
     if (Math.abs(delta) > 0.25) {

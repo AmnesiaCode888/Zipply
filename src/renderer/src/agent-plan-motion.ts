@@ -1,8 +1,8 @@
+import { reducedMotion as reduced } from './motion-preference'
 import { anchorChatFeedScroll } from './chat-scroll-anchor'
 
 const easeOut = 'cubic-bezier(.18,.8,.24,1)'
 const easeSize = 'cubic-bezier(.32,.04,.22,1)'
-const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 
 function canMove(details: HTMLDetailsElement): boolean {
   return !reduced.matches && !document.hidden && details.isConnected && details.getClientRects().length > 0
@@ -16,15 +16,19 @@ function resize(panel: Element, from: number, opening: boolean, duration: number
 }
 
 export function bindPlanDisclosure(details: HTMLDetailsElement, summary: HTMLElement, panel: HTMLElement): void {
+  let openingMotion: Animation | undefined
   summary.addEventListener('click', event => {
     event.preventDefault()
     anchorChatFeedScroll(summary, () => {
       const opening = !details.open || details.hasAttribute('data-closing')
       const from = details.open ? panel.getBoundingClientRect().height : 0
-      for (const motion of panel.getAnimations()) {
-        if (motion.id === 'plan-size') motion.cancel()
+      openingMotion?.cancel()
+      openingMotion = undefined
+      for (const motion of panel.getAnimations({ subtree: !opening })) {
+        if (!opening || motion.id === 'plan-size') motion.cancel()
       }
       details.toggleAttribute('data-closing', !opening)
+      details.dispatchEvent(new CustomEvent('zipply:stage-toggle', { bubbles: true }))
       if (!canMove(details)) {
         details.open = opening
         details.removeAttribute('data-closing')
@@ -32,8 +36,10 @@ export function bindPlanDisclosure(details: HTMLDetailsElement, summary: HTMLEle
       }
       details.open = true
       const motion = resize(panel, from, opening, opening ? 275 : 205)
+      openingMotion = motion
       motion.onfinish = () => {
-        if (motion.playState !== 'finished') return
+        if (openingMotion !== motion || motion.playState !== 'finished') return
+        openingMotion = undefined
         details.open = opening
         details.removeAttribute('data-closing')
       }

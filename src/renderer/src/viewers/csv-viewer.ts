@@ -30,7 +30,7 @@ export function renderWorkspaceCsvViewer(
     nextOffsetBytes?: number
     readTextChunk?: (req: TextChunkQueryRequest) => Promise<WorkspaceFilesResult<TextChunkQueryResult>>
     onSaveText?: (nextText: string) => Promise<void>
-    onDirtyChange?: (dirty: boolean) => void
+    onDirtyChange?: (dirty: boolean, revision?: number) => void
   }
 ): void {
   let delimiter: CsvDelimiter = opts.defaultDelimiter ?? 'auto'
@@ -129,7 +129,7 @@ export function renderWorkspaceCsvViewer(
     saveBtn.type = 'button'
     saveBtn.className = 'ws-btn ws-btn-primary'
     saveBtn.textContent = 'Сохранить'
-    saveBtn.title = 'Сохранить изменения (Ctrl+S)'
+    saveBtn.title = document.documentElement.dataset.platform === 'darwin' ? 'Сохранить изменения (⌘S)' : 'Сохранить изменения (Ctrl+S)'
     saveBtn.disabled = true
 
     options.append(delRowBtn)
@@ -224,7 +224,7 @@ export function renderWorkspaceCsvViewer(
 
   const syncEditButtons = (): void => {
     if (!isEditable) return
-    opts.onDirtyChange?.(dirty)
+    opts.onDirtyChange?.(dirty, revision)
     delimSelect.disabled = dirty
     delimSelect.title = dirty ? 'Сначала сохраните изменения в таблице' : 'Разделитель столбцов'
     saveBtn.disabled = !dirty || saving
@@ -468,12 +468,13 @@ export function renderWorkspaceCsvViewer(
     render()
   })
 
-  copyCsvBtn.addEventListener('click', () => {
+  copyCsvBtn.addEventListener('click', async () => {
     const text = serializeCsvRows(parsed.rows, parsed.delimiter)
-    void navigator.clipboard.writeText(text).then(() => {
+    try {
+      await navigator.clipboard.writeText(text)
       copyCsvBtn.textContent = 'Скопировано'
-      window.setTimeout(() => { copyCsvBtn.textContent = 'Копировать CSV' }, 1500)
-    }).catch(() => {})
+    } catch { copyCsvBtn.textContent = 'Не удалось скопировать' }
+    window.setTimeout(() => { copyCsvBtn.textContent = 'Копировать CSV' }, 1500)
   })
 
   if (isEditable) {
@@ -485,6 +486,8 @@ export function renderWorkspaceCsvViewer(
       revision++
       selectedSourceRowIdx = parsed.rows.length - 1
       dirty = true
+      searchInput.value = searchQuery = ''
+      sort = null
       const bodyLen = hasHeaders ? parsed.rows.length - 1 : parsed.rows.length
       page = Math.max(0, Math.ceil(bodyLen / PAGE_LIMIT) - 1)
       render()

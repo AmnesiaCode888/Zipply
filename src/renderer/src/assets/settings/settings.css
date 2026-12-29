@@ -1,0 +1,150 @@
+/* Reuse the chat's window, title pill, sidebar and column geometry. */
+.settings-pane {
+  --prefs-list: var(--surface);
+  --prefs-active: var(--active-fill);
+  --prefs-field: light-dark(#fff, #161616);
+  --prefs-ink: var(--text-primary);
+  --prefs-button: light-dark(#ddd, #323232);
+  --button-fill: var(--accent);
+  --selection: var(--accent);
+  --selection-ink: var(--accent-text);
+  --separator: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 7%));
+  color: var(--prefs-ink);
+}
+.settings-pane, .settings-pane * { box-sizing: border-box; }
+.settings-pane .settings-tablist { margin-top: 6px; flex: 1; overscroll-behavior: contain; }
+.settings-pane .settings-tab {
+  display: flex;
+  min-height: 34px;
+  flex: none;
+  gap: 9px;
+  padding-inline: 11px;
+  font: 400 14px/20px var(--ui);
+  color: var(--text-primary);
+}
+.settings-pane .settings-tab:active { transform: none; background-color: var(--active-fill); }
+.settings-pane .settings-tab[aria-selected="true"] { font-weight: 500; background: var(--active-fill); }
+.settings-pane .settings-tab[aria-selected="true"]:focus {
+  background: var(--selection);
+  color: var(--selection-ink);
+}
+.settings-pane .settings-tab:focus-visible { outline: 1px solid currentColor; outline-offset: -2px; }
+.settings-pane .settings-tab:is([data-panel="general"],[data-panel="providers"],[data-panel="data"]) { margin-top: 9px; }
+.settings-pane .settings-topbar-label { color: var(--prefs-ink); }
+.settings-pane .settings-close:hover { color: var(--prefs-ink); }
+.settings-pane :is(.settings-header-title, .settings-panel-heading) { display: none; }
+.settings-pane .settings-header { grid-row: 1; justify-content: flex-end; padding: 0 0 10px; }
+.settings-pane .settings-content { grid-row: 3; overflow-wrap: anywhere; scroll-padding-block: 12px; }
+.settings-pane .settings-status { margin-block: 0 10px; }
+.settings-pane .settings-status:empty { display: none; }
+@media (min-width: 630px) {
+  .settings-pane .settings-header:not(:has(#settings-router-save:not([hidden]))) { display: none; }
+}
+@media (max-width: 629px) {
+  .settings-pane .settings-main { padding-top: 10px; }
+  .settings-pane .settings-header-actions { width: 100%; justify-content: space-between; gap: 5px; }
+  .settings-pane #settings-mobile-nav { display: inline-flex; }
+  .settings-pane .settings-header { padding-bottom: 6px; }
+}
+:root[data-scheme=light] .sidebar-sections-settings :is(.settings-search-input,.settings-search-clear) { color: var(--text-primary); }
+:where(.settings-pane) .settings-tab .ui-icon { display: none; }
+:where(.settings-pane) .settings-glyph { display: block; position: relative; flex: none; width: 19px; height: 19px; margin-inline: -1px; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-glyph::before { content: none; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab .settings-glyph {
+  background: var(--tile, #0879ee);
+  border-radius: 5.2px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 14%);
+}
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab[data-panel="themes"] { --tile: #161616; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab[data-panel="terminal"] { --tile: #222; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab:is([data-panel="general"], [data-panel="data"]) { --tile: #87878e; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab[data-panel="providers"] { --tile: #29292d; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab[data-panel="voice"] { --tile: #ea382e; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab[data-panel="agent"] { --tile: #097ac7; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab[data-panel="telegram"] { --tile: #048ad2; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-tab .settings-glyph svg { color: white; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-glyph rect { stroke: currentColor; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-glyph ellipse:nth-child(1) { stroke: #ff9225; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-glyph ellipse:nth-child(2) { stroke: #ff375f; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-glyph ellipse:nth-child(3) { stroke: #bf5af2; }
+:root[data-scheme="light"] :where(.settings-pane) .settings-glyph ellipse:nth-child(4) { stroke: #0adfff; }
+:root[data-scheme="dark"] :where(.settings-pane) .settings-glyph {
+  color: #0498ff;
+  border-radius: 5.2px;
+  background: linear-gradient(#505050, #3c3c3c 43%, #2d2d2d);
+  box-shadow: 0 .6px 1.3px #00000052;
+}
+:where(.settings-pane) .settings-glyph::before {
+  content: "";
+  position: absolute;
+  inset: .9px;
+  border-radius: 4.3px;
+  background: linear-gradient(#343434, #141414);
+}
+:where(.settings-pane) .settings-glyph svg { display: block; position: relative; width: 100%; height: 100%; }
+:where(.settings-pane) .settings-tab[data-panel="general"] svg { color: #999a9f; }
+:where(.settings-pane) .settings-tab:is([data-panel="themes"],[data-panel="terminal"]) svg { color: #fcfcfc; }
+:where(.settings-pane) .settings-tab[data-panel="agent"] svg { color: #38cced; }
+:where(.settings-pane) .settings-tab[data-panel="data"] svg { color: #b4b4b9; }
+:where(.settings-pane) .settings-status {
+  grid-row: 2;
+  border-radius: 10px;
+  padding: 7px 10px;
+  font: 400 12px/17px var(--ui);
+  color: var(--text-secondary);
+  background: var(--hover-fill);
+  max-height: 18dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+:where(.settings-pane) .settings-status[data-state="error"], :where(.settings-pane) .desktop-appearance-error, :where(.settings-pane) .appearance-save-status { color: var(--negative); }
+:where(.settings-pane) .settings-status[data-state="success"] { color: var(--positive); }
+:where(.settings-pane) .settings-content-inner, :where(.settings-pane) .settings-panel { gap: 11px; min-width: 0; }
+:where(.settings-pane) .settings-content-inner { overflow-wrap: anywhere; }
+:where(.settings-pane) .settings-card, :where(.settings-pane) .settings-row-group {
+  background: var(--prefs-list);
+  border-radius: var(--window-panel-radius);
+  padding: 0 13px;
+  min-width: 0;
+  gap: 0;
+  box-shadow: none;
+}
+:where(.settings-pane) .settings-card:has(> .settings-row-group) { background: transparent; padding: 0; }
+:where(.settings-pane) .settings-card:has(> .settings-row-group) > .settings-card-title { padding: 9px 3px 8px; }
+:where(.settings-pane) :is(.settings-card,.settings-row-group) > :is(.settings-row,.settings-card-header-row,.settings-key-header,.settings-actions) {
+  padding-block: 9px;
+  min-height: 42px;
+  gap: 8px 12px;
+}
+:where(.settings-pane) :is(.settings-card,.settings-row-group) > .settings-row:not([hidden],[data-search-hidden]) ~ .settings-row {
+  box-shadow: inset 0 var(--pixel) var(--separator);
+}
+:where(.settings-pane) .settings-card-title {
+  color: var(--prefs-ink);
+  padding: 12px 0 5px;
+  font: 600 14px/20px var(--ui);
+  letter-spacing: -.11px;
+}
+:where(.settings-pane) .settings-card-header-row .settings-card-title, :where(.settings-pane) .settings-key-header .settings-card-title { padding: 0; }
+:where(.settings-pane) .settings-row { flex-wrap: wrap; min-width: 0; }
+:where(.settings-pane) .settings-row:not(.settings-row-stacked) { flex-direction: row; align-items: center; }
+:where(.settings-pane) .settings-row-info { flex: 1; min-width: min(115px, 100%); }
+:where(.settings-pane) .settings-row-label { font: 400 14px/20px var(--ui); color: var(--prefs-ink); }
+:where(.settings-pane) .settings-row-desc, :where(.settings-pane) .settings-access-hint, :where(.settings-pane) .settings-stub-note, :where(.settings-pane) .settings-prompt-path {
+  color: var(--text-secondary);
+  font: 400 12px/16px var(--ui);
+  background: none;
+  padding: 0;
+  margin: 2px 0 0;
+}
+:where(.settings-pane) .settings-panel-section-label { color: inherit; margin: 8px 0 0; font: 600 14px/19px var(--ui); }
+.settings-workspace.settings-pane[data-searching] .interface-sample { display: none; }
+:where(.settings-pane) .settings-search-empty { padding: 18px 0; color: var(--text-secondary); font: inherit; }
+
+/* Unlike a transient chat list, settings categories occupy their own column. */
+@media (min-width: 630px) {
+  body[data-section="settings"][data-sidebar-open] .sidebar {
+    --panel-available-width: calc(100vw - 368px);
+    inline-size: var(--panel-width);
+  }
+}

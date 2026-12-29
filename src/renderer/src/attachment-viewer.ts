@@ -1,3 +1,4 @@
+import { reducedMotion } from './motion-preference'
 export interface LightboxItem {
   id?: string
   name: string
@@ -97,7 +98,7 @@ export function createLightboxViewportController(count: number, initialIndex = 0
   }
 }
 
-let activeClose: (() => void) | null = null
+const activeClose = new WeakMap<Document, () => void>()
 
 export function openMediaLightbox(
   items: readonly LightboxItem[],
@@ -105,9 +106,10 @@ export function openMediaLightbox(
   originEl?: HTMLElement
 ): { close: () => void } {
   if (!items.length) return { close: () => {} }
-  activeClose?.()
 
   const initialOrigin = items[Math.max(0, Math.min(items.length - 1, initialIndex))]?.originEl ?? originEl
+  const document = initialOrigin?.ownerDocument ?? window.document
+  activeClose.get(document)?.()
   const originRect = initialOrigin?.getBoundingClientRect()
   const controller = createLightboxViewportController(items.length, initialIndex)
   const dialog = document.createElement('dialog')
@@ -460,14 +462,18 @@ export function openMediaLightbox(
     video.pause()
     video.removeAttribute('src')
     video.load()
-    if (activeClose === close) activeClose = null
+    if (activeClose.get(document) === close) activeClose.delete(document)
+    document.defaultView?.removeEventListener('pagehide', close)
     document.removeEventListener('keydown', onKeyDown, true)
     if (typeof dialog.close === 'function' && dialog.open) dialog.close()
     dialog.remove()
   }
-  activeClose = close
+  activeClose.set(document, close)
+  document.defaultView?.addEventListener('pagehide', close, { once: true })
 
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
+    if ((event.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]') && event.key !== 'Escape') return
     const isVideo = items[controller.getState().index]?.kind === 'video'
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -576,8 +582,7 @@ export function openMediaLightbox(
 
   loadCurrentItem()
 
-  const prefersReducedMotion =
-    typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  const prefersReducedMotion = reducedMotion.matches
   const activeItem = items[controller.getState().index]
   const isInitialVideo = activeItem?.kind === 'video'
   const canExpandFromOrigin = Boolean(originRect && originRect.width > 0 && originRect.height > 0 && !prefersReducedMotion)

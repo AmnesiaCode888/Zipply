@@ -1,3 +1,4 @@
+import { expandsAccess, confirmAccess } from '../access'
 import {
   normalizeTerminalCursorStyle,
   normalizeTerminalCwdMode,
@@ -283,8 +284,14 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
     void refreshDetectedShells()
   }
 
-  bindSegmentGroup(accessGroup, value => {
+  bindSegmentGroup(accessGroup, async value => {
     if (!ACCESS_MODES.has(value as AccessMode)) return
+    const previous = getAppSettings().accessMode
+    if (previous === value) return
+    if (expandsAccess(previous, value as AccessMode)) {
+      selectSegment(accessGroup, previous)
+      if (!await confirmAccess(value as AccessMode) || root.hidden || getAppSettings().accessMode !== previous) return
+    }
     const next = { ...getAppSettings(), accessMode: value as AccessMode }
     if (!commitSettings(next)) { sync(); return }
     sync()
