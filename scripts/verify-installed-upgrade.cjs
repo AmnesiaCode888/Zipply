@@ -67,6 +67,7 @@ function fakeAccount() {
       return send({ id: 'release-upgrade-test', displayName: 'Release Test Account' })
     }
     if (route === '/api/code/models') return send({ data: [] })
+    if (route === '/api/oauth/apps/zipply-code/update') return send({ autoDownload: false })
     if (route === '/api/auth/me/limits/history') return send({ days: [] })
     return send({}, 404)
   })
@@ -110,11 +111,15 @@ async function run(currentDir, latestVersion) {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const origin = 'http://127.0.0.1:' + server.address().port
+    const appearance = { scale: 105, accent: '#23ac56' }
     const signIn = async page => {
       const state = await page.evaluate(() => window.api.auth.signInDevice())
       assert.equal(state.sessionStatus, 'authenticated')
       assert.equal(state.profile?.id, 'release-upgrade-test')
       assert.deepEqual(await page.evaluate(data => window.api.workspace.saveSession(data), chat), { success: true })
+      const stored = await page.evaluate(value => window.api.storage.set('zipply_appearance_v1', JSON.stringify(value)), appearance)
+      assert.equal(stored.ok, true)
+      await page.evaluate(() => window.api.updates.setPreferences({ autoDownload: false, autoInstallOnQuit: false }))
     }
     if (platform === 'darwin' && process.env.PREVIOUS_MAC_PACKAGE) {
       const old = await install(process.env.PREVIOUS_MAC_PACKAGE, location, platform, false)
@@ -136,6 +141,12 @@ async function run(currentDir, latestVersion) {
       const saved = await page.evaluate(() => window.api.workspace.initializeSessions(null))
       const restored = saved.sessions.find(session => session.id === 'release-upgrade-chat')
       assert.deepEqual(restored?.messages, chat.messages)
+      const stored = await page.evaluate(() => window.api.storage.get('zipply_appearance_v1'))
+      assert.deepEqual(JSON.parse(stored.value), appearance)
+      const updates = await page.evaluate(() => window.api.updates.getState())
+      assert.equal(updates.currentVersion, latestVersion)
+      assert.equal(updates.autoDownload, false)
+      assert.equal(updates.autoInstallOnQuit, false)
       assert.equal(auth.starts, 1, 'The app requested a new login during the upgrade')
     })
   } finally {
