@@ -83,7 +83,8 @@ test('tool validates dates and delays, cancels a task by ID and refuses a change
   store.cancel('chat-a', local.id)
 
   const second = (await call({ ...create, delay_seconds: 1 })).data
-  const differentWorkspace = await fs.mkdir(path.join(workspace, 'other'), { recursive: true })
+  const differentWorkspace = path.join(workspace, 'other')
+  await fs.mkdir(differentWorkspace, { recursive: true })
   now += 1_000
   assert.throws(() => store.claim('chat-a', second.id, differentWorkspace), /папка чата изменилась/)
   assert.match(store.list('chat-a')[0].blockedReason, /папка чата изменилась/)

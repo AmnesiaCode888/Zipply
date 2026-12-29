@@ -45,7 +45,7 @@ public static class ZipplyProcessJob {
 '@
 $zipplyProcessJob = [ZipplyProcessJob]::Attach()
 } catch {
-  Write-Error "Не удалось подготовить управление деревом процессов: $_"
+  [Console]::Error.WriteLine("Не удалось подготовить управление деревом процессов: $_")
   exit 1
 }
 $zipplyProcessExit = 0

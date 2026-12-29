@@ -1,4 +1,4 @@
-const { test } = require('node:test')
+const { test, before } = require('node:test')
 const assert = require('node:assert/strict')
 const { buildSync } = require('esbuild')
 const Module = require('node:module')
@@ -9,7 +9,44 @@ const workspace = require('./sandbox-workspace.cjs').createSandboxWorkspace()
 
 function load(file) { const r = buildSync({ entryPoints: [file], bundle: true, platform: 'node', format: 'cjs', write: false, packages: 'external' }); const m = new Module(path.resolve(file), module); m.filename = path.resolve(file); m.paths = module.paths; m._compile(r.outputFiles[0].text, m.filename); return m.exports }
 
-test('long running process can be polled across requests and stopped only by its owner', async () => {
+// Hosted Windows runners can lack the nested-job privilege available on real desktop Windows.
+// Probe through the exact restricted process path; only a proven fail-closed privilege
+// error on GitHub Actions permits skipping the host-dependent integration scenarios.
+let unavailableWindowsJob = false
+before(async () => {
+  if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true') return
+  const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
+  const manager = new ProcessManager()
+  const owner = { senderId: 1, sessionId: 'ci-capability', workspace }
+  const sentinel = 'ZIPPLY_CI_JOB_EXECUTED'
+  const encoded = Buffer.from(sentinel).toString('base64')
+  try {
+    const started = await manager.start(owner, 'probe', `node -e "console.log(Buffer.from('${encoded}','base64').toString('utf8'))"`, workspace)
+    let cursor = 0, output = '', last
+    for (let i = 0; i < 30; i++) {
+      last = await manager.poll(owner, started.id, cursor, 1000)
+      output += last.output; cursor = last.cursor
+      if (['exited', 'failed'].includes(last.status) && !last.output) break
+    }
+    assert.ok(last && ['exited', 'failed'].includes(last.status), 'Windows sandbox probe did not terminate')
+    const executed = output.split(/\r?\n/).some(line => line.trim() === sentinel)
+    if (executed) assert.equal(last.exitCode, 0)
+    else {
+      assert.notEqual(last.exitCode, 0, 'sandbox failed open')
+      assert.match(output, /A required privilege is not held by the client/i, 'unexpected failure in the Windows sandbox probe')
+      unavailableWindowsJob = true
+    }
+  } finally { await manager.shutdown() }
+})
+
+function processTest(name, run) {
+  test(name, async t => {
+    if (unavailableWindowsJob) return t.skip('Hosted Windows runner lacks the nested-job privilege; fail-closed probe passed')
+    await run(t)
+  })
+}
+
+processTest('long running process can be polled across requests and stopped only by its owner', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
   const manager = new ProcessManager()
   const owner = { senderId: 1, sessionId: 'chat-a', workspace }
@@ -27,7 +64,7 @@ test('long running process can be polled across requests and stopped only by its
   } finally { await manager.shutdown() }
 })
 
-test('request cancellation stops only processes started during that request', async () => {
+processTest('request cancellation stops only processes started during that request', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
   const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   const command = `node -e "setInterval(()=>{},1000)"`
@@ -40,7 +77,7 @@ test('request cancellation stops only processes started during that request', as
   } finally { await manager.shutdown() }
 })
 
-test('concurrent stop calls share the same termination', async () => {
+processTest('concurrent stop calls share the same termination', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
   const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
@@ -50,7 +87,7 @@ test('concurrent stop calls share the same termination', async () => {
   } finally { await manager.shutdown() }
 })
 
-test('poll paginates large output without advancing past unread characters', async () => {
+processTest('poll paginates large output without advancing past unread characters', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts')
   const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   const expected = 'x'.repeat(50000) + '\n' + 'line\n'.repeat(400)
@@ -67,7 +104,7 @@ test('poll paginates large output without advancing past unread characters', asy
   } finally { await manager.shutdown() }
 })
 
-test('UTF-8 characters split between stream chunks are reconstructed', async () => {
+processTest('UTF-8 characters split between stream chunks are reconstructed', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-process-')); const script = path.join(dir, 'unicode.js')
   try {
@@ -78,7 +115,7 @@ test('UTF-8 characters split between stream chunks are reconstructed', async () 
   } finally { await manager.shutdown(); await fs.rm(dir, { recursive: true, force: true }) }
 })
 
-test('retained completed processes have a fixed upper bound', async () => {
+processTest('retained completed processes have a fixed upper bound', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
     for (let i = 0; i < 25; i++) {
@@ -90,7 +127,7 @@ test('retained completed processes have a fixed upper bound', async () => {
   } finally { await manager.shutdown() }
 })
 
-test('a failing process reports its nonzero exit code', async () => {
+processTest('a failing process reports its nonzero exit code', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
     const started = await manager.start(owner, 'req', 'node -e "process.exit(7)"', workspace); let cursor = 0, final
@@ -99,7 +136,7 @@ test('a failing process reports its nonzero exit code', async () => {
   } finally { await manager.shutdown() }
 })
 
-test('stopping a shell also terminates its running child', async () => {
+processTest('stopping a shell also terminates its running child', async () => {
   const { ProcessManager } = load('src/main/agent/services/ProcessManager.ts'); const manager = new ProcessManager(); const owner = { senderId: 1, sessionId: 'chat', workspace }
   try {
     const started = await manager.start(owner, 'req', 'node -e "console.log(process.pid);setInterval(()=>{},1000)"', workspace)
