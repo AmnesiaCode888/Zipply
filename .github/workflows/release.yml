@@ -16,6 +16,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test-windows:
+    name: Windows candidate tests
+    if: github.ref == 'refs/heads/release/desktop-0.2.9.5'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Test Windows candidate
+        shell: pwsh
+        run: |
+          # Avoid mixing the runner's 8.3 TEMP alias with canonical project paths.
+          $tempPath = node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())"
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $tempPath -PathType Container)) { throw "Invalid temp path" }
+          $env:TEMP = $env:TMP = $tempPath
+          npm test
+
   build:
     name: Build (${{ matrix.os }})
     timeout-minutes: 45
@@ -60,25 +83,6 @@ jobs:
           if ($release -match '^\d+\.\d+\.\d+\.(\d+)$') {
             "BUILD_NUMBER=$($Matches[1])" >> $env:GITHUB_ENV
           }
-
-      - name: Use canonical paths for Windows test workspaces
-        id: windows_tests
-        if: github.ref == 'refs/heads/release/desktop-0.2.9.5' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # os.tmpdir() can otherwise return an 8.3 alias while realpath returns the long path.
-          $tempPath = node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())"
-          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $tempPath -PathType Container)) { throw "Invalid temp path" }
-          "TEMP=$tempPath" >> $env:GITHUB_ENV
-          "TMP=$tempPath" >> $env:GITHUB_ENV
-
-      - name: Test Windows candidate
-        if: steps.windows_tests.outcome == 'success'
-        run: npm test
-
-      - name: Test Windows user interface
-        if: "!cancelled() && steps.windows_tests.outcome == 'success'"
-        run: node --test --test-concurrency=1 tests/e2e/*.test.cjs
 
       - name: Build installers (tag release)
         id: installers
@@ -171,6 +175,13 @@ jobs:
             node scripts/verify-installed-upgrade.cjs dist
           fi
 
+      - name: Test Windows user interface
+        if: github.ref == 'refs/heads/release/desktop-0.2.9.5' && runner.os == 'Windows'
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: node --test --test-concurrency=1 tests/e2e/*.test.cjs
+
       - name: Stage release assets
         if: github.ref == 'refs/heads/release/desktop-0.2.9.5' || startsWith(github.ref, 'refs/tags/v') && steps.installers.outputs.mac_unsigned != 'true'
         uses: actions/upload-artifact@v4
@@ -203,7 +214,7 @@ jobs:
 
   candidate:
     name: Verify candidate assets without publishing
-    needs: build
+    needs: [build, test-windows]
     if: github.ref == 'refs/heads/release/desktop-0.2.9.5'
     runs-on: ubuntu-latest
     steps:
