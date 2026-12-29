@@ -20,6 +20,8 @@ Use uncensored models through **Zipply Cloud**. The desktop agent edits project 
 
 ## Your first Zipply API request
 
+**Uncensored AI models via Zipply API.** Open the [request builder](https://zipply.my/tools/uncensored-api?utm_source=github&utm_medium=referral&utm_campaign=api_builder_en) or run `node examples/zipply-api/models.mjs` from the project root (Node.js 18+). The [example](examples/zipply-api/models.mjs) lists chat models tagged `uncensored` and links to a code sample for each model. Browsing the catalog is free and requires no key.
+
 Open the API dashboard, select **Overview and keys → Create key**, and set the `ZIPPLY_API_KEY` environment variable. Keep the key out of your repository. Run **one** command from the project root. Each call uses API balance.
 
 ```bash
