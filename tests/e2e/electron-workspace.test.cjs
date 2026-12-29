@@ -67,6 +67,21 @@ async function project(t) {
     await page.locator('.chat-workspace').evaluate(async workspace => {
       const transitions = workspace.getAnimations().filter(animation => animation instanceof CSSTransition)
       await Promise.allSettled(transitions.map(animation => animation.finished))
+      // Revealing the source message can still scroll after the panel has opened.
+      // Let queued scroll and resize events settle before clicking the menu trigger.
+      await new Promise(resolve => {
+        let stable = 0
+        const reset = () => { stable = 0 }
+        window.addEventListener('scroll', reset, true)
+        window.addEventListener('resize', reset)
+        const frame = () => {
+          if (++stable < 4) return requestAnimationFrame(frame)
+          window.removeEventListener('scroll', reset, true)
+          window.removeEventListener('resize', reset)
+          resolve()
+        }
+        requestAnimationFrame(frame)
+      })
     })
     await page.locator('.work-group[data-current] ' + action).click()
     await page.locator('.zipply-menu-item').getByText(label, { exact: true }).click()

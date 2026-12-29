@@ -95,6 +95,9 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     env: { ...process.env, ZIPPLY_E2E_ROOT: profile, XDG_DATA_HOME: profile }
   })
   let app = await launch()
+  // A text delta can be visible while the turn is still active. Closing then
+  // opens a quit confirmation, and reloading then can interrupt persistence.
+  const waitForIdle = page => page.locator('.composer-input[aria-label="Сообщение"]').waitFor({ timeout: 8000 })
   const send = async (page, text, approve = true) => {
     const composer = page.locator('.composer-input')
     await composer.fill(text)
@@ -116,9 +119,11 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     assert.equal(scheduledRequests.length, 0)
     busyResponse()
     await page.getByText('Первое напоминание', { exact: true }).waitFor()
+    await waitForIdle(page)
 
     await send(page, 'Запланируй второе напоминание')
     await page.getByText('Второе задание сохранено', { exact: true }).waitFor()
+    await waitForIdle(page)
     await app.close()
     app = await launch()
     page = await app.firstWindow()
@@ -137,7 +142,7 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     ])
     assert.ok(scheduledRequests.every(request => !request.tools.some(tool => tool.function.name === 'schedule_task')))
     assert.equal(await page.locator('.chat-message-user').filter({ hasText: 'Отложенная задача' }).count(), 0)
-    await page.waitForFunction(() => document.querySelector('.composer-input').placeholder !== 'Добавьте уточнение…')
+    await waitForIdle(page)
     const played = []
     await page.exposeBinding('recordNotificationSound', (_source, url, time) => played.push({ name: path.posix.basename(new URL(url).pathname), time }))
     await page.addInitScript(observeNotificationSounds)
@@ -168,6 +173,7 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     await page.getByText('Напоминание. Время вышло.', { exact: true }).waitFor()
     assert.equal(requestTails.length - requestCount, 2)
     assert.equal(await page.locator('.chat-turn').last().locator('.chat-message-user, .activity-stage, .approval-card').count(), 0)
+    await waitForIdle(page)
     await page.reload()
     await page.getByText('Напоминание. Время вышло.', { exact: true }).waitFor()
     await page.evaluate(() => window.api.agent.onNotificationSound(sound => window.recordNotificationTrigger(sound, performance.now())))
@@ -186,6 +192,7 @@ test('scheduled turns wait for idle, survive restart, and deliver plain reminder
     assert.ok(played[1].time - triggered[1].time < 500)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show())
     await page.getByText('Ответ готов.', { exact: true }).waitFor()
+    await waitForIdle(page)
   } finally {
     await app.close()
   }
