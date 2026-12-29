@@ -477,7 +477,7 @@ export class AgentRunner {
         source = [...messages.slice(1, batchStart), ...(calls?.length ? [{ ...assistant, tool_calls: calls }, ...results] : [])]
       }
       return {
-        ...(includesResponse && config.resumePartialText ? { partialText: null } : {}),
+        ...(includesResponse && (config.resumePartialText || config.trackOperation) ? { partialText: null } : {}),
         ...(includesResponse && config.trackOperation ? { pendingOperation: null } : {}),
         history: toSavedHistory(source.filter(message => !isInternalContextMessage(message))),
         taskState: { ...taskSnapshot(), recentAttempts: [...recentStepFingerprints], exploration: exploration.snapshot(), stageSnapshot: stages.snapshot() },
@@ -1106,6 +1106,13 @@ export class AgentRunner {
             {
               ...effectiveChatConfig,
               ...generationHooks(modelMessages, true),
+              // An auth refresh or status lookup can outlive the process. Persist only
+              // text actually shown to the user, once per interruption, before polling.
+              beforeOperationRecovery: async () => {
+                if (journaled && draft.visible && !draft.hasProposal && !abortedBySteer) {
+                  await config.onRunCheckpoint?.({ ...checkpoint(), partialText: draft.partial })
+                }
+              },
               ...(parentBlackboard && sessionId ? { sessionId: sessionId + ':' + agentRunId } : {}),
               backgroundRequest: Boolean(parentBlackboard || config.backgroundRequest),
               ...(modelOverride ? { model: modelOverride, contextLength: requestLimit } : {}),

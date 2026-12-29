@@ -974,6 +974,7 @@ test('manual stop preserves visible text, repeated pauses and one complete assis
 
 for (const failure of ['truncated stream', 'stream exception']) {
   test('resume appends only the missing answer after a ' + failure, async t => {
+    let beforeLookup
     const { dir } = await fixture(t)
     const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
     const journal = new RunJournalStore(dir)
@@ -987,7 +988,10 @@ for (const failure of ['truncated stream', 'stream exception']) {
           const first = 'data: {"choices":[{"delta":{"content":"Привет"}}]}\n\n'
           return new Response(first + (failure === 'stream exception' ? 'data: {bad}\n\n' : ''))
         }
-        if (calls.length === 2) return new Response(null, {status:403})
+        if (calls.length === 2) {
+          beforeLookup = await journal.load('chat')
+          return new Response(null, {status:403})
+        }
         return Response.json({status:'confirmed', answer:'Привет, мир!'})
       }
     }) }, journal)
@@ -995,6 +999,10 @@ for (const failure of ['truncated stream', 'stream exception']) {
     const base = { sessionId:'chat', settings:{workspacePath:dir}, history }
     await service.execute(sender, { ...base, requestId:'first' })
     const record = await journal.load('chat')
+    assert.equal(beforeLookup.status, 'running')
+    assert.equal(beforeLookup.pendingOperation, calls[0][1])
+    assert.equal(beforeLookup.partialText, 'Привет')
+    assert.deepEqual(beforeLookup.history, history)
     assert.equal(record.partialText, 'Привет')
     assert.deepEqual(record.history, history)
     assert.ok(record.pendingOperation)

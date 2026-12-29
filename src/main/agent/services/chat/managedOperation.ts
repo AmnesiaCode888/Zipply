@@ -102,6 +102,7 @@ export class ManagedOperation {
     if (!config.requestTransport) {
       throw Object.assign(new Error('Нельзя проверить прошлый запрос. Автоматический повтор остановлен.'), { permanent: true })
     }
+    if (!config.backgroundRequest && !config.recoverSummary && prefix) await config.beforeOperationRecovery?.()
     const pending = !config.backgroundRequest && config.trackOperation && config.onOperationPending
     const prior = await checkOperation(config.requestTransport, config.baseUrl || ZIPPLY_CODE_API_BASE_URL,
       this.key, signal ?? new AbortController().signal, undefined, {

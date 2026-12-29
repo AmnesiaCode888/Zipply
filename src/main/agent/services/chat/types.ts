@@ -19,6 +19,7 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   cacheAccount?: string
   billing?: { id: string; source: 'plan' | 'balance' | `overage:${string}` }
   trackOperation?: (id: string | null) => Promise<void>
+  beforeOperationRecovery?: () => Promise<void>
   onOperationPending?: (summary: boolean) => void
   backgroundRequest?: boolean
   recoverSummary?: boolean
