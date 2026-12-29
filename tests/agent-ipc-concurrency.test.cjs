@@ -20,7 +20,7 @@ function harness(options = {}) {
   const original = Module._load
   try {
     Module._load = function (id, ...args) {
-      if (['../agent/core/journalSteers', '../agent/core/RunAccess', '../agent/core/TeamExecution',
+      if (['../agent/core/RunJournal', '../agent/core/journalSteers', '../agent/core/RunAccess', '../agent/core/TeamExecution',
         '../agent/core/HarnessExperiments', '../agent/core/TurnMessages'].includes(id)) {
         const file = path.resolve('src/main/agent/core', path.basename(id) + '.ts')
         if (!coreBundles.has(id)) coreBundles.set(id, require('esbuild').buildSync({

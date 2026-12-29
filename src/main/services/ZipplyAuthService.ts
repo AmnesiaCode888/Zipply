@@ -47,6 +47,7 @@ interface DiscoveryMetadata {
 }
 
 interface AuthCachePayload {
+  turnRecovery?: boolean
   authMode?: AuthMode
   profile?: ZipplyUserProfile | null
   avatarVersion?: number
@@ -184,6 +185,51 @@ export class ZipplyAuthService extends EventEmitter {
       models: Array.isArray(cache.models) ? normalizeCodeModelsResponse({ data: cache.models }) : [],
       modelsFetchedAt: typeof cache.modelsFetchedAt === 'number' ? cache.modelsFetchedAt : null,
       lastError: null
+    }
+    this.supportsTurns = cache.turnRecovery === true && !!cache.profile
+    if (tokens && cache.profile) queueMicrotask(() => void this.flushStops())
+  }
+
+  public supportsTurns = false
+  private flushingStops = false
+  private stopRetry?: NodeJS.Timeout
+  private disposed = false
+  private pendingStops(): {account:string; key:string}[] {
+    const raw = this.deps.secrets.get('zipply.operationStops')
+    return raw ? JSON.parse(raw) : []
+  }
+
+  public cancelTurn(account: string, key: string): void {
+    const stops = this.pendingStops()
+    if (!stops.some(item => item.account === account && item.key === key))
+      this.deps.secrets.set('zipply.operationStops', JSON.stringify([...stops, {account,key}]))
+    void this.flushStops()
+  }
+
+  private async flushStops(): Promise<void> {
+    const account = this.cachedState.profile?.id
+    if (!account || this.flushingStops || this.disposed) return
+    clearTimeout(this.stopRetry)
+    this.flushingStops = true
+    let retry = false
+    try {
+      for (const stop of this.pendingStops()) {
+        if (stop.account !== String(account) || this.cachedState.profile?.id !== account) continue
+        retry = true
+        const res = await this.createAuthorizedFetch()(`${this.apiBaseUrl}/api/code/operation/cancel`, {
+          method:'POST', headers:{'Idempotency-Key':stop.key}, signal:AbortSignal.timeout(8000)
+        })
+        if (!res.ok || !(await res.json() as {accepted?:boolean}).accepted) return
+        const rest = this.pendingStops().filter(s => s.account !== stop.account || s.key !== stop.key)
+        this.deps.secrets.set('zipply.operationStops', rest.length ? JSON.stringify(rest) : '')
+        retry = false
+      }
+      retry = this.pendingStops().some(s => s.account === String(this.cachedState.profile?.id))
+    } catch { /* Keep offline cancellations in the secret store. */ }
+    finally {
+      this.flushingStops = false
+      if (retry && !this.disposed)
+        this.stopRetry = setTimeout(() => void this.flushStops(), 10000).unref()
     }
   }
 
@@ -846,6 +892,7 @@ export class ZipplyAuthService extends EventEmitter {
       const models = normalizeCodeModelsResponse(payload)
       const list = Array.isArray(payload) ? payload : payload?.data
       if (epoch === this.sessionEpoch && (models.length > 0 || (Array.isArray(list) && list.length === 0))) {
+        this.supportsTurns = (payload as {recovery?: string})?.recovery === 'turn-v2'
         this.updateState({ models, modelsFetchedAt: Date.now(), lastError: null })
       }
       return this.getState()
@@ -876,6 +923,8 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   public dispose(): void {
+    this.disposed = true
+    clearTimeout(this.stopRetry)
     this.sessionEpoch++
     this.cancelSignIn()
   }
@@ -1149,6 +1198,7 @@ export class ZipplyAuthService extends EventEmitter {
       limitsFetchedAt: state.limitsFetchedAt,
       history: state.history ?? null,
       models: state.models,
+      turnRecovery: this.supportsTurns,
       modelsFetchedAt: state.modelsFetchedAt
     }
     try { this.deps.storage.set(AUTH_CACHE_STORAGE_KEY, JSON.stringify(payload)) } catch {}
@@ -1156,6 +1206,8 @@ export class ZipplyAuthService extends EventEmitter {
 
   private updateState(patch: Partial<ZipplyAuthState>): void {
     this.cachedState = { ...this.cachedState, ...patch }
+    if (patch.profile === null) this.supportsTurns = false
+    if (patch.profile) void this.flushStops()
     this.writeCache(this.cachedState)
     this.emit('state-changed', this.getState())
   }

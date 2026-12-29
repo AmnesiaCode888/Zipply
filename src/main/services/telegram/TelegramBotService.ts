@@ -195,7 +195,7 @@ export class TelegramBotService {
     this.pollPromise = undefined
     this.client = undefined
     for (const bridge of this.activeBridges.values()) {
-      bridge.requestStop()
+      bridge.requestStop(false)
       bridge.destroy()
     }
     this.activeBridges.clear()
@@ -913,8 +913,8 @@ export class TelegramBotService {
       requestId,
       sessionId: session.id,
       mirrorSink: this.deps.getLiveWebContents,
-      onCancelRequested: () => {
-        this.deps.runs.cancel(bridge.id, requestId)
+      onCancelRequested: manual => {
+        this.deps.runs.cancel(bridge.id, requestId, manual ? 'stop' : undefined)
       },
       onPromptFailed: (kind, id) => {
         const owner = { senderId: bridge.id, requestId }

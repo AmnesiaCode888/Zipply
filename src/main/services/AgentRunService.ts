@@ -18,7 +18,7 @@ import type { SandboxAccessMode } from '../../shared/sandbox'
 import { isAgentProfileId } from '../../shared/agentProfiles'
 import { repeatsPendingTurn } from '../agent/core/journalHistory'
 import { newSteer, steerPayload, versionSteer, type JournalSteer } from '../agent/core/journalSteers'
-import type { JournalReconciliation, RunJournalRecord, RunJournalStore } from '../agent/core/RunJournal'
+import { identifyCalls, type JournalReconciliation, type RunJournalRecord, type RunJournalStore } from '../agent/core/RunJournal'
 import type { WorkspaceChangesService } from './changes/WorkspaceChangesService'
 import type { AgentEventSink, AgentInteractionBroker } from '../ipc/AgentInteractionBroker'
 import type { ScheduledTaskStore } from './ScheduledTaskStore'
@@ -136,6 +136,11 @@ export class AgentRunService {
       disableStreamUsage: _ignoredDisableStreamUsage,
       redactTerminalSecrets: _ignoredRedactTerminalSecrets,
       requestTransport: _ignoredTransport,
+      restoredTurn: _ignoredTurn,
+      restoredBatch: _ignoredBatch,
+      turnRecovery: _ignoredRecovery,
+      currentAccount: _ignoredAccountGuard,
+      cancelTurn: _ignoredCancel,
       tavilyKey: _ignoredTavilyKey,
       mcpServersSummary: _ignoredMcpServersSummary,
       ...safeRendererSettings
@@ -230,7 +235,9 @@ export class AgentRunService {
     const onSenderDestroyed = (): void => controller.abort(RENDERER_INTERRUPTED)
     sender.once('destroyed', onSenderDestroyed)
 
-    try { fs.mkdirSync(workspacePath, { recursive: true }) } catch {}
+    if (!resume?.record.operationOwner) {
+      try { fs.mkdirSync(workspacePath, { recursive: true }) } catch {}
+    }
     const journal = typeof sessionId === 'string' && sessionId ? this.journal : undefined
     const checkpointId = resume?.record.checkpointId || resume?.record.requestId || requestId
     let lastSummary: AgentRunSummary | undefined
@@ -308,6 +315,14 @@ export class AgentRunService {
     try {
       if (controller.signal.aborted && !wasStoppedByUser(controller.signal)) return
       // Even an immediate Stop needs a resumable request before any async setup.
+      let restoredTurn: ChatConfig['restoredTurn']
+      let activeKey: string | null = null
+      controller.signal.addEventListener('abort', () => {
+        if (activeKey && wasStoppedByUser(controller.signal) && runSettings.cacheAccount) {
+          try { runSettings.cancelTurn?.(runSettings.cacheAccount, activeKey) }
+          catch { send({type:'assistant_commentary',content:'Не удалось сохранить отмену для сервера.'}) }
+        }
+      }, {once:true})
       let record: RunJournalRecord | undefined
       if (journal && sessionId) {
         const latestUser = (history || []).findLast(message => message?.role === 'user')
@@ -338,6 +353,13 @@ export class AgentRunService {
         const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
           (runSettings.authMode === 'zipply' && resume.record.partialText) || resume.record.pendingSteers.length ||
           resume.record.status === 'running' || resume.record.status === 'interrupted')
+        const owner = resume?.record.operationOwner
+        if (owner && !params.resume) throw new Error('В чате есть прерванный запрос. Нажмите «Продолжить», чтобы проверить его.')
+        if (owner && (!fs.existsSync(workspacePath) ||
+            (typeof safeRendererSettings.workspacePath === 'string' && safeRendererSettings.workspacePath.trim() &&
+              path.resolve(safeRendererSettings.workspacePath.trim()) !== workspacePath) || owner !== runSettings.cacheAccount || runSettings.authMode !== 'zipply' ||
+            resume?.record.workspacePath !== workspacePath || resume.record.operationAccess !== runSettings.accessMode))
+          throw new Error('Для продолжения восстановите исходный аккаунт, папку и режим доступа.')
         record = await journal.startRun({
           runId,
           sessionId,
@@ -416,11 +438,14 @@ export class AgentRunService {
           if (runSettings.authMode !== 'zipply' || !runSettings.requestTransport || !runSettings.baseUrl) {
             throw new Error('Войдите в Zipply, чтобы проверить оплату предыдущего запроса.')
           }
+          activeKey = record.operationOwner ? record.pendingOperation ?? null : null
           const previous = record.pendingOperation ? await checkOperation(runSettings.requestTransport, runSettings.baseUrl,
             record.pendingOperation, controller.signal, undefined, {
+              turns: !!record.operationOwner && !record.pendingSummary,
               onPending: () => send({ type: 'operation_wait', summary: !!record.pendingSummary })
             }) : undefined
           controller.signal.throwIfAborted()
+          if (runSettings.currentAccount?.() === false) throw new Error('Аккаунт изменился. Восстановление остановлено.')
           if (hasSavedAnswer(previous) && !record.pendingSummary) {
             const partial = record.partialText ?? ''
             // The provider saves raw text. The journal tracks what the user
@@ -448,7 +473,40 @@ export class AgentRunService {
             terminalEvent = { type: 'done' }
             return
           }
-          if (record.pendingSummary && hasSavedAnswer(previous) && validSummary(previous.answer)) {
+          if (previous?.turn && record.operationOwner && !record.pendingSummary) {
+            const batch = record.pendingBatch
+            const calls = previous.turn.toolCalls
+            const identities = identifyCalls(calls)
+            if (batch && (batch.calls.length !== calls.length || batch.calls.some((c,i) =>
+                c.id !== calls[i].id || c.name !== calls[i].name || c.digest !== identities[i].digest)))
+              throw new Error('Состав команд изменился. Выполнение остановлено.')
+            // Only a proven whole-file write can be reconciled after a crash.
+            // Other unknown side effects must never be attempted a second time.
+            for (const id of batch?.started ?? []) {
+              if (!batch || batch.completed.includes(id)) continue
+              const call = calls.find(c => c.id === id)
+              const journalId = batch.mutations?.find(m => m.id === id)?.journalId
+              const tool = record.tools.find(t => t.callId === journalId)
+              if (call?.name !== 'write_file' || !tool?.reconciled || !tool.result) continue
+              const pair: AgentHistoryMessage[] = [
+                { role:'assistant', content:'', tool_calls:[{id, type:'function', function:{name:call.name,arguments:call.argumentsJson}}] },
+                { role:'tool', name:call.name, tool_call_id:id, content:tool.result }
+              ]
+              record.history.push(...pair)
+              history = record.history
+              batch.completed.push(id)
+              await journal.updateProgress(sessionId,{history,pendingBatch:batch},runId)
+            }
+            if (batch?.started.some(id => !batch.completed.includes(id)))
+              throw new Error('Неизвестен результат прерванной команды. Проверьте изменения перед повтором.')
+            const partial = record.partialText?.slice(record.operationOffset ?? 0)
+            if (partial && !previous.turn.text.startsWith(partial)) throw new Error('Сохранённый ответ отличается от показанного текста.')
+            const remaining = calls.filter(c => !batch?.completed.includes(c.id))
+            if (remaining.length) restoredTurn = {status:'completed',content:batch?.completed.length ? '' : previous.turn.text,
+              reasoningContent:'',toolCalls:remaining,finishReason:'tool_calls'}
+          } else if (record.pendingBatch) {
+            throw new Error('Не удалось сверить сохранённые команды. Автоматический повтор остановлен.')
+          } else if (record.pendingSummary && hasSavedAnswer(previous) && validSummary(previous.answer)) {
             record.compactionSummaries = {
               ...record.compactionSummaries, [record.pendingSummary]: previous.answer.trim()
             }
@@ -469,7 +527,7 @@ export class AgentRunService {
             controller.signal.throwIfAborted()
             if (answer !== proceed) throw new Error('Новый запрос не отправлен. Сохранённый шаг доступен для продолжения.')
           }
-          await journal.updateProgress(sessionId, {
+          if (!restoredTurn) await journal.updateProgress(sessionId, {
             pendingOperation: null, compactionSummaries: record.compactionSummaries
           }, runId)
         }
@@ -481,6 +539,9 @@ export class AgentRunService {
       }
       const liveConfig: ChatConfig = {
         ...runSettings,
+        restoredTurn,
+        restoredBatch: restoredTurn ? record?.pendingBatch : undefined,
+        turnRecovery: !!(restoredTurn || (runSettings.turnRecovery && !scheduled && journal && sessionId)),
         sessionId,
         backgroundRequest: scheduled,
         compactionSummaries: record?.compactionSummaries,
@@ -518,10 +579,20 @@ export class AgentRunService {
           return () => steerListeners.delete(listener)
         },
         trackOperation: journal && sessionId
-          ? pendingOperation => journal.updateProgress(sessionId, {pendingOperation}, runId)
+          ? async pendingOperation => {
+              if (pendingOperation && runSettings.currentAccount?.() === false)
+                throw new Error('Аккаунт изменился. Остановлена отправка запроса.')
+              activeKey = runSettings.turnRecovery ? pendingOperation : null
+              await journal.updateProgress(sessionId, {pendingOperation,
+                operationOwner: activeKey ? runSettings.cacheAccount : undefined,
+                operationAccess: activeKey ? runSettings.accessMode : undefined}, runId)
+            }
           : undefined,
         onRunCheckpoint: journal && sessionId
-          ? checkpoint => journal.updateProgress(sessionId, checkpoint, runId)
+          ? async checkpoint => {
+              await journal.updateProgress(sessionId, checkpoint, runId)
+              if (checkpoint.pendingOperation === null) activeKey = null
+            }
           : undefined,
         onMutationStart: journal && sessionId
           ? (call, checkpoint) => journal.recordToolStart(sessionId, call, runId, checkpoint)

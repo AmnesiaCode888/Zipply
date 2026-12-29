@@ -45,6 +45,42 @@ function createMemorySecrets() {
   }
 }
 
+test('offline Stop survives restart, is account-scoped and clears after acknowledgement',async t=>{
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-stop-'))
+  t.after(() => fs.rm(userDataDir, {recursive:true,force:true}))
+  const secrets = createMemorySecrets()
+  secrets.set('zipply_oauth_tokens_v1',JSON.stringify({accessToken:'test',refreshToken:'test',expiresAt:Date.now()+3600000}))
+  const storage = createMemoryStorage()
+  const profile = id => storage.set('zipply_oauth_cache_v1',JSON.stringify({authMode:'zipply',profile:{id}}))
+  const key = crypto.randomUUID()
+  const requests = []
+  let offline = true
+  const deps = {userDataDir,secrets,storage,openExternal:async()=>{},fetchFn:async (url,init)=>{
+    requests.push([new URL(url).pathname,init.method,new Headers(init.headers).get('Idempotency-Key')])
+    if (offline) throw new Error('offline')
+    return Response.json({accepted:true})
+  }}
+  const flush = ()=>new Promise(resolve=>setImmediate(resolve))
+  profile('original')
+  const client = new ZipplyAuthService(deps)
+  client.cancelTurn('original',key)
+  await flush()
+  assert.equal(requests.length,1)
+  assert.ok(secrets.get('zipply.operationStops'))
+  offline = false
+  client.dispose()
+  profile('other')
+  new ZipplyAuthService(deps)
+  await flush()
+  assert.equal(requests.length,1)
+  profile('original')
+  new ZipplyAuthService(deps)
+  await flush()
+  assert.deepEqual(requests[1],['/api/code/operation/cancel','POST',key])
+  assert.equal(secrets.get('zipply.operationStops'),'')
+})
+
 test('ZipplyAuthService performs PKCE S256 loopback login, fetches me/avatar/limits/models, and revokes on signOut', async () => {
   const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-auth-'))

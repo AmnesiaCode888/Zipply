@@ -36,6 +36,8 @@ function resolveZipplyCodeBaseUrl(): string {
 
 export interface ZipplyAuthBridge {
   hasTokens(): boolean
+  supportsTurns?: boolean
+  cancelTurn?(account:string, key:string): void
   createAuthorizedFetch(): typeof fetch
   getState(): ZipplyAuthState
   setAuthMode?(mode: AuthMode): void
@@ -593,6 +595,9 @@ export class ProviderSettings {
         throw new Error('Сессия Zipply не активна. Войдите через Zipply или переключитесь на свой API.')
       }
       const resolved = this.resolveZipplyModels(saved)
+      const owner = this.auth.getState().profile?.id
+      const transport = this.auth.createAuthorizedFetch()
+      const currentAccount = () => !owner || this.auth?.getState().profile?.id === owner
       return {
         authMode: 'zipply',
         billing: { id: crypto.randomUUID(), source: 'plan' },
@@ -605,8 +610,11 @@ export class ProviderSettings {
         reasoningEffort: resolved.reasoningEffort,
         contextLength: getModelContextLength(resolved.model, resolved.chatModel?.context_length),
         healthTransport: this.fetchFn,
-        requestTransport: this.auth.createAuthorizedFetch(),
-        cacheAccount: String(this.auth.getState().profile?.id || crypto.randomUUID()),
+        requestTransport: transport,
+        currentAccount,
+        turnRecovery: !!this.auth.supportsTurns && !!owner,
+        cancelTurn: this.auth.cancelTurn?.bind(this.auth),
+        cacheAccount: String(owner || crypto.randomUUID()),
         onModelError: () => this.auth?.invalidateModelsCache?.()
       }
     }

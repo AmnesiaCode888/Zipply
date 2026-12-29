@@ -26,6 +26,7 @@ export type { CachedToolResult } from './ToolResultCache'
 interface ToolExecutionHooks {
   shouldYield: () => boolean
   rejectedInitialPlan?: () => boolean
+  onGroupSaved?: () => Promise<void>
   onBeforeExecution?: (callId: string, toolName: string, args: Record<string, unknown>) => Promise<void>
   onMutationStart?: (call: JournalToolStart) => Promise<string | undefined>
   onMutationResult?: (result: JournalToolResult) => Promise<void>
@@ -379,6 +380,7 @@ export class ToolExecutor {
       if (abortSignal?.aborted || hooks?.shouldYield()) return stop()
       if (!group.length) {
         if (!await this.executeSequential(agent, [toolCalls[index++]], messages, blackboard, onEvent, abortSignal, resultCache, images, hooks)) return stop()
+        await hooks?.onGroupSaved?.()
         continue
       }
       const results = await Promise.all(group.map(async call => {
@@ -388,6 +390,7 @@ export class ToolExecutor {
         return { completed, localMessages, localImages }
       }))
       for (const result of results) { messages.push(...result.localMessages); images.push(...result.localImages) }
+      if (results.every(result => result.completed)) await hooks?.onGroupSaved?.()
       if (results.some(result => !result.completed)) return stop()
     }
     if (abortSignal?.aborted) return stop()

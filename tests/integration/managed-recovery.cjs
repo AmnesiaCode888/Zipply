@@ -55,7 +55,8 @@ before(async () => {
     modules:true,script:bundle.outputFiles[0].text,compatibilityDate:'2026-12-01',
     d1Databases:['DB'], r2Buckets:['CONTEXT_CACHE','AVATARS'],
     ratelimits:{API_LIMIT:{namespace_id:'8374201',simple:{limit:240,period:60}}},
-    bindings:{ORIGIN:origin,LOCAL_SIGNUP:'true',AI_TEST_KEY:'test-upstream'},
+    durableObjects:{TURNS:{className:'TurnOwner',useSQLite:true}},
+    bindings:{TURN_RECOVERY:'1',ORIGIN:origin,LOCAL_SIGNUP:'true',AI_TEST_KEY:'test-upstream'},
     outboundService:async request => {
       assert.equal(request.method, 'POST')
       assert.equal(new URL(request.url).pathname.endsWith('/chat/completions'), true)
@@ -120,7 +121,7 @@ function reply(text, usage = true, reason = 'stop') {
   return new WorkerResponse(output,{headers:{'content-type':'text/event-stream'}})
 }
 
-async function fixture(t, provider, intercept, disconnect, modelId = model) {
+async function fixture(t, provider, intercept, disconnect, modelId = model, turnRecovery = false) {
   const {account,access} = await accountFixture()
   const temp = await fs.mkdtemp(path.join(os.tmpdir(),'zipply-recovery-check-'))
   t.after(() => fs.rm(temp,{recursive:true,force:true,maxRetries:3}))
@@ -165,7 +166,7 @@ async function fixture(t, provider, intercept, disconnect, modelId = model) {
   }
   const execute = async (messages = prompt, resume = false, settings = {}) => {
     const service = new agent.AgentRunService(broker, {getChatConfig:()=>({
-      authMode:'zipply',baseUrl:origin+'/api/code',model:modelId,cacheAccount:account,requestTransport
+      authMode:'zipply',baseUrl:origin+'/api/code',model:modelId,cacheAccount:account,requestTransport,turnRecovery
     })},journal)
     const record = resume && await journal.load(sessionId)
     await service.execute(sender,{sessionId,requestId:randomUUID(),history:messages,
@@ -175,12 +176,196 @@ async function fixture(t, provider, intercept, disconnect, modelId = model) {
   }
   const tokens = () => events.filter(e => e.type === 'token').map(e => e.content).join('')
   const errors = () => events.filter(e => e.type === 'error').map(e => e.message)
-  return {execute,calls,sent,events,wallet,tick,tokens,errors,
+  return {execute,calls,sent,events,wallet,tick,tokens,errors,journal,sessionId,requestTransport,
     beforeLookup:fn=>{beforeLookup=fn}, answer:value=>{consent=value}}
 }
 
 const loseFirst = ({calls,response}) => calls.length === 1 ? new Response(null,{status:502}) : response
 const settled = n => ({balance_nano:credit-n*charge,reserved_nano:0,debits:Array(n).fill(-charge)})
+
+test('turn-v2 recovers after 53 prior actions with the client offline beyond 30 seconds',async t=>{
+  const prior = [...prompt]
+  for (let i=0;i<26;i++) {
+    const tools = Array.from({length:i===25?3:2},(_,j)=>({type:'function',id:'read-'+i+'-'+j,
+      function:{name:'read_file',arguments:JSON.stringify({path:'test-'+i+'-'+j+'.txt'})}}))
+    prior.push({role:'assistant',content:'',tool_calls:tools},
+      ...tools.map(c=>({role:'tool',tool_call_id:c.id,name:'read_file',content:'done'})))
+  }
+  let disconnected = false
+  const f = await fixture(t,async ()=>{
+    const data = await reply(finished).text()
+    const stream = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode(': ping\n\n'))
+        await new Promise(resolve=>setTimeout(resolve,35000))
+        controller.enqueue(new TextEncoder().encode(data))
+        controller.close()
+      }
+    })
+    return new WorkerResponse(stream,{headers:{'content-type':'text/event-stream'}})
+  },undefined,async pending=>{
+    const response = await pending
+    disconnected = true
+    await response.body.cancel()
+    throw new TypeError('network disconnected')
+  },model,true)
+  const start = Date.now()
+  f.beforeLookup(()=>{if(Date.now()-start < 36000) throw new TypeError('offline')})
+  await f.execute(prior)
+  assert.equal(disconnected,true)
+  assert.deepEqual(f.errors(),[])
+  assert.equal(f.tokens(),finished)
+  assert.equal(f.sent.length,1)
+  assert.equal(f.events.filter(e=>e.type==='tool_start').length,0)
+  assert.deepEqual(await f.wallet(),settled(1))
+})
+
+test('turn-v2 survives subscriber cancellation before first output',async t=>{
+  const f = await fixture(t, async () => {
+    await new Promise(resolve=>setTimeout(resolve,300))
+    return reply(finished)
+  },undefined,async pending=>{
+    const response = await pending
+    assert.equal(response.status,200)
+    await response.body.cancel()
+    throw new TypeError('network disconnected')
+  },model,true)
+  await f.execute()
+  assert.deepEqual(f.errors(),[])
+  assert.equal(f.tokens(),finished)
+  assert.equal(f.sent.length,1)
+  assert.deepEqual(await f.wallet(),settled(1))
+})
+
+test('turn-v2 recovers an encrypted tool group without another generation for that step',async t=>{
+  let round = 0
+  const f = await fixture(t, request => {
+    if (round++) return reply(finished)
+    const tools = [0,1].map(index=>({index,id:'read-'+index,type:'function',
+      function:{name:'read_file',arguments:JSON.stringify({path:'test-'+index+'.txt'})}}))
+    return new WorkerResponse('data: '+JSON.stringify({choices:[{index:0,delta:{tool_calls:tools},finish_reason:'tool_calls'}]})+
+      '\n\ndata: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100}}\n\ndata: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}})
+  },loseFirst,undefined,model,true)
+  const saved = []
+  const update = f.journal.updateProgress.bind(f.journal)
+  f.journal.updateProgress = async (...args) => {
+    await update(...args)
+    if (args[1].pendingBatch) saved.push(await f.journal.load(f.sessionId))
+  }
+  await f.execute()
+  assert.ok(saved.some(r=>r.pendingOperation && r.pendingBatch?.started.length === 0))
+  assert.ok(saved.some(r=>r.pendingOperation && r.pendingBatch?.completed.length === 2))
+  assert.deepEqual(f.calls[1]?.operation?.turn?.toolCalls.map(c=>c.id),['read-0','read-1'])
+  assert.equal(f.calls[1].operation.answer,undefined)
+  assert.deepEqual(f.errors(),[])
+  assert.equal(f.sent.length,2)
+  assert.deepEqual(await f.wallet(),settled(2))
+})
+
+test('turn-v2 restart skips a saved result and blocks an ambiguous side effect',async t=>{
+  const tools = [0,1].map(index=>({index,id:'read-'+index,type:'function',
+    function:{name:'read_file',arguments:JSON.stringify({path:'test-'+index+'.txt'})}}))
+  const f = await fixture(t,(_,round) => round > 1 ? reply(finished) :
+    new WorkerResponse('data: '+JSON.stringify({choices:[{index:0,delta:{tool_calls:tools},finish_reason:'tool_calls'}]})+
+      '\n\ndata: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100}}\n\ndata: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}}),loseFirst,undefined,model,true)
+  let snapshot
+  const update = f.journal.updateProgress.bind(f.journal)
+  f.journal.updateProgress = async (...args) => {
+    await update(...args)
+    if (!snapshot && args[1].pendingBatch) snapshot = await f.journal.load(f.sessionId)
+  }
+  await f.execute()
+  assert.ok(snapshot)
+  snapshot.pendingBatch.started = ['read-0']
+  await f.journal.writeUnsafe(snapshot)
+  await f.execute(snapshot.history,true)
+  assert.match(f.errors().at(-1),/Неизвестен результат/)
+  assert.equal(f.sent.length,2)
+  snapshot.pendingBatch.completed = ['read-0']
+  snapshot.history.push({role:'assistant',content:'',tool_calls:[tools[0]]},
+    {role:'tool',name:'read_file',tool_call_id:'read-0',content:'already done'})
+  await f.journal.writeUnsafe(snapshot)
+  f.events.length = 0
+  await f.execute(snapshot.history,true)
+  assert.deepEqual(f.errors(),[])
+  assert.equal(f.sent.length,3)
+  assert.equal(f.events.filter(e=>e.type==='tool_start').length,1)
+  assert.equal(f.tokens(),finished)
+})
+
+test('turn-v2 restores cumulative tool arguments over 64 KiB only for the owner and supported version',async t=>{
+  const args = JSON.stringify({path:'test.txt',content:'ф'.repeat(36000)})
+  const frame = (part,finish_reason) => 'data: '+JSON.stringify({choices:[{index:0,finish_reason,
+    delta:{tool_calls:[{index:0,id:'edit',type:'function',function:{name:'write_file',arguments:part}}]}}]})+'\n\n'
+  const f = await fixture(t,()=>new WorkerResponse(frame(args.slice(0,20),null)+frame(args,'tool_calls')+
+    'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100}}\n\ndata: [DONE]\n\n',
+    {headers:{'content-type':'text/event-stream'}}),undefined,undefined,model,true)
+  const headers = {'Idempotency-Key':randomUUID(),'X-Zipply-Recover':'turn-v2','X-Zipply-Task':'auto:'+randomUUID(),
+    'X-Zipply-Budget':'auto','X-Zipply-Wallet':'balance','Content-Type':'application/json'}
+  const response = await f.requestTransport(origin+'/api/code/task/chat/completions',{
+    method:'POST',headers,body:JSON.stringify({model,messages:prompt,stream:true})})
+  assert.equal(response.status,200)
+  await response.text()
+  const lookup = (client,h=headers)=>client.requestTransport(origin+'/api/code/operation',{method:'GET',headers:h})
+  const status = await (await lookup(f)).json()
+  assert.equal(status.turn?.toolCalls?.[0]?.argumentsJson?.length,args.length)
+  assert.equal(status.turn.toolCalls[0].argumentsJson,args)
+  const old = await (await lookup(f,{...headers,'X-Zipply-Recover':'text'})).json()
+  assert.equal(old.answer,undefined)
+  assert.equal(old.turn,undefined)
+  const other = await fixture(t,()=>reply(finished))
+  assert.equal((await lookup(other)).status,404)
+  assert.equal(f.sent.length,1)
+  await run('DELETE FROM operation_answer_parts WHERE request=?',status.id)
+  assert.equal((await lookup(f)).status,503)
+  assert.deepEqual(await f.wallet(),settled(1))
+})
+
+test('turn-v2 explicit stop interrupts an active provider stream',async t=>{
+  let finish
+  const f = await fixture(t,()=>new WorkerResponse(new ReadableStream({
+    start(c) {
+      c.enqueue(new TextEncoder().encode(': ping\n\n'))
+      finish = () => {try { c.close() } catch {}}
+    }
+  }),{headers:{'content-type':'text/event-stream'}}),undefined,undefined,model,true)
+  const headers = {'Idempotency-Key':randomUUID(),'X-Zipply-Recover':'turn-v2','X-Zipply-Task':'auto:'+randomUUID(),
+    'X-Zipply-Budget':'auto','X-Zipply-Wallet':'balance','Content-Type':'application/json'}
+  const response = await f.requestTransport(origin+'/api/code/task/chat/completions',{
+    method:'POST',headers,body:JSON.stringify({model,messages:prompt,stream:true})})
+  assert.equal(response.status,200)
+  const done = response.text().catch(()=>null)
+  try {
+    const stop = await f.requestTransport(origin+'/api/code/operation/cancel',{method:'POST',headers})
+    assert.equal(stop.status,200)
+    await Promise.race([done,new Promise((_,reject)=>setTimeout(()=>reject(new Error('stop timed out')),3000).unref())])
+    const check = await f.requestTransport(origin+'/api/code/operation',{method:'GET',headers})
+    const status = await check.json()
+    assert.equal(status.answer,undefined)
+    assert.equal(status.turn,undefined)
+    assert.equal(f.sent.length,1)
+  } finally { finish?.() }
+})
+
+test('turn-v2 durable cancellation wins before dispatch and does not affect a fresh key',async t=>{
+  const f = await fixture(t,()=>reply(finished),undefined,undefined,model,true)
+  const key = randomUUID()
+  const headers = {'Idempotency-Key':key,'X-Zipply-Recover':'turn-v2','X-Zipply-Task':'auto:'+randomUUID()}
+  for (let i=0;i<2;i++) {
+    const res = await f.requestTransport(origin+'/api/code/operation/cancel',{method:'POST',headers})
+    assert.equal(res.status,200)
+    assert.equal((await res.json()).accepted,true)
+  }
+  const rejected = await f.requestTransport(origin+'/api/code/task/chat/completions',{
+    method:'POST',headers,body:JSON.stringify({model,messages:prompt,stream:true})})
+  assert.equal(rejected.status,409)
+  assert.equal(f.sent.length,0)
+  await f.execute()
+  assert.equal(f.tokens(),finished)
+  assert.deepEqual(await f.wallet(),settled(1))
+})
 
 test('a response lost after billing is restored by its original key with one debit',async t => {
   const f = await fixture(t,()=>reply(finished),loseFirst)

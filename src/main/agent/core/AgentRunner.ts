@@ -47,7 +47,7 @@ import { getModelContextLength } from '../../../shared/models'
 import { fitRejectedHistory } from '../../../shared/contextHandoff'
 import { resolveHistorySnapshots } from '../../../shared/historySnapshots'
 import { MAX_USER_PROMPT_BYTES, countUtf8Bytes, sliceUtf8ByBytes } from '../../../shared/userPrompt'
-import type { RunJournalCheckpoint } from './RunJournal'
+import { identifyCalls, type RunJournalCheckpoint } from './RunJournal'
 import { buildStreamingToolPreview } from './StreamingToolParser'
 import {
   createCheckScope,
@@ -462,6 +462,9 @@ export class AgentRunner {
     }
     // Compaction can also publish history while a response is still in flight.
     // Keep its key until there is an answer or a complete tool/result pair.
+    let restoredTurn = parentBlackboard ? undefined : config.restoredTurn
+    if (!parentBlackboard) config.restoredTurn = undefined
+    let pendingBatch: import('./RunJournal').PendingBatch | undefined
     let responseReady = false
     let resumePrefix = resumed ? config.resumePartialText ?? '' : ''
     const checkpoint = (appliedSteers?: readonly string[], batchStart?: number): RunJournalCheckpoint => {
@@ -473,10 +476,12 @@ export class AgentRunner {
         const results = messages.slice(batchStart + 1)
         const finished = new Set(results.map(message => message.tool_call_id))
         const calls = assistant.tool_calls?.filter(call => finished.has(call.id))
-        includesResponse = responseReady && Boolean(calls?.length)
+        if (pendingBatch) pendingBatch.completed = [...new Set([...pendingBatch.completed, ...(calls?.map(c => c.id) ?? [])])]
+        includesResponse = responseReady && Boolean(calls?.length) && !pendingBatch
         source = [...messages.slice(1, batchStart), ...(calls?.length ? [{ ...assistant, tool_calls: calls }, ...results] : [])]
       }
       return {
+        ...(pendingBatch && batchStart !== undefined ? {pendingBatch: structuredClone(pendingBatch)} : {}),
         ...(includesResponse && (config.resumePartialText || config.trackOperation) ? { partialText: null } : {}),
         ...(includesResponse && config.trackOperation ? { pendingOperation: null } : {}),
         history: toSavedHistory(source.filter(message => !isInternalContextMessage(message))),
@@ -1102,7 +1107,7 @@ export class AgentRunner {
             throw new Error(`Запрос с обязательными инструкциями превышает бюджет входа модели (${inputTokens} из ${requestBudget}). История сохранена.`)
           }
           runBudget.assertCanGenerate()
-          const reply = await taskContext.run(task, () => ChatService.chat(
+          const reply = restoredTurn ?? await taskContext.run(task, () => ChatService.chat(
             {
               ...effectiveChatConfig,
               ...generationHooks(modelMessages, true),
@@ -1206,6 +1211,7 @@ export class AgentRunner {
               safeEmit({ type: 'round_retry', roundId, ...retry })
             }
           ))
+          restoredTurn = undefined
           runBudget.recordUsage(reply.usage, estimateUsage(modelMessages, reply), modelOverride ? 'fallback' : 'primary',
             toolDefs.length ? toolSchemaTokens : 0)
           // Baselines are optional UI data. A slow filesystem must not hold up
@@ -1694,6 +1700,12 @@ export class AgentRunner {
       const batchStart = messages.length
       const batch = publicBatch(response, roundId)
       messages.push(batch)
+      if (journaled && config.turnRecovery && config.onRunCheckpoint) {
+        const previous = config.restoredBatch
+        config.restoredBatch = undefined
+        pendingBatch = previous ?? { calls:identifyCalls(response.toolCalls), started:[], completed:[] }
+        await config.onRunCheckpoint(checkpoint(undefined,batchStart))
+      }
 
       const argsById = new Map<string, Record<string, unknown>>()
       const callPolicies = new Map<string, ToolExecutionPolicy>()
@@ -1995,7 +2007,20 @@ export class AgentRunner {
         {
           shouldYield: hasPendingSteers,
           rejectedInitialPlan: () => planGuard.rejectedCreationIn(iteration),
-          onBeforeExecution: beforeExecution,
+          onGroupSaved: pendingBatch ? () => config.onRunCheckpoint!(checkpoint(undefined,batchStart)) : undefined,
+          onBeforeExecution: async (id,name,args) => {
+            if (config.currentAccount?.() === false) throw new Error('Аккаунт изменился. Выполнение остановлено.')
+            await beforeExecution(id,name,args)
+            if (pendingBatch && !pendingBatch.started.includes(id)) {
+              pendingBatch.started.push(id)
+              if (name === 'write_file') {
+                pendingBatch.mutations ??= []
+                pendingBatch.mutations.push({id, journalId:streamIds.get(id) ?? uiCallId(id)})
+              }
+              await config.onRunCheckpoint!(checkpoint(undefined,batchStart))
+              abortSignal?.throwIfAborted()
+            }
+          },
           onMutationStart: config.onMutationStart ? (call) => config.onMutationStart!(
             { ...call, callId: streamIds.get(call.callId) ?? uiCallId(call.callId) },
             parentBlackboard ? undefined : checkpoint(undefined, batchStart)
@@ -2008,6 +2033,7 @@ export class AgentRunner {
       ))
 
       await syncWorkers()
+      pendingBatch = undefined
       // Re-establish provider order even for a title leading a batch of reads. On
       // cancellation the executor synthesizes missing results after notifying us.
       const results = new Map(messages.slice(batchStart + 1).filter(m => m.role === 'tool').map(m => [m.tool_call_id, m]))

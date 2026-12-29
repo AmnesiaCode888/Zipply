@@ -41,7 +41,23 @@ export interface RunJournalSubagentRecord {
   updatedAt: number
 }
 
+export function identifyCalls(calls: readonly {id:string; name:string; argumentsJson:string}[]) {
+  return calls.map(({id,name,argumentsJson}) => ({
+    id, name, digest:createHash('sha256').update(argumentsJson).digest('hex')
+  }))
+}
+
+export interface PendingBatch {
+  calls: ReturnType<typeof identifyCalls>
+  mutations?: {id:string; journalId:string}[]
+  started: string[]
+  completed: string[]
+}
+
 export interface RunJournalRecord {
+  operationOwner?: string
+  operationAccess?: string
+  pendingBatch?: PendingBatch
   manualStop?: boolean
   partialText?: string
   // A recovered server answer covers only the latest operation, not earlier pauses.
@@ -87,6 +103,9 @@ export interface JournalReconciliation {
 }
 
 export interface RunJournalCheckpoint {
+  operationOwner?: string
+  operationAccess?: string
+  pendingBatch?: PendingBatch
   partialText?: string | null
   pendingOperation?: string | null
   pendingSummary?: string
@@ -146,10 +165,14 @@ function parseHistory(value: unknown): AgentHistoryMessage[] | null {
 
 function applyProgress(record: RunJournalRecord, progress: JournalProgress): void {
   if (progress.pendingOperation !== undefined) {
+    record.operationOwner = progress.operationOwner
+    record.operationAccess = progress.operationAccess
+    record.pendingBatch = undefined
     record.pendingOperation = progress.pendingOperation ?? undefined
     record.pendingSummary = progress.pendingOperation ? progress.pendingSummary : undefined
     record.operationOffset = progress.pendingOperation ? record.partialText?.length : undefined
   }
+  if (progress.pendingBatch && record.pendingOperation) record.pendingBatch = progress.pendingBatch
   if (progress.compactionSummaries !== undefined) record.compactionSummaries = progress.compactionSummaries ?? undefined
   if (progress.compactionChunkTokens !== undefined) record.compactionChunkTokens = progress.compactionChunkTokens
   if (!record.pendingSummary && !record.compactionSummaries) {
@@ -324,6 +347,9 @@ export class RunJournalStore {
         // Keep the original JSON field order for the saved summary signatures.
         history: !previous && operationSource
           ? [...operationSource.history, ...input.history.slice(operationSource.history.length)] : [...input.history],
+        operationOwner: operationSource?.operationOwner,
+        operationAccess: operationSource?.operationAccess,
+        pendingBatch: operationSource?.pendingBatch,
         pendingOperation: operationSource?.pendingOperation,
         pendingSummary: operationSource?.pendingSummary,
         compactionSummaries: operationSource?.compactionSummaries,
@@ -439,7 +465,7 @@ export class RunJournalStore {
     await this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
       if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) {
-        if (input.appliedSteerIds?.length || (runId && input.pendingOperation !== undefined)) {
+        if (input.pendingBatch || input.appliedSteerIds?.length || (runId && input.pendingOperation !== undefined)) {
           throw new Error('Не удалось сохранить состояние запроса.')
         }
         return

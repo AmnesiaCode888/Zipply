@@ -17,6 +17,11 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   onDiscardedGeneration?: (response: ChatResponse) => void
   authMode?: AuthMode
   cacheAccount?: string
+  turnRecovery?: boolean
+  currentAccount?: () => boolean
+  cancelTurn?: (account:string, key:string) => void
+  restoredTurn?: ChatResponse
+  restoredBatch?: import('../../core/RunJournal').PendingBatch
   billing?: { id: string; source: 'plan' | 'balance' | `overage:${string}` }
   trackOperation?: (id: string | null) => Promise<void>
   beforeOperationRecovery?: () => Promise<void>

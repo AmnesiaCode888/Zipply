@@ -4,6 +4,9 @@ import { withAbort } from './withAbort'
 type Operation = {
   status?: string
   answer?: string
+  error_code?: string
+  recovery?: {kind:string}
+  turn?: {text:string; toolCalls:import('../agent/services/chat/types').ToolCallChunk[]; finishReason:string}
   charge_nano?: number
   settled?: number
   next_action?: string
@@ -86,15 +89,25 @@ export class GatewayRecovery {
 // Poll the original operation through transient connection failures and
 // replication delays. A missing row does not authorize another generation.
 export async function checkOperation(transport: typeof fetch, base: string, key: string, signal: AbortSignal,
-  delays?: readonly number[], options: { recovery?: GatewayRecovery; onPending?: () => void } = {}) {
+  delays?: readonly number[], options: { turns?: boolean; recovery?: GatewayRecovery; onPending?: () => void } = {}) {
   const { recovery = new GatewayRecovery(), onPending } = options
   let last: 'missing' | 'unavailable' | 'pending' = 'unavailable'
   let seenPending = false
   let misses = 0
-  const headers = { 'Idempotency-Key': key, 'X-Zipply-Recover': 'text' }
+  const headers = { 'Idempotency-Key': key, 'X-Zipply-Recover': options.turns ? 'turn-v2' : 'text' }
   const url = base.replace(/\/+$/, '') + '/operation'
   async function* checks() {
     yield* recovery.checks(transport, url, headers, signal, delays)
+    if (options.turns && !delays && (last !== 'missing' || seenPending)) {
+      onPending?.()
+      // At most ten minutes of generation plus ten minutes of result retention.
+      const reconnect = new GatewayRecovery(20 * 60_000)
+      for await (const response of reconnect.checks(transport, url, headers, signal, Array<number>(240).fill(5000))) {
+        yield response
+        if (response?.status === 404 && misses >= 2) break
+      }
+      return
+    }
     // A single replica miss at the deadline must not erase a known hold.
     if (!seenPending || misses >= 2 || !onPending) return
     // The Worker checks stale holds every minute. Allow several ticks for
@@ -107,6 +120,7 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
   }
   for await (const response of checks()) {
     if (!response || response.status === 408 || response.status === 429 || response.status >= 500) {
+      if (options.turns && !seenPending && !misses) onPending?.()
       misses++
       last = 'unavailable'
       continue
@@ -121,6 +135,18 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
     // Older servers saved raw deltas. Match the live stream's visible text,
     // including whitespace, before checking any already displayed prefix.
     if (typeof result?.answer === 'string') result.answer = result.answer.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '')
+    if (options.turns && result?.turn) {
+      const {text,toolCalls,finishReason} = result.turn
+      const ids = new Set<string>()
+      if (typeof text !== 'string' || finishReason !== 'tool_calls' || !Array.isArray(toolCalls) || !toolCalls.length ||
+          toolCalls.some(c => {
+            if (!c || typeof c.id !== 'string' || !c.id || ids.has(c.id) || typeof c.name !== 'string' || !c.name || typeof c.argumentsJson !== 'string') return true
+            ids.add(c.id)
+            const args = JSON.parse(c.argumentsJson)
+            return !args || typeof args !== 'object' || Array.isArray(args)
+          })) throw new Error('Сохранённые команды повреждены.')
+      if (['confirmed','released','reserved','pending'].includes(result.status ?? '')) return result
+    } else if (result) delete result.turn
     if (result?.status === 'confirmed') return result
     if (result?.status === 'released' && (result.charge_nano == null || result.charge_nano === 0)) return result
     if (result?.status !== 'reserved' && result?.status !== 'pending') {

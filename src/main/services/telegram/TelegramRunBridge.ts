@@ -34,7 +34,7 @@ export interface TelegramRunBridgeOptions {
   requestId: string
   sessionId: string
   mirrorSink?: () => AgentEventSink | undefined
-  onCancelRequested: () => void
+  onCancelRequested: (manual: boolean) => void
   onPromptFailed?: (kind: 'approval' | 'question', id: string) => void
   onConversation?: (role: 'user' | 'assistant', content: string) => Promise<void>
   onFinalized: (result: { replyText: string; thinkingText: string; error?: string }) => void | Promise<void>
@@ -116,10 +116,10 @@ export class TelegramRunBridge implements AgentEventSink {
       messageId !== undefined && messageId === this.fallbackPreviewMessageId
   }
 
-  requestStop(): boolean {
+  requestStop(manual = true): boolean {
     if (!this.accepting) return false
     this.cancelled = true
-    this.opts.onCancelRequested()
+    this.opts.onCancelRequested(manual)
     return true
   }
 

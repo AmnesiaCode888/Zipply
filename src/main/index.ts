@@ -550,7 +550,8 @@ app.whenReady().then(async () => {
       isTrustedPermissionTarget(webContents, requestingUrl, isMain)
     )
   })
-  const mainWindow = windowManager.createMainWindow({ startHidden: startHiddenInTray && trayManager.isAvailable() })
+  const hiddenTest = isE2e && process.env.ZIPPLY_E2E_HIDDEN === '1'
+  const mainWindow = windowManager.createMainWindow({ startHidden: hiddenTest || (startHiddenInTray && trayManager.isAvailable()) })
   const senderId = mainWindow.webContents.id
   // Keep one numeric sample locally. A dead renderer cannot report its own memory.
   const sampler = setInterval(() => {

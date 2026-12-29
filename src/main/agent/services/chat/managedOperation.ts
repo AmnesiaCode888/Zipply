@@ -33,7 +33,8 @@ export class ManagedOperation {
     headers['X-Zipply-Budget'] = 'auto'
     if (billing.source !== 'plan') headers['X-Zipply-Wallet'] = billing.source
     headers['X-Zipply-Operation'] = this.config.recoverSummary ? 'summary' : 'chat'
-    if ((!this.config.backgroundRequest && streaming) || this.config.recoverSummary) headers['X-Zipply-Recover'] = 'text'
+    if ((!this.config.backgroundRequest && streaming) || this.config.recoverSummary) headers['X-Zipply-Recover'] =
+      this.config.turnRecovery && this.config.trackOperation && !this.config.recoverSummary ? 'turn-v2' : 'text'
   }
 
   get pending(): boolean { return this.inFlight }
@@ -106,11 +107,16 @@ export class ManagedOperation {
     const pending = !config.backgroundRequest && config.trackOperation && config.onOperationPending
     const prior = await checkOperation(config.requestTransport, config.baseUrl || ZIPPLY_CODE_API_BASE_URL,
       this.key, signal ?? new AbortController().signal, undefined, {
-        recovery: this.recovery, onPending: pending ? () => pending(!!config.recoverSummary) : undefined
+        turns: !!(config.turnRecovery && config.trackOperation && !config.recoverSummary && !config.backgroundRequest), recovery: this.recovery, onPending: pending ? () => pending(!!config.recoverSummary) : undefined
       })
+    if (config.currentAccount?.() === false) throw Object.assign(new Error('Аккаунт изменился. Восстановление остановлено.'), {permanent:true})
     if (!prior) {
       // An absent row does not prove that the original request cannot still arrive.
       throw Object.assign(new Error('Не удалось подтвердить состояние прошлого запроса. Автоматический повтор остановлен.'), { permanent: true })
+    }
+    if (prior.turn) {
+      if (!prior.turn.text.startsWith(prefix)) throw Object.assign(new Error('Сохранённый ответ отличается от показанного.'), {permanent:true})
+      return { status:'completed', content:prior.turn.text, reasoningContent:'', toolCalls:prior.turn.toolCalls, finishReason:'tool_calls' }
     }
     if (hasSavedAnswer(prior)) {
       if (!prior.answer.startsWith(prefix)) return
@@ -125,7 +131,10 @@ export class ManagedOperation {
       const safe = prior.retrySafe === true && noDebit &&
         (prior.next_action === undefined || prior.next_action === 'retry_after') &&
         Number.isSafeInteger(delay) && delay >= 0 && delay <= 30_000
-      throw new ReleasedOperationError(safe, noDebit, delay)
+      const error = new ReleasedOperationError(safe, noDebit, delay)
+      if (prior.error_code === 'client_disconnected') error.message = 'Связь прервалась до завершения ответа. ' + error.message
+      if (prior.recovery?.kind === 'storage_failed') error.message = 'Не удалось сохранить ответ. ' + error.message
+      throw error
     }
     throw Object.assign(new Error('Запрос уже оплачен. Автоматический повтор остановлен.'), { permanent:true })
   }
