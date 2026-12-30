@@ -2,7 +2,7 @@ import { controlIcon } from './control-icon'
 import { changeBadge } from './workspace-change-badge'
 import { fileIntents } from './workspace-file-intents'
 import { treeNavigation } from './workspace-tree-navigation'
-import { moreButton } from './workspace-buttons'
+import { trackEditor } from './workspace-drafts'
 import { workspacePopoverButton } from './workspace-popover'
 import type { ChangeStatus } from '../../shared/workspaceChanges'
 import type { WorkspaceFileEntry } from '../../shared/workspaceFiles'
@@ -15,8 +15,7 @@ import {
   splitAbsoluteFile,
   subscribeOpenWorkspaceFile,
   subscribeWorkspaceContext,
-  type WorkspaceOpenFileRequest,
-  type ActiveWorkspaceContext
+  type WorkspaceOpenFileRequest
 } from './services/workspaceContext'
 import { getLiveFileStream, listLiveFileStreams, subscribeLiveFileStreams } from './services/liveFileStreams'
 import {
@@ -52,17 +51,10 @@ function isAbsoluteFilePath(p: string): boolean {
 const SEARCH_SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__', 'dist', 'build', '.next'])
 const MAX_SEARCH_SCAN_DIRS = 200
 
-interface FileBrowserOptions {
-  owner: ActiveWorkspaceContext
-  onDocument: (request: WorkspaceOpenFileRequest, root: string | undefined, edit: boolean) => void
-  onChanges: () => void
-  hasDraft: (path: string, root: string | undefined) => boolean
-  onPathChange: (path: string, root: string, next?: string) => void
-}
-
-export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBrowserOptions): MountedViewHandle {
+export function mountWorkspaceFilesView(container: HTMLElement):
+  MountedViewHandle & { revealChatRow: (row: HTMLElement) => void } {
   let destroyed = false
-  let workspace = options?.owner ?? getActiveWorkspaceContext()
+  let workspace = getActiveWorkspaceContext()
   let context = workspace
   const directoryErrors = new Map<string, string>()
   const visibleCounts = new Map<string, number>()
@@ -153,6 +145,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
   }
 
   const hasUnsavedChanges = (): boolean => fileViewerHandle?.hasUnsavedChanges?.() ?? false
+  const untrackEditor = trackEditor(() => hasUnsavedChanges() ? context.sessionId : undefined)
   const canLeaveFile = (): boolean =>
     !hasUnsavedChanges() || window.confirm('Закрыть файл без сохранения правок?')
 
@@ -448,7 +441,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
 
   const treeScrollHost = document.createElement('div')
   treeScrollHost.className = 'ws-tree-host'
-  const navigation = options ? treeNavigation(treeScrollHost) : null
+  const navigation = treeNavigation(treeScrollHost)
 
   const folderBar = document.createElement('div')
   folderBar.className = 'ws-folder-bar'
@@ -479,31 +472,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
   hint.textContent = 'Файлы чата появятся здесь после первого сообщения.'
   emptyFolder.append(hint)
   folderBar.append(browse, back)
-  if (options) {
-    changesTabBtn.className = 'ws-btn ws-btn-ghost ws-open-changes'
-    changesTabBtn.title = 'Открыть изменения проекта'
-    changesTabBtn.ariaLabel = changesTabBtn.title
-    const branchIcon = document.createElement('span')
-    branchIcon.className = 'ui-icon pack-icon icon-branch'
-    branchIcon.ariaHidden = 'true'
-    changesTabBtn.prepend(branchIcon)
-    const actions = moreButton('Действия с папкой', () => {
-      const entries: ContextMenuEntry[] = []
-      if (typeof window.api?.workspace?.selectFolder === 'function') entries.push({
-        label: 'Выбрать другую папку…', icon: 'icon-folder', action: selectFolder, disabled: promptBusy
-      })
-      if (!openExternalBtn.hidden) entries.push({ label: openExternalBtn.title, icon: 'icon-document', action: intents.external })
-      if (context.folderPath && typeof window.api?.workspace?.openFolder === 'function') entries.push({
-        label: document.documentElement.dataset.platform === 'darwin' ? 'Показать в Finder' : 'Открыть папку',
-        icon: 'icon-folder', action: () => intents.reveal()
-      })
-      return entries
-    })
-    actions.hidden = !window.api?.workspace?.selectFolder && openExternalBtn.hidden && !window.api?.workspace?.openFolder
-    headerTools.replaceChildren(changesTabBtn, refreshBtn, actions)
-    subHeader.replaceChildren(folderBar, headerTools)
-    treePane.append(treeTools, promptHost, treeScrollHost)
-  } else treePane.append(folderBar, treeTools, promptHost, treeScrollHost)
+  treePane.append(folderBar, treeTools, promptHost, treeScrollHost)
 
   const changesHost = document.createElement('div')
   changesHost.className = 'ws-changes-host'
@@ -532,12 +501,8 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
   const syncSubTabsUi = (): void => {
     syncFileActions()
     treeTabBtn.ariaPressed = String(activeSubTab === 'tree')
-    if (!options) changesTabBtn.ariaPressed = String(activeSubTab === 'changes')
-    else {
-      changesTabBtn.hidden = !workspace.folderPath || !window.api?.changes?.getSummary
-      refreshBtn.hidden = !context.folderPath || !window.api?.workspace?.listFiles
-    }
-    folderBar.hidden = !context.folderPath || (!options && !window.api?.workspace?.selectFolder)
+    changesTabBtn.ariaPressed = String(activeSubTab === 'changes')
+    folderBar.hidden = !context.folderPath || !window.api?.workspace?.selectFolder
     browse.disabled = !window.api?.workspace?.selectFolder || promptBusy
     const path = context.folderPath || ''
     folderName.textContent = path.split(/[\\/]/).filter(Boolean).pop() || path
@@ -545,11 +510,6 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     browse.ariaLabel = browse.title
     back.hidden = context === workspace
     back.textContent = workspace.isProject ? 'К проекту' : 'К чату'
-    if (options && !back.hidden) {
-      const parent = workspace.folderPath?.split(/[\\/]/).filter(Boolean).pop()
-      if (parent) back.textContent += ' «' + parent + '»'
-      back.title = workspace.folderPath || back.textContent
-    }
     const hasFolder = Boolean(context.folderPath)
     const inTree = activeSubTab === 'tree'
     newFileBtn.hidden = !hasFolder || !window.api?.workspace?.createFile
@@ -563,10 +523,6 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     const req = typeof target === 'string' ? { filePath: target } : target
     const relPath = req.externalToken ? req.filePath.trim() : normalizeToWorkspaceRelative(req.filePath, context.folderPath)
     if (!relPath) return
-    if (options) {
-      options.onDocument({ ...req, filePath: relPath }, context !== workspace ? context.folderPath : undefined, startInEditMode)
-      return
-    }
     if (hasUnsavedChanges() && relPath === openFilePath && req.externalToken === openFileExternalToken) {
       activeSubTab = 'tree'
       renderBody()
@@ -657,8 +613,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
         activePromptId = 0
         renderPromptBar()
         await refreshTree()
-        if (!destroyed && context.folderPath === folderPath && !activePromptId &&
-            (!options || (!root.closest('[hidden], [inert]') && getActiveWorkspaceContext().sessionId === workspace.sessionId))) openFile(res.data, true)
+        if (!destroyed && context.folderPath === folderPath && !activePromptId) openFile(res.data, true)
         return
       }
       if (prompt.kind === 'create_dir') {
@@ -681,7 +636,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
         const oldRel = normalizeRel(prompt.entry.path)
         const containsOpenFile = (file: string | null): file is string =>
           Boolean(file && !openFileExternalToken && (file === oldRel || file.startsWith(oldRel + '/')))
-        if ((containsOpenFile(openFilePath) && hasUnsavedChanges()) || options?.hasDraft(oldRel, folderPath)) {
+        if (containsOpenFile(openFilePath) && hasUnsavedChanges()) {
           actionError = 'Перед переименованием сохраните открытый файл.'
           renderPromptBar()
           return
@@ -695,7 +650,6 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
           renderPromptBar()
           return
         }
-        options?.onPathChange(oldRel, folderPath, res.data)
         if (containsOpenFile(openFilePath)) {
           openFilePath = res.data + openFilePath.slice(oldRel.length)
           renderedViewerKey = null
@@ -731,11 +685,6 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     const attempt = activePromptId
     const rel = normalizeRel(entry.path)
     if (openFilePath && !openFileExternalToken && (openFilePath === rel || openFilePath.startsWith(rel + '/')) && !canLeaveFile()) return
-    if (options?.hasDraft(rel, folderPath)) {
-      actionError = 'Перед удалением сохраните открытый файл.'
-      renderPromptBar()
-      return
-    }
     promptBusy = true
     renderPromptBar()
     try {
@@ -746,7 +695,6 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
         renderPromptBar()
         return
       }
-      options?.onPathChange(rel, folderPath)
       inlinePrompt = null
       activePromptId = 0
       actionError = ''
@@ -1049,12 +997,10 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
       row.dataset.path = normPath
       row.dataset.active = String(!isDir && openFilePath === normPath)
       row.title = normPath
-      if (options) {
-        row.tabIndex = -1
-        row.role = 'treeitem'
-        row.ariaLevel = String(depth + 1)
-        if (isDir) row.ariaExpanded = String(isExpanded)
-      }
+      row.tabIndex = -1
+      row.role = 'treeitem'
+      row.ariaLevel = String(depth + 1)
+      if (isDir) row.ariaExpanded = String(isExpanded)
       if (!isDir) {
         row.draggable = true
         row.addEventListener('dragstart', event => {
@@ -1170,10 +1116,8 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     const treeWrap = existingTree ?? document.createElement('div')
     if (!existingTree) {
       treeWrap.className = 'ws-tree zipply-scroll'
-      if (options) {
-        treeWrap.role = 'tree'
-        treeWrap.ariaLabel = 'Содержимое папки'
-      }
+      treeWrap.role = 'tree'
+      treeWrap.ariaLabel = 'Содержимое папки'
       treeWrap.addEventListener('contextmenu', event => openEntryMenu(event))
       treeWrap.addEventListener('scroll', () => {
         savedTreeScrollTop = treeWrap.scrollTop
@@ -1211,7 +1155,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     if (!existingTree) {
       treeScrollHost.replaceChildren(treeWrap)
     }
-    navigation?.update()
+    navigation.update()
     treeWrap.scrollTop = savedTreeScrollTop
     if (focusedRowPath) {
       const nextFocusedRow = treeWrap.querySelector<HTMLElement>(
@@ -1232,6 +1176,9 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
       if (!changesViewHandle) {
         changesViewHandle = mountWorkspaceChangesView(changesHost, {
           onOpenFile: filePath => openFile(filePath),
+          hasDraft: (path, folder) => Boolean(openFilePath && !openFileExternalToken && context.folderPath &&
+            workspacePathKey(folder) === workspacePathKey(context.folderPath) &&
+            workspacePathKey(folder, path) === workspacePathKey(context.folderPath, openFilePath) && hasUnsavedChanges()),
           onCountChange: count => {
             changesCount = count
             syncSubTabBadge()
@@ -1309,13 +1256,13 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     activeSubTab = 'tree'
     renderBody()
   })
-  changesTabBtn.addEventListener('click', () => {
-    if (options) return options.onChanges()
+  const showChanges = (): void => {
     if (activeSubTab === 'changes') return
     if (context !== workspace && !setFolder(workspace)) return
     activeSubTab = 'changes'
     renderBody()
-  })
+  }
+  changesTabBtn.addEventListener('click', showChanges)
   newFileBtn.addEventListener('click', () => startPrompt({ kind: 'create_file', parentDir: '' }))
   newDirBtn.addEventListener('click', () => startPrompt({ kind: 'create_dir', parentDir: '' }))
   refreshBtn.addEventListener('click', () => {
@@ -1340,7 +1287,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     if (folderChanged) {
       intents.invalidate()
       actionNotice.hidden = true
-      navigation?.reset()
+      navigation.reset()
       savedTreeScrollTop = 0
       treeScrollHost.replaceChildren()
       directoryErrors.clear()
@@ -1376,7 +1323,6 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
 
   const unsubContext = subscribeWorkspaceContext(next => {
     if (next.sessionId !== workspace.sessionId || next.folderPath !== workspace.folderPath) intents.invalidate()
-    if (options && next.sessionId !== options.owner.sessionId) return
     const keepFolder = context !== workspace && next.sessionId === workspace.sessionId && next.folderPath === workspace.folderPath
     workspace = next
     if (!keepFolder) setFolder(next)
@@ -1396,7 +1342,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
       openFile(req)
     }
   }
-  const unsubOpenRequest = options ? () => {} : subscribeOpenWorkspaceFile(req => {
+  const unsubOpenRequest = subscribeOpenWorkspaceFile(req => {
     consumePendingOpenWorkspaceFile()
     openRequest(req)
   })
@@ -1431,7 +1377,7 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
     }, 120)
   })
 
-  const pending = options ? null : consumePendingOpenWorkspaceFile()
+  const pending = consumePendingOpenWorkspaceFile()
   if (pending) openRequest(pending)
 
   syncWatches(context.folderPath)
@@ -1440,9 +1386,14 @@ export function mountWorkspaceFilesView(container: HTMLElement, options?: FileBr
   renderBody()
 
   return {
+    revealChatRow(row) {
+      showChanges()
+      if (activeSubTab === 'changes') changesViewHandle?.revealReply?.(row)
+    },
     hasUnsavedChanges,
     isSaving: () => promptBusy || Boolean(fileViewerHandle?.isSaving?.() || changesViewHandle?.isSaving?.()),
     destroy: () => {
+      untrackEditor()
       toolbarObserver.disconnect()
       destroyed = true
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)

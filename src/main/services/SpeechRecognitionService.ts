@@ -1,4 +1,4 @@
-import { supportsLanguage, type VoiceRecognitionLanguage, type VoiceTranscribeResult } from '../../shared/wakeWord'
+import { STT_MISSING_MODEL, supportsLanguage, type VoiceRecognitionLanguage, type VoiceTranscribeResult } from '../../shared/wakeWord'
 import type { LocalSttService } from './LocalSttService'
 
 export interface SpeechRecognitionConfig {
@@ -41,7 +41,7 @@ export class SpeechRecognitionService {
     }
     const localModel = this.resolveInstalledLocalModel(this.getConfig().voiceModel, opts?.language)
     if (!localModel) {
-      throw new Error('Нет установленной локальной модели распознавания речи.')
+      throw new Error(STT_MISSING_MODEL)
     }
     return this.localStt.transcribeWav(wavBuffer, localModel, prompt, opts?.language)
   }

@@ -1,8 +1,7 @@
 import type { UserMessageSegment } from '../../shared/attachments'
 import { initSttOnboarding } from './voice/stt-onboarding'
 import { dictationLanguage, polishEnabled, rankedModels } from './voice/dictation-options'
-import type { VoiceRecognitionLanguage } from '../../shared/wakeWord'
-import type { LocalSttModelStatus } from '../../shared/localSttModels'
+import { STT_MISSING_COMPONENT, STT_MISSING_MODEL, type VoiceRecognitionLanguage } from '../../shared/wakeWord'
 import { createComposerDune } from './composer-dune'
 import { arrayBufferToBase64, encodePcm16Wav } from './voice/wav-encoder'
 
@@ -126,16 +125,6 @@ export function initComposerVoice(options: ComposerVoiceOptions): () => void {
   let lastAppliedValue = ''
 
   let errorTimer: number | undefined
-
-  const getInstalledLocalModels = async (): Promise<{ supported: boolean; models: LocalSttModelStatus[] }> => {
-    if (!voiceApi?.listSttModels) return { supported: false, models: [] }
-    try {
-      const models = await voiceApi.listSttModels()
-      return { supported: true, models }
-    } catch {
-      return { supported: false, models: [] }
-    }
-  }
 
   const showTransientError = (message: string): void => {
     window.clearTimeout(errorTimer)
@@ -405,8 +394,14 @@ export function initComposerVoice(options: ComposerVoiceOptions): () => void {
 
     } catch (err) {
       if (id !== recordingId) return
-      const msg = err instanceof Error ? err.message : 'Не удалось распознать речь'
-      showTransientError(msg.replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, ''))
+      // Electron can wrap a Python exception with the full executable path.
+      // Only display known messages, never the text returned by IPC.
+      const message = err instanceof Error ? err.message : ''
+      if (message.includes(STT_MISSING_MODEL)) showTransientError(STT_MISSING_MODEL)
+      else if (message.includes(STT_MISSING_COMPONENT)) showTransientError(STT_MISSING_COMPONENT)
+      else if (message.includes('Запись слишком короткая')) showTransientError('Запись слишком короткая. Попробуйте ещё раз.')
+      else if (message.includes('Таймаут локального распознавания')) showTransientError('Распознавание заняло слишком много времени. Попробуйте ещё раз.')
+      else showTransientError('Сервис недоступен. Попробуйте перезапустить голосовой ввод.')
     } finally {
       if (id === recordingId && finalizing) {
         finalizing = false
@@ -445,11 +440,24 @@ export function initComposerVoice(options: ComposerVoiceOptions): () => void {
     starting = true
     syncMicState()
     try {
-      const { supported, models } = await getInstalledLocalModels()
-      if (!current()) return
-      if (supported && !rankedModels(models, lang).some(m => m.installed)) {
-        initSttOnboarding(true)
-        return
+      if (voiceApi.listSttModels) {
+        const models = await voiceApi.listSttModels().catch(() => null)
+        if (!current()) return
+        if (!Array.isArray(models)) {
+          showTransientError('Не удалось проверить модели распознавания речи. Попробуйте ещё раз.')
+          return
+        }
+        const compatible = rankedModels(models, lang)
+        if (!compatible.some(model => model.installed)) {
+          if (compatible.some(model => model.downloading)) {
+            showTransientError('Модель распознавания речи скачивается. Дождитесь окончания загрузки.')
+          } else if (voiceApi.downloadSttModel && models.length) {
+            initSttOnboarding(models)
+          } else {
+            showTransientError(STT_MISSING_MODEL)
+          }
+          return
+        }
       }
       if (!navigator.mediaDevices?.getUserMedia) {
         showTransientError('Микрофон недоступен в этом окружении.')

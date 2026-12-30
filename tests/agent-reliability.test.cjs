@@ -354,6 +354,16 @@ test('model handoff keeps the goal and recent text but excludes tool data, scrat
   assert.ok(adjusted[4].content.length < 8192)
   assert.equal(result.content.length, 18000)
   assert.equal(fitRejectedHistory([sys, user], isUser), undefined)
+  const batch = Array.from({ length: 270 }, (_, i) => [
+    { ...action, tool_calls: [{ id: String(i) }] },
+    { ...result, tool_call_id: String(i), content: 'я🚀'.repeat(2600) }
+  ]).flat()
+  const cold = fitRejectedHistory([sys, action, result, user, ...batch], isUser)
+  assert.equal(cold[1], user)
+  assert.equal(cold.length, 542)
+  assert.equal(cold.at(-1).tool_call_id, '269')
+  assert.ok(cold.at(-1).content.isWellFormed())
+  assert.ok(Buffer.byteLength(JSON.stringify(cold)) < 3 * 1024 * 1024)
 })
 
 test('HTTP 413 gets one local retry only, preserving the latest user request and skipping paid summarization', async () => {

@@ -181,6 +181,11 @@ export function mountReplyChanges(root: HTMLElement, owner: string, onOpenFile?:
       records.querySelector<HTMLElement>('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
       preview.querySelector<HTMLElement>('.ws-diff-scroll')?.focus({ preventScroll: true })
     },
-    destroy: stop
+    destroy() {
+      stop()
+      root.removeAttribute('data-reply-scope')
+      scope.remove()
+      pane.remove()
+    }
   }
 }

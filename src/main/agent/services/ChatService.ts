@@ -16,7 +16,7 @@ import { buildCompletionsBody, parseCompletionsResponse } from './chat/completio
 import { buildAnthropicBody, parseAnthropicJson, parseAnthropicStream } from './chat/anthropicProtocol'
 import {
   invalidateZipplySessionCache,
-  invalidateMediaRef,
+  invalidateMediaRefs,
   recordZipplyCacheResponse
 } from './chat/zipplyContextCache'
 import {
@@ -248,8 +248,19 @@ export class ChatService {
       throw failure
     }
     const run = async (): Promise<ChatResponse> => {
-      try { return await execute() }
+      const started=Date.now()
+      const meta=()=>({model:config.model, effort:config.reasoningEffort, worker:config.trainingWorker,
+        operation:dispatch?.operationId, durationMs:Date.now()-started})
+      try {
+        const result=await execute()
+        config.training?.({...meta(),kind:'assistant',text:result.content,status:result.finishReason || result.status,
+          usage:result.usage ? JSON.stringify(result.usage) : undefined})
+        if(config.training) for(const call of result.toolCalls)
+          config.training({...meta(),kind:'tool',status:'call',text:call.argumentsJson,call:call.id,tool:call.name})
+        return result
+      }
       catch (error) {
+        config.training?.({...meta(),kind:'error',text:'',status:(error as ApiHttpError)?.code || 'interrupted'})
         if (interrupted) config.onDiscardedGeneration?.(interrupted)
         throw error
       }
@@ -442,6 +453,15 @@ export class ChatService {
         const readMs = Math.floor(performance.now() - startedAt)
         if (recovery) recovery.reserveDelay(Math.min(recovery.remainingMs, readMs))
         const failure = createHttpApiError(response, text, !!dispatch)
+        if (dispatch && config.onFundingPause && !config.backgroundRequest && [402,429].includes(response.status) &&
+            ['insufficient_balance','context_budget_exceeded','quota_exhausted','billing_limit_exceeded'].includes(failure.code ?? '')) {
+          const full = cacheEnv ? JSON.stringify(buildCompletionsBody({
+            cleanModel, messages: sanitizedMessages, tools, config, isStreaming, isOpenAI,
+            isOpenRouter, cacheSeed, baseUrl, omitOptionalFields: omittedFields
+          })) : undefined
+          await config.onFundingPause(payloadJson, full)
+          failure.permanent = true
+        }
         if (dispatch && failure.retrySafe && closedRoutes.has(failure.code ?? '') &&
             (response.status === 429 || response.status === 503)) {
           // A relative Retry-After starts at response headers. Include time
@@ -455,10 +475,7 @@ export class ChatService {
         if (cacheMiss || (response.status === 409 && failure.code === 'funds_in_use') ||
             (response.status === 503 && closedRoutes.has(failure.code ?? ''))) await dispatch?.declined()
         if (cacheMiss && cacheEnv && !forceFullCache) {
-          try {
-            const id = JSON.parse(text)?.error?.blobId
-            if (typeof id==='string') invalidateMediaRef(id)
-          } catch { /* Older servers omit missing media details. */ }
+          invalidateMediaRefs(sanitizedMessages)
           invalidateZipplySessionCache(cacheSessionKey)
           return await this._sendRequest(
             config,

@@ -23,6 +23,9 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   restoredTurn?: ChatResponse
   restoredBatch?: import('../../core/RunJournal').PendingBatch
   billing?: { id: string; source: 'plan' | 'balance' | `overage:${string}` }
+  training?: import('../../../services/Training').Recorder
+  trainingWorker?: string
+  onFundingPause?: (payload:string, full?:string) => Promise<void>
   trackOperation?: (id: string | null) => Promise<void>
   beforeOperationRecovery?: () => Promise<void>
   onOperationPending?: (summary: boolean) => void

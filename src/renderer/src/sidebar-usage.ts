@@ -1,7 +1,7 @@
 import type { ZipplyAuthState } from '../../shared/auth'
 import { refreshProfileAndLimits } from './services/authService'
 import { bindTopUp } from './services/topUp'
-import { formatWallet, limitsFreshness, usageLabels } from './services/usage'
+import { displayPercent, formatWallet, limitsFreshness, usageLabels } from './services/usage'
 
 const trigger = document.querySelector<HTMLButtonElement>('#sidebar-usage')!
 const card = document.getElementById('usage-card')!
@@ -70,7 +70,7 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
     if (win.status === 'unlimited') addRow(label, 'Без лимита')
     else if (win.remainingPercent == null) addRow(label, 'Нет данных')
     else {
-      const remaining = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
+      const remaining = displayPercent(win.remainingPercent, win.status)
       lowest = Math.min(lowest ?? remaining, remaining)
       const row = addRow(label, 'Свободно ' + remaining + '%', remaining)
       if (win.heldPercent) {

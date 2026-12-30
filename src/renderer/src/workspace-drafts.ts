@@ -1,17 +1,14 @@
-type Draft = { owner: string; hasChanges: () => boolean }
-const editors = new Map<string, Draft>()
+const editors = new Set<() => string | undefined>()
 
-export function trackEditor(id: string, owner: string, hasChanges: () => boolean): void {
-  editors.set(id, { owner, hasChanges })
-}
-
-export function forgetEditor(id: string): void {
-  editors.delete(id)
+export function trackEditor(draftOwner: () => string | undefined): () => void {
+  editors.add(draftOwner)
+  return () => editors.delete(draftOwner)
 }
 
 export function hasEditorChanges(owner?: string): boolean {
-  for (const draft of editors.values()) {
-    if ((!owner || draft.owner === owner) && draft.hasChanges()) return true
+  for (const draftOwner of editors) {
+    const current = draftOwner()
+    if (current !== undefined && (owner === undefined || current === owner)) return true
   }
   return false
 }

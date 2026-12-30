@@ -54,7 +54,10 @@ export interface PendingBatch {
   completed: string[]
 }
 
+interface FundingPause { owner:string; payload:string; full?:string }
 export interface RunJournalRecord {
+  trainingChat?: {id:string; owner:string; started:number}
+  fundingPause?: FundingPause
   operationOwner?: string
   operationAccess?: string
   pendingBatch?: PendingBatch
@@ -103,6 +106,7 @@ export interface JournalReconciliation {
 }
 
 export interface RunJournalCheckpoint {
+  fundingPause?: FundingPause
   operationOwner?: string
   operationAccess?: string
   pendingBatch?: PendingBatch
@@ -152,7 +156,7 @@ function canResumeJournal(record: RunJournalRecord | null): record is RunJournal
   if (!record) return false
   return record.status === 'running' || record.status === 'interrupted' || record.status === 'incomplete' ||
     ((record.status === 'error' || record.status === 'cancelled') &&
-      (!!record.manualStop || !!record.partialText || !!record.pendingOperation || !!record.compactionSummaries || record.pendingSteers.length > 0 || record.history.slice(record.history.findLastIndex(m => m.role === 'user' && !m.name) + 1)
+      (!!record.fundingPause || !!record.manualStop || !!record.partialText || !!record.pendingOperation || !!record.compactionSummaries || record.pendingSteers.length > 0 || record.history.slice(record.history.findLastIndex(m => m.role === 'user' && !m.name) + 1)
         .some(m => m.role === 'tool') || record.tools.some(tool =>
         tool.status === 'started' || tool.status === 'aborted' || (tool.status === 'completed' && Boolean(tool.targetPaths?.length)))))
 }
@@ -164,7 +168,9 @@ function parseHistory(value: unknown): AgentHistoryMessage[] | null {
 }
 
 function applyProgress(record: RunJournalRecord, progress: JournalProgress): void {
+  if (progress.fundingPause) record.fundingPause = progress.fundingPause
   if (progress.pendingOperation !== undefined) {
+    if (progress.pendingOperation) record.fundingPause = undefined
     record.operationOwner = progress.operationOwner
     record.operationAccess = progress.operationAccess
     record.pendingBatch = undefined
@@ -207,7 +213,7 @@ export class RunJournalStore {
   private readonly dir: string
   private writeQueues = new Map<string, Promise<void>>()
 
-  constructor(storageDir: string) {
+  constructor(storageDir: string, private readonly sessionCreated?: (id:string)=>Promise<number|undefined>) {
     this.dir = path.resolve(storageDir)
   }
 
@@ -291,6 +297,7 @@ export class RunJournalStore {
     workspacePath: string
     taskState: AgentTaskState
     history: AgentHistoryMessage[]
+    trainingOwner?: string
     resumeRunId?: string
     continuePlanRunId?: string
     recoverCompaction?: boolean
@@ -299,7 +306,7 @@ export class RunJournalStore {
   }): Promise<RunJournalRecord> {
     return this.enqueue(input.sessionId, async () => {
       const continuing = input.resumeRunId || input.continuePlanRunId
-      const stored = continuing || input.recoverCompaction || input.recall ? await this.readUnsafe(input.sessionId) : null
+      const stored = continuing || input.trainingOwner || input.recoverCompaction || input.recall ? await this.readUnsafe(input.sessionId) : null
       const previous = continuing ? stored : null
       // Typing a follow-up instead of clicking Continue can require the same
       // summary. Carry only the internal operation, never an old final reply,
@@ -329,7 +336,16 @@ export class RunJournalStore {
         tool.result = RESOLVED_WRITE_RESULT
         tool.endedAt = now
       }
+      // A new entry is eligible only on its first submitted message. Existing
+      // histories (including guest sessions and reopened chats) are never imported.
+      let trainingChat = input.trainingOwner && stored?.trainingChat?.owner === input.trainingOwner
+        ? stored.trainingChat : undefined
+      if (!stored && input.trainingOwner && input.history.length === 1 && input.history[0].role === 'user') {
+        const created = await this.sessionCreated?.(input.sessionId).catch(()=>0)
+        if (created !== 0) trainingChat = {id:randomUUID(), owner:input.trainingOwner, started: Math.min(now,created ?? now)}
+      }
       const record: RunJournalRecord = {
+        trainingChat,
         runId: input.runId,
         sessionId: input.sessionId,
         requestId: input.requestId,

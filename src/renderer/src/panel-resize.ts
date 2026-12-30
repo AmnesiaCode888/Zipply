@@ -105,8 +105,7 @@ export function bindResizablePanel({ toggle, content, onOpenChange, canToggle, .
 
 function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeOptions, isOpen: () => boolean) {
   const property = '--panel-preferred-width'
-  const direction = (): number => side === 'left' || host.classList.contains('chat-workspace') &&
-    document.body.dataset.workDock === 'left' ? 1 : -1
+  const direction = side === 'left' ? 1 : -1
   const style = getComputedStyle(host)
   const minStoredWidth = parseFloat(style.getPropertyValue('--panel-stored-min-width'))
   let minWidth = minStoredWidth
@@ -141,7 +140,6 @@ function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeO
 
   const save = (): void => {
     if (preferredWidth === undefined) return
-    host.dispatchEvent(new Event('zipply:panel-size'))
     try {
       appStorage.setItem(storageKey, String(preferredWidth))
     } catch (error) {
@@ -167,7 +165,7 @@ function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeO
     host.ownerDocument.body.toggleAttribute('data-sizing-panel', true)
     return {
       move(event) {
-        const width = clampWidth(startWidth + direction() * (event.clientX - startX))
+        const width = clampWidth(startWidth + direction * (event.clientX - startX))
         // Keep the saved preference if the handle ends where it started in a narrow window.
         const nextWidth = width === startWidth ? previousWidth : width
         if (nextWidth !== preferredWidth) renderWidth(nextWidth)
@@ -184,7 +182,6 @@ function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeO
     if (!isOpen() || gesture.active) return
     renderWidth(undefined)
     try { appStorage.removeItem(storageKey) } catch { /* Continue with the default width. */ }
-    host.dispatchEvent(new Event('zipply:panel-size'))
     sync()
   })
   handle.addEventListener('keydown', event => {
@@ -196,8 +193,8 @@ function bindPanelResize({ host, panel, handle, side, storageKey }: PanelResizeO
     const step = event.shiftKey ? 24 : 12
     let next = width
     switch (event.key) {
-      case 'ArrowLeft': next -= direction() * step; break
-      case 'ArrowRight': next += direction() * step; break
+      case 'ArrowLeft': next -= direction * step; break
+      case 'ArrowRight': next += direction * step; break
       case 'Home': next = minWidth; break
       case 'End': next = maxWidth; break
     }

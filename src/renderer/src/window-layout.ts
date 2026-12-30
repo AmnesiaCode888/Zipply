@@ -1,8 +1,9 @@
 import { bindResizablePanel } from './panel-resize'
 import { bindSectionSwitcher, type PanelHandle } from './section-switcher'
-import { subscribeOpenWorkspaceFile, subscribeOpenWorkspaceTerminal } from './services/workspaceContext'
+import {
+  getActiveWorkspaceContext, subscribeWorkspaceContext, subscribeOpenWorkspaceFile, subscribeOpenWorkspaceTerminal
+} from './services/workspaceContext'
 import { bindWorkspaceTabs } from './workspace-tabs'
-import { bindWorkspaceActions } from './workspace-group-actions'
 
 const mobileLayoutQuery = window.matchMedia('(max-width: 629px)')
 // Two minimum panel widths, the chat column and their gutters need 830px.
@@ -151,10 +152,14 @@ if (sidebar && sidebarToggle && chats && sidebarBody && sidebarHandle) {
 }
 
 if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) {
-  let closePanel = (_fromPointer: boolean): void => {}
-  const onEmpty = (fromPointer: boolean): void => closePanel(fromPointer)
-  const tabs = bindWorkspaceTabs(panel, tools, { onEmpty })
-  let actions: ReturnType<typeof bindWorkspaceActions> | undefined
+  const tabs = bindWorkspaceTabs(panel, tools, {
+    onEmpty(fromPointer) {
+      workspacePanel.setOpen(false)
+      if (!fromPointer) workspaceToggle.focus({ preventScroll: true })
+    }
+  })
+  const chatPanels = new Set<string>()
+  let owner = getActiveWorkspaceContext().sessionId
   const workspacePanel = bindResizablePanel({
     host: workspace,
     toggle: workspaceToggle,
@@ -164,8 +169,9 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
     side: 'right',
     storageKey: 'zipply_workspace_width_v1',
     onOpenChange: open => {
-      actions?.visible(open)
-      if (open) {
+      if (!open) chatPanels.delete(owner)
+      else {
+        tabs.ensureDefaultTab()
         if (singlePanelQuery.matches && sidebarPanelHandle?.isOpen()) {
           sidebarPanelHandle.setOpen(false)
         }
@@ -177,18 +183,34 @@ if (workspace && frame && workspaceToggle && panel && tools && workspaceHandle) 
   workspaceBackdrop?.addEventListener('click', () => {
     workspacePanel.setOpen(false)
   })
-  closePanel = fromPointer => {
-    workspacePanel.setOpen(false)
-    if (!fromPointer) workspaceToggle.focus({ preventScroll: true })
+  // Panels opened from a chat follow that chat. A manually opened panel stays open.
+  subscribeWorkspaceContext(next => {
+    if (next.sessionId === owner) return
+    const leavingChatPanel = chatPanels.has(owner)
+    owner = next.sessionId
+    if (document.body.dataset.section !== 'workspace' || (!leavingChatPanel && !chatPanels.has(owner))) return
+    workspacePanel.setOpen(chatPanels.has(owner) && !mobileLayoutQuery.matches)
+  })
+  window.addEventListener('zipply:chat-deleted', event => {
+    chatPanels.delete((event as CustomEvent<string>).detail)
+  })
+  const fromChat = (event: Event, show: (row: HTMLElement) => void): void => {
+    const row = (event as CustomEvent<HTMLElement>).detail
+    if (!(row instanceof HTMLElement) || !row.isConnected || !row.closest('.chat-messages')) return
+    if (!workspacePanel.isOpen()) chatPanels.add(owner)
+    workspacePanel.setOpen(true)
+    show(row)
   }
-  actions = bindWorkspaceActions(panel, tools, workspaceToggle, tabs, workspacePanel, closePanel)
+  window.addEventListener('zipply:open-agent', event => fromChat(event, tabs.openAgentsTab))
+  window.addEventListener('zipply:open-activity', event => fromChat(event, tabs.openActivityTab))
+  window.addEventListener('zipply:reply-changes', event => fromChat(event, tabs.openReplyChanges))
   subscribeOpenWorkspaceFile(() => {
     workspacePanel.setOpen(true)
-    actions?.active().openFilesTab()
+    tabs.openFilesTab()
   })
   subscribeOpenWorkspaceTerminal(() => {
     workspacePanel.setOpen(true)
-    actions?.active().openTerminalTab()
+    tabs.openTerminalTab()
   })
   if (workspacePanel.isOpen()) tabs.ensureDefaultTab()
 }

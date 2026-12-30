@@ -151,7 +151,7 @@ renderer('dictation commits a selection as one undoable edit and the recording c
 
 renderer('a failed voice transcription leaves the old text intact and exposes an accessible error', async page=>{
   await chat(page,'A')
-  await page.evaluate(()=>{window.api.voice.transcribe = async()=>{ throw new Error('Сервис недоступен') }})
+  await page.evaluate(()=>{window.api.voice.transcribe = async()=>{ throw new Error("Error invoking remote method 'voice:transcribe': Error: Не найден скрипт локального STT: D:/Private/scripts/local-stt-server.py") }})
   await page.locator('.composer-input').fill('Вернуть без правок')
   const mic=page.locator('.composer-mic')
   await mic.click()
@@ -159,7 +159,9 @@ renderer('a failed voice transcription leaves the old text intact and exposes an
   await page.evaluate(()=>window.processor.onaudioprocess({ inputBuffer: {getChannelData: () => new Float32Array(4000)} }))
   await mic.click()
   await page.locator('.voice-error[role=alert]:not(:empty)').waitFor()
-  assert.match(await page.locator('.voice-error').innerText(),/Сервис недоступен/)
+  const notice = await page.locator('.voice-error').innerText()
+  assert.match(notice,/Сервис недоступен/)
+  assert.doesNotMatch(notice,/Error|Private|\.py|STT|voice:transcribe/)
   assert.equal(await page.locator('.composer-input').innerText(),'Вернуть без правок')
   assert.ok(await mic.isEnabled())
 })

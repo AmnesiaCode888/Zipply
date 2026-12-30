@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { renderer, chat, groups } = require('./renderer-fixture.cjs')
+const { renderer, chat, openWorkspace } = require('./renderer-fixture.cjs')
 
 function folderMock(){
  const {api,probe}=window
@@ -33,8 +33,7 @@ async function setup(page, configure) {
   await page.reload()
   if (configure) await page.evaluate(configure)
   await chat(page,'A')
-  await groups(page)
-  await page.locator('.work-picker button').filter({hasText:'Файлы'}).click()
+  await openWorkspace(page,'files')
 }
 
 const row = (page,path) => page.locator('.ws-tree-row[data-path="'+path+'"]')
@@ -44,7 +43,7 @@ renderer('one tab stop in the files tree, arrows and find by name preserve the s
   await setup(page)
   const src=row(page,'src')
   await src.waitFor()
-  assert.equal(await page.locator('.ws-files .ws-segmented').count(),0)
+  assert.equal(await page.locator('.ws-files .ws-segmented').count(),1)
   assert.equal(await page.locator('.ws-tree-row[tabindex="0"]').count(),1)
   await row(page,'assets').focus()
   await page.keyboard.press('s')
@@ -64,17 +63,17 @@ renderer('one tab stop in the files tree, arrows and find by name preserve the s
   assert.deepEqual(await page.evaluate(()=>probe.opens),[['C:\\FakeOnly\\A','src/gallery.ts']])
 },{colorScheme:'light'})
 
-renderer('browsing another folder names both roots, opens its file and returns to the original project',async page=>{
+renderer('browsing another folder opens its file and returns to the original project',async page=>{
   await setup(page,()=>probe.folder='D:/Sources/Images')
   const browse = page.locator('.ws-folder-bar button').first()
   await browse.click()
   await page.locator('.ws-folder-name').filter({hasText:'Images'}).waitFor()
   const back=page.locator('.ws-folder-bar button').last()
-  assert.match(await back.innerText(),/«A»/)
+  assert.match(await back.innerText(),/К (проекту|чату)/)
   await row(page,'README.md').click()
   await page.waitForFunction(()=>probe.opens.length>0)
   assert.deepEqual(await page.evaluate(()=>probe.opens),[['D:/Sources/Images','README.md']])
-  await page.locator('.work-tab[aria-label="Файлы"]').click()
+  await page.getByRole('button',{name:'К списку файлов'}).click()
   await back.click()
   assert.equal(await browse.innerText(),'A')
   assert.equal(await back.isVisible(),false)
@@ -172,28 +171,28 @@ renderer('comparing a conflict can save a local copy or reread with explicit con
   await page.locator('.decision-danger').click()
   await dialog.waitFor({state:'detached'})
   assert.equal(await editor.inputValue(),'Самая свежая версия')
-  assert.equal(await page.locator('.work-tab[data-dirty]').count(),0)
+  assert.equal(await page.locator('.ws-dirty-dot').isVisible(),false)
   assert.equal(await page.evaluate(()=>probe.writes.length),2)
 })
 
-renderer('a background save conflict cannot pop up over another task and the original editor still owns its changes',async page=>{
+renderer('a background save conflict cannot pop up over chat and the original editor still owns its changes',async page=>{
   const editor=await edit(page,()=>{
     api.workspace.writeText=()=>new Promise(ok=>window.saved=()=>ok({error:'Конфликт',conflict:{diskText:'Иное'}}))
   })
   await editor.press('Control+s')
-  await chat(page,'B')
+  await page.locator('#window-workspace').click()
   await page.evaluate(()=>saved())
   assert.equal(await page.locator('dialog[open]').count(),0)
-  await chat(page,'A')
+  await page.locator('#window-workspace').click()
   assert.equal(await editor.inputValue(),'Мои правки')
   await page.getByText(/Повторите сохранение, чтобы сравнить версии/).waitFor()
+  const dismissed=page.waitForEvent('dialog').then(dialog=>dialog.dismiss())
   await page.locator('.ws-viewer [aria-label="Выйти из редактирования"]').click()
-  await page.locator('.decision-dialog[open]').waitFor()
-  await page.keyboard.press('Escape')
+  await dismissed
   assert.equal(await editor.inputValue(),'Мои правки')
 })
 
-renderer('retry after a read error and ignore a late refresh after the editor has saved newer work',async page=>{
+renderer('retry after a read error and ignore a late response from a closed file',async page=>{
   await setup(page,()=>{
     probe.attempt=0
     const read=api.workspace.readPreview
@@ -207,9 +206,12 @@ renderer('retry after a read error and ignore a late refresh after the editor ha
   await row(page,'index.html').click()
   await page.getByText('Нет доступа к файлу').waitFor()
   await page.locator('.ws-viewer-body').getByText('Повторить').click()
-  await page.locator('.ws-viewer [aria-label="Действия с файлом"]').click()
-  await menu(page,'Обновить с диска').click()
+  await page.locator('.ws-code-pre').waitFor()
+  await page.getByRole('button',{name:'К списку файлов'}).click()
+  await row(page,'gallery.css').click()
   await page.waitForFunction(()=>window.stale)
+  await page.getByRole('button',{name:'К списку файлов'}).click()
+  await row(page,'index.html').click()
   await page.getByRole('button',{name:'Редактировать файл'}).click()
   const editor=page.locator('.ws-editor')
   await editor.fill('newer')
@@ -218,40 +220,4 @@ renderer('retry after a read error and ignore a late refresh after the editor ha
   await page.evaluate(()=>stale())
   assert.equal(await editor.inputValue(),'newer')
   assert.equal(await page.locator('.ws-editor:visible').count(),1)
-})
-
-renderer('closing a receiver before its acknowledgement leaves the source usable, then a completed transfer keeps editor and menu focus',async page=>{
-  // Chromium can defer a file: stylesheet indefinitely if request interception
-  // is active during creation of an about:blank popup. Keep the network offline.
-  await page.context().setOffline(true)
-  await page.unrouteAll({behavior:'wait'})
-  await page.addInitScript(()=>{
-    api.requestDocumentView=async()=>'zipply-view-'+crypto.randomUUID()
-    api.showDocumentView=()=>probe.ready ? Promise.resolve(true) : new Promise(ok=>window.ready=()=>ok(true))
-  })
-  const editor=await edit(page)
-  await editor.evaluate(n=>{window.original=n;n.setSelectionRange(1,4)})
-  async function detach() {
-    await page.locator('.work-tab[aria-selected="true"]').click({button:'right'})
-    const opened=page.waitForEvent('popup')
-    await menu(page,'В отдельное окно').click()
-    return opened
-  }
-  const first=await detach()
-  await page.waitForFunction(()=>window.ready)
-  await first.close()
-  await page.evaluate(()=>{probe.ready=true;ready()})
-  await page.locator('.ws-editor').waitFor()
-  assert.equal(await editor.inputValue(),'Мои правки')
-  const second=await detach()
-  await second.locator('.ws-editor').waitFor()
-  await second.locator('[aria-label="Действия с файлом"]').click()
-  assert.equal(await page.locator('.zipply-context-menu').count(),0)
-  await second.locator('.zipply-context-menu').waitFor()
-  await second.keyboard.press('Escape')
-  assert.equal(await second.evaluate(()=>document.activeElement?.ariaLabel),'Действия с файлом')
-  await second.locator('header').getByText('Вернуть в окно').click()
-  await editor.waitFor()
-  assert.deepEqual(await editor.evaluate(n=>[n===window.original,n.value,n.selectionStart,n.selectionEnd]),[true,'Мои правки',1,4])
-  assert.equal(await page.evaluate(()=>probe.opens.length),1)
 })

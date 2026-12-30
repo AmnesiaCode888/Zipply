@@ -1,4 +1,4 @@
-const { renderer, chat, groups } = require('./renderer-fixture.cjs')
+const { renderer, chat, openWorkspace } = require('./renderer-fixture.cjs')
 const assert = require('node:assert/strict')
 
 async function group(page) {
@@ -70,17 +70,17 @@ renderer('creation menu targets the chosen project and confirmation names a task
   assert.equal(await page.locator('[data-chat-id=B]').count(),1)
 })
 
-renderer('panels keep separate task preferences and responsive drawers do not change them', async page => {
+renderer('manual panel visibility survives task switches and responsive drawers', async page => {
   const panel = page.locator('#window-workspace')
   const nav = page.locator('#sidebar-workspace')
   const work = page.locator('.workspace-frame')
   const state = async () => [await nav.getAttribute('aria-expanded'),await panel.getAttribute('aria-expanded')]
   await chat(page,'A')
   assert.deepEqual(await state(),['true','false'])
-  await groups(page)
+  await openWorkspace(page)
   assert.deepEqual(await state(),['true','true'])
   await chat(page,'B')
-  assert.deepEqual(await state(),['true','false'])
+  assert.deepEqual(await state(),['true','true'])
   await chat(page,'A')
   assert.deepEqual(await state(),['true','true'])
   await page.setViewportSize({width:1000,height:700})

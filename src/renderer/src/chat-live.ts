@@ -5,7 +5,7 @@ import { createApprovalCard, type ApprovalCardController } from './approval-card
 import { createQuestionCard, type QuestionCardController } from './question-card'
 import { formatModelPerformance } from '../../shared/auth'
 import { getCachedAuthState } from './services/authService'
-import { appStorage } from './services/appStorage'
+import { watchFunding } from './services/fundingPause'
 import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
@@ -592,19 +592,17 @@ export function startLiveTurn({
 
   const appendErrorNotice = (message: string, topUp?: 'wallet' | 'subscription'): void => {
     failed = true
-    const clean = /context[_ ]budget[_ ]exceeded/i.test(message)
-      ? 'На отправку всей истории не хватает средств. Начните новый чат, сократите историю или пополните баланс.'
-      : topUp === 'subscription'
-      ? message.startsWith('Лимит подписки исчерпан') ? message : 'Лимита подписки и доступного баланса не хватило на запрос. Можно дождаться обновления лимита или пополнить баланс.'
+    const clean = topUp === 'subscription'
+      ? 'Лимит исчерпан.'
       : topUp === 'wallet'
-        ? 'Для этого запроса не хватает доступных средств. Можно пополнить баланс или выбрать более доступную модель.'
+        ? 'Недостаточно средств.'
         : formatDisplayErrorMessage(message)
     if (!clean) return
     const reply = document.createElement('div')
     reply.className = 'chat-reply'
     const stamp = createTime()
     const errorBubble = bubble(clean, 'assistant')
-    if (topUp && window.api?.auth?.openTopUp) {
+    if (topUp === 'wallet' && window.api?.auth?.openTopUp) {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'zipply-topup'
@@ -616,7 +614,7 @@ export function startLiveTurn({
     consumePendingInto(reply, stamp, errorBubble).dataset.retryNotice = ''
   }
 
-  const offerRestart = (pendingOperation = false): void => {
+  const offerRestart = (pendingOperation = false, paused = false): void => {
     if (!onRestart || scheduledTaskId || (!hasUserPayload && !retryTurn)) return
     const row = document.createElement('div')
     row.className = 'chat-restart-row'
@@ -656,7 +654,7 @@ export function startLiveTurn({
         button.disabled = false
         if (!row.isConnected || turn.nextElementSibling) return
       }
-      if (pendingOperation && !savedRunId) {
+      if ((pendingOperation || paused) && !savedRunId) {
         button.textContent = 'Повторить проверку журнала'
         return
       }
@@ -682,6 +680,7 @@ export function startLiveTurn({
     })
     row.append(button)
     turn.append(row)
+    if (paused) watchFunding(sessionId, requestId, row, button)
   }
 
   const settle = (interrupted = false): void => {
@@ -1316,7 +1315,7 @@ export function startLiveTurn({
         livePhaseHint = event.waitingForFunds
           ? 'Средства заняты другим запросом · повтор через ' + Math.ceil(event.delayMs / 1000) + ' с'
           : event.rateLimited
-          ? `Лимит запросов · пауза ${Math.ceil(event.delayMs / 1000)} с перед повтором`
+          ? 'Слишком много запросов. Повторяем…'
           : `Переподключение к ИИ… ${event.attempt}/${event.maxAttempts}`
         syncHeaderStatus()
         break
@@ -1366,9 +1365,10 @@ export function startLiveTurn({
         resolvePendingApprovals('cancelled')
         closeWorkingStages()
         finishStreams(new Date())
-        appendErrorNotice(event.message, event.topUp)
+        if (!event.fundingPaused) appendErrorNotice(event.message, event.topUp)
+        else failed = true
         settle(true)
-        offerRestart(event.pendingOperation)
+        offerRestart(event.pendingOperation, event.fundingPaused)
         break
       }
       case 'done': {
@@ -1397,7 +1397,6 @@ export function startLiveTurn({
     unsubscribe = agent.onEvent(handleEvent)
     const chatConfig = {
       ...toChatConfig(loadSettings()),
-      overageAccount: readOverageAccount(),
       ...(planMode ? { planMode: true } : {}),
       ...(workspacePath ? { workspacePath } : {})
     }
@@ -1485,9 +1484,4 @@ export function startLiveTurn({
     },
     finished
   }
-}
-
-function readOverageAccount(): string | null {
-  try { return appStorage.getItem('zipply_wallet_overage_account') }
-  catch { return null }
 }

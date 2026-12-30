@@ -58,6 +58,9 @@ export interface WindowApi {
     onStateChanged: (callback: (state: ZipplyAuthState) => void) => () => void
   }
   provider: {
+    training?: (action:import('../shared/training').TrainingAction, state?:import('../shared/training').TrainingPreference) =>
+      Promise<import('../shared/training').TrainingPreference|null>
+    checkFunding?: (session:string,request:string) => Promise<{decision:string;resetsAt?:number|null}|null>
     quoteHistory?: (model: string, bytes: number) => Promise<import('../shared/modelQuote').ModelQuote | null>
     getStatus: () => Promise<ProviderStatus>
     save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>
@@ -130,8 +133,6 @@ export interface WindowApi {
   onWindowLeave?: (check: (kind: WindowLeave, requestAttention: () => void) => Promise<boolean>) => void
   onWindowCommand?: (callback: (command: WindowCommand) => void) => void
   onWindowMaximized?: (callback: (maximized: boolean) => void) => void
-  requestDocumentView?: () => Promise<string | null>
-  showDocumentView?: (ticket: string) => Promise<boolean>
   setInterfaceScale?: (scale: InterfaceScale) => void
   zoomIn?: () => void
   zoomOut?: () => void

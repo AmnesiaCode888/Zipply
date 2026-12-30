@@ -1,6 +1,5 @@
 import { connectionFeedback } from '../../services/connectionFeedback'
-import { appStorage } from '../../services/appStorage'
-import { formatWallet, limitsFreshness, usageLabels as names } from '../../services/usage'
+import { displayPercent, formatWallet, limitsFreshness, usageLabels as names } from '../../services/usage'
 import type {
   SubscriptionWindowSnapshot,
   UsageHistory,
@@ -57,8 +56,8 @@ function renderSubscriptionWindow(
     if (resetEl) resetEl.textContent = win?.resetsAt ? `Сброс ${formatResetAt(win.resetsAt)}` : ''
     return
   }
-  const remaining = Math.max(0, Math.min(100, Math.round(win.remainingPercent)))
-  const used = Math.max(0, Math.min(100, Math.round(win.usedPercent ?? 100 - remaining)))
+  const remaining = displayPercent(win.remainingPercent, win.status)
+  const used = displayPercent(win.usedPercent ?? 100 - remaining)
   if (textEl) {
     textEl.textContent = `${label} · осталось ${remaining}% (исп. ${used}%)`
   }
@@ -253,18 +252,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
   const metaEl = panel.querySelector<HTMLElement>('#settings-account-meta')
   const modeBadgeEl = panel.querySelector<HTMLElement>('#settings-account-mode-badge')
   const telegramAlertEl = panel.querySelector<HTMLElement>('#settings-account-telegram-alert')
-  const overageRow = panel.querySelector<HTMLElement>('#settings-wallet-overage')
-  const overage = overageRow?.querySelector<HTMLInputElement>('input')
   let accountId = ''
-  overage?.addEventListener('change', () => {
-    if (!accountId) return
-    try {
-      appStorage.setItem('zipply_wallet_overage_account', overage.checked ? accountId : '')
-    } catch {
-      overage.checked = !overage.checked
-      showStatus('Не удалось сохранить настройку доплаты.', 'error')
-    }
-  })
   const limitsCardEl = panel.querySelector<HTMLElement>('#settings-account-limits-card')
   const planEl = panel.querySelector<HTMLElement>('#settings-account-plan')
   const freshness = document.createElement('small')
@@ -405,12 +393,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
 
     if (topUp) topUp.hidden = !isAuthed || !electron
     accountId = isAuthed && state.profile?.id ? String(state.profile.id) : ''
-    if (fundingHint) fundingHint.hidden = !isAuthed || !!state.limits?.subscription
-    if (overageRow) overageRow.hidden = !accountId || !state.limits?.subscription
-    if (overage) {
-      try { overage.checked = !!accountId && appStorage.getItem('zipply_wallet_overage_account') === accountId }
-      catch { overage.checked = false }
-    }
+    if (fundingHint) fundingHint.hidden = !isAuthed
     if (refreshBtn) refreshBtn.hidden = !isZipply || !electron
     if (switchGuestBtn) switchGuestBtn.hidden = !isZipply || !electron
     if (signOutBtn) signOutBtn.hidden = !isZipply || !electron

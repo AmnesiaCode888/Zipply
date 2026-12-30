@@ -892,30 +892,28 @@ body:is([data-section='plugins'], [data-section='settings']) #window-workspace {
 
 .update-banner {
   --update-banner-inset: 3px;
-  --update-banner-motion: var(--sidebar-motion, 230ms cubic-bezier(0.32, 0.08, 0.24, 1));
   position: relative;
   z-index: 2;
-  grid-column: 1;
-  grid-row: 1;
-  justify-self: start;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  justify-self: center;
+  inset-inline-start: calc(var(--chat-column-center) - 50cqi);
   display: inline-flex;
   align-items: stretch;
   min-inline-size: 0;
-  max-inline-size: calc(100% - 74px);
+  inline-size: max-content;
+  max-inline-size: min(100%, var(--chat-available-width) - 2 * var(--window-edge-inset));
   min-block-size: var(--controls-height, 38px);
-  margin-inline-start: 74px;
   font-family: var(--ui);
   pointer-events: auto;
   -webkit-app-region: no-drag;
-  transition:
-    margin-inline-start var(--update-banner-motion),
-    max-inline-size var(--update-banner-motion),
-    background-color 160ms ease;
+  transition: background-color 160ms ease;
 }
 
-body[data-sidebar-open] .update-banner {
-  margin-inline-start: 0;
-  max-inline-size: 100%;
+.update-banner[data-inline] {
+  grid-row: 1;
+  justify-self: start;
+  inset-inline-start: var(--update-offset);
 }
 
 .update-banner[hidden] {
@@ -1020,15 +1018,6 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   block-size: 14px;
 }
 
-@media (max-width: 820px) {
-  .update-banner {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-self: center;
-    max-inline-size: calc(100cqi - 2 * var(--window-edge-inset));
-    margin-inline-start: 0;
-  }
-}
 
 .update-dialog {
   --update-dialog-motion: 225ms var(--motion-out);

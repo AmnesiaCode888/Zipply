@@ -20,7 +20,7 @@ const HTTP_STATUS_DESCRIPTIONS: Record<number, string> = {
 export function zipplyFundingFailure(message: string): 'wallet' | 'subscription' | undefined {
   const reason = message.trim().toLowerCase().replace(/_/g, ' ')
   if (reason === 'api error http 402: insufficient balance' || reason === 'api error http 402: context budget exceeded') return 'wallet'
-  if (reason.startsWith('лимит подписки исчерпан') || reason === 'quota exhausted' || reason === 'api error http 429: quota exhausted') return 'subscription'
+  if (reason.startsWith('лимит подписки исчерпан') || reason === 'quota exhausted' || reason === 'api error http 402: quota exhausted' || reason === 'api error http 429: quota exhausted') return 'subscription'
   return undefined
 }
 
@@ -93,29 +93,9 @@ export function formatHttpApiError(status: number, rawBody: string, prefix = 'AP
   if (status === 429 && prefix === 'API error HTTP') {
     try {
       const error = JSON.parse(rawBody)?.error
-      if (error?.code === 'quota_exhausted' && typeof error.resetsAt === 'string') {
-        const date = new Date(error.resetsAt)
-        const period = error.window === 'week' ? 'неделя' : error.window === 'cycle' ? 'период' : 'тариф'
-        if (Number.isFinite(date.getTime())) return 'Лимит подписки исчерпан (' + period + '). Обновление ' + date.toLocaleString('ru-RU') + '.'
-      }
-      const labels: Record<string, string> = {
-        shared_ip: 'Достигнут общий лимит запросов с этого IP-адреса.',
-        provider_rate_limit: 'Провайдер модели временно ограничил запросы.',
-        key_tpm: 'Достигнут минутный лимит токенов ключа.',
-        plan_tpm: 'Достигнут минутный лимит токенов подписки.',
-        key_rpm: 'Достигнут минутный лимит запросов ключа.',
-        plan_rpm: 'Достигнут минутный лимит запросов подписки.',
-        key_parallel: 'Уже выполняется максимум запросов для этого ключа. Дождитесь завершения одного из них.',
-        plan_parallel: 'Уже выполняется максимум запросов для этой подписки. Дождитесь завершения одного из них.'
-      }
-      if (typeof error?.reason === 'string' && Object.hasOwn(labels, error.reason)) {
-        const seconds = error.retryAfter
-        return labels[error.reason] + (Number.isSafeInteger(seconds) && seconds > 0 ? ' Повторите через ' + seconds + ' с.' : '')
-      }
+      if (error?.code === 'quota_exhausted') return 'Лимит подписки исчерпан.'
     } catch { /* Non-JSON response */ }
-    const jsonMessage = extractJsonErrorMessage(rawBody)
-    if (jsonMessage && !isHtmlPayload(jsonMessage)) return jsonMessage.replace(/\s+/g, ' ').slice(0, 300)
-    return 'Лимит запросов исчерпан (HTTP 429).'
+    return 'Слишком много запросов. Попробуйте чуть позже.'
   }
   return `${prefix} ${status}: ${message}`
 }
@@ -131,23 +111,30 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   const match = trimmed.match(API_HTTP_ERROR_RE)
   const status = match ? Number(match[2]) : undefined
   const reason = (match?.[3] ?? trimmed).toLowerCase().replace(/[_-]+/g, ' ')
+  if (/проверка статуса остановлена/.test(reason))
+    return 'Запрос ещё обрабатывается. Нажмите «Продолжить», чтобы проверить его позже.'
+  if (/ответ модели не получен\. резерв снят/.test(reason))
+    return reason.includes('списание с кошелька за этот запрос')
+      ? 'Ответ прервался. Деньги с кошелька не списаны.'
+      : 'Ответ прервался. Проверьте запрос перед продолжением.'
+  if ((status === 429 && !/quota exhausted|billing limit/.test(reason)) || /rate limit|too many requests|concurrency limit/.test(reason)) return 'Слишком много запросов. Попробуйте чуть позже.'
+  if (/quota exhausted|plan limit|weekly limit|subscription limit|billing limit exceeded|rate limit|too many requests|concurrency limit|лимит (?:подписки |запросов |тарифа )?исчерпан/.test(reason))
+    return 'Лимит исчерпан.'
   if (/funds in use/.test(reason)) return 'Средства временно заняты другим запросом. Дождитесь его завершения и повторите.'
   if (/task budget (exceeded|changed)|invalid task budget/.test(reason))
     return 'Сервер отклонил параметры оплаты. Проверьте версию приложения и сервера.'
-  if (/wallet approval required/.test(reason)) return 'Оплата из кошелька недоступна. Проверьте тариф и настройку доплаты в разделе «Баланс и подписка».'
+  if (/wallet approval required/.test(reason)) return 'Обновите Zipply и проверьте аккаунт для оплаты из кошелька.'
   if (/request released/.test(reason)) return 'Резерв снят. Готовый ответ недоступен. Попробуйте позже или смените модель.'
-  if (/idempotency conflict/.test(reason)) return 'Содержимое запроса изменилось. Автоматический повтор остановлен.'
-  if (/request confirmed/.test(reason)) return 'Этот запрос уже оплачен. Автоматический повтор остановлен.'
+  if (/idempotency conflict/.test(reason)) return 'Запрос изменился. Проверьте сообщение перед отправкой.'
+  if (/request confirmed/.test(reason)) return 'Этот запрос уже оплачен. Повторно его не отправляли.'
   if (/request (reserved|pending)/.test(reason)) return 'Запрос уже в работе. Дождитесь его завершения.'
   if (/route busy|route circuit open|provider unavailable/.test(reason)) return 'Маршрут модели временно недоступен. Выберите другую модель или повторите позже.'
   if (/provider budget/.test(reason)) return 'Бюджет провайдера исчерпан. Выберите другую модель.'
   if (/images unsupported|too many images/.test(reason)) return 'Маршрут не принимает эти изображения. Уменьшите их количество или смените модель.'
   if (/context (?:length|window)|too many tokens|prompt too long|context exceeded/.test(reason))
     return 'Диалог не помещается в контекст модели. Начните новый чат или сократите вложения.'
-  if (/quota exhausted|plan limit|weekly limit|subscription limit/.test(reason))
-    return 'Лимит тарифа исчерпан. Проверьте дату обновления лимита в разделе «Использование».'
   if (/context budget exceeded/.test(reason))
-    return 'Остатка подписки и средств на балансе недостаточно для такой длинной истории. Начните новый чат или выберите более доступную модель.'
+    return 'Лимит исчерпан.'
   if (status === 402 || /insufficient (?:balance|funds|credits|quota)|balance too low/.test(reason))
     return 'Недостаточно средств для этого запроса. Пополните баланс или выберите более доступную модель.'
   if (/invalid api key|incorrect api key|api key revoked/.test(reason))
@@ -160,12 +147,6 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   if (status === 404) return 'Модель или адрес API не найдены. Проверьте настройки подключения.'
   if (status === 413 || /payload too large|file too large/.test(reason))
     return 'Запрос не помещается целиком. Сократите сообщение или вложения. Если чат длинный, начните новый с кратким описанием задачи.'
-  if (reason === 'billing limit exceeded')
-    return 'Достигнут лимит ключа или одновременных запросов. Дождитесь окончания других задач и проверьте настройки ключа.'
-  if (reason === 'rate limit' || reason === 'rate limit exceeded' || reason === 'rate limited')
-    return 'Слишком много запросов или токенов за минуту. Повторите попытку через минуту.'
-  if (status === 429 || /rate limit|too many requests|concurrency limit|лимит запросов исчерпан/.test(reason))
-    return 'Слишком много запросов. Дождитесь окончания других задач и повторите попытку.'
   if (status === 408 || status === 504 || /timed? out|timeout/.test(reason))
     return 'Модель не ответила вовремя. Повторите запрос или выберите другую модель.'
   if (/fetch failed|failed to fetch|econnreset|enotfound|econnrefused|network error|err internet disconnected/.test(reason))

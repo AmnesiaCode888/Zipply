@@ -253,4 +253,4 @@ export type AgentEvent =
   | { type: 'run_summary'; summary: AgentRunSummary; requestId?: string }
   | { type: 'plan_update'; plan: PlanStep[]; explanation?: string; requestId?: string }
   | { type: 'done'; usage?: AgentUsage; requestId?: string; pendingSteers?: number }
-  | { type: 'error'; message: string; requestId?: string; topUp?: 'wallet' | 'subscription'; pendingOperation?: boolean }
+  | { type: 'error'; message: string; requestId?: string; topUp?: 'wallet' | 'subscription'; pendingOperation?: boolean; fundingPaused?:boolean }

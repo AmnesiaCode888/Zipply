@@ -468,6 +468,7 @@ export class SubagentManager extends EventEmitter {
       hasRunningTeam: nestedTeam ? () => nestedTeam.hasRunning() : undefined,
       closeTeam: nestedTeam ? () => nestedTeam.close() : undefined,
       onFinalizing: finalizing => { record.finalizing = finalizing },
+      trainingWorker: record.snapshot.id, onFundingPause: undefined,
       trackOperation: undefined, onRunCheckpoint: undefined, onMutationStart: undefined, onMutationResult: undefined,
       // Capture the original in the parent's turn. attachWorker forwards mutation
       // receipts only, never child history, prompts or model checkpoints.

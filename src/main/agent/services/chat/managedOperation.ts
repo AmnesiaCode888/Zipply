@@ -17,6 +17,7 @@ export class ReleasedOperationError extends Error {
 // with the response. Ambiguous failures keep it for read-only recovery after restart.
 export class ManagedOperation {
   private inFlight = false
+  operationId?: string
   readonly admissionRecovery = new GatewayRecovery()
   private replacementRecovery?: GatewayRecovery
   private checkedHealth = false
@@ -72,6 +73,7 @@ export class ManagedOperation {
     }
     this.inFlight = true
     const response = await send()
+    this.operationId = response.headers.get('x-operation-id') ?? undefined
     // These are explicit refusals. Clear the key before waiting
     // for Retry-After, so a restart never polls an unadmitted request.
     if ([400, 401, 402, 403, 404, 413, 422, 429].includes(response.status)) await this.declined()
@@ -101,7 +103,7 @@ export class ManagedOperation {
   ): Promise<ChatResponse | undefined> {
     const config = this.config
     if (!config.requestTransport) {
-      throw Object.assign(new Error('Нельзя проверить прошлый запрос. Автоматический повтор остановлен.'), { permanent: true })
+      throw Object.assign(new Error('Войдите в Zipply, чтобы проверить предыдущий запрос.'), { permanent: true })
     }
     if (!config.backgroundRequest && !config.recoverSummary && prefix) await config.beforeOperationRecovery?.()
     const pending = !config.backgroundRequest && config.trackOperation && config.onOperationPending
@@ -112,7 +114,7 @@ export class ManagedOperation {
     if (config.currentAccount?.() === false) throw Object.assign(new Error('Аккаунт изменился. Восстановление остановлено.'), {permanent:true})
     if (!prior) {
       // An absent row does not prove that the original request cannot still arrive.
-      throw Object.assign(new Error('Не удалось подтвердить состояние прошлого запроса. Автоматический повтор остановлен.'), { permanent: true })
+      throw Object.assign(new Error('Пока нет подтверждения от сервера. Нажмите «Продолжить», чтобы проверить запрос ещё раз.'), { permanent: true })
     }
     if (prior.turn) {
       if (!prior.turn.text.startsWith(prefix)) throw Object.assign(new Error('Сохранённый ответ отличается от показанного.'), {permanent:true})
@@ -136,6 +138,6 @@ export class ManagedOperation {
       if (prior.recovery?.kind === 'storage_failed') error.message = 'Не удалось сохранить ответ. ' + error.message
       throw error
     }
-    throw Object.assign(new Error('Запрос уже оплачен. Автоматический повтор остановлен.'), { permanent:true })
+    throw Object.assign(new Error('Запрос уже оплачен. Повторно его не отправляли.'), { permanent:true })
   }
 }

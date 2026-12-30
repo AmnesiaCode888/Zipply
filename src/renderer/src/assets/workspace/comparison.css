@@ -1,4 +1,4 @@
-@scope (.workspace-groups, .document-window) {
+@scope (.workspace-card-body .ws-reply-changes) {
 .ws-toolbar-info { flex: 1; gap: 7px; }
 .ws-mode-pill {
   min-width: 24px;

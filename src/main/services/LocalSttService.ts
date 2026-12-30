@@ -1,3 +1,4 @@
+import { STT_MISSING_COMPONENT } from '../../shared/wakeWord'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -176,15 +177,14 @@ function runProcessAsync(exe: string, args: string[], env: NodeJS.ProcessEnv): P
 }
 
 function findScriptPath(): string {
-  const candidates = [
-    path.join(process.cwd(), 'scripts', 'local-stt-server.py'),
-    path.join(__dirname, '../../scripts/local-stt-server.py'),
-    path.join(process.resourcesPath ?? '', 'scripts', 'local-stt-server.py')
-  ]
-  for (const c of candidates) {
-    if (c && existsSync(c)) return c
-  }
-  return candidates[0]
+  // A packaged app ships the Python entry point outside app.asar. A standalone
+  // build has it beside the main bundle, independent of the launch directory.
+  const relative = 'scripts/local-stt-server.py'
+  const bundled = path.join(__dirname, relative)
+  const resources = process.resourcesPath && path.join(process.resourcesPath, relative)
+  if (resources && existsSync(resources)) return resources
+  if (existsSync(bundled)) return bundled
+  return path.join(__dirname, '../..', relative)
 }
 
 function findModelsDir(userDataDir: string): string {
@@ -454,7 +454,7 @@ export class LocalSttService {
     }
 
     if (!existsSync(this.scriptPath)) {
-      throw new Error(`Не найден скрипт загрузки STT: ${this.scriptPath}`)
+      throw new Error(STT_MISSING_COMPONENT)
     }
 
     this.downloadingRepo = runtimeId
@@ -640,7 +640,7 @@ export class LocalSttService {
 
   private async spawnDaemon(model: string): Promise<{ port: number; model: string }> {
     if (!existsSync(this.scriptPath)) {
-      throw new Error(`Не найден скрипт локального STT: ${this.scriptPath}`)
+      throw new Error(STT_MISSING_COMPONENT)
     }
 
     const isOnnxModel = Boolean(findCatalogEntry(model)?.localFolder)

@@ -4,14 +4,11 @@ import { askDecision } from './decision-dialog'
 import { reviewedCommit, reviewedDiscard } from './workspace-change-review'
 import { changeBadge } from './workspace-change-badge'
 import type { WorkspaceChangeEntry, WorkspaceChangesSummary, WorkspaceFileDiff } from '../../shared/workspaceChanges'
-import { getActiveWorkspaceContext, subscribeWorkspaceContext, type ActiveWorkspaceContext } from './services/workspaceContext'
+import { getActiveWorkspaceContext, subscribeWorkspaceContext } from './services/workspaceContext'
 import { renderPathBadgeIcon, type MountedViewHandle } from './workspace-diff-view'
 import { renderWorkspaceDiffViewer } from './workspace-comparison'
-import { moreButton } from './workspace-buttons'
-import type { ContextMenuEntry } from './context-menu'
 
 export interface WorkspaceChangesViewOptions {
-  owner?: ActiveWorkspaceContext
   hasDraft?: (path: string, root: string) => boolean
   onOpenFile?: (filePath: string) => void
   onCountChange?: (count: number) => void
@@ -42,14 +39,12 @@ export function mountWorkspaceChangesView(
   opts: WorkspaceChangesViewOptions = {}
 ): WorkspaceChangesViewHandle {
   let destroyed = false
-  let context = opts.owner ?? getActiveWorkspaceContext()
+  let context = getActiveWorkspaceContext()
   let includeNoise = false
   let summary: WorkspaceChangesSummary | null = null
   let selectedEntryId: string | null = null
   let selectedDiff: WorkspaceFileDiff | null = null
   let diffExpanded = false
-  let split = false
-  const desktop = Boolean(opts.owner)
   let diffError = ''
   let listError = ''
   let commitMessage = ''
@@ -162,7 +157,7 @@ export function mountWorkspaceChangesView(
   footerSlot.append(commitBar, commitNotice)
   root.append(mainSlot, footerSlot)
   container.replaceChildren(root)
-  const replies = opts.owner ? mountReplyChanges(root, opts.owner.sessionId, opts.onOpenFile) : undefined
+  let replies = mountReplyChanges(root, context.sessionId, opts.onOpenFile)
 
   const syncWatch = (folderPath?: string): void => {
     const clean = folderPath?.trim() || undefined
@@ -483,7 +478,7 @@ export function mountWorkspaceChangesView(
         modePill.ariaLabel = 'Рабочая папка Git, ветка ' + branchText.textContent
         modePill.append(branchIcon, branchText)
       } else {
-        modePill.textContent = desktop ? 'За задачу' : 'Сессия'
+        modePill.textContent = 'Сессия'
       }
       info.append(modePill)
 
@@ -511,12 +506,7 @@ export function mountWorkspaceChangesView(
     const controls = document.createElement('div')
     controls.className = 'ws-toolbar-actions'
 
-    const extra: ContextMenuEntry[] = []
     const secondary = (label: string, action: () => void, danger = false): void => {
-      if (desktop) {
-        extra.push({ label, danger, action })
-        return
-      }
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'ws-btn ' + (danger ? 'ws-btn-danger-ghost' : 'ws-btn-ghost')
@@ -553,7 +543,6 @@ export function mountWorkspaceChangesView(
     refreshBtn.append(controlIcon('refresh'))
     refreshBtn.addEventListener('click', () => void refresh())
     controls.append(refreshBtn)
-    if (extra.length) controls.append(moreButton('Действия с изменениями', () => extra))
 
     bar.append(info, controls)
 
@@ -607,7 +596,6 @@ export function mountWorkspaceChangesView(
         entry: activeEntry,
         diff: selectedDiff,
         expanded: diffExpanded,
-        split, onSplit: desktop ? value => { split = value; render() } : undefined,
         onToggleExpand: () => {
           diffExpanded = !diffExpanded
           render()
@@ -635,9 +623,9 @@ export function mountWorkspaceChangesView(
         const staged = summary.entries.filter(e => e.scope === 'staged')
         const unstaged = summary.entries.filter(e => e.scope !== 'staged')
         if (staged.length > 0) listScroll.append(renderSection('Подготовлено', staged, 'git'))
-        if (unstaged.length > 0) listScroll.append(renderSection(desktop ? 'Рабочая папка' : 'Изменения', unstaged, 'git'))
+        if (unstaged.length > 0) listScroll.append(renderSection('Изменения', unstaged, 'git'))
       } else {
-        listScroll.append(renderSection(desktop ? 'Изменения за задачу' : 'Изменённые файлы', summary.entries, 'session'))
+        listScroll.append(renderSection('Изменённые файлы', summary.entries, 'session'))
       }
       body.append(listScroll)
     }
@@ -647,10 +635,11 @@ export function mountWorkspaceChangesView(
   }
 
   const unsubContext = subscribeWorkspaceContext(next => {
-    if (opts.owner && next.sessionId !== opts.owner.sessionId) return
     const changed = next.sessionId !== context.sessionId || next.folderPath !== context.folderPath
     context = next
     if (!changed) return
+    replies.destroy()
+    replies = mountReplyChanges(root, context.sessionId, opts.onOpenFile)
     reviewLifetime.abort()
     reviewLifetime = new AbortController()
     isCommitting = changing = false
@@ -680,11 +669,14 @@ export function mountWorkspaceChangesView(
 
   return {
     refresh,
-    revealReply: replies?.reveal,
+    revealReply(row) {
+      if (context.sessionId !== getActiveWorkspaceContext().sessionId || destroyed) return
+      replies.reveal(row)
+    },
     isSaving: () => isCommitting || changing,
     destroy: () => {
       destroyed = true
-      replies?.destroy()
+      replies.destroy()
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       reviewLifetime.abort()
       syncWatch(undefined)

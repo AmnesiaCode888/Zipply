@@ -246,22 +246,18 @@ test('partial stream recovers only missing visible text and never replays tools'
   assert.deepEqual(calls,['POST','GET'])
 })
 
-test('model warnings distinguish expensive plans, insufficient funds, shorter answers', () => {
+test('model prompts let users spend the plan freely and flag wallet charges', () => {
   const { modelAdvice } = load('src/shared/modelQuote.ts')
   const base = { included:true, hasPlan:true, available:100000000, allowance:100000000, cash:0,
     reference:5000000, minimum:1000000, total:10000000, plan:10000000, wallet:0, minWallet:0 }
   const advice = patch => modelAdvice({...base,...patch},true)
   assert.equal(advice({}), '')
-  assert.match(advice({reference:20000000}), /дорогая для вашего тарифа/)
-  assert.match(advice({available:30000000}), /следующие шаги/)
-  const short = advice({available:5000000, plan:5000000, wallet:5000000})
-  assert.match(short, /остановиться раньше/)
-  assert.doesNotMatch(short, /даже на короткий/)
+  assert.equal(advice({reference:20000000}), '')
+  assert.equal(advice({available:30000000}), '')
   const low = {available:0, plan:0, minWallet:1000000, wallet:10000000}
-  assert.match(advice(low), /не хватит даже на короткий.*прочитать переписку.*кратко/)
-  assert.match(advice({...low,cash:10000000}), /доплата.*настройку/)
+  assert.equal(advice(low), 'Лимит исчерпан.')
+  assert.equal(advice({...low,cash:10000000}), '')
   assert.match(advice({...low,included:false,cash:10000000}), /не входит в тариф/)
-  assert.doesNotMatch(modelAdvice({...base,...low},false), /переписку|кратко/)
 })
 
 test('handoff pricing counts UTF-8 bytes of the draft without changing history', () => {
@@ -855,6 +851,30 @@ test('journal covers only the generation, excluding media uploads', async () => 
   assert.deepEqual(events, ['media', 'post'])
   assert.deepEqual(journal, [journal[0]])
   assert.ok(journal[0])
+})
+
+test('a lost snapshot and multiple expired images recover together on a single full retry', async () => {
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const posts = []
+  let media = 0
+  const cfg = {
+    authMode: 'zipply', model: 'test', baseUrl: 'https://example.test/api/code',
+    billing: {id:'repair',source:'balance'}, sessionId:'repair', stream:false,
+    requestTransport: async (url, init) => {
+      if (url.endsWith('/cache/media')) return Response.json({ref:'zipply-cache:' + ++media})
+      const { messages } = JSON.parse(init.body)
+      posts.push({key:new Headers(init.headers).get('idempotency-key'), refs:messages[0].content.map(p=>p.image_url.url)})
+      if (posts.length === 1) return Response.json({error:{code:'cache_miss',reason:'snapshot_missing'}},{status:409})
+      return Response.json({choices:[{message:{content:'ok'},finish_reason:'stop'}]})
+    }
+  }
+  const content = ['a','b'].map(s=>({type:'image_url',image_url:{url:'data:image/png;base64,'+s.repeat(8192)}}))
+  const result = await ChatService.chat(cfg, [{role:'user',content}])
+  assert.equal(result.content, 'ok')
+  assert.equal(media, 4)
+  assert.equal(posts.length, 2)
+  assert.ok(posts[0].key && posts[0].key === posts[1].key)
+  assert.ok(posts[1].refs.every(ref=>!posts[0].refs.includes(ref)))
 })
 
 test('failed journal writes prevent the generation from reaching the transport', async () => {

@@ -146,7 +146,7 @@ export class AgentIpcHandler {
       // Avoid copying the entire history and tool payloads into the renderer on activation.
       if (!record) return active ? { active, canResume: false } : null
       return {
-        manualStop: record.manualStop, partialText: record.partialText,
+        fundingPaused: !!record.fundingPause, manualStop: record.manualStop, partialText: record.partialText,
         runId: record.runId, requestId: record.requestId, checkpointId: record.checkpointId,
         status: record.status, pending: Boolean(record.pendingOperation), pendingSteers: record.pendingSteers.length,
         planMode: !!record.taskState.planMode,

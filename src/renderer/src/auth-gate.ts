@@ -1,3 +1,4 @@
+import { syncLimitNotice } from './services/limitNotice'
 import { connectionFeedback, endpointIssue } from './services/connectionFeedback'
 import { reducedMotion } from './motion-preference'
 import {
@@ -235,6 +236,7 @@ function syncSidebarProfile(state: ZipplyAuthState): void {
 function applyGateView(state: ZipplyAuthState): void {
   gateState = state
   syncSidebarProfile(state)
+  syncLimitNotice(state)
 
   if (!gateEl) return
   const visible = shouldShowGate(state)

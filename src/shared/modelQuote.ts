@@ -1,4 +1,5 @@
 export interface ModelQuote {
+  decision?: 'ready' | 'busy' | 'exhausted'
   model: string
   plan: number
   wallet: number
@@ -19,30 +20,9 @@ export function dollars(nano: number): string {
   return '$' + (nano / 1e9).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 5 })
 }
 
-export function modelAdvice(q: ModelQuote, history: boolean, canShorten = history): string {
-  const cheaper = canShorten ? 'Передайте историю кратко или выберите модель дешевле.' : 'Попробуйте модель дешевле.'
-  const expensive = q.included && q.allowance > 0 && q.reference >= q.allowance / 5
-  const outside = q.hasPlan && !q.included ? 'Модель не входит в тариф. ' : ''
-  const intro = expensive ? 'Эта модель дорогая для вашего тарифа. ' : outside
-  const reason = history ? 'Новой модели может понадобиться заново прочитать переписку. ' : ''
-  if (q.minWallet > q.cash) {
-    const left = q.included ? 'На тарифе осталось ' + dollars(q.available) + '. ' : ''
-    return intro + 'По оценке, средств не хватит даже на короткий ответ. ' + reason + left +
-      'Из кошелька нужно ' + dollars(q.minWallet) + ', доступно ' + dollars(q.cash) + '. ' + cheaper
-  }
-  if (q.minWallet > 0 && q.included) return intro + 'Лимита тарифа может не хватить даже на короткий ответ. ' +
-    reason + 'Осталось ' + dollars(q.available) + '. Понадобится доплата из кошелька от ' + dollars(q.minWallet) + '. Проверьте настройку доплаты. ' + cheaper
-  if (q.wallet > q.cash || (q.included && q.wallet > 0)) {
-    return intro + 'На длинный ответ может не хватить лимита. ' + reason +
-      (q.included ? 'На тарифе осталось ' + dollars(q.available) + '. ' : '') +
-      'Оценка на длинный ответ — ' + dollars(q.total) + '. ' +
-      'Модель может остановиться раньше, чем закончит задачу. ' + cheaper
-  }
-  if (outside) return intro + 'На ответ может понадобиться до ' + dollars(q.total) + ' из кошелька. Проверьте настройку доплаты к подписке.'
-  if (expensive)
-    return intro + 'На один ответ может понадобиться ' + dollars(q.total) + ', осталось ' + dollars(q.available) + '. Можно продолжить или выбрать модель дешевле.'
-  if (q.included && q.available > 0 && q.plan >= q.available / 3)
-    return 'На тарифе осталось ' + dollars(q.available) + '. На один ответ может понадобиться ' + dollars(q.plan) +
-      '. На следующие шаги может не хватить лимита. ' + cheaper
+export function modelAdvice(q: ModelQuote): string {
+  if (q.decision === 'busy') return ''
+  if (q.minWallet > q.cash) return q.included ? 'Лимит исчерпан.' : 'Недостаточно средств.'
+  if (q.hasPlan && !q.included) return 'Модель не входит в тариф. Оплата из кошелька.'
   return ''
 }

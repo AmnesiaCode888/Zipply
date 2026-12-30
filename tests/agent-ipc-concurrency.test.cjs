@@ -49,7 +49,7 @@ function harness(options = {}) {
         telemetryModule = telemetry.exports
         return telemetryModule
       }
-      if (['./PlatformPaths', './operationStatus', './withAbort', '../services/AgentRunService',
+      if (['./Training', './PlatformPaths', './operationStatus', './withAbort', '../services/AgentRunService',
         '../agent/core/CompactionSummary', '../agent/core/journalHistory'].includes(id)) {
         const svcFile = path.resolve('src/main/services', `${id}.ts`)
         const svc = new Module(svcFile, module)
@@ -136,7 +136,7 @@ function harness(options = {}) {
   return { handlers, runs, sender, mainEvent, stopCalls, titleRequests, runOutcome }
 }
 
-test('only the current account can opt into subscription overage and obsolete caps are ignored', async () => {
+test('automatic wallet uses the authenticated owner and ignores renderer opt-in and obsolete caps', async () => {
   const { handlers, runs, sender, mainEvent } = harness({
     provider: { getChatConfig: () => ({ authMode: 'zipply', model: 'test', cacheAccount: 'mine' }) }
   })
@@ -147,7 +147,7 @@ test('only the current account can opt into subscription overage and obsolete ca
       settings: { taskBudgetCents: 1, billing: {source:'overage:other'}, overageAccount }
     })
     const active = runs.at(-1)
-    assert.equal(active.config.billing.source, overageAccount === 'mine' ? 'overage:mine' : 'balance')
+    assert.equal(active.config.billing.source, 'overage:mine')
     assert.equal(active.config.taskBudgetCents, undefined)
     assert.equal(active.config.taskBudget, undefined)
     active.resolve()

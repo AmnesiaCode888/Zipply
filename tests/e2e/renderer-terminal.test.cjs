@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { renderer, chat, groups, systemTheme } = require('./renderer-fixture.cjs')
+const { renderer, chat, openWorkspace, systemTheme } = require('./renderer-fixture.cjs')
 
 function termMock(){
  const {api,probe}=window
@@ -48,8 +48,7 @@ const menu = (page,text) => page.locator('.zipply-menu-item').filter({hasText:te
 const effects = page => page.evaluate(()=>window.probe.effects)
 const notice = page => page.locator('.ws-terminal-notice')
 const open = async page => {
-  await groups(page)
-  await page.locator('.work-picker button').filter({hasText:'Терминал'}).click()
+  await openWorkspace(page,'terminal')
 }
 async function boot(page, configure) {
   await page.addInitScript(termMock)
@@ -64,13 +63,13 @@ renderer('terminal matches the system theme, exposes a keyboard shell list and s
   await systemTheme(page)
   await open(page)
   await waitForText(page)
-  assert.equal(await page.locator('.ws-term-meta span').last().textContent(),'Работает')
+  assert.equal(await page.locator('.ws-term-stop-btn').isEnabled(),true)
   const color=()=>page.locator(rows).locator('div').first().evaluate(n=>getComputedStyle(n).color)
   const before=await color()
   await page.emulateMedia({colorScheme:'dark'})
   await page.waitForFunction(c=>getComputedStyle(document.querySelector('.xterm-rows div')).color!==c,before)
-  const shells=page.locator('.ws-term-shells-btn')
-  await shells.click()
+  const shells=page.locator('.ws-term-new-btn')
+  await shells.press('Shift+F10')
   assert.equal(await shells.getAttribute('aria-expanded'),'true')
   assert.equal(await page.getByRole('menuitemradio',{checked:true}).count(),1)
   await page.keyboard.press('Escape')
@@ -149,7 +148,7 @@ renderer('process termination is confirmable, survives errors and remains protec
   await notice(page).getByText(/не подтвердил/).waitFor()
   assert.deepEqual((await effects(page)).at(-1),['signal','shell-1','SIGKILL'])
   assert.equal(await stop.isEnabled(),true)
-  await page.locator('.work-tab[aria-selected="true"]').press('Delete')
+  await page.locator('.workspace-tab[aria-selected="true"]').press('Delete')
   await page.locator('.ws-terminal').waitFor({state:'detached'})
   await page.evaluate(()=>{window.leaving=window.leave('quit')})
   await dialog.getByText(/активные сеансы/).waitFor()

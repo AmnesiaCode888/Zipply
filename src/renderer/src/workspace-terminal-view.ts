@@ -1,6 +1,6 @@
 import {
   newOutput, pendingTerminal, queueOutput, reconcileTerminals, rememberTerminals, resumeTerminals,
-  terminalReplay, terminalState, terminalTheme, type PendingTerminal, type SessionChange
+  terminalReplay, terminalTheme, type PendingTerminal, type SessionChange
 } from './terminal-display'
 import { askDecision } from './decision-dialog'
 import { reducedMotion } from './motion-preference'
@@ -29,8 +29,7 @@ import {
   getActiveWorkspaceContext,
   subscribeOpenWorkspaceTerminal,
   subscribeWorkspaceContext,
-  workspacePathKey,
-  type ActiveWorkspaceContext
+  workspacePathKey
 } from './services/workspaceContext'
 import type { MountedViewHandle } from './workspace-diff-view'
 
@@ -67,19 +66,9 @@ function toLaunchOptions(settings: AppSettings): TerminalLaunchOptions {
 
 const AI_HISTORY_ID = '__ai_history__'
 
-export interface WorkspaceTerminalHandle extends MountedViewHandle {
-  reveal: (terminalId?: string) => void
-}
-
-interface TerminalOwner {
-  context: ActiveWorkspaceContext
-  terminalId?: string
-  restored: boolean
-}
-
-export function mountWorkspaceTerminalView(container: HTMLElement, owner?: TerminalOwner): WorkspaceTerminalHandle {
+export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewHandle {
   let destroyed = false
-  let context = owner?.context ?? getActiveWorkspaceContext()
+  let context = getActiveWorkspaceContext()
   let sessions: TerminalSessionSummary[] = []
   let detectedShells: DetectedShellInfo[] = []
   let activeId: string | null = null
@@ -114,8 +103,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
   const root = document.createElement('div')
   root.className = 'ws-terminal'
   container.replaceChildren(root)
-  const visible = (): boolean => !destroyed && root.isConnected && !root.closest('[hidden], [inert]') &&
-    (!owner || getActiveWorkspaceContext().sessionId === context.sessionId)
+  const visible = (): boolean => !destroyed && root.isConnected && !root.closest('[hidden], [inert]')
   const notice = document.createElement('div')
   notice.className = 'ws-inline-notice ws-terminal-notice'
   notice.hidden = true
@@ -201,23 +189,14 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
   newBtn.type = 'button'
   newBtn.className = 'ws-icon-btn ws-term-new-btn'
   newBtn.title = 'Создать терминал · правый клик или Alt + ↓ для выбора оболочки'
-  if (!owner) newBtn.ariaHasPopup = 'menu'
+  newBtn.ariaHasPopup = 'menu'
   newBtn.ariaLabel = 'Создать терминал'
   const newIcon = document.createElement('span')
   newIcon.className = 'ui-icon pack-icon icon-add'
   newIcon.ariaHidden = 'true'
   newBtn.append(newIcon)
 
-  const shellsBtn = document.createElement('button')
-  shellsBtn.type = 'button'
-  shellsBtn.className = 'ws-icon-btn ws-term-shells-btn'
-  shellsBtn.title = 'Выбрать оболочку'
-  shellsBtn.ariaLabel = shellsBtn.title
-  shellsBtn.ariaHasPopup = 'menu'
-  shellsBtn.append(controlIcon('chevron'))
-
   tools.append(sigintBtn, stopBtn, clearBtn, newBtn)
-  if (owner) tools.append(shellsBtn)
   bar.append(stripWrap, tools)
 
   const stage = document.createElement('div')
@@ -243,14 +222,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
 
   screen.append(xtermHost)
   stage.append(screen, scrollBottomBtn, emptyState)
-  const meta = document.createElement('div')
-  meta.className = 'ws-term-meta'
-  const location = document.createElement('span')
-  const state = document.createElement('span')
-  meta.append(location, state)
-  meta.hidden = true
   root.append(bar, notice, stage)
-  if (owner) root.append(meta)
 
   const initialSettings = loadSettings()
   const xterm = new Terminal({
@@ -383,13 +355,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
     stopBtn.hidden = !live
     stopBtn.disabled = sigintBtn.disabled
     clearBtn.disabled = !active || readyId !== activeId
-    meta.hidden = !active
-    location.textContent = active?.cwd || context.folderPath || ''
-    location.title = location.textContent
-    state.textContent = active ? active.id === AI_HISTORY_ID ? 'Сохранённый вывод' : terminalState(active) : ''
-    state.dataset.status = active?.status ?? ''
     newBtn.disabled = !hasChat || !!pendingList || creating || typeof window.api?.terminal?.create !== 'function'
-    shellsBtn.disabled = newBtn.disabled
 
     if (!window.api?.terminal) {
       emptyState.hidden = false
@@ -642,11 +608,11 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
     busy.add(id)
     syncControls()
     try {
-      if (live && owner && operation !== 'SIGINT') {
+      if (operation === 'SIGKILL') {
         const confirmed = await askDecision({
-          title: operation === 'close' ? 'Закрыть активный сеанс?' : 'Завершить процесс?',
+          title: 'Завершить процесс?',
           detail: 'Работающая команда прервётся. Чтобы оставить её запущенной, скройте рабочую область.',
-          subject: session.title || session.shell, confirm: operation === 'close' ? 'Закрыть сеанс' : 'Завершить',
+          subject: session.title || session.shell, confirm: 'Завершить',
           danger: true, signal: lifetime.signal, ownerDocument: root.ownerDocument
         })
         if (!confirmed || !stillCurrent() || !visible()) return
@@ -872,7 +838,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
   })
 
   newBtn.addEventListener('click', () => void createSession())
-  const showShells = (event: MouseEvent | { x: number; y: number }, trigger = newBtn): void => {
+  const showShells = (event: MouseEvent | { x: number; y: number }): void => {
     if (newBtn.disabled) return
     const settings = loadSettings()
     const currentPref = settings.terminalShell
@@ -909,12 +875,8 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
         action: () => void createSession('custom')
       })
     }
-    showContextMenu(event, items, trigger)
+    showContextMenu(event, items, newBtn)
   }
-  shellsBtn.addEventListener('click', () => {
-    const { left, bottom } = shellsBtn.getBoundingClientRect()
-    showShells({ x: left, y: bottom + 4 }, shellsBtn)
-  })
   newBtn.addEventListener('contextmenu', event => {
     event.preventDefault()
     showShells(event)
@@ -1032,7 +994,6 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
 
   const unsubContext = subscribeWorkspaceContext(next => {
     if (next.sessionId !== context.sessionId || next.folderPath !== context.folderPath) inputVersion++
-    if (owner && next.sessionId !== owner.context.sessionId) return
     const changed = next.sessionId !== context.sessionId || next.folderPath !== context.folderPath
     if (changed) rememberTerminals(context, sessions)
     context = next
@@ -1062,13 +1023,12 @@ export function mountWorkspaceTerminalView(container: HTMLElement, owner?: Termi
     if (existing) void attachSession(existing.id)
     else void refreshSessions(terminalId)
   }
-  const unsubOpenRequest = owner ? () => {} : subscribeOpenWorkspaceTerminal(reveal)
+  const unsubOpenRequest = subscribeOpenWorkspaceTerminal(reveal)
 
-  const pendingTerminalId = owner ? owner.terminalId : consumePendingOpenWorkspaceTerminal()
-  void refreshSessions(pendingTerminalId, !pendingTerminalId && !owner?.restored)
+  const pendingTerminalId = consumePendingOpenWorkspaceTerminal()
+  void refreshSessions(pendingTerminalId, !pendingTerminalId)
 
   return {
-    reveal,
     isSaving: () => creating,
     destroy: () => {
       destroyed = true

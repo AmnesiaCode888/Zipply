@@ -553,6 +553,10 @@
       <main class="composer" aria-label="Ввод сообщения">
         <form id="message-form">
           <div class="composer-stack">
+            <div id="limit-notice" role="status" hidden>
+              <span>Лимит исчерпан.</span>
+              <button type="button">Не показывать больше</button>
+            </div>
             <div class="model-cost-hint" role="status"></div>
             <div class="composer-field">
               <button type="button" class="composer-plan-chip" id="composer-plan-chip" hidden aria-label="Отключить планирование для следующего запроса">
@@ -843,11 +847,7 @@
                     <button class="zipply-topup" id="settings-account-topup" type="button" hidden>Пополнить баланс</button>
                   </div>
                   <span class="settings-value-tag settings-account-plan" id="settings-account-plan">Тариф не загружен</span>
-                  <small class="settings-funding-hint" hidden>Без подписки вызовы модели автоматически оплачиваются из API-кошелька. Одна задача может израсходовать весь баланс.</small>
-                  <label id="settings-wallet-overage" hidden>
-                    <input type="checkbox">
-                    Доплачивать из API-кошелька, если подписки не хватает или модель вне тарифа
-                  </label>
+                  <small class="settings-funding-hint" hidden>Если подписки не хватит или модель не входит в тариф, разницу автоматически оплатит API-кошелёк.</small>
                   <div class="settings-limit-item" hidden>
                     <div class="settings-limit-header">
                       <span class="settings-limit-label" id="settings-limit-5h-text">—</span>
@@ -1487,6 +1487,26 @@
 
               <section class="settings-panel" id="settings-panel-data" role="tabpanel" aria-labelledby="settings-tab-data" data-panel-label="Система и данные" hidden>
                 <p class="settings-panel-section-label" hidden>Система и данные</p>
+                <div class="settings-card">
+                  <h4 class="settings-card-title">Приватность</h4>
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <span class="settings-row-label" id="training-title">Обучение моделей Zipply</span>
+                      <p class="settings-row-desc" id="training-note" aria-live="polite">Проверяем настройку…</p>
+                    </div>
+                    <span class="settings-value-tag" id="training-state">—</span>
+                    <button class="settings-switch" type="button" role="switch" id="training-enabled" aria-checked="false" aria-labelledby="training-title" aria-describedby="training-note training-scope" disabled></button>
+                  </div>
+                  <div class="settings-row">
+                    <div class="settings-row-info">
+                      <p class="settings-row-desc" id="training-scope">Сохраняются сообщения, ответы, фрагменты кода, команды, результаты инструментов и сведения о модели. Автоматическая проверка может пропустить личные данные.</p>
+                      <p class="settings-row-desc">Выключение останавливает передачу. Ранее переданные данные хранятся для обучения до удаления.</p>
+                    </div>
+                  </div>
+                  <div class="settings-row">
+                    <button class="settings-action-btn settings-action-danger" type="button" id="training-delete" disabled>Удалить переданные данные</button>
+                  </div>
+                </div>
                 <div class="settings-card">
                   <h4 class="settings-card-title">Локальное хранилище</h4>
                   <div class="settings-row">

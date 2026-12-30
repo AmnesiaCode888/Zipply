@@ -29,6 +29,25 @@ function initUpdateBanner(): void {
   const updates = window.api?.updates
   if (!banner || !actionBtn || !titleEl || !updates) return
 
+  // The title follows the chat column during panel resizing. Only share its
+  // row when the whole notice fits between the navigation and the title.
+  const header = banner.closest<HTMLElement>('.window-header')
+  const pill = document.getElementById('chat-status-pill')
+  const sections = document.querySelector<HTMLElement>('.sidebar-sections')
+  const frame = header?.querySelector<HTMLElement>('.workspace-frame')
+  if (header && pill && sections && frame) {
+    const fitBanner = (): void => {
+      if (banner.hidden || !banner.offsetWidth) return
+      const start = header.getBoundingClientRect().left + parseFloat(getComputedStyle(header).paddingLeft)
+      const left = Math.max(start, sections.getBoundingClientRect().right + 10)
+      const inline = left + banner.getBoundingClientRect().width + 10 <= pill.getBoundingClientRect().left
+      banner.toggleAttribute('data-inline', inline)
+      banner.style.setProperty('--update-offset', (left - start) + 'px')
+    }
+    const observer = new ResizeObserver(fitBanner)
+    for (const element of [header, sections, frame, pill, banner]) observer.observe(element)
+  }
+
   let activeVersion: string | null = null
   let dismissedVersion: string | null = null
   let hasDetails = false

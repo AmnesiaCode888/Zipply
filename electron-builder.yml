@@ -13,6 +13,7 @@ directories:
 
 files:
   - out/**/*
+  - '!out/main/scripts/local-stt-server.py'
   - resources/**/*
   - package.json
   - '!**/*.map'
@@ -31,9 +32,9 @@ extraResources:
   - from: scripts/local-stt-server.py
     to: scripts/local-stt-server.py
 
-buildVersion: "0.2.9.6"
+buildVersion: "0.2.9.7"
 extraMetadata:
-  version: 0.2.9.6
+  version: 0.2.9.7
   homepage: https://zipply.my
 
 publish:

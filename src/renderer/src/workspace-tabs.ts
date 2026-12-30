@@ -3,6 +3,8 @@ import type { MountedViewHandle } from './workspace-diff-view'
 import { mountWorkspaceFilesView } from './workspace-files-view'
 import { mountWorkspaceTerminalView } from './workspace-terminal-view'
 import { mountWorkspaceAgentsView } from './workspace-agents-view'
+import { mountWorkspaceActivity } from './workspace-activity-view'
+import { getActiveWorkspaceContext, subscribeWorkspaceContext } from './services/workspaceContext'
 import { bindWorkspaceTabOrder } from './workspace-tab-order'
 import { isWorkspaceKind, loadWorkspaceTabs, maxOpenTabs, saveWorkspaceTabs, workspaceKinds } from './workspace-tab-state'
 import type { WorkspaceKind, WorkspaceTab } from './workspace-tab-state'
@@ -11,7 +13,7 @@ interface TabView extends WorkspaceCard {
   item: HTMLElement
   button: HTMLButtonElement
   setKind: (kind: WorkspaceKind) => void
-  mounted?: MountedViewHandle | null
+  mounted?: (MountedViewHandle & { revealChatRow?: (row: HTMLElement) => void }) | null
   mountedKind?: WorkspaceKind | null
 }
 
@@ -25,6 +27,43 @@ export interface WorkspaceTabsOptions {
   onEmpty?: (fromPointer: boolean) => void
 }
 
+// The card belongs to the window. Its transcript and observers follow
+// the selected chat, even if the card is currently hidden.
+function mountChatCard(body: HTMLElement, kind: 'agents' | 'activity') {
+  let owner = getActiveWorkspaceContext().sessionId
+  const reports = new Map<string, object>()
+  const forget = (event: Event) => reports.delete((event as CustomEvent<string>).detail)
+  window.addEventListener('zipply:chat-deleted', forget)
+  const mount = () => {
+    const report = reports.get(owner)
+    body.toggleAttribute('data-agent-report', !!report)
+    if (kind === 'activity') return mountWorkspaceActivity(body, owner)
+    return mountWorkspaceAgentsView(body, report ? { owner, tab: report } : undefined)
+  }
+  let view = mount()
+  const unsubscribe = subscribeWorkspaceContext(next => {
+    if (owner === next.sessionId) return
+    owner = next.sessionId
+    view.destroy()
+    view = mount()
+  })
+  return {
+    revealChatRow(row: HTMLElement) {
+      if (kind === 'agents' && !reports.has(owner)) {
+        reports.set(owner, {})
+        view.destroy()
+        view = mount()
+      }
+      view.reveal(row)
+    },
+    destroy() {
+      window.removeEventListener('zipply:chat-deleted', forget)
+      unsubscribe()
+      view.destroy()
+    }
+  }
+}
+
 export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, options?: WorkspaceTabsOptions) {
   const tabList = tools.querySelector<HTMLElement>('.workspace-tabs')
   const add = tools.querySelector<HTMLButtonElement>('.workspace-add-tab')
@@ -33,7 +72,11 @@ export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, option
   const stack = panel.querySelector<HTMLElement>('.workspace-card-stack')
   const template = panel.querySelector<HTMLTemplateElement>('#workspace-card-template')
   if (!tabList || !add || !status || !blank || !stack || !template) {
-    return { ensureDefaultTab: () => {}, openFilesTab: () => {}, openTerminalTab: () => {} }
+    const noop = () => {}
+    return {
+      ensureDefaultTab: noop, openFilesTab: noop, openTerminalTab: noop,
+      openAgentsTab: noop, openActivityTab: noop, openReplyChanges: noop
+    }
   }
 
   const state = loadWorkspaceTabs()
@@ -147,8 +190,8 @@ export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, option
       body.replaceChildren()
       if (tab.kind === 'files') {
         view.mounted = mountWorkspaceFilesView(body)
-      } else if (tab.kind === 'agents') {
-        view.mounted = mountWorkspaceAgentsView(body)
+      } else if (tab.kind === 'agents' || tab.kind === 'activity') {
+        view.mounted = mountChatCard(body, tab.kind)
       } else if (tab.kind === 'terminal') {
         view.mounted = mountWorkspaceTerminalView(body)
       }
@@ -240,6 +283,7 @@ export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, option
   }
 
   const hideTab = (view: TabView, removeItem: boolean, fromPointer = false): void => {
+    if (removeItem && view.mounted?.isSaving?.()) return
     if (removeItem && view.mounted?.hasUnsavedChanges?.() && !window.confirm('Закрыть вкладку без сохранения правок?')) return
     const { id } = view.tab
     const shown = selected(id)
@@ -365,8 +409,9 @@ export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, option
     appendDraftTab()
   }
 
-  const openKindTab = (kind: WorkspaceKind): void => {
-    const existing = state.tabs.find(tab => tab.kind === kind)
+  const openKindTab = (kind: WorkspaceKind): TabView | undefined => {
+    const existing = state.tabs.find(tab => tab.kind === kind && selected(tab.id)) ??
+      state.tabs.find(tab => tab.kind === kind)
     if (existing) {
       const view = views.get(existing.id)
       if (!selected(existing.id) && view) {
@@ -379,22 +424,27 @@ export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, option
         focusedId = existing.id
         updateTabs()
       }
-      return
+      return view
     }
-    const draftTab = state.tabs.find(tab => tab.kind === null)
+    const draftTab = state.tabs.find(tab => tab.kind === null && selected(tab.id)) ??
+      state.tabs.find(tab => tab.kind === null)
     if (draftTab) {
       const view = views.get(draftTab.id)
       if (!selected(draftTab.id)) showCard(draftTab.id)
       focusedId = draftTab.id
       view?.setKind(kind)
-      return
+      return view
     }
     const view = appendDraftTab()
     view.setKind(kind)
+    return view
   }
 
-  const openFilesTab = (): void => openKindTab('files')
-  const openTerminalTab = (): void => openKindTab('terminal')
+  const openFilesTab = (): void => { openKindTab('files') }
+  const openTerminalTab = (): void => { openKindTab('terminal') }
+  const openAgentsTab = (card: HTMLElement) => openKindTab('agents')?.mounted?.revealChatRow?.(card)
+  const openActivityTab = (row: HTMLElement) => openKindTab('activity')?.mounted?.revealChatRow?.(row)
+  const openReplyChanges = (row: HTMLElement) => openKindTab('files')?.mounted?.revealChatRow?.(row)
 
   add.addEventListener('click', event => {
     const view = appendDraftTab(true)
@@ -434,6 +484,5 @@ export function bindWorkspaceTabs(panel: HTMLElement, tools: HTMLElement, option
   new ResizeObserver(revealFocused).observe(tabList)
   renderTabs()
   renderCards()
-  return { ensureDefaultTab, openFilesTab, openTerminalTab }
+  return { ensureDefaultTab, openFilesTab, openTerminalTab, openAgentsTab, openActivityTab, openReplyChanges }
 }
-

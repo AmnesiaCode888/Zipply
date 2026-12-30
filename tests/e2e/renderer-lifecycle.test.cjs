@@ -221,6 +221,34 @@ renderer('simultaneous release and service notices respect the title row, traffi
   assert.ok(await page.locator('#update-banner').isHidden())
 },{colorScheme:'light'})
 
+renderer('the release banner follows the space left by the file panel and both sidebars', async page => {
+  await boot(page)
+  await page.evaluate(() => probe.requests.forEach(send => send({
+    ...probe.ready, status: 'available', latestVersion: '0.2.9.6', downloadUrl: null,
+    releaseUrl: 'https://example.com/download'
+  })))
+  const work = page.locator('#window-workspace')
+  const sidebar = page.locator('#sidebar-workspace')
+  await page.setViewportSize({width:1000, height:700})
+  if (await sidebar.getAttribute('aria-expanded') === 'true') await sidebar.click()
+  await work.click()
+  await page.locator('[data-workspace-kind=files]').click()
+  for (const width of [1000, 860, 1100, 1400, 1000]) {
+    await page.setViewportSize({width,height:700})
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const [notice, title, frame, nav] = await Promise.all(['#update-banner','#chat-status-pill','.workspace-frame','.sidebar-sections']
+      .map(selector => page.locator(selector).boundingBox()))
+    assert.ok(notice.x + notice.width + 6 <= title.x || notice.y >= title.y + title.height + 4)
+    assert.ok(notice.x + notice.width <= frame.x)
+    assert.ok(notice.x >= nav.x + nav.width || notice.y >= nav.y + nav.height)
+    assert.equal(await page.locator('#update-banner-subtitle').evaluate(el => el.scrollWidth <= el.clientWidth + 1),true)
+    await page.locator('#update-banner-action').click({trial:true})
+    await sidebar.click()
+  }
+  await page.locator('#update-banner-dismiss').click()
+  assert.ok(await page.locator('#update-banner').isHidden())
+})
+
 renderer('service dialog can retry after failure, ignores stale replies and rejects malformed announcement actions',async page=>{
   await notices(page)
   await page.locator('#app-status-bar-trigger').click()

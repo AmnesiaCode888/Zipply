@@ -176,7 +176,7 @@ async function fixture(t, provider, intercept, disconnect, modelId = model, turn
   }
   const tokens = () => events.filter(e => e.type === 'token').map(e => e.content).join('')
   const errors = () => events.filter(e => e.type === 'error').map(e => e.message)
-  return {execute,calls,sent,events,wallet,tick,tokens,errors,journal,sessionId,requestTransport,
+  return {account,execute,calls,sent,events,wallet,tick,tokens,errors,journal,sessionId,requestTransport,
     beforeLookup:fn=>{beforeLookup=fn}, answer:value=>{consent=value}}
 }
 
@@ -797,3 +797,37 @@ for (const followUp of [false,true]) {
     assert.deepEqual(await f.wallet(),settled(2))
   })
 }
+
+
+test('pausing before token one, preview and manual resume leave exactly one debit',async t=>{
+  const f=await fixture(t,()=>reply(finished),undefined,undefined,model,true)
+  const setBalance=amount=>run('UPDATE wallets SET balance_nano=? WHERE account=?',amount,f.account)
+  await setBalance(1)
+  const paused=await f.execute(prompt)
+  assert.equal(f.sent.length,0)
+  assert.equal(f.events.find(e=>e.type==='error')?.fundingPaused,true)
+  assert.ok(paused.fundingPause)
+  assert.equal(f.journal.isResumable(paused),true)
+  const quote=async(body=paused.fundingPause.payload)=>{
+    const r=await f.requestTransport(origin+'/api/code/quote',{method:'POST',
+      headers:{'content-type':'application/json'},body})
+    assert.equal(r.status,200)
+    return r.json()
+  }
+  assert.equal((await quote()).decision,'exhausted')
+  const expired=JSON.parse(paused.fundingPause.full ?? paused.fundingPause.payload)
+  delete expired.zipply_cache
+  expired.messages.push({role:'user',content:[{type:'image_url',image_url:{url:'zipply-cache:00000000-0000-0000-0000-000000000000'}}]})
+  assert.equal((await quote(JSON.stringify(expired))).decision,'exhausted')
+  await setBalance(credit)
+  const ready=await quote()
+  assert.equal(ready.decision,'ready')
+  assert.deepEqual(await f.wallet(),settled(0))
+  assert.equal(f.sent.length,0)
+  const resumed=await f.execute(prompt,true)
+  assert.equal(resumed.fundingPause,undefined)
+  assert.equal(f.sent.length,1)
+  assert.equal(f.sent[0].max_tokens??f.sent[0].max_completion_tokens,ready.output)
+  assert.equal(f.tokens(),finished)
+  assert.deepEqual(await f.wallet(),settled(1))
+})

@@ -25,14 +25,7 @@
 @import './settings/settings-details.css';
 @import './interaction.css';
 @import './search.css';
-@import './workspace/groups.css';
-@import './workspace/work-tools.css';
 @import './workspace/comparison.css';
-@import './workspace/tree.css';
-@import './workspace/document.css';
-@import './workspace/reading.css';
-@import './workspace/table.css';
-@import './workspace/terminal.css';
 @import './workspace/agents.css';
 @import './workspace/activity.css';
 

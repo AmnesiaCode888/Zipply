@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { withAbort } from './withAbort'
 
 type Operation = {
+  id?: string
   status?: string
   answer?: string
   error_code?: string
@@ -100,7 +101,7 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
     yield* recovery.checks(transport, url, headers, signal, delays)
     if (options.turns && !delays && (last !== 'missing' || seenPending)) {
       onPending?.()
-      // At most ten minutes of generation plus ten minutes of result retention.
+      // Limit foreground reconnects. Unacknowledged results remain readable for 72 hours.
       const reconnect = new GatewayRecovery(20 * 60_000)
       for await (const response of reconnect.checks(transport, url, headers, signal, Array<number>(240).fill(5000))) {
         yield response
@@ -160,6 +161,6 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
   }
   if (!seenPending && last === 'missing') return undefined
   throw new Error(seenPending
-    ? 'Сервер ещё не закрыл операцию. Проверка статуса остановлена. Повторный запрос не отправлен. При продолжении сначала проверим тот же запрос.'
+    ? 'Проверка статуса остановлена. Повторный запрос не отправлен.'
     : 'Не удалось проверить прошлый запрос. Повторите позже.')
 }

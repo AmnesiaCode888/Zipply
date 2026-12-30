@@ -1,3 +1,5 @@
+import { checkFunding } from './services/FundingCheck'
+import { trainingSetting, setTrainingBuild } from './services/Training'
 /// <reference types="electron-vite/node" />
 
 declare const __APP_VERSION__: string | undefined
@@ -344,7 +346,22 @@ app.whenReady().then(async () => {
   new DebugIpcHandler().register()
   updateService.start()
 
-  const runJournal = new RunJournalStore(path.join(app.getPath('userData'), 'run-journals'))
+  setTrainingBuild(appVersion)
+  ipcMain.handle('provider:training', async (event, action:import('../shared/training').TrainingAction,
+    state?:import('../shared/training').TrainingPreference) => {
+    requireMainFrame(event)
+    if (!['read','enable','disable','delete'].includes(action)) return null
+    try { return await trainingSetting(provider.getChatConfig(),action,state) } catch { return null }
+  })
+  const runJournal = new RunJournalStore(path.join(app.getPath('userData'), 'run-journals'),
+    async id => (await sessions.loadSession(id))?.createdAt)
+  ipcMain.handle('provider:checkFunding', async (event, session:unknown, request:unknown) => {
+    requireMainFrame(event)
+    if (typeof session !== 'string' || typeof request !== 'string' || !session || session.length > 200) return null
+    const record = await runJournal.load(session)
+    if (!record?.fundingPause || record.requestId !== request) return {decision:'stale'}
+    return checkFunding(provider.getChatConfig(), record.fundingPause).catch(() => null)
+  })
   const workspaceChanges = new WorkspaceChangesService(app.getPath('userData'), (absPath) =>
     shell.trashItem(absPath).catch(() => fs.rm(absPath, { force: true }))
   )

@@ -1,3 +1,4 @@
+import { bindTraining } from './training'
 import { renderReleaseNotes } from '../../release-notes'
 import {
   calculateAppStorageBytes,
@@ -37,6 +38,7 @@ function formatDebugBytes(bytes: number): string {
 export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle {
   const { root, getAppSettings, setAppSettings, showStatus, onResetAll } = ctx
 
+  const refreshTraining = bindTraining(ctx)
   const storageSize = root.querySelector<HTMLOutputElement>('#settings-storage-size')
   const appStorageSizeEl = root.querySelector<HTMLOutputElement>('#settings-app-storage-size')
   const resetButton = root.querySelector<HTMLButtonElement>('#settings-reset')
@@ -99,6 +101,7 @@ export function mountSystemDataSection(ctx: SystemDataContext): SystemDataHandle
 
   let loadingUsage = false
   const refreshStorageSize = (): void => {
+    refreshTraining()
     if (loadingUsage) return
     const usage = window.api?.storage?.usage
     if (!usage) {

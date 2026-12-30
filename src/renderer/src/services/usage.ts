@@ -25,3 +25,13 @@ export function limitsFreshness(state: ZipplyAuthState): string {
   }
   return stamp ? 'Обновлено ' + stamp : ''
 }
+
+export function displayPercent(value: number, status?: string): number {
+  if (status === 'exhausted' || value <= 3) return 0
+  return value >= 97 ? 100 : Math.round(value)
+}
+
+export function quotaPeriod(sub: ZipplyLimitsSnapshot['subscription']): string | null {
+  const window = sub?.windows.find(w => w.status === 'exhausted')
+  return window ? JSON.stringify([sub?.planId, window.window, window.resetsAt]) : null
+}

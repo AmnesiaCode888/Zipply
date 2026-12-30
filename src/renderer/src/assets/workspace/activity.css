@@ -1,4 +1,4 @@
-@scope (.workspace-groups, .document-window) {
+@scope (.workspace-card-body) {
 .activity-comparison {
   display: inline-flex;
   align-items: center;

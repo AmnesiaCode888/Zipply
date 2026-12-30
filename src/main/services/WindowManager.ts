@@ -6,7 +6,6 @@ import { fileURLToPath } from 'url'
 import { is } from '@electron-toolkit/utils'
 import icon from '../../../resources/icon.png?asset'
 import { MAX_INTERFACE_SCALE, type InterfaceScale } from '../../shared/appearanceSettings'
-import { bindWorkspaceWindows } from './WorkspaceWindows'
 import { bindWindowClose } from './WindowClose'
 import { installMacWindowMenu } from './MacWindowMenu'
 import type { WindowLeave } from '../../shared/windowUi'
@@ -201,7 +200,10 @@ export class WindowManager {
       if (safeUrl) void shell.openExternal(safeUrl).catch(error => console.warn('Не удалось открыть ссылку.', error))
     }
     const trusted = (url: string): boolean => isAllowedRendererNavigation(url, rendererRoot, devRendererUrl)
-    bindWorkspaceWindows(window, trusted, openExternal)
+    window.webContents.setWindowOpenHandler(({ url }) => {
+      openExternal(url)
+      return { action: 'deny' }
+    })
     this.canLeave = bindWindowClose(window, trusted, () => this.showMainWindow(), () => this.quitting)
 
     const guardNavigation = (event: Electron.Event, url: string): void => {

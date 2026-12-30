@@ -7829,6 +7829,27 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
   await page.keyboard.press('Escape')
   await card.waitFor({ state: 'hidden', timeout: 1500 })
   await trigger.click()
+  const setQuota = (status, remainingPercent, resetsAt = '2030-01-01') => page.evaluate(
+    win => window.__setLimits({subscription:{planId:'plus',windows:[win]}}),
+    {window:'week',status,remainingPercent,resetsAt})
+  await setQuota('active',97)
+  await card.getByText('Свободно 100%').waitFor({ timeout: 2000 })
+  await setQuota('active',2)
+  await card.getByText('Свободно 0%').waitFor({ timeout: 2000 })
+  const notice = page.locator('#limit-notice')
+  assert.equal(await notice.isVisible(),false)
+  await page.keyboard.press('Escape')
+  await setQuota('exhausted',2)
+  await notice.getByText('Не показывать больше').click({ timeout: 2000 })
+  await setQuota('exhausted',0)
+  assert.equal(await notice.isVisible(),false)
+  await setQuota('active',20)
+  await setQuota('exhausted',0)
+  assert.equal(await notice.isVisible(),true)
+  await notice.locator('button').click()
+  await setQuota('exhausted',0,'2030-01-08')
+  assert.equal(await notice.isVisible(),true)
+  await trigger.click()
   await page.evaluate(() => window.__setLimits({ subscription: { planName: 'Pro', windows: [
     { window: 'week', remainingPercent: 65, heldPercent: 12 }, { window: 'cycle', remainingPercent: 75 }
   ] } }))
@@ -7840,13 +7861,10 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
   await page.locator('#usage-settings').click()
   await page.locator('#settings-panel-account').waitFor({ timeout: 2000 })
   assert.equal(await page.locator('#settings-task-budget').count(), 0)
-  const overage = page.locator('#settings-wallet-overage input')
-  await overage.waitFor({state:'visible', timeout:3000})
-  assert.equal(await overage.isChecked(), false)
-  await overage.check()
-  assert.equal(await page.evaluate(() => localStorage.getItem('zipply_wallet_overage_account')), 'qa')
-  await overage.uncheck()
-  assert.equal(await page.evaluate(() => localStorage.getItem('zipply_wallet_overage_account')), '')
+  assert.equal(await page.locator('#settings-wallet-overage input').count(), 0)
+  const hint = page.locator('#settings-panel-account .settings-funding-hint')
+  await hint.waitFor({state:'visible', timeout:3000})
+  assert.match(await hint.textContent(), /автоматически оплатит API-кошелёк/)
 
 })
 
@@ -7866,49 +7884,17 @@ rendererTest('text-only model rejects photos before upload and leaves typed text
   assert.equal(await photoWarning.textContent(), '')
 })
 
-rendererTest('cost hint follows draft bytes and wallet changes and ignores late replies', async page => {
-  page.setDefaultTimeout(4000)
+rendererTest('typing a draft does not quote the entire cold history or announce a false limit', async page => {
   await setupPersistentAgent(page)
   await page.evaluate(() => {
     window.__quotes = []
-    window.api.provider = {quoteHistory: (model, bytes) => new Promise(resolve => {
-      window.__quotes.push({model, bytes, finish: cash => resolve({
-        model, included:false, hasPlan:false, cash, wallet:100, minWallet:100,
-        minimum:100, total:100, output:128, available:0, reference:0, allowance:0
-      })})
-    })}
+    window.api.provider = {quoteHistory: async (...args) => { window.__quotes.push(args); return null }}
     document.querySelector('#composer-model').dataset.modelId = 'quote-test'
   })
-  const input = page.locator('.composer-input')
-  const hint = page.locator('.model-cost-hint')
-  await page.waitForFunction(() => window.__quotes.length === 1)
-  await input.fill('я'.repeat(1000))
-  await page.waitForFunction(() => window.__quotes.length === 2)
-  assert.equal(await page.evaluate(() => window.__quotes[1].bytes - window.__quotes[0].bytes), 2000)
-  await page.evaluate(() => window.__quotes[1].finish(0))
-  const shortfall = 'Недостаточно лимитов для этой задачи'
-  await hint.filter({ hasText: shortfall }).waitFor()
-  assert.match(await hint.getAttribute('title'), /средств не хватит/)
-  const field = await page.locator('.composer-field').boundingBox()
-  const message = await hint.boundingBox()
-  assert.ok(field.height > 49 && message.y + message.height <= field.y + 0.5)
-  await page.evaluate(() => window.__quotes[0].finish(500))
-  assert.equal(await hint.textContent(), shortfall)
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('zipply:auth-state-changed', {
-    detail:{authMode:'zipply',sessionStatus:'authenticated',limits:{wallet:{available:500}}}
-  })))
-  await page.waitForFunction(() => window.__quotes.length === 3)
-  await page.evaluate(() => window.__quotes[2].finish(500))
-  assert.equal(await hint.textContent(), '')
-  assert.equal(await hint.getAttribute('title'), null)
-  await page.evaluate(() => {
-    window.api.provider.quoteHistory = async model => ({ model, included: true, hasPlan: true,
-      available: 815400000, plan: 808990000, cash: 0, wallet: 0, minWallet: 0, total: 808990000,
-      minimum: 10000, output: 8192, reference: 1000000, allowance: 10000000000 })
-  })
-  await input.fill('Проверь изменения')
-  await hint.filter({ hasText: 'На эту задачу может не хватить лимита' }).waitFor()
-  assert.match(await hint.getAttribute('title'), /На тарифе осталось/)
+  await page.locator('.composer-input').fill('я'.repeat(1000))
+  await page.waitForTimeout(800)
+  assert.deepEqual(await page.evaluate(() => window.__quotes), [])
+  assert.equal(await page.locator('.model-cost-hint').getAttribute('data-alert'), null)
   assert.equal(await page.evaluate(() => window.__chatCalls.length), 0)
 })
 
@@ -7937,12 +7923,12 @@ rendererTest('model handoff preserves draft on cancel and sends only the chosen 
   })
   await setModel('second')
   await page.locator('.model-cost-hint:not(:empty)').waitFor()
-  await page.locator('.model-cost-hint[data-alert]').waitFor()
-  assert.match(await page.locator('.model-cost-hint').getAttribute('title'), /дорогая.*не хватит даже на короткий ответ/)
+  assert.match(await page.locator('.model-cost-hint').innerText(), /Новой модели/)
+  assert.equal(await page.locator('.model-cost-hint').getAttribute('title'), null)
   await sendMessage(page, 'моя правка')
   await page.locator('.model-handoff').waitFor()
   await page.locator('.model-handoff .quote-warning').waitFor()
-  assert.match(await page.locator('.model-handoff .quote-warning').innerText(), /Передайте историю кратко/)
+  assert.equal(await page.locator('.model-handoff .quote-warning').innerText(), 'Вся история. Лимит исчерпан.')
   await page.keyboard.press('Escape')
   await page.locator('.model-handoff').waitFor({ state: 'detached' })
   assert.equal(await page.locator('.composer-input').innerText(), 'моя правка')

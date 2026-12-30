@@ -98,16 +98,13 @@ async function chat(page, id) {
   await page.waitForFunction(chatId => document.querySelector('[data-chat-id="' + chatId + '"] .sidebar-chat-button')?.ariaCurrent === 'true', id)
 }
 
-async function groups(page, hide = false) {
+async function openWorkspace(page, kind) {
   const button = page.locator('#window-workspace')
-  if (await page.locator('#workspace-panel[data-grouped]').count()) {
-    if ((await button.getAttribute('aria-expanded') === 'true') === hide) await button.click()
-    return
-  }
-  await button.click({button:'right'})
-  await page.getByRole('menuitem', {name:'Группы вкладок'}).click()
-  await page.locator('.workspace-groups').waitFor()
-  if (hide) await button.click()
+  if (await button.getAttribute('aria-expanded') !== 'true') await button.click()
+  if (!kind) return
+  const picker = page.locator('.workspace-card-picker:visible')
+  if (!await picker.count()) await page.locator('.workspace-add-tab').click()
+  await picker.locator('[data-workspace-kind="' + kind + '"]').click()
 }
 
 async function systemTheme(page) {
@@ -117,4 +114,4 @@ async function systemTheme(page) {
   await page.locator('#settings-back').click()
 }
 
-module.exports = { renderer, chat, installMock, groups, systemTheme }
+module.exports = { renderer, chat, installMock, openWorkspace, systemTheme }

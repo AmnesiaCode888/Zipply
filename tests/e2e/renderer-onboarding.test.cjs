@@ -238,6 +238,8 @@ renderer('skipping dictation is reversible, download can finish in background, m
   const editor=page.locator('.composer-input')
   await editor.fill('Печатный текст')
   await page.locator('.composer-mic').click()
+  await page.locator('#stt-onboarding-desc').filter({hasText:'не скачана'}).waitFor()
+  assert.equal(await page.evaluate(()=>probe.media),0)
   await page.locator('#stt-onboarding-confirm').click()
   await page.locator('#stt-onboarding-later').click()
   await page.evaluate(()=>{finishDownload();navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('refused','NotAllowedError'))})

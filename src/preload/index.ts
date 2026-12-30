@@ -89,6 +89,9 @@ const api = {
     }
   },
   provider: {
+    training: (action:import('../shared/training').TrainingAction, state?:import('../shared/training').TrainingPreference) =>
+      ipcRenderer.invoke('provider:training',action,state),
+    checkFunding: (session:string,request:string) => ipcRenderer.invoke('provider:checkFunding',session,request),
     quoteHistory: (model: string, bytes: number) => ipcRenderer.invoke('provider:quoteHistory', model, bytes),
     getStatus: (): Promise<ProviderStatus> => ipcRenderer.invoke('provider:getStatus'),
     save: (settings: ProviderSettingsInput): Promise<ProviderStatus> => ipcRenderer.invoke('provider:save', settings),
@@ -169,8 +172,6 @@ const api = {
   onWindowMaximized: (callback: (maximized: boolean) => void): void => {
     ipcRenderer.on('window:maximized', (_, maximized: boolean) => callback(maximized))
   },
-  requestDocumentView: (): Promise<string | null> => ipcRenderer.invoke('window:requestDocumentView'),
-  showDocumentView: (ticket: string): Promise<boolean> => ipcRenderer.invoke('window:showDocumentView', ticket),
   setInterfaceScale: (scale: InterfaceScale): void => ipcRenderer.send('window:setInterfaceScale', scale),
   zoomIn: (): void => webFrame.setZoomFactor(Number((webFrame.getZoomFactor() + 0.1).toFixed(2))),
   zoomOut: (): void => webFrame.setZoomFactor(Math.max(0.6, Number((webFrame.getZoomFactor() - 0.1).toFixed(2)))),

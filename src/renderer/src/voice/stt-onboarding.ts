@@ -6,6 +6,7 @@ import {
 import { dictationLanguage, dictationOptions, rankedModels } from './dictation-options'
 import { saveVoiceModel } from '../services/settingsService'
 import { connectionFeedback } from '../services/connectionFeedback'
+import { STT_MISSING_COMPONENT } from '../../../shared/wakeWord'
 
 export const STT_ONBOARDING_DONE_KEY = 'zipply:stt-onboarding-done'
 export const RECOMMENDED_STT_MODEL_ID = 'gigaam-v4'
@@ -27,16 +28,16 @@ export interface SttOnboardingHandle {
   destroy(): void
 }
 
-export function initSttOnboarding(force = false): SttOnboardingHandle {
+export function initSttOnboarding(requestedModels?: readonly LocalSttModelStatus[]): SttOnboardingHandle {
   const voiceApi = typeof window !== 'undefined' ? window.api?.voice : undefined
   if (!voiceApi?.listSttModels || !voiceApi?.downloadSttModel) {
     return { destroy: () => {} }
   }
-  if (window.api?.isE2e) {
+  if (!requestedModels && window.api?.isE2e) {
     return { destroy: () => {} }
   }
   try {
-    if (!force && localStorage.getItem(STT_ONBOARDING_DONE_KEY) === '1') {
+    if (!requestedModels && localStorage.getItem(STT_ONBOARDING_DONE_KEY) === '1') {
       return { destroy: () => {} }
     }
   } catch {
@@ -80,8 +81,9 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
 
     const desc = document.createElement('p')
     desc.className = 'stt-onboarding-desc'
-    desc.textContent =
-      'Для диктовки нужна локальная модель. Аудио обрабатывается на устройстве. Настроить это можно и позже в разделе «Голос».'
+    desc.textContent = requestedModels
+      ? 'Модель для выбранного языка не скачана. Выберите модель и нажмите «Скачать». Аудио обрабатывается на устройстве.'
+      : 'Для диктовки нужна локальная модель. Аудио обрабатывается на устройстве. Настроить это можно и позже в разделе «Голос».'
     desc.id = 'stt-onboarding-desc'
     dialog.setAttribute('aria-describedby', desc.id)
     header.append(title, desc)
@@ -311,7 +313,8 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
         unsubProgress = undefined
         progressWrap.hidden = true
         const message = ready.has(chosen.id) ? 'Модель скачана, но её не удалось выбрать. Повторите попытку.'
-          : connectionFeedback(err, 'Не удалось скачать модель. Проверьте подключение и свободное место на диске.')
+          : (err instanceof Error && err.message.includes(STT_MISSING_COMPONENT)
+          ? STT_MISSING_COMPONENT : connectionFeedback(err, 'Не удалось скачать модель. Проверьте подключение и свободное место на диске.'))
         if (!dialog.isConnected) {
           window.dispatchEvent(new CustomEvent('zipply:stt-setup-error', { detail: message }))
           return
@@ -345,7 +348,7 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
     try {
       const models = await voiceApi.listSttModels!()
       if (disposed || !Array.isArray(models) || models.length === 0) return
-      if (!force && models.some(m => m.installed)) {
+      if (models.some(m => m.installed)) {
         try {
           localStorage.setItem(STT_ONBOARDING_DONE_KEY, '1')
         } catch {
@@ -368,8 +371,8 @@ export function initSttOnboarding(force = false): SttOnboardingHandle {
     }
   }
 
-  if (force) {
-    void maybeRun()
+  if (requestedModels) {
+    if (!isAuthGateLocked()) openModal(requestedModels)
     return { destroy: cleanup }
   }
   window.addEventListener('zipply:auth-gate-changed', onGateChange)

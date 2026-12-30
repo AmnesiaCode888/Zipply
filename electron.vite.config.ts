@@ -8,7 +8,16 @@ const versionDefine = { __APP_VERSION__: JSON.stringify(appVersion) }
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    plugins: [
+      externalizeDepsPlugin(),
+      {
+        name: 'local-dictation-server',
+        generateBundle() {
+          const fileName = 'scripts/local-stt-server.py'
+          this.emitFile({ type: 'asset', fileName, source: readFileSync(resolve(__dirname, fileName)) })
+        }
+      }
+    ],
     define: versionDefine,
     build: {
       rollupOptions: {

@@ -55,7 +55,7 @@ test('SpeechRecognitionService transcribes strictly via installed local STT mode
       transcribeWav: async () => ({ text: '', model: 'gigaam-v3', protocol: 'local_whisper' })
     }
   )
-  await assert.rejects(notInstalledService.transcribeWav(fakeWav), /Нет установленной локальной модели/)
+  await assert.rejects(notInstalledService.transcribeWav(fakeWav), /Модель распознавания речи не скачана/)
 
   const localCalls = []
   const localService = new SpeechRecognitionService(
@@ -131,3 +131,14 @@ test('LocalSttService.listModels and isModelInstalled detect Whisper HF cache an
   }
 })
 
+test('local dictation distinguishes missing models from missing application files', async () => {
+  const { SpeechRecognitionService } = load('src/main/services/SpeechRecognitionService.ts')
+  const { LocalSttService } = load('src/main/services/LocalSttService.ts')
+  const root = path.join(__dirname, 'absent-voice-module')
+  const stt = new LocalSttService({userDataDir: root, modelsDir: root, scriptPath: path.join(root, 'missing.py')})
+  const speech = new SpeechRecognitionService(() => ({voiceModel:'gigaam-v4'}), stt)
+  await assert.rejects(speech.transcribeWav(Buffer.alloc(100)), /Модель распознавания речи не скачана/)
+  await assert.rejects(stt.downloadModel('gigaam-v4'), /Модуль голосового ввода отсутствует/)
+  await assert.rejects(stt.ensureRunning('gigaam-v4'), err =>
+    err.message.includes('Модуль голосового ввода отсутствует') && !err.message.includes(root))
+})

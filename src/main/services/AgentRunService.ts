@@ -1,3 +1,4 @@
+import { messageText, trainingRecorder } from './Training'
 import { zipplyFundingFailure } from '../../shared/apiError'
 import { RENDERER_INTERRUPTED, stopByUser, wasStoppedByUser } from '../agent/core/runTelemetry'
 import { checkOperation, hasSavedAnswer } from './operationStatus'
@@ -120,8 +121,9 @@ export class AgentRunService {
       onUserPromptUpdated: _ignoredOnUserPromptUpdated,
       taskBudget: _ignoredTaskBudget,
       taskBudgetCents: _ignoredTaskBudgetCents,
+      training: _ignoredTraining, trainingWorker: _ignoredWorker, onFundingPause: _ignoredPause,
       billing: _ignoredBilling,
-      overageAccount,
+      overageAccount: _legacyOverage,
       authMode: _ignoredAuthMode,
       baseUrl: _ignoredBaseUrl,
       apiKey: _ignoredApiKey,
@@ -204,10 +206,9 @@ export class AgentRunService {
     const runId = `run_${randomUUID()}`
     if (providerConfig?.authMode === 'zipply') {
       const account = providerConfig.cacheAccount
-      const allowOverage = account && account === overageAccount
       runSettings.billing = {
         id: runId,
-        source: scheduled ? 'plan' : allowOverage ? `overage:${account}` : 'balance'
+        source: account ? `overage:${account}` : 'balance'
       }
     }
     this.activeControllers.set(requestKey, controller)
@@ -242,6 +243,7 @@ export class AgentRunService {
     const checkpointId = resume?.record.checkpointId || resume?.record.requestId || requestId
     let lastSummary: AgentRunSummary | undefined
     let finalReply = ''
+    let fundingPaused = false
     let hadError = false
     let lastErrorMessage = ''
     let terminalEvent: AgentEvent | undefined
@@ -254,7 +256,7 @@ export class AgentRunService {
         if (isCurrent() && !sender.isDestroyed()) {
           const topUp = agentEvent.type === 'error' && providerConfig?.authMode === 'zipply'
             ? zipplyFundingFailure(agentEvent.message) : undefined
-          sender.send('agent:event', { ...agentEvent, requestId, ...(topUp ? { topUp } : {}) })
+          sender.send('agent:event', { ...agentEvent, requestId, ...(fundingPaused && agentEvent.type === 'error' ? { fundingPaused: true } : {}), ...(topUp ? { topUp } : {}) })
           if (agentEvent.type === 'done') replyCompleted = true
         }
       } catch {}
@@ -317,6 +319,14 @@ export class AgentRunService {
       // Even an immediate Stop needs a resumable request before any async setup.
       let restoredTurn: ChatConfig['restoredTurn']
       let activeKey: string | null = null
+      let deliveredKey: string | null = null
+      // Only acknowledge after the history/tool checkpoint reached disk.
+      const acknowledge = (key?: string | null) => {
+        if (!key || !runSettings.requestTransport || !runSettings.baseUrl || !runSettings.currentAccount?.()) return
+        void runSettings.requestTransport(runSettings.baseUrl.replace(/\/+$/, '') + '/operation/ack', {
+          method:'POST', headers:{'Idempotency-Key':key}, signal:AbortSignal.timeout(6000)
+        }).catch(()=>{}) // TTL handles a lost acknowledgement.
+      }
       controller.signal.addEventListener('abort', () => {
         if (activeKey && wasStoppedByUser(controller.signal) && runSettings.cacheAccount) {
           try { runSettings.cancelTurn?.(runSettings.cacheAccount, activeKey) }
@@ -353,6 +363,8 @@ export class AgentRunService {
         const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
           (runSettings.authMode === 'zipply' && resume.record.partialText) || resume.record.pendingSteers.length ||
           resume.record.status === 'running' || resume.record.status === 'interrupted')
+        if (resume?.record.fundingPause && resume.record.fundingPause.owner !== runSettings.cacheAccount)
+          throw new Error('Для продолжения войдите в исходный аккаунт.')
         const owner = resume?.record.operationOwner
         if (owner && !params.resume) throw new Error('В чате есть прерванный запрос. Нажмите «Продолжить», чтобы проверить его.')
         if (owner && (!fs.existsSync(workspacePath) ||
@@ -373,10 +385,15 @@ export class AgentRunService {
           history: history || [],
           resumeRunId: resumeInterrupted ? resume?.record.runId : params.resume?.record.runId,
           continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
+          trainingOwner: providerConfig?.authMode === 'zipply' ? providerConfig.cacheAccount : undefined,
           recoverCompaction: managedTurn,
           recall: runSettings.harnessExperiments?.recall,
           recoveredWrites: resume?.reconciliation.recoveredWrites
         })
+        if (record.trainingChat && providerConfig) {
+          runSettings.training = trainingRecorder(providerConfig, record.trainingChat, runId)
+          if (latestUser && !resume && !latestUser.name) runSettings.training?.({kind:'user',text:messageText(latestUser)})
+        }
         journalReady = true
         for (const entry of startupSteers.splice(0)) persist(entry)
         if (record.pendingSummary || record.compactionSummaries) history = record.history
@@ -461,6 +478,8 @@ export class AgentRunService {
             const suffix = visible.slice(streamed.length)
             const answer: AgentHistoryMessage = { role: 'assistant', content: partial + suffix || safe }
             await journal.updateProgress(sessionId, { history: [...record.history, answer], pendingOperation: null, partialText: null }, runId)
+            runSettings.training?.({kind:'assistant',text:String(answer.content),status:'recovered',operation:previous.id})
+            acknowledge(record.pendingOperation)
             if (suffix) send({ type: 'token', content: suffix })
             send({ type: 'history', messages: [
               { role: 'assistant', name: 'zipply_context_snapshot', content: JSON.stringify(record.history) }, answer
@@ -505,23 +524,30 @@ export class AgentRunService {
             if (remaining.length) restoredTurn = {status:'completed',content:batch?.completed.length ? '' : previous.turn.text,
               reasoningContent:'',toolCalls:remaining,finishReason:'tool_calls'}
           } else if (record.pendingBatch) {
-            throw new Error('Не удалось сверить сохранённые команды. Автоматический повтор остановлен.')
+            throw new Error('Не удалось проверить выполненные команды. Проверьте изменения перед повтором.')
           } else if (record.pendingSummary && hasSavedAnswer(previous) && validSummary(previous.answer)) {
             record.compactionSummaries = {
               ...record.compactionSummaries, [record.pendingSummary]: previous.answer.trim()
             }
+          } else if (previous?.status === 'released' && previous.retrySafe === true &&
+              previous.charge_nano === 0 && previous.settled && previous.next_action === 'retry_after' &&
+              !record.partialText && (previous.retryAfterMs ?? 0) <= 30000) {
+            if (previous.retryAfterMs) await import('node:timers/promises').then(t =>
+              t.setTimeout(previous.retryAfterMs, undefined, {signal:controller.signal}))
+          } else if (!previous && record.pendingOperation) {
+            throw new Error('Проверяем предыдущий запрос. Повторного списания не будет. Попробуйте продолжить позже.')
           } else {
             // Resume is not consent to buy another generation, even after a release.
             const proceed = 'Отправить новый запрос'
             const reason = record.pendingSummary && hasSavedAnswer(previous)
               ? 'Сохранённое резюме неполное.'
-              : previous?.status === 'released'
-              ? 'Ответ не завершён или недоступен. Резерв снят.'
+              : previous?.status === 'released' && previous.charge_nano === 0 && previous.settled
+              ? 'Ответ не сохранился. За прошлый запрос списания не было.'
               : previous?.status === 'confirmed'
               ? 'Прошлый запрос уже учтён, но ответ не сохранился.'
-              : 'На сервере нет сведений об оплате прошлого запроса.'
+              : 'Оплату предыдущего запроса подтвердить не удалось.'
             const answer = await this.interactions.createAskUser(interactionCtx)({
-              question: reason + ' Продолжить с последнего сохранённого шага? Новый запрос оплачивается отдельно.',
+              question: reason + ' Новый запрос оплачивается отдельно. Отправить его с сохранённого шага?',
               options: ['Остановиться', proceed]
             })
             controller.signal.throwIfAborted()
@@ -578,10 +604,19 @@ export class AgentRunService {
           steerListeners.add(listener)
           return () => steerListeners.delete(listener)
         },
+        onFundingPause: !scheduled && journal && sessionId && runSettings.cacheAccount ? async (payload, full) => {
+          if (controller.signal.aborted || runSettings.currentAccount?.() === false) return
+          await journal.updateProgress(sessionId, {
+            fundingPause: { owner:runSettings.cacheAccount!, payload, full }
+          },runId)
+          fundingPaused = true
+        } : undefined,
         trackOperation: journal && sessionId
           ? async pendingOperation => {
               if (pendingOperation && runSettings.currentAccount?.() === false)
                 throw new Error('Аккаунт изменился. Остановлена отправка запроса.')
+              if (pendingOperation) fundingPaused = false
+              deliveredKey = pendingOperation
               activeKey = runSettings.turnRecovery ? pendingOperation : null
               await journal.updateProgress(sessionId, {pendingOperation,
                 operationOwner: activeKey ? runSettings.cacheAccount : undefined,
@@ -591,7 +626,10 @@ export class AgentRunService {
         onRunCheckpoint: journal && sessionId
           ? async checkpoint => {
               await journal.updateProgress(sessionId, checkpoint, runId)
-              if (checkpoint.pendingOperation === null) activeKey = null
+              if (checkpoint.pendingOperation === null) {
+                if (checkpoint.history && !checkpoint.pendingBatch) acknowledge(deliveredKey ?? activeKey)
+                deliveredKey = activeKey = null
+              }
             }
           : undefined,
         onMutationStart: journal && sessionId
@@ -678,6 +716,7 @@ export class AgentRunService {
           : lastSummary && (lastSummary.reason !== 'completed' || lastSummary.taskOutcome === 'unverified')
             ? 'incomplete'
             : 'completed'
+      runSettings.training?.({kind:'run',text:'',status:finalStatus})
       if (journal && sessionId) {
         // A steer accepted before this point is queued ahead of finishRun.
         // A later submission would otherwise acknowledge an already closed journal.

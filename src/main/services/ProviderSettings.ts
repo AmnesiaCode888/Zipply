@@ -600,7 +600,7 @@ export class ProviderSettings {
       const currentAccount = () => !owner || this.auth?.getState().profile?.id === owner
       return {
         authMode: 'zipply',
-        billing: { id: crypto.randomUUID(), source: 'plan' },
+        billing: { id: crypto.randomUUID(), source: owner ? `overage:${owner}` : 'balance' },
         apiKey: '',
         model: resolved.model,
         fastModel: resolved.fastModel,

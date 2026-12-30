@@ -198,9 +198,12 @@ test('cancellation interrupts router backoff without another request', async () 
 test('chat maps provider errors to actionable messages without leaking response bodies', () => {
   const {formatDisplayErrorMessage: show} = load('src/shared/apiError.ts')
   assert.match(show('API error HTTP 402: insufficient balance'), /Пополните баланс/)
-  assert.match(show('API error HTTP 402: context budget exceeded'), /истории/)
+  assert.equal(show('API error HTTP 402: context budget exceeded'), 'Лимит исчерпан.')
   assert.match(show('API error HTTP 400: context_length_exceeded'), /новый чат/)
   assert.match(show('fetch failed'), /интернет/)
+  assert.match(show('Проверка статуса остановлена. Повторный запрос не отправлен.'), /«Продолжить»/)
+  assert.equal(show('Ответ модели не получен. Резерв снят. Списание с кошелька за этот запрос — 0 $.'),
+    'Ответ прервался. Деньги с кошелька не списаны.')
   for(const status of [400,401,402,403,404,408,409,413,418,422,429,500,502,503,504,524])
     assert.doesNotMatch(show('API error HTTP '+status+': private content'), /HTTP|private/)
   const {resolveModelBrand} = load('src/shared/models.ts')
@@ -249,11 +252,10 @@ test('minute limit waits for the full window and can be stopped', async () => {
   assert.equal(calls, 1)
 })
 
-test('Desktop distinguishes subscription and key limits and shows the supplied reset time', () => {
+test('Desktop keeps limit details out of chat', () => {
   const { formatHttpApiError, formatDisplayErrorMessage } = load('src/shared/apiError.ts')
-  for (const [reason, label] of [['key_tpm', 'токенов ключа'], ['plan_tpm', 'токенов подписки'], ['key_rpm','запросов ключа']]) {
+  for (const reason of ['key_tpm','plan_tpm','key_rpm','shared_ip','plan_parallel']) {
     const message = formatDisplayErrorMessage(formatHttpApiError(429, JSON.stringify({error:{reason, retryAfter: 17}})))
-    assert.ok(message.includes(label),message)
-    assert.match(message, /17 с/)
+    assert.equal(message, 'Слишком много запросов. Попробуйте чуть позже.')
   }
 })

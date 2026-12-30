@@ -1,4 +1,4 @@
-@scope (.workspace-groups, .document-window) {
+@scope (.workspace-card-body[data-agent-report]) {
 .workspace-agents-view {
   container: agents / inline-size;
   height: 100%;

@@ -1,10 +1,9 @@
-import { subscribeAuthState } from './services/authService'
+import { watchFunding } from './services/fundingPause'
 import { bindDraftInsert, revealChat } from './services/draftInsert'
 import { askDecision } from './decision-dialog'
 import { registerExitCheck, type ExitRisk } from './window-lifecycle'
 import { expandsAccess, confirmAccess } from './settings/access'
-import { modelAdvice, type ModelQuote } from '../../shared/modelQuote'
-import { chooseHistory, registerHandoff, selectedModel, historyQuote, historySize, oversized } from './model-handoff'
+import { chooseHistory, registerHandoff, selectedModel } from './model-handoff'
 import { allowsImages, imageWarning } from '../../shared/modelImages'
 import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
 import { normalizeProjectFolderKey } from '../../shared/chatProject'
@@ -80,15 +79,6 @@ const chatList = document.querySelector<HTMLElement>('.sidebar-chat-list')
 const contextPercent = new Intl.NumberFormat('ru', { style: 'percent', maximumFractionDigits: 1 })
 const contextTokens = new Intl.NumberFormat('ru')
 
-function compactModelAdvice(quote: ModelQuote): string {
-  if (quote.minWallet > quote.cash) return 'Недостаточно лимитов для этой задачи'
-  if (quote.wallet > quote.cash) return 'На эту задачу может не хватить лимита'
-  if (!quote.included) return 'Модель вне тарифа. Оплата из кошелька'
-  if (quote.minWallet > 0) return 'Для ответа нужна доплата из кошелька'
-  if (quote.wallet > 0) return 'Может потребоваться доплата из кошелька'
-  if (quote.allowance > 0 && quote.reference >= quote.allowance / 5) return 'Высокая стоимость ответа для вашего тарифа'
-  return 'На эту задачу может не хватить лимита'
-}
 
 if (form && input && tray && send && stack && field && header && feed && list) {
   let fallbackTurn: ChatTurnHandle | undefined
@@ -458,7 +448,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
       stopExtra.title = paused ? 'Продолжить' : 'Остановить работу (Esc)'
       stopExtra.toggleAttribute('data-resume', Boolean(paused))
     }
-    send.disabled = resumeMode ? Boolean(paused?.dataset.resuming) : !hasSendable && !stopMode
+    send.disabled = !!list.querySelector('.chat-turn:last-child [data-funding-blocked]') || (resumeMode ? Boolean(paused?.dataset.resuming) : !hasSendable && !stopMode)
     if (!busy && document.getElementById('composer-model')?.hasAttribute('data-saving')) send.disabled = true
     send.type = stopMode || resumeMode ? 'button' : 'submit'
     delete send.dataset.stop
@@ -480,6 +470,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     }
   }
 
+  window.addEventListener('zipply:funding-change', () => syncSendButton())
   const syncComposer = (): void => {
     syncModelHint()
     const busy = Boolean(sessions ? sessions.getActiveChat().activeTurn : fallbackTurn)
@@ -807,6 +798,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     }
     row.append(button)
     turn.append(row)
+    if (record.fundingPaused) watchFunding(chat.id, record.requestId, row, button)
   }
 
   const startOrSteerChatTurn = (
@@ -1099,10 +1091,6 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     return !!(history.length && prev && selectedModel() && prev !== selectedModel() && !(chat ? chat.activeTurn : fallbackTurn))
   }
   let hintKey = ''
-  let fundingKey = ''
-  let nextQuoteAt = 0
-  let hintTimer: number | undefined
-  let revision = 0
   syncModelHint = () => {
     const chat = sessions?.getActiveChat()
     const history = chat ? chat.history : fallbackHistory
@@ -1110,40 +1098,18 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     const changed = changedModel()
     const busy = !!(chat ? chat.activeTurn : fallbackTurn)
     const key = draftKey()
-    const next = JSON.stringify([key, model, changed, busy, history.length, draftRevision, fundingKey])
+    const next = JSON.stringify([key, model, changed, busy, history.length, draftRevision])
     if (hintKey === next) return
     hintKey = next
-    const current = ++revision
-    window.clearTimeout(hintTimer)
     modelHint.removeAttribute('data-alert')
     modelHint.removeAttribute('title')
     const choice = preparedHistory(history)
     if (choice) modelHint.textContent = choice === history
       ? 'Со следующим запросом передадим всю историю.' : 'Со следующим запросом передадим краткую сводку.'
     else modelHint.textContent = changed ? 'Новой модели может потребоваться заново прочитать переписку. Перед отправкой можно выбрать объём истории.' : ''
-    const quote = historyQuote()
-    if (!quote || !model || busy) return
-    hintTimer = window.setTimeout(async () => {
-      const bytes = historySize(choice ?? history, composerEditor.serialize().plainText)
-      // Leave room under the 60/minute quote limit for model handoff requests.
-      if (bytes <= 4000000) nextQuoteAt = Date.now() + 1250
-      const result = bytes > 4000000 ? null : await quote(model, bytes).catch(() => null)
-      if (current !== revision || key !== draftKey() || model !== selectedModel()) return
-      const advice = result ? modelAdvice(result, changed) : changed && bytes > 4000000 ? oversized : ''
-      if (advice) {
-        modelHint.dataset.alert = 'true'
-        modelHint.textContent = result ? compactModelAdvice(result) : advice
-        if (result) modelHint.title = advice
-      }
-    }, Math.max(500, nextQuoteAt - Date.now()))
+    // A cold estimate while typing cannot account for the admitted prefix,
+    // the active step, or a hold on another request. Only quote explicit handoffs.
   }
-  subscribeAuthState(state => {
-    const next = JSON.stringify([state.authMode, state.sessionStatus, state.profile?.id,
-      state.limitsFetchedAt, state.limitsStale, state.limits])
-    if (next === fundingKey) return
-    fundingKey = next
-    syncModelHint()
-  })
   syncModelHint()
   const warning = document.createElement('div')
   warning.className = 'composer-image-warning'
@@ -1470,6 +1436,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
   })
   form.addEventListener('submit', async event => {
     event.preventDefault()
+    if (list.querySelector('.chat-turn:last-child [data-funding-blocked]')) return
     if (input.inert || steerPrompt || document.querySelector('.decision-dialog[open], .model-handoff[open], .revert-confirm-dialog[open]')) return
     if (modelLabel?.hasAttribute('data-saving')) return
     if (composerEditor.getItems().some(item => item.status !== 'ready')) return
@@ -1616,4 +1583,3 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     input.focus({ preventScroll: true })
   })
 }
-

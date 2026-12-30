@@ -34,7 +34,7 @@ export function historySize(history: readonly AgentHistoryMessage[], draft: stri
   return encoder.encode(JSON.stringify(history)).length + encoder.encode(draft).length
 }
 
-export const oversized = 'Переписка слишком большая для оценки. Передайте историю кратко или начните новый чат.'
+export const oversized = 'Переписка слишком большая для оценки. При необходимости Zipply автоматически сократит контекст.'
 export function chooseHistory(
   history: readonly AgentHistoryMessage[], status?: AgentContextStatus, preserveLastRequest = false, draft = '',
   target?: HandoffTarget
@@ -134,16 +134,14 @@ export function chooseHistory(
     })).then(rows => {
       if (!dialog.isConnected) return
       const full = rows[rows.length - 1]
-      const brief = shortened ? rows[0].value : null
-      const fits = !!brief && brief.minWallet <= brief.cash
-      const advice = full.value ? modelAdvice(full.value, true, fits) : full.bytes > 4000000 ? oversized : ''
+      const advice = full.value ? modelAdvice(full.value) : full.bytes > 4000000 ? oversized : ''
       const sample = full.value ?? rows[0].value
       preview.textContent = rows.map(({ name, value }) => {
         if (!value) return name + ' — оценка недоступна'
         const blocked = value.minWallet > value.cash
         return name + ' — ' + dollars(value.total) +
           (value.wallet ? ' (из кошелька ' + dollars(value.wallet) + ')' : '') +
-          (blocked ? ' · может не хватить даже на короткий ответ' : '')
+          (blocked ? ' · недоступно' : '')
       }).join('\n')
       if (sample) {
         preview.textContent += '\n' + (sample.included ? 'Остаток тарифа ' + dollars(sample.available) + '. ' : '') +

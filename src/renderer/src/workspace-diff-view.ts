@@ -1,7 +1,5 @@
 import { controlIcon } from './control-icon'
-import { createIconButton, moreButton } from './workspace-buttons'
-import { askDecision } from './decision-dialog'
-import type { ContextMenuEntry } from './context-menu'
+import { createIconButton } from './workspace-buttons'
 import { presentFileConflict } from './workspace-conflict'
 import { documentAccess } from './viewers/document-access'
 import { bindEditorHistory } from './services/editorHistory'
@@ -30,11 +28,10 @@ function hasFormattedTextMode(filePath: string): boolean {
   return /\.(?:md|mdx|markdown|csv|tsv|ipynb|svg)$/iu.test(filePath)
 }
 
-function getFormattedSwitchLabels(filePath: string, grouped: boolean): { formatted: string; raw: string; ariaLabel: string } {
+function getFormattedSwitchLabels(filePath: string): { formatted: string; raw: string; ariaLabel: string } {
   if (/\.(?:csv|tsv)$/iu.test(filePath)) return { formatted: 'Таблица', raw: 'Текст', ariaLabel: 'Формат чтения таблицы' }
-  if (/\.ipynb$/iu.test(filePath)) return { formatted: 'Блокнот', raw: grouped ? 'Код' : 'Raw', ariaLabel: 'Формат чтения блокнота' }
+  if (/\.ipynb$/iu.test(filePath)) return { formatted: 'Блокнот', raw: 'Raw', ariaLabel: 'Формат чтения блокнота' }
   if (/\.svg$/iu.test(filePath)) return { formatted: 'Превью', raw: 'Код', ariaLabel: 'Формат просмотра SVG' }
-  if (grouped) return { formatted: 'Чтение', raw: 'Текст', ariaLabel: 'Вид Markdown' }
   return { formatted: 'Норм', raw: 'Raw', ariaLabel: 'Формат чтения Markdown' }
 }
 
@@ -46,7 +43,6 @@ export interface WorkspaceFileViewerOptions {
   externalToken?: string
   isPersonalPrompt?: boolean
   startInEditMode?: boolean
-  onStateChange?: () => void
   fileActions?: HTMLButtonElement
   onBack?: () => void
   onSaved?: () => void
@@ -56,7 +52,6 @@ export interface MountedViewHandle {
   destroy: () => void
   hasUnsavedChanges?: () => boolean
   isSaving?: () => boolean
-  refreshIfClean?: () => void
 }
 
 export function mountWorkspaceFileViewer(
@@ -64,8 +59,6 @@ export function mountWorkspaceFileViewer(
   opts: WorkspaceFileViewerOptions
 ): MountedViewHandle {
   let destroyed = false
-  const grouped = container.classList.contains('work-resource')
-  const lifetime = new AbortController()
   let editVersion = 0
   let loadSeq = 0
   let diagnosticSeq = 0
@@ -81,10 +74,6 @@ export function mountWorkspaceFileViewer(
   let mode: 'view' | 'edit' | 'formatted' = opts.startInEditMode ? 'edit' : isFormattedFile ? 'formatted' : 'view'
   let diagOpen = false
   let saving = false
-  const setSaving = (value: boolean): void => {
-    saving = value
-    opts.onStateChange?.()
-  }
   let formattedDirty = false
   const hasUnsavedChanges = (): boolean =>
     saving || formattedDirty || Boolean(editorEl && editorEl.value !== diskSnapshot)
@@ -117,7 +106,7 @@ export function mountWorkspaceFileViewer(
     while (objectUrls.length) {
       URL.revokeObjectURL(objectUrls.pop()!)
     }
-    if (!grouped) window.api?.workspace?.cancelDiagnostics?.()
+    window.api?.workspace?.cancelDiagnostics?.()
   }
 
   const runDiagnostics = async (sourceText?: string): Promise<void> => {
@@ -281,7 +270,7 @@ export function mountWorkspaceFileViewer(
       valid: () => visible() && version === editVersion,
       notice: text => { if (!destroyed) setNotice(text) },
       busy: value => {
-        setSaving(value)
+        saving = value
         if (!destroyed) renderActions()
       },
       accept: (original, value) => {
@@ -319,7 +308,7 @@ export function mountWorkspaceFileViewer(
     if (resolvedPersonalPrompt) {
       const saveUserPrompt = window.api?.userPrompt?.save
       if (!saveUserPrompt) return
-      setSaving(true)
+      saving = true
       setNotice('Сохраняю…', 'info')
       renderActions()
       try {
@@ -332,7 +321,7 @@ export function mountWorkspaceFileViewer(
       } catch (err) {
         if (!destroyed) setNotice(err instanceof Error ? err.message : 'Ошибка сохранения', 'error')
       } finally {
-        setSaving(false)
+        saving = false
         if (!destroyed) renderActions()
       }
       return
@@ -340,7 +329,7 @@ export function mountWorkspaceFileViewer(
 
     const writeText = window.api?.workspace?.writeText
     if (!writeText || !opts.folderPath) return
-    setSaving(true)
+    saving = true
     setNotice('Сохраняю…', 'info')
     renderActions()
     try {
@@ -363,7 +352,7 @@ export function mountWorkspaceFileViewer(
     } catch (err) {
       if (!destroyed) setNotice(err instanceof Error ? err.message : 'Ошибка сохранения', 'error')
     } finally {
-      setSaving(false)
+      saving = false
       if (!destroyed) renderActions()
     }
   }
@@ -441,7 +430,7 @@ export function mountWorkspaceFileViewer(
           if (destroyed || previewSeq !== renderId || saving || !visible()) throw new Error('Сохранение недоступно.')
           const version = editVersion
           loadSeq++
-          setSaving(true)
+          saving = true
           renderActions()
           try {
             const res = await window.api.workspace.writeText(opts.folderPath, opts.filePath, diskSnapshot, nextText, opts.getSessionId())
@@ -458,7 +447,7 @@ export function mountWorkspaceFileViewer(
             if (!destroyed) setNotice(error instanceof Error ? error.message : 'Ошибка сохранения.', 'error')
             throw error
           } finally {
-            setSaving(false)
+            saving = false
             if (!destroyed) renderActions()
           }
         }
@@ -484,7 +473,6 @@ export function mountWorkspaceFileViewer(
           const changed = formattedDirty !== dirty
           formattedDirty = dirty
           dirtyDot.hidden = !dirty
-          opts.onStateChange?.()
           if (changed) renderActions()
         }
       } : {})
@@ -504,29 +492,18 @@ export function mountWorkspaceFileViewer(
     }
   }
 
-  const allowDiscard = async (reason: string): Promise<boolean> => {
+  const allowDiscard = (reason: string): boolean => {
     if (saving || destroyed) return false
     if (!hasUnsavedChanges()) return true
-    if (!grouped) return window.confirm(reason)
-    const version = editVersion
-    const accepted = await askDecision({
-      ownerDocument: root.ownerDocument, signal: lifetime.signal,
-      title: 'Отменить несохранённые правки?', subject: displayLabel,
-      detail: reason, danger: true, confirm: 'Отменить правки'
-    })
-    return accepted && version === editVersion && visible() && !saving
+    return window.confirm(reason)
   }
 
   const renderActions = (): void => {
     const items: HTMLElement[] = [diagBtn]
-    const secondary: ContextMenuEntry[] = []
     const action = (icon: string, label: string, command: () => void, disabled = false): void => {
-      if (grouped) secondary.push({ icon, label, action: command, disabled })
-      else {
-        const button = createIconButton(icon, label, command)
-        button.disabled = disabled
-        items.push(button)
-      }
+      const button = createIconButton(icon, label, command)
+      button.disabled = disabled
+      items.push(button)
     }
     const canToggleFormatted = previewData && !loadError &&
       (previewData.kind === 'text' ? isFormattedFile : isFormattedPreviewCapable(opts.filePath, previewData))
@@ -537,8 +514,8 @@ export function mountWorkspaceFileViewer(
         saving ? 'Сохраняю…' : 'Сохранить')
       saveBtn.disabled = !isDirty || saving
       if (isDirty) saveBtn.classList.add('ws-btn-primary')
-      const cancelBtn = createIconButton('icon-close', 'Выйти из редактирования', async () => {
-        if (!await allowDiscard('Выйти без сохранения правок?')) return
+      const cancelBtn = createIconButton('icon-close', 'Выйти из редактирования', () => {
+        if (!allowDiscard('Выйти без сохранения правок?')) return
         mode = isFormattedFile ? 'formatted' : 'view'
         dirtyDot.hidden = true
         setNotice('')
@@ -549,7 +526,7 @@ export function mountWorkspaceFileViewer(
       items.push(saveBtn, cancelBtn)
     } else {
       if (canToggleFormatted) {
-        const labels = getFormattedSwitchLabels(opts.filePath, grouped)
+        const labels = getFormattedSwitchLabels(opts.filePath)
         const fmtSwitch = document.createElement('div')
         fmtSwitch.className = 'ws-segmented ws-md-switch'
         fmtSwitch.role = 'group'
@@ -561,8 +538,8 @@ export function mountWorkspaceFileViewer(
           choice.textContent = label
           choice.ariaPressed = String(mode === target)
           choice.disabled = saving
-          choice.addEventListener('click', async () => {
-            if (mode === target || !await allowDiscard('Перейти к другому виду без сохранения правок?')) return
+          choice.addEventListener('click', () => {
+            if (mode === target || !allowDiscard('Перейти к другому виду без сохранения правок?')) return
             dirtyDot.hidden = true
             mode = target
             renderActions()
@@ -575,8 +552,8 @@ export function mountWorkspaceFileViewer(
       }
       const writable = resolvedPersonalPrompt ? window.api?.userPrompt?.save : window.api?.workspace?.writeText
       if (writable && previewData?.kind === 'text' && !previewData.truncated && !opts.externalToken && !loadError) {
-        const editBtn = createIconButton('icon-edit', 'Редактировать файл', async () => {
-          if (!await allowDiscard('Открыть текстовый редактор без сохранения правок?')) return
+        const editBtn = createIconButton('icon-edit', 'Редактировать файл', () => {
+          if (!allowDiscard('Открыть текстовый редактор без сохранения правок?')) return
           dirtyDot.hidden = true
           mode = 'edit'
           renderActions()
@@ -609,15 +586,6 @@ export function mountWorkspaceFileViewer(
     } else if (!loadError) {
       if (access.onOpenExternal) action('icon-link', 'Открыть в программе ОС', access.onOpenExternal)
       if (access.onReveal) action('icon-folder', revealLabel, access.onReveal)
-    }
-    if (grouped) {
-      if (!opts.externalToken) action('icon-link', 'Копировать путь', () => {
-        void navigator.clipboard.writeText(opts.filePath).catch(() => setNotice('Не удалось скопировать путь.', 'error'))
-      })
-      action('icon-document', 'Обновить с диска', () => {
-        if (!hasUnsavedChanges()) void loadFromDisk()
-      }, hasUnsavedChanges())
-      items.push(moreButton('Действия с файлом', () => secondary))
     }
     actionsGroup.replaceChildren(...items)
   }
@@ -802,10 +770,8 @@ export function mountWorkspaceFileViewer(
   return {
     hasUnsavedChanges,
     isSaving: () => saving,
-    refreshIfClean: () => { if (!destroyed && !hasUnsavedChanges()) void loadFromDisk() },
     destroy: () => {
       destroyed = true
-      lifetime.abort()
       conflictDialog?.close()
       if (liveStreamTimer !== undefined) window.clearTimeout(liveStreamTimer)
       unsubLive()

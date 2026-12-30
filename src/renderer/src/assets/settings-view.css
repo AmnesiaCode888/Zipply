@@ -1753,18 +1753,3 @@
 }
 
 .settings-limit-item[hidden] { display: none; }
-
-#settings-wallet-overage:not([hidden]) {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13px;
-  line-height: 18px;
-  cursor: pointer;
-}
-
-#settings-wallet-overage input {
-  flex-shrink: 0;
-  margin-top: 3px;
-  accent-color: var(--accent);
-}

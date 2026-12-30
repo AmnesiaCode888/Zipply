@@ -1,6 +1,7 @@
 import { controlIcon } from '../control-icon'
 import { askDecision } from '../decision-dialog'
 import { connectionFeedback } from '../services/connectionFeedback'
+import { STT_MISSING_COMPONENT } from '../../../shared/wakeWord'
 import {
   LOCAL_STT_MODEL_CATALOG,
   type LocalSttDownloadProgress,
@@ -385,7 +386,8 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       activeDownloadId = ''
       progressMap.delete(model.id)
       syncAllRows()
-      options.onError?.(connectionFeedback(err, 'Не удалось скачать модель. Проверьте подключение и свободное место на диске.'))
+      options.onError?.((err instanceof Error && err.message.includes(STT_MISSING_COMPONENT)
+          ? STT_MISSING_COMPONENT : connectionFeedback(err, 'Не удалось скачать модель. Проверьте подключение и свободное место на диске.')))
     }
   }
 

@@ -4141,3 +4141,12 @@ zipply-spoiler-particles::part(near) {
 .chat-restart-row button { color: var(--text-primary, inherit); background: var(--surface); }
 .settings-funding-hint { font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
 #settings-account-limits-card .settings-card-header-row { flex-wrap: wrap; gap: 8px; }
+
+.chat-restart-row.funding-pause {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:10px; padding:13px 16px; border-radius:16px; margin-block:12px;
+  background:var(--surface); color:var(--text-primary); font-size:14px;
+  box-shadow:inset 0 0 0 .5px color-mix(in srgb,currentColor 22%,transparent);
+}
+.chat-restart-row.funding-pause button[hidden] {display:none}
+.chat-restart-row.funding-pause button {background:var(--button-fill);color:white}

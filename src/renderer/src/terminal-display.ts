@@ -22,14 +22,6 @@ export function terminalTheme(): ITheme {
   }
 }
 
-export function terminalState(session: TerminalSessionSummary): string {
-  if (session.status === 'starting') return 'Запуск…'
-  if (session.status === 'running') return session.origin === 'ai' ? 'Только чтение' : 'Работает'
-  if (session.status === 'exited') return session.exitCode ? 'Код выхода ' + session.exitCode : 'Завершён'
-  if (session.status === 'failed') return 'Ошибка'
-  return 'Остановлен'
-}
-
 export type Output = { cursor: number; chunk: string }
 export type PendingTerminal = { id: string; chunks: Output[]; length: number }
 export const pendingTerminal = (id = ''): PendingTerminal => ({ id, chunks: [], length: 0 })

@@ -44,6 +44,8 @@ async function start(page,configure) {
   await page.locator('.subagent-toggle').last().click({button:'right'})
   await page.getByRole('menuitem',{name:'Открыть отчёт во вкладке'}).click()
   await page.locator('.agent-report-heading').waitFor()
+  assert.equal(await page.getByRole('tab', {name:'Субагенты'}).getAttribute('aria-selected'), 'true')
+  assert.equal(await page.locator('.workspace-return, .workspace-groups').count(), 0)
 }
 const finish=page=>page.evaluate(()=>{
   window.emitToRenderer({type:'done',requestId:window.probe.calls[0].requestId})

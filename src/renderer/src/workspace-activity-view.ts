@@ -5,16 +5,6 @@ import { requestReplyComparison } from './services/replyEdits'
 import { observeTranscript, revealAction, transcriptItems } from './services/transcriptView'
 import { controlIcon } from './control-icon'
 
-export function recentTargets(limit = 12): string[] {
-  const links = document.querySelectorAll<HTMLElement>('.chat-messages .activity-action-file-link[data-file-path]')
-  const paths = new Set<string>()
-  for (let index = links.length - 1; index >= 0 && paths.size < limit; index--) {
-    const path = links[index].dataset.filePath
-    if (path) paths.add(path)
-  }
-  return [...paths]
-}
-
 const icons = {
   file_edit: 'icon-edit', file_read: 'icon-document', folder: 'icon-folder',
   terminal: 'icon-terminal', thinking: 'icon-thinking', search: 'icon-search'

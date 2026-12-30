@@ -431,6 +431,11 @@ export class AgentRunner {
       message.name === 'zipply_task_state_v1' || message.name === ContextCompactor.RUNTIME_CONTEXT_NAME || message.name === ContextCompactor.RESUME_CONTEXT_NAME
     // Runtime context may be inserted before existing messages when a plan or checks first appear.
     const visibleHistory = (): OpenAiMessage[] => messages.slice(1).filter(message => !isInternalContextMessage(message))
+    const recorded = new WeakSet<OpenAiMessage>(messages)
+    if (parentBlackboard && config.training) {
+      const question=messages.findLast(m=>m.role==='user' && !m.name)
+      if (question && typeof question.content==='string') config.training({kind:'user',worker:config.trainingWorker,text:question.content})
+    }
     let historyStart = visibleHistory().length
     let historySnapshot: OpenAiMessage[] | null = resumed ? visibleHistory() : null
     const historySinceStart = (): AgentHistoryMessage[] => {
@@ -491,6 +496,15 @@ export class AgentRunner {
     }
     const publishHistory = async (appliedSteers?: readonly string[], saved?: RunJournalCheckpoint): Promise<void> => {
       publishPlan()
+      if (config.training) for (const msg of messages) {
+        if (recorded.has(msg)) continue
+        recorded.add(msg)
+        if (msg.role !== 'tool' && !(msg.role==='user' && !msg.name)) continue
+        const text = typeof msg.content === 'string' ? msg.content :
+          (msg.content??[]).filter(p=>p.type==='text').map(p=>p.text).join('\n')
+        config.training({kind:msg.role,text,call:msg.tool_call_id,tool:msg.name,
+          status:msg.role==='tool'?'result':undefined,worker:config.trainingWorker})
+      }
       if (!parentBlackboard && config.onRunCheckpoint) await config.onRunCheckpoint(saved ?? checkpoint(appliedSteers))
       safeEmit({ type: 'history', messages: historySinceStart() })
     }

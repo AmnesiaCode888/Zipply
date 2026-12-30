@@ -272,8 +272,18 @@ export function recordZipplyCacheResponse(
   })
 }
 
-export function invalidateMediaRef(id:string): void {
-  for (const [hash,item] of defaultState.mediaBySha) {
-    if (item.ref === 'zipply-cache:' + id) defaultState.mediaBySha.delete(hash)
+// A missing snapshot and several missing pictures can expire together.
+// Re-upload the images of that request together on the one full retry.
+export function invalidateMediaRefs(messages: readonly OpenAiMessage[]): void {
+  const refs = new Set<string>()
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      const url = part.type === 'image_url' && part.image_url?.url
+      if (url && url.startsWith('zipply-cache:')) refs.add(url)
+    }
+  }
+  for (const [hash, item] of defaultState.mediaBySha) {
+    if (refs.has(item.ref)) defaultState.mediaBySha.delete(hash)
   }
 }

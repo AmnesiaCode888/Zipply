@@ -1,3 +1,6 @@
+export const STT_MISSING_COMPONENT = 'Модуль голосового ввода отсутствует. Переустановите Zipply.'
+export const STT_MISSING_MODEL = 'Модель распознавания речи не скачана. Скачайте её в настройках голоса.'
+
 export const VOICE_TRANSCRIBE_CHANNEL = 'voice:transcribe'
 export const VOICE_WARMUP_CHANNEL = 'voice:warmup'
 export const VOICE_STT_MODELS_CHANNEL = 'voice:sttModels'

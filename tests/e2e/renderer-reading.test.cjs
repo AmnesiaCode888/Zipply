@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const {renderer, chat, groups} = require('./renderer-fixture.cjs')
+const {renderer, chat, openWorkspace} = require('./renderer-fixture.cjs')
 
 async function manyTurns(page) {
   await page.evaluate(()=>{
@@ -52,8 +52,7 @@ async function position(page) {
 renderer('reading anchor survives sidebar, code, reduced width, task switch and cold restore without replay',async page=>{
   await manyTurns(page)
   const base=await position(page)
-  await groups(page)
-  await page.locator('.work-picker button').filter({hasText:'Субагенты'}).click()
+  await openWorkspace(page,'agents')
   await frames(page)
   approx(base,await top(page))
   await page.setViewportSize({width:900,height:780})

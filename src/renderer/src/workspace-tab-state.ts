@@ -3,7 +3,8 @@ import { appStorage } from './services/appStorage'
 export const workspaceKinds = {
   terminal: { title: 'Терминал', icon: 'terminal' },
   files: { title: 'Файлы', icon: 'folder' },
-  agents: { title: 'Субагенты', icon: 'agents' }
+  agents: { title: 'Субагенты', icon: 'agents' },
+  activity: { title: 'Ход работы', icon: 'plan' }
 } as const
 
 export type WorkspaceKind = keyof typeof workspaceKinds

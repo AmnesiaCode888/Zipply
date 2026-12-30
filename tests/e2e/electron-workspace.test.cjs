@@ -34,7 +34,7 @@ async function project(t) {
   const app = await electron.launch({
     executablePath: require('electron'),
     args: [path.resolve(__dirname, '../..'), '--user-data-dir=' + profile],
-    env: { ...process.env, ZIPPLY_E2E_ROOT: profile, XDG_DATA_HOME: profile, ZIPPLY_DISABLE_VOICE_OVERLAY: '1' }
+    env: { ...process.env, ZIPPLY_E2E_ROOT: profile, ZIPPLY_E2E_HIDDEN: '1', XDG_DATA_HOME: profile, ZIPPLY_DISABLE_VOICE_OVERLAY: '1' }
   })
   let page
   t.after(async () => {
@@ -57,94 +57,51 @@ async function project(t) {
   await page.waitForLoadState('load')
   assert.equal(path.resolve(await app.evaluate(({ app }) => app.getPath('userData'))), path.resolve(profile))
   await page.evaluate(() => window.api.auth.enterGuestMode())
-  await page.locator('#window-workspace').click({ button: 'right' })
-  await page.getByRole('menuitem', { name: 'Группы вкладок' }).click()
+  // A cancelled quit requests attention. Keep the disposable test window off screen.
+  await app.evaluate(({ BrowserWindow }) => {
+    const [main] = BrowserWindow.getAllWindows()
+    if (main.isVisible()) throw Error('Expected a hidden test window')
+    main.webContents.setBackgroundThrottling(false)
+    main.show = main.focus = () => {}
+  })
   await page.locator('.activity-toggle').first().click()
   await page.locator('.activity-action-file-link').first().click()
   await page.locator('.ws-viewer').waitFor()
-  const menu = async (label, action = '.work-layout') => {
-    // Opening the file animates the workspace. A resize dismisses a menu opened mid-transition.
-    await page.locator('.chat-workspace').evaluate(async workspace => {
-      const transitions = workspace.getAnimations().filter(animation => animation instanceof CSSTransition)
-      await Promise.allSettled(transitions.map(animation => animation.finished))
-      // Revealing the source message can still scroll after the panel has opened.
-      // Let queued scroll and resize events settle before clicking the menu trigger.
-      await new Promise(resolve => {
-        let stable = 0
-        const reset = () => { stable = 0 }
-        window.addEventListener('scroll', reset, true)
-        window.addEventListener('resize', reset)
-        const frame = () => {
-          if (++stable < 4) return requestAnimationFrame(frame)
-          window.removeEventListener('scroll', reset, true)
-          window.removeEventListener('resize', reset)
-          resolve()
-        }
-        requestAnimationFrame(frame)
-      })
-    })
-    await page.locator('.work-group[data-current] ' + action).click()
-    await page.locator('.zipply-menu-item').getByText(label, { exact: true }).click()
-  }
-  return { page, app, id, file, folder, original, menu }
+  return { page, app, id, file, folder, original }
 }
 
-test('document windows require a ticket, preserve an edit across a display change and return on close', { timeout: 50000 }, async t => {
-  const { page, app, file, folder, original, menu } = await project(t)
+test('the single window keeps a draft through panel toggles and cancelled quit', { timeout: 50000 }, async t => {
+  const { page, app, file, folder, original } = await project(t)
   const target = path.join(folder, file)
   await page.getByRole('button', { name: 'Редактировать файл' }).first().click()
   const editor = page.locator('.ws-editor')
   assert.equal(await editor.inputValue(), original)
   await editor.fill('Changes in the main window')
-  const denied = await page.evaluate(() => window.open('about:blank', 'zipply-view-00000000-0000-0000-0000-000000000000') === null)
-  assert.equal(denied, true)
-  const ticket = await page.evaluate(async () => {
-    const key = await window.api.requestDocumentView()
-    window.open('about:blank', key)?.close()
-    return key
-  })
-  assert.ok(ticket)
-  await page.waitForTimeout(300)
-  assert.equal(await page.evaluate(key => window.api.showDocumentView(key), ticket), false)
-  assert.equal(await page.evaluate(key => window.open('about:blank', key) === null, ticket), true)
+  assert.equal(await page.evaluate(() => window.open('about:blank') === null), true)
+  await page.locator('#window-workspace').click()
+  await page.locator('#window-workspace').click()
+  await page.locator('.workspace-tabs').waitFor()
+  assert.equal(await page.locator('.workspace-tabs').count(), 1)
   assert.equal(await editor.inputValue(), 'Changes in the main window')
-
-  await menu('В отдельное окно')
-  await page.locator('.work-window-return').waitFor()
-  const child = app.windows().find(p => p !== page && !p.isClosed())
-  assert.ok(child)
-  assert.equal(await child.evaluate(() => typeof window.api), 'undefined')
-  const detached = child.locator('.ws-editor')
-  assert.equal(await detached.inputValue(), 'Changes in the main window')
-  await detached.fill('Changes in the document window')
-  const fits = await app.evaluate(({ BrowserWindow, screen }) => {
-    const window = BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === 'about:blank')
-    const left = Math.min(...screen.getAllDisplays().map(d => d.bounds.x))
-    window.setPosition(left - 1800, -1800)
-    screen.emit('display-removed', {}, {})
-    const { x, y, width, height } = window.getBounds()
-    const area = screen.getDisplayMatching({ x, y, width, height }).workArea
-    return x + width > area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height
-  })
-  assert.equal(fits, true)
+  assert.equal(app.windows().length, 1)
   await app.evaluate(({ app }) => app.quit())
   const dialog = page.locator('.decision-dialog[open]')
   await dialog.waitFor()
   assert.match(await dialog.innerText(), /изменения в файлах/)
   await dialog.getByText('Отмена', { exact: true }).click()
   assert.equal(await fs.readFile(target, 'utf8'), original)
-  await child.close()
   await editor.waitFor()
-  assert.equal(await editor.inputValue(), 'Changes in the document window')
+  assert.equal(await editor.inputValue(), 'Changes in the main window')
   await editor.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
-  await page.locator('.work-tab[data-dirty]').waitFor({ state: 'detached' })
-  assert.equal(await fs.readFile(target, 'utf8'), 'Changes in the document window')
+  await page.locator('.ws-dirty-dot').waitFor({ state: 'hidden' })
+  assert.equal(await fs.readFile(target, 'utf8'), 'Changes in the main window')
 })
 
-test('one live PTY handles typed input before and after splitting, hiding and cancelling quit', { timeout: 55000 }, async t => {
-  const { page, app, id, folder, menu } = await project(t)
+test('one live PTY handles typed input across tab toggles, hiding and cancelling quit', { timeout: 55000 }, async t => {
+  const { page, app, id, folder } = await project(t)
   const list = () => page.evaluate(([key, dir]) => window.api.terminal.list(key, dir), [id, folder])
-  await menu('Терминал', '.work-add')
+  await page.locator('.workspace-add-tab').click()
+  await page.locator('.workspace-card-picker:visible [data-workspace-kind=terminal]').click()
   await page.locator('.ws-term-chip-title').waitFor()
   const sessions = await list()
   assert.equal(sessions.length, 1)
@@ -162,10 +119,11 @@ test('one live PTY handles typed input before and after splitting, hiding and ca
     assert.deepEqual((await list()).map(entry => entry.id), [sessions[0].id])
   }
   await check('ZP_CHECK_1')
-  await menu('Переместить вниз')
-  await page.locator('body[data-work-tray]').waitFor()
+  const tab = page.locator('.workspace-tab').filter({ hasText: 'Терминал' })
+  await tab.click()
+  await page.locator('.ws-terminal').waitFor({ state: 'hidden' })
+  await tab.click()
   await check('ZP_CHECK_2')
-  await menu('Объединить вкладки')
   await page.locator('#window-workspace').click()
   await page.locator('#window-workspace').click()
   await check('ZP_CHECK_3')

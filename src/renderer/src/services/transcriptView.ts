@@ -27,7 +27,9 @@ export function transcriptItems(feed: HTMLElement, editsOnly = false): Transcrip
 /** A parked tab never follows the next chat's feed. Streaming Markdown, text
  * reels and the rest of the window do not invalidate the action index. */
 export function observeTranscript(owner: string, render: (feed: HTMLElement) => void): () => void {
-  const feed = document.querySelector<HTMLElement>('.chat-messages')!
+  const feed = document.querySelector<HTMLElement>('.chat-messages')
+  // Project changes are also usable without a chat transcript.
+  if (!feed) return () => {}
   const current = (): boolean => getActiveWorkspaceContext().sessionId === owner
   let frame = 0
   const queue = (): void => {
