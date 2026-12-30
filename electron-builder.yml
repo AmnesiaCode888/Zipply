@@ -32,9 +32,9 @@ extraResources:
   - from: scripts/local-stt-server.py
     to: scripts/local-stt-server.py
 
-buildVersion: "0.2.9.7"
+buildVersion: "0.2.9.8"
 extraMetadata:
-  version: 0.2.9.7
+  version: 0.2.9.8
   homepage: https://zipply.my
 
 publish:

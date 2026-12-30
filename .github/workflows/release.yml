@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     branches:
-      - release/desktop-0.2.9.7
+      - release/desktop-0.2.9.8
     tags:
       - 'v*'
   workflow_dispatch:
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   test-windows:
     name: Windows candidate tests
-    if: github.ref == 'refs/heads/release/desktop-0.2.9.7'
+    if: github.ref == 'refs/heads/release/desktop-0.2.9.8'
     runs-on: windows-2022
     timeout-minutes: 30
     permissions:
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(contains(fromJSON('["refs/tags/v0.2.8.6","refs/tags/v0.2.8.7","refs/tags/v0.2.8.8","refs/tags/v0.2.8.9","refs/tags/v0.2.9","refs/tags/v0.2.9.5","refs/tags/v0.2.9.6","refs/tags/v0.2.9.7","refs/heads/release/desktop-0.2.9.7"]'), github.ref) && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
+        os: ${{ fromJSON(contains(fromJSON('["refs/tags/v0.2.8.6","refs/tags/v0.2.8.7","refs/tags/v0.2.8.8","refs/tags/v0.2.8.9","refs/tags/v0.2.9","refs/tags/v0.2.9.5","refs/tags/v0.2.9.6","refs/tags/v0.2.9.7","refs/tags/v0.2.9.8","refs/heads/release/desktop-0.2.9.8"]'), github.ref) && '["windows-latest","ubuntu-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
         include:
           - os: windows-latest
             platform_args: --win --config.npmRebuild=false
@@ -148,7 +148,7 @@ jobs:
           echo "PREVIOUS_MAC_PACKAGE=$PWD/dist/Zipply-mac-${baseline#v}-universal.zip" >> "$GITHUB_ENV"
 
       - name: Verify installed upgrade
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release/desktop-0.2.9.7' || startsWith(github.ref, 'refs/tags/v') && steps.installers.outputs.mac_unsigned != 'true'
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release/desktop-0.2.9.8' || startsWith(github.ref, 'refs/tags/v') && steps.installers.outputs.mac_unsigned != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -176,14 +176,14 @@ jobs:
           fi
 
       - name: Test Windows user interface
-        if: github.ref == 'refs/heads/release/desktop-0.2.9.7' && runner.os == 'Windows'
+        if: github.ref == 'refs/heads/release/desktop-0.2.9.8' && runner.os == 'Windows'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: node --test --test-concurrency=1 tests/e2e/*.test.cjs
 
       - name: Stage release assets
-        if: github.ref == 'refs/heads/release/desktop-0.2.9.7' || startsWith(github.ref, 'refs/tags/v') && steps.installers.outputs.mac_unsigned != 'true'
+        if: github.ref == 'refs/heads/release/desktop-0.2.9.8' || startsWith(github.ref, 'refs/tags/v') && steps.installers.outputs.mac_unsigned != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: zipply-release-${{ matrix.os }}
@@ -199,7 +199,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload build artifacts
-        if: "(!startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/heads/release/desktop-0.2.9.7') || steps.installers.outputs.mac_unsigned == 'true'"
+        if: "(!startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/heads/release/desktop-0.2.9.8') || steps.installers.outputs.mac_unsigned == 'true'"
         uses: actions/upload-artifact@v4
         with:
           name: zipply-beta-${{ matrix.os }}
@@ -215,7 +215,7 @@ jobs:
   candidate:
     name: Verify candidate assets without publishing
     needs: [build, test-windows]
-    if: github.ref == 'refs/heads/release/desktop-0.2.9.7'
+    if: github.ref == 'refs/heads/release/desktop-0.2.9.8'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -230,7 +230,7 @@ jobs:
           node <<'NODE'
           const { releaseFiles } = require('./scripts/release-gate.cjs')
           const { releaseVersion } = require('./package.json')
-          const { files, platforms } = releaseFiles('packages', 'v0.2.9.7', releaseVersion, process.env.REQUIRE_MAC === 'true')
+          const { files, platforms } = releaseFiles('packages', 'v0.2.9.8', releaseVersion, process.env.REQUIRE_MAC === 'true')
           console.log(platforms, [...files.keys()])
           NODE
 
@@ -244,14 +244,14 @@ jobs:
       actions: read
     steps:
       - name: Require a successful Windows and Linux candidate for the tagged commit
-        if: github.ref == 'refs/tags/v0.2.9.7'
+        if: github.ref == 'refs/tags/v0.2.9.8'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
-            -f branch=release/desktop-0.2.9.7 -f event=push -f status=success -f head_sha="$GITHUB_SHA" \
+            -f branch=release/desktop-0.2.9.8 -f event=push -f status=success -f head_sha="$GITHUB_SHA" \
             --jq '.workflow_runs | length')
-          test "$count" -gt 0 || { echo "::error::This commit has no successful Desktop 0.2.9.7 candidate run."; exit 1; }
+          test "$count" -gt 0 || { echo "::error::This commit has no successful Desktop 0.2.9.8 candidate run."; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
