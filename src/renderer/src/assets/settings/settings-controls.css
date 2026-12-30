@@ -1,5 +1,5 @@
 :where(.settings-pane) .settings-actions, :where(.settings-pane) .settings-key-header { max-width: 100%; flex-wrap: wrap; }
-:where(.settings-pane) .zipply-dropdown-menu[popover] {
+:where(.settings-pane, .auth-gate) .zipply-dropdown-menu[popover] {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -9,7 +9,7 @@
   max-width: calc(100vw - 16px);
   transition: opacity var(--press);
 }
-:where(.settings-pane) .zipply-dropdown-menu[popover]:not(:popover-open) { display: none; }
+:where(.settings-pane, .auth-gate) .zipply-dropdown-menu[popover]:not(:popover-open) { display: none; }
 :where(.settings-pane) .zipply-dropdown-menu[popover] .zipply-dropdown-option {
   display: flex;
   justify-content: flex-start;

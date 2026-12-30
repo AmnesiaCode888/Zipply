@@ -143,7 +143,9 @@ renderer('sign-in status unavailable still offers a local connection and readabl
     await page.setViewportSize(size)
     await page.locator('#auth-guest-preset-trigger').click()
     const b=await page.locator('#auth-guest-preset-select .zipply-dropdown-menu').boundingBox()
-    assert.ok(b && b.x>=0 && b.y>=0 && b.x+b.width<=size.width && b.y+b.height<=size.height)
+    // The top-layer menu must respect bindSettingList's viewport gutters even before the first scroll.
+    assert.ok(b && b.x>=8 && b.y>=0 && b.x+b.width<=size.width-8 && b.y+b.height<=size.height,
+      JSON.stringify({size,menu:b}))
     await page.keyboard.press('Escape')
   }
   await page.locator('#auth-guest-skip').click()
