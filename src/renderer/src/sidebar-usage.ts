@@ -72,12 +72,7 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
     else {
       const remaining = displayPercent(win.remainingPercent, win.status)
       lowest = Math.min(lowest ?? remaining, remaining)
-      const row = addRow(label, 'Свободно ' + remaining + '%', remaining)
-      if (win.heldPercent) {
-        const held = document.createElement('small')
-        held.textContent = 'Временно занято ' + win.heldPercent + '%'
-        row.append(held)
-      }
+      addRow(label, 'Свободно ' + remaining + '%', remaining)
     }
   }
   ring.setAttribute('stroke-dasharray', (state.limitsStale ? 0 : lowest ?? 0) + ' 100')
@@ -85,11 +80,7 @@ export function syncSidebarUsage(state: ZipplyAuthState): void {
   if ((sub || plan) && !rows.childElementCount) addRow('Лимиты', 'Нет данных')
   if (limits?.wallet || (!sub && !plan)) {
     const balance = addRow('Баланс', formatWallet(limits?.wallet) || (limits ? 'Недоступен' : 'Нет данных'))
-    if (limits?.wallet && !limits.wallet.reserved) balance.className = 'usage-available'
-  }
-  if (limits?.wallet?.reserved) {
-    addRow('Временно занято', '$' + limits.wallet.reserved.toFixed(4))
-    addRow('Свободно', '$' + limits.wallet.available.toFixed(4)).className = 'usage-available'
+    if (limits?.wallet) balance.className = 'usage-available'
   }
   const freshness = limitsFreshness(state)
   if (freshness) {

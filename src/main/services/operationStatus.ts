@@ -151,7 +151,7 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
     if (result?.status === 'confirmed') return result
     if (result?.status === 'released' && (result.charge_nano == null || result.charge_nano === 0)) return result
     if (result?.status !== 'reserved' && result?.status !== 'pending') {
-      throw new Error('Стоимость прошлого запроса требует сверки. Новый запрос не отправлен. Поддержка — @zipplyhelp.')
+      throw new Error('Не удалось проверить запрос. Попробуйте позже.')
     }
     if (hasSavedAnswer(result)) return result
     misses = 0

@@ -254,8 +254,7 @@ export function createQuestionCard(
       }
     })
     allControls.push(customInput)
-    if (item.options.length === 2 && item.options[1] === 'Отправить новый запрос' && item.options[0] === 'Остановиться') block.append(optRow)
-    else block.append(optRow, customInput, limit)
+    block.append(optRow, customInput, limit)
     body.append(block)
   })
 

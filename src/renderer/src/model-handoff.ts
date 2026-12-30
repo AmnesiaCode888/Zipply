@@ -1,7 +1,7 @@
-import type { AgentContextStatus, AgentHistoryMessage } from '../../shared/agentEvents'
+import type { AgentHistoryMessage } from '../../shared/agentEvents'
 import { shortHistory } from '../../shared/contextHandoff'
 import { formatModelDisplayName } from '../../shared/models'
-import { dollars, modelAdvice } from '../../shared/modelQuote'
+import { modelAdvice } from '../../shared/modelQuote'
 import { getCachedAuthState, isElectronAuthAvailable } from './services/authService'
 export function selectedModel(): string {
   return document.querySelector<HTMLElement>('#composer-model')?.dataset.modelId ?? ''
@@ -34,9 +34,8 @@ export function historySize(history: readonly AgentHistoryMessage[], draft: stri
   return encoder.encode(JSON.stringify(history)).length + encoder.encode(draft).length
 }
 
-export const oversized = 'Переписка слишком большая для оценки. При необходимости Zipply автоматически сократит контекст.'
 export function chooseHistory(
-  history: readonly AgentHistoryMessage[], status?: AgentContextStatus, preserveLastRequest = false, draft = '',
+  history: readonly AgentHistoryMessage[], preserveLastRequest = false, draft = '',
   target?: HandoffTarget
 ): Promise<readonly AgentHistoryMessage[] | undefined> {
   if (document.querySelector('.model-handoff[open]')) return Promise.resolve(undefined)
@@ -45,23 +44,16 @@ export function chooseHistory(
   const dialog = document.createElement('dialog')
   dialog.className = 'model-handoff decision-dialog'
   dialog.setAttribute('aria-labelledby', 'model-handoff-heading')
-  dialog.setAttribute('aria-describedby', 'model-handoff-cost')
   const heading = document.createElement('h2')
   heading.id = 'model-handoff-heading'
   const model = target?.id || selectedModel()
   const label = document.getElementById('composer-model')
   const name = target?.name || (label?.dataset.displayId === model && label.dataset.displayName) || formatModelDisplayName(model)
   heading.textContent = 'Что передать ' + name + '?'
-  const cost = document.createElement('p')
-  cost.id = 'model-handoff-cost'
-  const tokens = status?.promptTokens || status?.estimatedTokens
-  const context = tokens ? 'Прошлый запрос использовал около ' + tokens.toLocaleString('ru-RU') + ' входных токенов. ' : ''
-  cost.textContent = context + (historyQuote()
-    ? 'После смены модели обработка истории может оплачиваться заново.' : 'В этом чате сохранится вся переписка.')
   const detail = document.createElement('p')
   detail.id = 'model-handoff-detail'
   detail.ariaLive = 'polite'
-  dialog.setAttribute('aria-describedby', detail.id + ' ' + cost.id)
+  dialog.setAttribute('aria-describedby', detail.id)
   const buttons = document.createElement('footer')
   const cancel = document.createElement('button')
   cancel.type = 'button'
@@ -75,11 +67,33 @@ export function chooseHistory(
   send.textContent = 'Передать'
   buttons.append(cancel, send)
   let mode = shortened ? 'short' : 'full'
+  const warning = document.createElement('p')
+  warning.setAttribute('role', 'status')
+  warning.hidden = true
+  const quote = historyQuote()
+  const estimates = new Map<string, Promise<string>>()
   const describe = (): void => {
     const when = target ? 'Со следующим запросом модель получит ' : 'Вместе с запросом модель получит '
     detail.textContent = when + (mode === 'short'
       ? 'выдержки из начала и конца диалога без старых вложений и журналов.'
-      : 'всю историю беседы. Это может потребовать больше токенов.')
+      : 'всю историю беседы.')
+    warning.hidden = true
+    if (!quote || !model) return
+    const selected = mode
+    let estimate = estimates.get(selected)
+    if (!estimate) {
+      const messages = selected === 'short' && shortened ? [...shortened, ...history.slice(end)] : history
+      const bytes = historySize(messages, draft)
+      if (bytes > 4000000) return
+      estimate = quote(model, bytes).then(value => value ? modelAdvice(value) : '').catch(() => '')
+      estimates.set(selected, estimate)
+    }
+    void estimate.then(message => {
+      if (!dialog.isConnected || selected !== mode) return
+      warning.textContent = message
+      warning.hidden = !message
+      warning.classList.toggle('quote-warning', !!message)
+    })
   }
   describe()
   dialog.append(heading, detail)
@@ -118,47 +132,7 @@ export function chooseHistory(
     dialog.append(group)
   } else cancel.autofocus = true
   send.onclick = () => dialog.close(mode)
-  dialog.append(cost)
-  const quote = historyQuote()
-  if (quote && model) {
-    const preview = document.createElement('p')
-    preview.textContent = 'Проверяю стоимость переноса истории…'
-    dialog.append(preview)
-    const variants: [string, readonly AgentHistoryMessage[]][] = [['Вся история', history]]
-    if (shortened) variants.unshift(['Кратко', [...shortened, ...history.slice(end)]])
-    preview.setAttribute('role', 'status')
-    void Promise.all(variants.map(async ([name, messages]) => {
-      const bytes = historySize(messages, draft)
-      const value = bytes > 4000000 ? null : await quote(model, bytes).catch(() => null)
-      return { name, value, bytes }
-    })).then(rows => {
-      if (!dialog.isConnected) return
-      const full = rows[rows.length - 1]
-      const advice = full.value ? modelAdvice(full.value) : full.bytes > 4000000 ? oversized : ''
-      const sample = full.value ?? rows[0].value
-      preview.textContent = rows.map(({ name, value }) => {
-        if (!value) return name + ' — оценка недоступна'
-        const blocked = value.minWallet > value.cash
-        return name + ' — ' + dollars(value.total) +
-          (value.wallet ? ' (из кошелька ' + dollars(value.wallet) + ')' : '') +
-          (blocked ? ' · недоступно' : '')
-      }).join('\n')
-      if (sample) {
-        preview.textContent += '\n' + (sample.included ? 'Остаток тарифа ' + dollars(sample.available) + '. ' : '') +
-          'Кошелёк ' + dollars(sample.cash) + '.'
-        preview.prepend('Примерный резерв на текст и ответ до ' + sample.output + ' токенов\n')
-        preview.append('\nИтог зависит от длины ответа, вложений и инструментов.')
-      }
-      if (advice) {
-        const warning = document.createElement('p')
-        warning.className = 'quote-warning'
-        warning.setAttribute('role', 'alert')
-        warning.textContent = (shortened ? 'Вся история. ' : '') + advice
-        buttons.before(warning)
-      }
-    })
-  }
-  dialog.append(buttons)
+  dialog.append(warning, buttons)
   document.body.append(dialog)
   return new Promise(resolve => {
     dialog.onclose = () => {

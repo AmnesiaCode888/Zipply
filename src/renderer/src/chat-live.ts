@@ -6,7 +6,6 @@ import { createQuestionCard, type QuestionCardController } from './question-card
 import { formatModelPerformance } from '../../shared/auth'
 import { getCachedAuthState } from './services/authService'
 import { watchFunding } from './services/fundingPause'
-import { bindTopUp } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
 import { chooseHistory, selectedModel } from './model-handoff'
@@ -309,7 +308,6 @@ export function startLiveTurn({
   let resumedRound: string | undefined
   const queuedSteers: AgentSteerPayload[] = []
   let turnModel = selectedModel()
-  let turnContext: AgentContextStatus | undefined
   let restartHistory = [...baseHistory]
   let stoppedReply: HTMLElement | undefined
   if (prefix) {
@@ -592,24 +590,12 @@ export function startLiveTurn({
 
   const appendErrorNotice = (message: string, topUp?: 'wallet' | 'subscription'): void => {
     failed = true
-    const clean = topUp === 'subscription'
-      ? 'Лимит исчерпан.'
-      : topUp === 'wallet'
-        ? 'Недостаточно средств.'
-        : formatDisplayErrorMessage(message)
+    const clean = topUp ? 'Лимит исчерпан.' : formatDisplayErrorMessage(message)
     if (!clean) return
     const reply = document.createElement('div')
     reply.className = 'chat-reply'
     const stamp = createTime()
     const errorBubble = bubble(clean, 'assistant')
-    if (topUp === 'wallet' && window.api?.auth?.openTopUp) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.className = 'zipply-topup'
-      button.textContent = 'Пополнить баланс'
-      bindTopUp(button, hint => { button.textContent = hint })
-      errorBubble.append(button)
-    }
     reply.append(errorBubble, stamp)
     consumePendingInto(reply, stamp, errorBubble).dataset.retryNotice = ''
   }
@@ -620,7 +606,7 @@ export function startLiveTurn({
     row.className = 'chat-restart-row'
     const button = document.createElement('button')
     button.type = 'button'
-    button.textContent = pendingOperation ? 'Проверить запрос и продолжить' : hasProgress ? 'Продолжить' : 'Повторить запрос'
+    button.textContent = pendingOperation || hasProgress ? 'Продолжить' : 'Повторить запрос'
     button.title = pendingOperation ? 'Сначала проверим, сохранился ли ответ на сервере.'
       : 'Продолжить с последнего сохранённого шага с учётом уточнений.'
     button.addEventListener('click', async () => {
@@ -661,7 +647,7 @@ export function startLiveTurn({
       const nextModel = selectedModel()
       let nextHistory = restartHistory
       if (!pendingOperation && turnModel && nextModel && turnModel !== nextModel) {
-        const chosen = await chooseHistory(restartHistory, turnContext, true)
+        const chosen = await chooseHistory(restartHistory, true)
         if (!chosen || selectedModel() !== nextModel || !row.isConnected || turn.nextElementSibling) return
         if (chosen !== restartHistory) {
           nextHistory = [...chosen]
@@ -822,7 +808,6 @@ export function startLiveTurn({
         const status = { estimatedTokens, promptTokens, limit, compacted, modelId: event.modelId || turnModel || undefined }
         if (isAgentContextStatus(status)) {
           turnModel = status.modelId || turnModel
-          turnContext = status
           onContext?.(status)
         }
         break
@@ -1313,7 +1298,7 @@ export function startLiveTurn({
         if (!pending && !resolveWorkingStageRecord()) pending = createWaitingCard()
         resetStageWorkingStatus()
         livePhaseHint = event.waitingForFunds
-          ? 'Средства заняты другим запросом · повтор через ' + Math.ceil(event.delayMs / 1000) + ' с'
+          ? 'Ждём завершения другого запроса…'
           : event.rateLimited
           ? 'Слишком много запросов. Повторяем…'
           : `Переподключение к ИИ… ${event.attempt}/${event.maxAttempts}`

@@ -128,11 +128,11 @@ async function fixture(t, provider, intercept, disconnect, modelId = model, turn
   const journal = new agent.RunJournalStore(temp)
   const sessionId = randomUUID()
   const calls = [], events = [], sent = []
-  let consent = null, beforeLookup
+  let beforeLookup
   const broker = new agent.AgentInteractionBroker()
   const sender = {id: 18,isDestroyed:()=>false,once(){},removeListener(){},send(_, event){
     events.push(event)
-    if (event.type==='question_request') broker.resolveQuestion(event.questionId,consent)
+    if (event.type==='question_request') broker.resolveQuestion(event.questionId,null)
   }}
   const tick = async () => {
     await run('UPDATE billing_requests SET created=0 WHERE account=?',account)
@@ -177,7 +177,7 @@ async function fixture(t, provider, intercept, disconnect, modelId = model, turn
   const tokens = () => events.filter(e => e.type === 'token').map(e => e.content).join('')
   const errors = () => events.filter(e => e.type === 'error').map(e => e.message)
   return {account,execute,calls,sent,events,wallet,tick,tokens,errors,journal,sessionId,requestTransport,
-    beforeLookup:fn=>{beforeLookup=fn}, answer:value=>{consent=value}}
+    beforeLookup:fn=>{beforeLookup=fn}}
 }
 
 const loseFirst = ({calls,response}) => calls.length === 1 ? new Response(null,{status:502}) : response
@@ -453,7 +453,7 @@ for (const id of [flash,'qwen4-35b','kimi-k3.1-pro']) {
     const [attempt] = await select('SELECT client_version,image_count,streamed,request_kind,upstream_status FROM inference_attempts WHERE request_id=?',f.calls[1].operation.id)
     assert.match(attempt.client_version,/^\d+(?:\.\d+){1,3}/)
     assert.deepEqual(attempt,{client_version:attempt.client_version,image_count:id===flash?1:0,streamed:1,request_kind:'chat',upstream_status:502})
-    assert.match(f.errors().join(' '),/Списание с кошелька за этот запрос — 0/)
+    assert.match(f.errors().join(' '),/Ответ прервался/)
     assert.equal(record.pendingOperation,f.calls[0].key)
     assert.deepEqual(delays,[])
     assert.deepEqual(await f.wallet(),settled(0))
@@ -710,12 +710,12 @@ test('an ambiguous upstream failure closes at zero and is never automatically re
   assert.deepEqual(f.calls.map(c=>c.method),['POST','GET'])
   assert.equal(f.calls[1].operation.status,'released')
   assert.equal(f.calls[1].operation.retrySafe,undefined)
-  assert.match(f.errors().join(' '),/Списание с кошелька за этот запрос — 0/)
+  assert.match(f.errors().join(' '),/Ответ прервался/)
   assert.deepEqual(await f.wallet(),settled(0))
 })
 
 for (const mode of ['resume','resubmit','typed again']) {
-  test('an ambiguous release needs fresh consent on '+mode,async t=>{
+  test('a settled zero-debit interruption needs only one user action on '+mode,async t=>{
     const f=await fixture(t,(_,i)=>i===1
       ? new WorkerResponse('data: {"choices":[{"index":0,"delta":{"content":"Partial"}}]}\n\n',
           {headers:{'content-type':'text/event-stream'}})
@@ -727,21 +727,10 @@ for (const mode of ['resume','resubmit','typed again']) {
     assert.deepEqual(await f.wallet(),settled(0))
 
     const messages=mode==='typed again' ? [...prompt,...prompt] : prompt
-    for (const decision of [null,'Остановиться']) {
-      f.answer(decision)
-      const stopped=await f.execute(messages,mode==='resume')
-      assert.equal(stopped.pendingOperation,first.pendingOperation)
-      assert.equal(stopped.partialText,'Partial')
-      assert.deepEqual(stopped.history,first.history)
-      assert.notEqual(stopped.status,'completed')
-      assert.equal(f.sent.length,1)
-      assert.deepEqual(await f.wallet(),settled(0))
-    }
-    f.answer('Отправить новый запрос')
+    assert.equal(first.partialText,'Partial')
+    assert.equal(f.sent.length,1)
     const end=await f.execute(messages,mode==='resume')
-    const questions=f.events.filter(e=>e.type==='question_request')
-    assert.equal(questions.length,3)
-    assert.ok(questions.every(e=>e.options[0]==='Остановиться' && /оплачивается отдельно/.test(e.question)))
+    assert.equal(f.events.some(e=>e.type==='question_request'),false)
     assert.equal(end.status,'completed',f.errors().join(' '))
     assert.equal(f.tokens(),'Partial'+finished)
     assert.equal(f.sent.length,2)

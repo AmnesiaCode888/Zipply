@@ -875,16 +875,22 @@ test('Desktop run registers five tools and completes cleanly without code contex
   for (const name of ['verify', 'workspace_diff', 'load_skill', 'code_intel', 'update_plan']) assert.ok(tools.includes(name), name)
 })
 
-for (const legacy of ['history', 'partialText']) {
-  test('typing the same request after a legacy interruption requires consent with '+legacy, async t => {
+for (const [legacy,receipt] of [
+  ['unsettled', {status:'released',charge_nano:0,next_action:'ask_before_retry'}],
+  ['wait', {status:'released',charge_nano:0,settled:1,next_action:'wait'}],
+  ['review', {status:'released',charge_nano:0,settled:1,next_action:'review'}],
+  ['confirmed', {status:'confirmed',charge_nano:100,settled:1,next_action:'ask_before_retry'}],
+  ['partialText', null]
+]) {
+  test('a legacy interruption with uncertain status pauses without a billing prompt for '+legacy, async t => {
     const { dir } = await fixture(t)
     const { AgentRunService, AgentInteractionBroker, RunJournalStore } = mod.exports
     const journal = new RunJournalStore(dir)
     const prompt = { role: 'user', content: 'Say hello' }
-    const history = legacy === 'history' ? [prompt, { role: 'assistant', content: 'Hel' }] : [prompt]
+    const history = receipt ? [prompt, { role: 'assistant', content: 'Hel' }] : [prompt]
     await journal.startRun({ runId: 'old', requestId: 'old', sessionId: 'chat', agentId: 'zipply', workspacePath: dir,
       history, taskState: { goal: prompt.content, constraints: [], acceptanceCriteria: [], confirmedFacts: [], nextStep: '' } })
-    const progress = legacy === 'history' ? { pendingOperation: 'old' } : { partialText: 'Hel' }
+    const progress = receipt ? { pendingOperation: 'old' } : { partialText: 'Hel' }
     await journal.updateProgress('chat', progress, 'old')
     await journal.finishRun('chat', 'incomplete', undefined, undefined, 'old')
     const broker = new AgentInteractionBroker()
@@ -898,14 +904,13 @@ for (const legacy of ['history', 'partialText']) {
       model: 'test', authMode: 'zipply', baseUrl: 'https://example.test',
       requestTransport: async (_, init) => {
         calls.push(init.method)
-        return Response.json({ status: 'released', charge_nano: 0, next_action: 'ask_before_retry' })
+        return Response.json(receipt)
       }
     }) }, journal)
     await service.execute(sender, { sessionId: 'chat', requestId: 'repeat', history: [...history, prompt],
       settings: { workspacePath: dir } })
-    assert.deepEqual(calls, legacy === 'history' ? ['GET'] : [])
-    assert.equal(questions.length, 1)
-    assert.match(questions[0], /оплачивается отдельно/)
+    assert.deepEqual(calls, receipt ? ['GET'] : [])
+    assert.deepEqual(questions, [])
     const final = await journal.load('chat')
     assert.deepEqual(final.history, history)
     assert.equal(final.pendingOperation, progress.pendingOperation)
@@ -922,14 +927,14 @@ test('manual stop preserves visible text, repeated pauses and one complete assis
   const broker = new AgentInteractionBroker()
   const sender = { id: 8, isDestroyed: () => false, once() {}, removeListener() {}, send(_, event) {
     events.push(event)
-    if (event.type === 'question_request') broker.resolveQuestion(event.questionId, 'Отправить новый запрос')
+    if (event.type === 'question_request') broker.resolveQuestion(event.questionId, null)
   } }
   const provider = { getChatConfig: () => ({
     model: 'test', authMode: 'zipply', baseUrl: 'https://example.test',
     requestTransport: async (_, options) => {
       const key = options.headers['Idempotency-Key']
       checks.push(key)
-      return Response.json(key === 'first' ? { status: 'released' } : { status: 'confirmed', answer: 'вет, мир!' })
+      return Response.json(key === 'first' ? { status: 'released', charge_nano: 0, settled: 1, next_action: 'ask_before_retry' } : { status: 'confirmed', answer: 'вет, мир!' })
     }
   }) }
   const service = new AgentRunService(broker, provider, journal)
@@ -963,8 +968,8 @@ test('manual stop preserves visible text, repeated pauses and one complete assis
   await execute('third', second)
   const final = await journal.load('chat')
   assert.deepEqual(checks, ['first', 'second'])
-  assert.equal(events.filter(e => e.type === 'question_request').length, 1)
   assert.equal(requests.length, 2)
+  assert.equal(events.some(e => e.type === 'question_request'), false)
   assert.equal(final.partialText, undefined)
   assert.equal(final.pendingOperation, undefined)
   assert.equal(journal.isResumable(final), false)
@@ -1284,7 +1289,7 @@ test('operation polling only reads the same key and stops on settlement or cance
   assert.equal((await poll(async()=>Response.json({status:'released'}))).status,'released')
   assert.equal(await poll(async()=>new Response(null,{status:404})),undefined)
   await assert.rejects(poll(async()=>Response.json({status:'reserved'})),/Проверка статуса остановлена/)
-  await assert.rejects(poll(async()=>Response.json({status:'disputed'})),/сверки/)
+  await assert.rejects(poll(async()=>Response.json({status:'disputed'})),/Не удалось проверить запрос/)
   controller.abort()
   await assert.rejects(poll(transport),{name:'AbortError'})
 })

@@ -216,7 +216,7 @@ test('Zipply lost response checks the same operation via GET, a new action gets 
         headers:{'content-type':'application/json'}
       })
     }},[{role:'user',content:'hi'}])
-  await assert.rejects(run(), /уже оплачен/)
+  await assert.rejects(run(), /Ответ недоступен/)
   assert.equal((await run()).content,'fresh')
   assert.deepEqual(calls.map(c=>c.method),['POST','GET','POST'])
   assert.ok(calls.every(c=>c.key))

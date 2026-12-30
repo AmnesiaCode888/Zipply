@@ -246,7 +246,7 @@ test('partial stream recovers only missing visible text and never replays tools'
   assert.deepEqual(calls,['POST','GET'])
 })
 
-test('model prompts let users spend the plan freely and flag wallet charges', () => {
+test('model transfer only flags exhausted limits', () => {
   const { modelAdvice } = load('src/shared/modelQuote.ts')
   const base = { included:true, hasPlan:true, available:100000000, allowance:100000000, cash:0,
     reference:5000000, minimum:1000000, total:10000000, plan:10000000, wallet:0, minWallet:0 }
@@ -257,7 +257,7 @@ test('model prompts let users spend the plan freely and flag wallet charges', ()
   const low = {available:0, plan:0, minWallet:1000000, wallet:10000000}
   assert.equal(advice(low), 'Лимит исчерпан.')
   assert.equal(advice({...low,cash:10000000}), '')
-  assert.match(advice({...low,included:false,cash:10000000}), /не входит в тариф/)
+  assert.equal(advice({...low,included:false,cash:10000000}), '')
 })
 
 test('handoff pricing counts UTF-8 bytes of the draft without changing history', () => {
@@ -296,7 +296,7 @@ test('502 after a cached round with released hold never retransmits the paid POS
     }}
   const first=[{role:'user',content:'hi'}]
   await ChatService.chat(cfg,first)
-  await assert.rejects(ChatService.chat(cfg,[...first,{role:'assistant',content:'ok'},{role:'user',content:'more'}]),/Резерв снят/)
+  await assert.rejects(ChatService.chat(cfg,[...first,{role:'assistant',content:'ok'},{role:'user',content:'more'}]),/Ответ прервался/)
   assert.deepEqual(calls,['POST','POST','GET'])
 })
 
@@ -344,7 +344,7 @@ test('an explicit uncharged refusal can be replaced once, with a new journaled k
     }, [{role:'user', content:'go'}])
     const success = ['lost','409'].includes(scenario)
     if (success) assert.equal((await result).content,'ok')
-    else await assert.rejects(result, scenario === 'charged' ? /требует сверки/ : /Списание с кошелька за этот запрос — 0/)
+    else await assert.rejects(result, scenario === 'charged' ? /Не удалось проверить запрос/ : /Ответ прервался/)
     const replaced = success || scenario === 'twice'
     assert.deepEqual(calls.map(c => c[0]), success ? ['POST','GET','POST'] :
       replaced ? ['POST','GET','POST','GET'] : ['POST','GET'], scenario)
@@ -741,7 +741,7 @@ test('background calls without a task cap also check status before any replay', 
       if (init.method === 'GET') return Response.json({status:'confirmed'})
       throw new TypeError('fetch failed')
     }
-  }, [{role:'user', content:'hi'}]), /уже оплачен/)
+  }, [{role:'user', content:'hi'}]), /Ответ недоступен/)
   assert.deepEqual(seen, ['POST','GET'])
 })
 
@@ -764,7 +764,7 @@ test('failed media upload falls back to one generation with inline data', async 
   assert.deepEqual(seen, ['/api/code/cache/media','/api/code/task/chat/completions'])
 })
 
-test('a paused image route preserves the gateway notice, clears the journal and never retries', async () => {
+test('a paused image route keeps the cause without billing details and never retries', async () => {
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   const { formatDisplayErrorMessage } = load('src/shared/apiError.ts')
   const journal = [], methods = []
@@ -777,7 +777,7 @@ test('a paused image route preserves the gateway notice, clears the journal and 
       methods.push(init.method)
       return Response.json({error:{code:'route_circuit_open',reason:'provider_paused',retrySafe:false,message}},{status:503})
     }
-  }, [{role:'user', content:'hi'}]),err => formatDisplayErrorMessage(err.message) === message)
+  }, [{role:'user', content:'hi'}]),err => formatDisplayErrorMessage(err.message) === 'Модель временно недоступна с изображениями.')
   assert.deepEqual(methods, ['POST'])
   assert.equal(journal.at(-1), null)
 })
@@ -818,7 +818,7 @@ test('gateway status errors do not restart polling or count as generation retrie
     }
   }
   await assert.rejects(ChatService.chat(cfg, [{role:'user', content:'hi'}],
-    undefined, undefined, undefined, undefined, undefined, retry => retries.push(retry)), /сверки/)
+    undefined, undefined, undefined, undefined, undefined, retry => retries.push(retry)), /Не удалось проверить запрос/)
   assert.deepEqual(seen, ['POST', 'GET'])
   assert.deepEqual(retries, [])
   assert.equal(journal.length, 1)

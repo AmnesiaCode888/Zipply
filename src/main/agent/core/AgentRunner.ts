@@ -821,7 +821,7 @@ export class AgentRunner {
           if (valid) return content
           if (managed) {
             // Even a length-limited or malformed completion can be billed.
-            throw new Error('Модель вернула неполное резюме. Повторный запрос не отправлен. Новая попытка оплачивается отдельно.')
+            throw new Error('Не удалось сократить историю чата.')
           }
         }
         throw new Error('Модель дважды вернула неполное резюме. История сохранена.')

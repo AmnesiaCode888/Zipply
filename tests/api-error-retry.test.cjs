@@ -197,13 +197,16 @@ test('cancellation interrupts router backoff without another request', async () 
 
 test('chat maps provider errors to actionable messages without leaking response bodies', () => {
   const {formatDisplayErrorMessage: show} = load('src/shared/apiError.ts')
-  assert.match(show('API error HTTP 402: insufficient balance'), /Пополните баланс/)
+  assert.equal(show('API error HTTP 402: insufficient balance'), 'Лимит исчерпан.')
   assert.equal(show('API error HTTP 402: context budget exceeded'), 'Лимит исчерпан.')
   assert.match(show('API error HTTP 400: context_length_exceeded'), /новый чат/)
   assert.match(show('fetch failed'), /интернет/)
   assert.match(show('Проверка статуса остановлена. Повторный запрос не отправлен.'), /«Продолжить»/)
   assert.equal(show('Ответ модели не получен. Резерв снят. Списание с кошелька за этот запрос — 0 $.'),
-    'Ответ прервался. Деньги с кошелька не списаны.')
+    'Ответ прервался.')
+  assert.equal(show('API error HTTP 409: request_released'), 'Ответ прервался.')
+  assert.equal(show('API error HTTP 409: request_confirmed'), 'Ответ недоступен.')
+  assert.equal(show('Модель временно недоступна с изображениями. Запрос не отправлен, списаний нет.'), 'Модель временно недоступна с изображениями.')
   for(const status of [400,401,402,403,404,408,409,413,418,422,429,500,502,503,504,524])
     assert.doesNotMatch(show('API error HTTP '+status+': private content'), /HTTP|private/)
   const {resolveModelBrand} = load('src/shared/models.ts')

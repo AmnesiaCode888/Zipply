@@ -1354,7 +1354,6 @@
 .model-handoff button:hover { filter: brightness(1.13); }
 .model-handoff button:focus-visible { outline: var(--focus-outline); outline-offset: -3px; }
 
-.model-handoff #model-handoff-cost ~ p[role="status"] { white-space: pre-line; }
 .model-handoff .quote-warning {
   padding: 10px 12px;
   color: var(--text-primary);

@@ -5,10 +5,8 @@ import type { ChatConfig, ChatResponse } from './types'
 
 export class ReleasedOperationError extends Error {
   readonly permanent = true
-  constructor(readonly retrySafe: boolean, noDebit: boolean, readonly retryAfterMs = 0) {
-    super(noDebit
-      ? 'Ответ модели не получен. Резерв снят. Списание с кошелька за этот запрос — 0 $. Попробуйте позже или смените модель.'
-      : 'Ответ модели не получен. Резерв снят. Попробуйте позже или смените модель.')
+  constructor(readonly retrySafe: boolean, readonly retryAfterMs = 0) {
+    super('Ответ прервался.')
   }
 }
 
@@ -126,18 +124,15 @@ export class ManagedOperation {
       return { status:'completed', content:prior.answer, reasoningContent:'', toolCalls:[], finishReason:'stop' }
     }
     if (prior.status === 'released') {
-      // Keep the key for consent on resume. Only restartDeclined clears it
+      // Keep the key for verification on resume. Only restartDeclined clears it
       // when the live request actually takes a proven safe replacement.
       const noDebit = prior.charge_nano === 0 && typeof prior.settled === 'number' && prior.settled > 0
       const delay = prior.retryAfterMs ?? 0
       const safe = prior.retrySafe === true && noDebit &&
         (prior.next_action === undefined || prior.next_action === 'retry_after') &&
         Number.isSafeInteger(delay) && delay >= 0 && delay <= 30_000
-      const error = new ReleasedOperationError(safe, noDebit, delay)
-      if (prior.error_code === 'client_disconnected') error.message = 'Связь прервалась до завершения ответа. ' + error.message
-      if (prior.recovery?.kind === 'storage_failed') error.message = 'Не удалось сохранить ответ. ' + error.message
-      throw error
+      throw new ReleasedOperationError(safe, delay)
     }
-    throw Object.assign(new Error('Запрос уже оплачен. Повторно его не отправляли.'), { permanent:true })
+    throw Object.assign(new Error('Ответ недоступен.'), { permanent:true })
   }
 }

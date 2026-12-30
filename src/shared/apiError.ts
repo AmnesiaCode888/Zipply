@@ -113,20 +113,18 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   const reason = (match?.[3] ?? trimmed).toLowerCase().replace(/[_-]+/g, ' ')
   if (/проверка статуса остановлена/.test(reason))
     return 'Запрос ещё обрабатывается. Нажмите «Продолжить», чтобы проверить его позже.'
-  if (/ответ модели не получен\. резерв снят/.test(reason))
-    return reason.includes('списание с кошелька за этот запрос')
-      ? 'Ответ прервался. Деньги с кошелька не списаны.'
-      : 'Ответ прервался. Проверьте запрос перед продолжением.'
+  if (/ответ модели не получен\. резерв снят|request released/.test(reason)) return 'Ответ прервался.'
+  if (/уже оплачен|request confirmed/.test(reason)) return 'Ответ недоступен.'
+  if (/модель временно недоступна/.test(reason))
+    return reason.includes('с изображениями') ? 'Модель временно недоступна с изображениями.' : 'Модель временно недоступна.'
   if ((status === 429 && !/quota exhausted|billing limit/.test(reason)) || /rate limit|too many requests|concurrency limit/.test(reason)) return 'Слишком много запросов. Попробуйте чуть позже.'
   if (/quota exhausted|plan limit|weekly limit|subscription limit|billing limit exceeded|rate limit|too many requests|concurrency limit|лимит (?:подписки |запросов |тарифа )?исчерпан/.test(reason))
     return 'Лимит исчерпан.'
-  if (/funds in use/.test(reason)) return 'Средства временно заняты другим запросом. Дождитесь его завершения и повторите.'
+  if (/funds in use/.test(reason)) return 'Дождитесь завершения другого запроса.'
   if (/task budget (exceeded|changed)|invalid task budget/.test(reason))
-    return 'Сервер отклонил параметры оплаты. Проверьте версию приложения и сервера.'
-  if (/wallet approval required/.test(reason)) return 'Обновите Zipply и проверьте аккаунт для оплаты из кошелька.'
-  if (/request released/.test(reason)) return 'Резерв снят. Готовый ответ недоступен. Попробуйте позже или смените модель.'
+    return 'Не удалось начать задачу. Проверьте обновления Zipply.'
+  if (/wallet approval required/.test(reason)) return 'Проверьте обновления Zipply.'
   if (/idempotency conflict/.test(reason)) return 'Запрос изменился. Проверьте сообщение перед отправкой.'
-  if (/request confirmed/.test(reason)) return 'Этот запрос уже оплачен. Повторно его не отправляли.'
   if (/request (reserved|pending)/.test(reason)) return 'Запрос уже в работе. Дождитесь его завершения.'
   if (/route busy|route circuit open|provider unavailable/.test(reason)) return 'Маршрут модели временно недоступен. Выберите другую модель или повторите позже.'
   if (/provider budget/.test(reason)) return 'Бюджет провайдера исчерпан. Выберите другую модель.'
@@ -136,7 +134,7 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   if (/context budget exceeded/.test(reason))
     return 'Лимит исчерпан.'
   if (status === 402 || /insufficient (?:balance|funds|credits|quota)|balance too low/.test(reason))
-    return 'Недостаточно средств для этого запроса. Пополните баланс или выберите более доступную модель.'
+    return 'Лимит исчерпан.'
   if (/invalid api key|incorrect api key|api key revoked/.test(reason))
     return 'Ключ API недействителен. Проверьте его в настройках провайдера.'
   if (status === 401 || /token expired|invalid token|session expired/.test(reason))

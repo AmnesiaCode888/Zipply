@@ -70,6 +70,6 @@ test('managed recovery polls the original operation and accounts its usage once'
     requestTransport: async (_, init) => init.method === 'GET'
       ? Response.json({ status: 'confirmed' }) : new Response(interrupted),
     onDiscardedGeneration: partial => failed.push(partial.usage.totalTokens)
-  }, messages), /уже оплачен/)
+  }, messages), /Ответ недоступен/)
   assert.deepEqual(failed, [5100])
 })

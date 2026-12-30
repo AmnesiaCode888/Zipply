@@ -4112,7 +4112,7 @@ zipply-spoiler-particles::part(near) {
 .activity-images button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .activity-images img { display: block; width: 100%; height: 108px; object-fit: contain; border-radius: 6px; margin-bottom: 5px; }
 
-.zipply-topup, .chat-restart-row button {
+.chat-restart-row button {
   border: 0;
   border-radius: 999px;
   font: inherit;
@@ -4122,14 +4122,7 @@ zipply-spoiler-particles::part(near) {
   padding: 7px 14px;
   cursor: pointer;
 }
-.zipply-topup {
-  background: var(--accent);
-  color: var(--accent-text);
-  box-shadow: var(--accent-stroke);
-}
-.zipply-topup:hover, .chat-restart-row button:hover { filter: brightness(1.12); }
-.zipply-topup:disabled { opacity: .6; cursor: wait; }
-.chat-message-assistant .zipply-topup { display: block; margin-top: 10px; }
+.chat-restart-row button:hover { filter: brightness(1.12); }
 .chat-restart-row {
   display: flex;
   align-items: center;

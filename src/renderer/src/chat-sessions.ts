@@ -424,7 +424,7 @@ export function bindDemoChatSessions({
       if (chat.activeTurn || deleting.has(chat.id) || saves.busy(chat) || chat.saveFailed) continue
       detached.delete(chat)
       if (chat === activeChat || chat.unopenedMessages || !chat.storage.childElementCount) continue
-      if (chat.storage.querySelector('.chat-restart-row, .zipply-topup, .approval-card')) continue
+      if (chat.storage.querySelector('.chat-restart-row, .approval-card')) continue
       try {
         const messages = serializeContainerToMessages(chat.storage, chat.history)
         if (!messages.length) continue

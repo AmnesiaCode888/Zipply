@@ -786,7 +786,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     row.className = 'chat-restart-row'
     const button = document.createElement('button')
     button.type = 'button'
-    button.textContent = record.pending ? 'Проверить запрос и продолжить' : 'Продолжить'
+    button.textContent = 'Продолжить'
     button.onclick = () => {
       if (chat.activeTurn || sessions?.getActiveChat() !== chat || !turn.isConnected || turn.nextElementSibling) return
       row.remove()
@@ -1072,7 +1072,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
       return () => { prepared = undefined }
     }
     const size = history.length
-    const chosen = await chooseHistory(history, status, false, composerEditor.getPlainText(), target)
+    const chosen = await chooseHistory(history, false, composerEditor.getPlainText(), target)
     if (!chosen || key !== draftKey() || old !== selectedModel() || history.length !== size ||
         history !== (current ? current.history : fallbackHistory) || current?.activeTurn) return false
     return () => {
@@ -1522,7 +1522,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     if (changedModel()) {
       const current = sessions?.getActiveChat()
       const history = current ? current.history : fallbackHistory
-      chosen = preparedHistory(history) ?? await chooseHistory(history, current ? current.contextStatus : fallbackContext, false, rawText)
+      chosen = preparedHistory(history) ?? await chooseHistory(history, false, rawText)
       if (!chosen || submissionRevision !== draftRevision || key !== draftKey() || model !== selectedModel() || current?.activeTurn ||
         history !== (current ? current.history : fallbackHistory)) return
     }

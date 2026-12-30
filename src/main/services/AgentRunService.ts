@@ -453,7 +453,7 @@ export class AgentRunService {
         // This keeps the retry button tied to the current request without losing the previous charge.
         if (record.pendingOperation || (runSettings.authMode === 'zipply' && record.partialText)) {
           if (runSettings.authMode !== 'zipply' || !runSettings.requestTransport || !runSettings.baseUrl) {
-            throw new Error('Войдите в Zipply, чтобы проверить оплату предыдущего запроса.')
+            throw new Error('Войдите в Zipply, чтобы продолжить.')
           }
           activeKey = record.operationOwner ? record.pendingOperation ?? null : null
           const previous = record.pendingOperation ? await checkOperation(runSettings.requestTransport, runSettings.baseUrl,
@@ -529,30 +529,28 @@ export class AgentRunService {
             record.compactionSummaries = {
               ...record.compactionSummaries, [record.pendingSummary]: previous.answer.trim()
             }
-          } else if (previous?.status === 'released' && previous.retrySafe === true &&
-              previous.charge_nano === 0 && previous.settled && previous.next_action === 'retry_after' &&
-              !record.partialText && (previous.retryAfterMs ?? 0) <= 30000) {
-            if (previous.retryAfterMs) await import('node:timers/promises').then(t =>
-              t.setTimeout(previous.retryAfterMs, undefined, {signal:controller.signal}))
-          } else if (!previous && record.pendingOperation) {
-            throw new Error('Проверяем предыдущий запрос. Повторного списания не будет. Попробуйте продолжить позже.')
-          } else {
-            // Resume is not consent to buy another generation, even after a release.
-            const proceed = 'Отправить новый запрос'
-            const reason = record.pendingSummary && hasSavedAnswer(previous)
-              ? 'Сохранённое резюме неполное.'
-              : previous?.status === 'released' && previous.charge_nano === 0 && previous.settled
-              ? 'Ответ не сохранился. За прошлый запрос списания не было.'
-              : previous?.status === 'confirmed'
-              ? 'Прошлый запрос уже учтён, но ответ не сохранился.'
-              : 'Оплату предыдущего запроса подтвердить не удалось.'
-            const answer = await this.interactions.createAskUser(interactionCtx)({
-              question: reason + ' Новый запрос оплачивается отдельно. Отправить его с сохранённого шага?',
-              options: ['Остановиться', proceed]
-            })
-            controller.signal.throwIfAborted()
-            if (answer !== proceed) throw new Error('Новый запрос не отправлен. Сохранённый шаг доступен для продолжения.')
+          } else if (previous?.next_action === 'wait' || previous?.next_action === 'review') {
+            throw new Error('Не удалось проверить запрос. Попробуйте позже.')
+          } else if (previous?.status === 'released') {
+            // A user-initiated retry already came from Continue or resubmitting
+            // the interrupted turn. Never infer a final release from a missing receipt.
+            if (scheduled || previous.charge_nano !== 0 || typeof previous.settled !== 'number' ||
+                !Number.isSafeInteger(previous.settled) || previous.settled <= 0) {
+              throw new Error('Не удалось проверить запрос. Попробуйте позже.')
+            }
+            const delay = previous.retryAfterMs ?? 0
+            if (!Number.isSafeInteger(delay) || delay < 0 || delay > 30000) throw new Error('Попробуйте продолжить чуть позже.')
+            if (delay > 0) await import('node:timers/promises').then(t =>
+              t.setTimeout(delay, undefined, {signal:controller.signal}))
+          } else if ((!previous && record.pendingOperation) || (previous && previous.status !== 'confirmed')) {
+            throw new Error('Не удалось проверить запрос. Попробуйте позже.')
+          } else if (!params.resume || scheduled) {
+            // Identical history can be replayed after reload. Only an explicit
+            // Continue can start a follow-up when the prior answer is unavailable.
+            throw new Error('Ответ прервался. Нажмите «Продолжить».')
           }
+          controller.signal.throwIfAborted()
+          if (runSettings.currentAccount?.() === false) throw new Error('Аккаунт изменился. Восстановление остановлено.')
           if (!restoredTurn) await journal.updateProgress(sessionId, {
             pendingOperation: null, compactionSummaries: record.compactionSummaries
           }, runId)
