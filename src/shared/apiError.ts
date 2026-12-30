@@ -111,8 +111,13 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   const match = trimmed.match(API_HTTP_ERROR_RE)
   const status = match ? Number(match[2]) : undefined
   const reason = (match?.[3] ?? trimmed).toLowerCase().replace(/[_-]+/g, ' ')
-  if (/проверка статуса остановлена/.test(reason))
-    return 'Запрос ещё обрабатывается. Нажмите «Продолжить», чтобы проверить его позже.'
+  // Keep the original run reason for resume and diagnostics, including
+  // failures wrapped by the context compactor. The chat has its own button.
+  if (/не удалось восстановить соединение|проверка статуса остановлена/.test(reason))
+    return 'Не удалось восстановить соединение.'
+  if (/^достигнут лимит длины ответа/.test(reason)) return 'Ответ не поместился целиком.'
+  if (/поток (?:ответа модели оборвался|резюме прервался)|ответ модели прерван до завершения/.test(reason))
+    return 'Ответ прервался.'
   if (/ответ модели не получен\. резерв снят|request released/.test(reason)) return 'Ответ прервался.'
   if (/уже оплачен|request confirmed/.test(reason)) return 'Ответ недоступен.'
   if (/модель временно недоступна/.test(reason))

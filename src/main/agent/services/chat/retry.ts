@@ -1,7 +1,7 @@
 import type { ChatRetry } from '../ChatService'
 import type { GatewayRecovery } from '../../../services/operationStatus'
 
-interface ApiHttpError extends Error { status?: number; retryAfterMs?: number; permanent?: boolean; code?: string }
+interface ApiHttpError extends Error { retrySafe?: boolean; status?: number; retryAfterMs?: number; permanent?: boolean; code?: string }
 
 export function isNonTransientApiError(error: ApiHttpError, pendingOperation = false): boolean {
   if (error.permanent || error.name === 'ZipplyAuthExpiredError') return true
@@ -93,6 +93,21 @@ export async function retryWithBackoff<T>(
       }
       lastError = error
       const waitingForFunds = error.status === 409 && error.code === 'funds_in_use'
+      // ManagedOperation clears pending only for definitive refusals.
+      // An ambiguous POST can only be recovered via the original key.
+      const reconnect = options.recovery?.reconnect
+      const temporaryRefusal = waitingForFunds ||
+        (error.status === 429 && ['rate_limit', 'rate_limit_exceeded', 'rate_limited'].includes(error.code ?? '')) ||
+        ((error.status === 503 || error.status === 429) && error.retrySafe === true)
+      if (reconnect && options.maxAttempts === undefined && temporaryRefusal &&
+          options.canRetry?.() !== false && !isNonTransientApiError(error)) {
+        await reconnect.wait(options.abortSignal, error.retryAfterMs)
+        attemptLimit = attempt + 1
+        continue
+      }
+      // A caller with a finite retry policy can decline a long wait, but
+      // this must never block status reads for an already submitted POST.
+      if ((error.retryAfterMs ?? 0) > 120_000) throw error
       // The explicit temporary refusal has not reached a provider. Interactive
       // callers without a smaller explicit retry limit may wait up to a minute.
       attemptLimit = waitingForFunds && options.maxAttempts === undefined ? Math.max(maxAttempts, 13) : maxAttempts

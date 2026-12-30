@@ -354,7 +354,8 @@ test('an explicit uncharged refusal can be replaced once, with a new journaled k
   }
 })
 
-test('a late operation row recovers the paid response without a second POST', async () => {
+test('a late operation row recovers the paid response without a second POST', async t => {
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {})
   const {ChatService}=load('src/main/agent/services/ChatService.ts')
   const seen=[]
   const cfg={authMode:'zipply',model:'test',baseUrl:'https://example.test/api/code',
@@ -373,7 +374,7 @@ test('a late operation row recovers the paid response without a second POST', as
   assert.deepEqual(seen,['POST','GET','GET','GET'])
 })
 
-test('a known operation recovers near 30 seconds despite replica lag and a dropped connection', async t => {
+test('a known operation survives repeated replica lag and a dropped connection', async t => {
   const waits = []
   t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { waits.push(ms) })
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
@@ -392,7 +393,7 @@ test('a known operation recovers near 30 seconds despite replica lag and a dropp
   }, [{ role: 'user', content: 'hello' }])
   assert.equal(result.content, 'Recovered')
   const total = waits.reduce((sum, ms) => sum + ms, 0)
-  assert.ok(total > 27000 && total <= 30000)
+  assert.ok(total > 134000 && total <= 135000)
   assert.ok(calls[0][1])
   assert.deepEqual(calls, ['POST', ...Array(10).fill('GET')].map(method => [method, calls[0][1]]))
 })
@@ -446,14 +447,14 @@ test('only an initial 404 on a custom origin can skip a missing health route', a
   }
 })
 
-test('an unavailable gateway exhausts one budget including probe time, before any POST', async t => {
+test('a background gateway outage retains its short budget, including probe time, before any POST', async t => {
   let now = 0
   t.mock.method(performance, 'now', () => now)
   t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { now += ms })
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   const events = []
   await assert.rejects(ChatService.chat({
-    authMode: 'zipply', model: 'test', retryBaseDelayMs: 0,
+    authMode: 'zipply', model: 'test', retryBaseDelayMs: 0, backgroundRequest:true,
     healthTransport: async () => {
       now += Math.min(3500, 30000 - now)
       return new Response(null, {status:502})
@@ -480,20 +481,20 @@ test('operation lookup after a deployment shares the original deadline, even whe
       if (init.method === 'POST') throw new TypeError('fetch failed')
       return Response.json({status:'pending'})
     }
-  }, [{role:'user', content:'hi'}]), /Проверка статуса остановлена/)
-  assert.deepEqual(calls.filter(([method]) => method === 'POST'), [['POST', 18000]])
-  assert.ok(calls.length > 2)
-  assert.ok(now >= 29000 && now <= 30000)
+  }, [{role:'user', content:'hi'}]), /Не удалось восстановить соединение/)
+  assert.deepEqual(calls.filter(([method]) => method === 'POST'), [['POST', 15000]])
+  assert.equal(calls.length, 240)
+  assert.equal(now, 3600000)
 })
 
-test('even a complete 503 body uses up part of the deployment recovery budget', async t => {
+test('even a complete 503 body uses up part of the background recovery budget', async t => {
   let now = 0
   t.mock.method(performance, 'now', () => now)
   t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { now += ms })
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   let posts = 0
   await assert.rejects(ChatService.chat({
-    authMode: 'zipply', model: 'test',
+    authMode: 'zipply', model: 'test', backgroundRequest:true,
     requestTransport: async (_, init) => {
       if (init.method !== 'POST') return Response.json({status:'pending'})
       posts++
@@ -629,11 +630,11 @@ test('a final 404 cannot erase pending status or the original transport failure'
       return ++polls === 1 ? Response.json({ status: 'pending' }) : new Response(null, { status: 404 })
     }
   }, [{ role: 'user', content: 'hello' }]), error =>
-    error.cause === original && /Проверка статуса остановлена/.test(error.message))
-  assert.ok(polls > 6 && polls <= 14)
+    error.cause === original && /Не удалось восстановить соединение/.test(error.message))
+  assert.equal(polls, 240)
 })
 
-test('one missed lookup at the settlement boundary preserves a known pending operation', async t => {
+test('a missed lookup preserves a known pending operation', async t => {
   t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {})
   const { checkOperation } = load('src/main/services/operationStatus.ts')
   for (const status of [404, 502]) {
@@ -644,7 +645,7 @@ test('one missed lookup at the settlement boundary preserves a known pending ope
       if (++reads === 1) return Response.json({status:'pending'})
       if (reads === 2) return new Response(null, {status})
       return Response.json({status:'confirmed', answer:'Restored'})
-    }, 'https://example.test', 'key', new AbortController().signal, [0,0], {onPending:()=>hints++})
+    }, 'https://example.test', 'key', new AbortController().signal, undefined, {onPending:()=>hints++})
     assert.equal(operation.answer, 'Restored')
     assert.equal(reads, 3)
     assert.equal(hints, 1)
@@ -682,12 +683,113 @@ test('interactive settlement polling is bounded, interruptible and never issues 
         return Response.json({status:'pending'})
       }
     }, [], undefined, undefined, undefined, undefined, controller.signal)
-    await assert.rejects(pending, stop ? {name:'AbortError'} : /Проверка статуса остановлена/)
+    await assert.rejects(pending, stop ? {name:'AbortError'} : /Не удалось восстановить соединение/)
     assert.deepEqual(hints, [false])
     assert.deepEqual(journal, [calls[0][1]])
     assert.equal(calls[0][0], 'POST')
     assert.ok(calls.slice(1).every(([method,key]) => method === 'GET' && key === journal[0]))
-    assert.ok(stop ? now < 60000 : now > 350000 && now <= 365000)
+    assert.equal(now, stop ? 45000 : 3600000)
+  }
+})
+
+test('lost turn keeps the visible prefix and reconnects even in the final 15 seconds', async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { now += ms })
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const hints = [], calls = [], text = [], keys = []
+  const result = await ChatService.chat({
+    authMode: 'zipply', model: 'test', turnRecovery: true, billing: {id:'task',source:'plan'},
+    trackOperation: async key => keys.push(key), onOperationPending: value => hints.push(value),
+    requestTransport: async (_,init) => {
+      assert.equal(init.headers['Idempotency-Key'], keys[0])
+      assert.equal(init.headers['X-Zipply-Recover'], 'turn-v2')
+      if (init.method === 'POST') {
+        assert.equal(calls.length, 0)
+        return new Response('data: {"choices":[{"delta":{"content":"Начало"}}]}\n\n')
+      }
+      calls.push(now)
+      if (now === 3585000) return Response.json({status:'confirmed',answer:'Начало и конец'})
+      now += 2500
+      if (calls.length % 3 === 0) throw new TypeError('offline')
+      return new Response(null, {status:calls.length % 2 ? 404 : 502})
+    }
+  }, [], undefined, value => text.push(value))
+  assert.equal(result.content, 'Начало и конец')
+  assert.deepEqual(text, ['Начало',' и конец'])
+  assert.deepEqual(hints, [false])
+  assert.equal(keys.length, 1)
+  assert.deepEqual(calls, Array.from({length:240}, (_,i) => i*15000))
+})
+
+test('temporary route refusals and read-only recovery share a clock and respect Retry-After', async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { now += ms })
+  const { ChatService } = load('src/main/agent/services/ChatService.ts')
+  const posts = [], reads = [], hints = []
+  const result = await ChatService.chat({
+    authMode:'zipply', model:'test', billing:{id:'task',source:'plan'},
+    onOperationPending:value=>hints.push(value),
+    requestTransport: async (_,init) => {
+      const key = init.headers['Idempotency-Key']
+      if (init.method === 'GET') {
+        assert.equal(key, posts.at(-1)[1])
+        reads.push(now)
+        if (posts.length === 3) return Response.json({status:'released',charge_nano:0,settled:12345,
+          retrySafe:true,next_action:'retry_after',retryAfterMs:0})
+        if (reads.length===2) return new Response(null,{status:429,headers:{'retry-after':'35'}})
+        return Response.json({status:'confirmed',answer:'Готово'})
+      }
+      posts.push([now,key])
+      if (posts.length <= 2) return Response.json({error:{code:'route_busy',retrySafe:true}},
+        {status:503,headers:{'retry-after':posts.length === 1 ? '30' : '0'}})
+      throw new TypeError('offline')
+    }
+  }, [])
+  assert.equal(result.content,'Готово')
+  assert.deepEqual(posts.map(([time])=>time), [0,30000,45000,60000])
+  assert.equal(new Set(posts.map(([,key])=>key)).size,4)
+  assert.deepEqual(reads,[45000,60000,95000])
+  assert.deepEqual(hints,[false])
+})
+
+test('admission retries stop after one hour even when the gateway keeps declining safely', async t => {
+  let now = 0, posts = 0, hints = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { now += ms })
+  const {ChatService} = load('src/main/agent/services/ChatService.ts')
+  await assert.rejects(ChatService.chat({
+    authMode:'zipply', model:'test', billing:{id:'task',source:'plan'},
+    onOperationPending:()=>hints++,
+    requestTransport: async (_,init) => {
+      assert.equal(init.method,'POST')
+      assert.equal(now, posts++*15000)
+      return Response.json({error:{code:'rate_limit'}},{status:429})
+    }
+  }, []), /Не удалось восстановить соединение/)
+  assert.equal(now,3600000)
+  assert.equal(posts,240)
+  assert.equal(hints,1)
+})
+
+test('a change of account or laptop sleep stops polling without sending another request', async t => {
+  let now = 0, owner = true
+  const { checkOperation } = load('src/main/services/operationStatus.ts')
+  t.mock.method(performance, 'now', () => 0)
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {
+    if (now === 0) { owner = false; now = 15000 }
+    else now += 3600001
+  })
+  for (const reason of [/Аккаунт изменился/, /Не удалось восстановить соединение/]) {
+    let count = 0
+    owner = true
+    await assert.rejects(checkOperation(async () => {
+      count++
+      throw new TypeError('offline')
+    },'https://example.test','key',new AbortController().signal,undefined,{currentAccount:()=>owner}),reason)
+    assert.equal(count,1)
   }
 })
 
@@ -889,7 +991,10 @@ test('failed journal writes prevent the generation from reaching the transport',
   assert.equal(calls, 0)
 })
 
-test('ambiguous long 503 keeps its key even though Retry-After prevents automatic retry', async () => {
+test('ambiguous long 503 keeps its key and checks status without retrying the POST', async t => {
+  let now = 0
+  t.mock.method(performance,'now',()=>now)
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { now += ms })
   const { ChatService } = load('src/main/agent/services/ChatService.ts')
   const journal = [], seen = []
   await assert.rejects(ChatService.chat({
@@ -899,10 +1004,11 @@ test('ambiguous long 503 keeps its key even though Retry-After prevents automati
       seen.push(init.method)
       return new Response('unavailable',{status:503,headers:{'retry-after':'300'}})
     }
-  }, [{role:'user', content:'hi'}]), /503/)
+  }, [{role:'user', content:'hi'}]), /Не удалось восстановить соединение/)
   assert.equal(journal.length, 1)
   assert.ok(journal[0])
-  assert.deepEqual(seen, ['POST'])
+  assert.equal(now, 3600000)
+  assert.deepEqual(seen, ['POST', ...Array(12).fill('GET')])
 })
 
 test('managed SSE parse errors recover only text beyond the visible prefix', async () => {

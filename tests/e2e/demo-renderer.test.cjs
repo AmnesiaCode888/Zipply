@@ -7949,6 +7949,30 @@ rendererTest('model handoff preserves draft on cancel and sends only the chosen 
   assert.ok(JSON.stringify(history).length < 3000)
 })
 
+rendererTest('reconnection keeps the partial answer without inserting messages or restart controls', async page => {
+  page.setDefaultTimeout(4500)
+  await setupPersistentAgent(page, true)
+  await sendMessage(page, 'Дождись ответа')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.evaluate(() => {
+    const { requestId } = window.__chatCalls[0]
+    window.__emitAgentEvent({ type:'token', content:'Начало текста', roundId:'r1', requestId })
+    window.__emitAgentEvent({ type:'operation_wait', summary:false, requestId })
+  })
+  await page.locator('#chat-status-pill .chat-status-state').filter({hasText:'Переподключение…'}).waitFor()
+  await page.getByText('Начало текста', {exact:true}).first().waitFor()
+  assert.equal(await page.locator('.chat-restart-row').count(),0)
+  assert.equal(await page.locator('.chat-reply').filter({hasText:'Переподключение'}).count(),0)
+  await page.evaluate(() => {
+    const { requestId } = window.__chatCalls[0]
+    window.__emitAgentEvent({ type:'token', content:' и конец.', roundId:'r1', requestId })
+    window.__emitAgentEvent({ type:'done', requestId })
+  })
+  await page.getByText('Начало текста и конец.', {exact:true}).first().waitFor()
+  assert.equal(await page.evaluate(() => window.__chatCalls.length),1)
+  assert.equal(await page.locator('.chat-restart-row').count(),0)
+})
+
 rendererTest('an unsettled request always checks the journal before a model switch or retry', async page => {
   page.setDefaultTimeout(4500)
   await setupPersistentAgent(page, true)
@@ -7961,7 +7985,7 @@ rendererTest('an unsettled request always checks the journal before a model swit
     document.querySelector('#composer-model').dataset.modelId = 'second'
   })
   await page.locator('.chat-restart-row').getByRole('button', { name:'Продолжить', exact:true }).click()
-  await page.getByRole('button', { name:'Повторить проверку журнала' }).waitFor()
+  await page.locator('.chat-restart-row').getByRole('button', { name:'Повторить', exact:true }).waitFor()
   await page.evaluate(() => {
     const { requestId } = window.__chatCalls[0]
     localStorage.setItem('__journal', JSON.stringify({ requestId, canResume:true, runId:'first-run', pending:true }))

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { checkOperation, GatewayRecovery, hasSavedAnswer } from '../../../services/operationStatus'
+import { checkOperation, GatewayRecovery, hasSavedAnswer, ReconnectWindow } from '../../../services/operationStatus'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../../shared/auth'
 import type { ChatConfig, ChatResponse } from './types'
 
@@ -16,13 +16,20 @@ export class ReleasedOperationError extends Error {
 export class ManagedOperation {
   private inFlight = false
   operationId?: string
-  readonly admissionRecovery = new GatewayRecovery()
+  readonly admissionRecovery: GatewayRecovery
   private replacementRecovery?: GatewayRecovery
   private checkedHealth = false
 
   private key = randomUUID()
 
-  constructor(private readonly config: ChatConfig) {}
+  constructor(private readonly config: ChatConfig) {
+    // Background work shares a serialized queue and must not block it for an hour.
+    this.admissionRecovery = new GatewayRecovery(config.backgroundRequest ? undefined :
+      new ReconnectWindow(() => config.onOperationPending?.(!!config.recoverSummary), config.currentAccount))
+  }
+
+  get reconnect() { return this.admissionRecovery.reconnect }
+  get automaticRetries(): boolean { return !!this.reconnect && this.config.maxAttempts === undefined }
 
   applyHeaders(headers: Record<string, string>, streaming: boolean): void {
     headers['Idempotency-Key'] = this.key
@@ -49,6 +56,7 @@ export class ManagedOperation {
   }
 
   async ensureReady(signal: AbortSignal): Promise<void> {
+    this.reconnect?.check()
     if (!this.checkedHealth && this.config.healthTransport) {
       const base = this.config.baseUrl || ZIPPLY_CODE_API_BASE_URL
       const customOrigin = new URL(base).origin !== new URL(ZIPPLY_CODE_API_BASE_URL).origin
@@ -64,6 +72,7 @@ export class ManagedOperation {
     try {
       // Stop or a budget change may have arrived while persisting the key.
       signal.throwIfAborted()
+      this.reconnect?.check()
       this.config.beforeGeneration?.('dispatch')
     } catch (error) {
       await this.checkpoint(null)
@@ -88,11 +97,12 @@ export class ManagedOperation {
   // all holds are closed. A new key may then identify the next generation.
   async restartDeclined(): Promise<boolean> {
     await this.declined()
-    if (this.replacementRecovery) return false
+    if (!this.automaticRetries) {
+      if (this.replacementRecovery) return false
+      this.replacementRecovery = new GatewayRecovery(this.reconnect)
+    }
     this.key = randomUUID()
-    // Retry-After can consume the whole admission budget. The replacement
-    // can still be billed, so its status reads need their own deadline.
-    this.replacementRecovery = new GatewayRecovery()
+    this.checkedHealth = false
     return true
   }
 
@@ -104,10 +114,10 @@ export class ManagedOperation {
       throw Object.assign(new Error('Войдите в Zipply, чтобы проверить предыдущий запрос.'), { permanent: true })
     }
     if (!config.backgroundRequest && !config.recoverSummary && prefix) await config.beforeOperationRecovery?.()
-    const pending = !config.backgroundRequest && config.trackOperation && config.onOperationPending
     const prior = await checkOperation(config.requestTransport, config.baseUrl || ZIPPLY_CODE_API_BASE_URL,
       this.key, signal ?? new AbortController().signal, undefined, {
-        turns: !!(config.turnRecovery && config.trackOperation && !config.recoverSummary && !config.backgroundRequest), recovery: this.recovery, onPending: pending ? () => pending(!!config.recoverSummary) : undefined
+        turns: !!(config.turnRecovery && config.trackOperation && !config.recoverSummary && !config.backgroundRequest),
+        recovery: this.recovery
       })
     if (config.currentAccount?.() === false) throw Object.assign(new Error('Аккаунт изменился. Восстановление остановлено.'), {permanent:true})
     if (!prior) {
@@ -130,7 +140,7 @@ export class ManagedOperation {
       const delay = prior.retryAfterMs ?? 0
       const safe = prior.retrySafe === true && noDebit &&
         (prior.next_action === undefined || prior.next_action === 'retry_after') &&
-        Number.isSafeInteger(delay) && delay >= 0 && delay <= 30_000
+        Number.isSafeInteger(delay) && delay >= 0 && (this.automaticRetries || delay <= 30_000)
       throw new ReleasedOperationError(safe, delay)
     }
     throw Object.assign(new Error('Ответ недоступен.'), { permanent:true })

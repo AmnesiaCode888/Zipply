@@ -561,6 +561,9 @@ for (const followUp of [true,false]) {
       if (offline && calls.length>=2) return new Response(null,{status:502})
       return response
     })
+    // A virtual hour elapses in milliseconds. Offline GETs must not hit
+    // the real-time workerd rate limiter while the client clock is mocked.
+    f.beforeLookup(()=>{if(offline) throw new TypeError('offline')})
     const config={contextLength:65536}
     const record=await f.execute(large,false,config)
     assert.equal(record.status,'error',f.errors().join(' '))
@@ -631,6 +634,7 @@ test('multiple retries of a paid summary keep a single key before the answer is 
     if (offline) return new Response(null,{status:502})
     return response
   })
+  f.beforeLookup(()=>{if(offline) throw new TypeError('offline')})
   const config = {maxHistoryMessages:2}
   let next = history
   for (const content of ['Where is it?', 'Continue the work please']) {
@@ -662,6 +666,7 @@ for (const kind of ['resubmit','reordered fields','typed again','different pictu
       if (offline) return new Response(null,{status:502})
       return response
     },undefined,flash)
+    f.beforeLookup(()=>{if(offline) throw new TypeError('offline')})
     const record=await f.execute(picture)
     assert.equal(f.sent.length,1)
     const firstWallet = await f.wallet()
@@ -765,6 +770,7 @@ for (const followUp of [false,true]) {
       if (offline) return new Response(null,{status:502})
       return response
     })
+    f.beforeLookup(()=>{if(offline) throw new TypeError('offline')})
     const config = {maxHistoryMessages:2}
     const record = await f.execute(history,false,config)
     assert.equal(record.status,'error')

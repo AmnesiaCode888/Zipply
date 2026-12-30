@@ -378,6 +378,10 @@ export function startLiveTurn({
       setChatLiveStatus(sessionId, true, 'Ждёт решения…')
       return
     }
+    if (checkingOperation) {
+      setChatLiveStatus(sessionId, true, 'Переподключение…')
+      return
+    }
     const toolStatuses = new Set<string>()
     for (const tool of streamingTools.values()) {
       toolStatuses.add(resolveToolStatus(tool.toolName))
@@ -633,7 +637,7 @@ export function startLiveTurn({
             pendingOperation ||= !!record.pending
           }
         } catch {
-          button.textContent = 'Повторить проверку журнала'
+          button.textContent = 'Повторить'
           button.disabled = false
           return
         }
@@ -641,7 +645,7 @@ export function startLiveTurn({
         if (!row.isConnected || turn.nextElementSibling) return
       }
       if ((pendingOperation || paused) && !savedRunId) {
-        button.textContent = 'Повторить проверку журнала'
+        button.textContent = 'Повторить'
         return
       }
       const nextModel = selectedModel()
@@ -794,7 +798,6 @@ export function startLiveTurn({
       }
       case 'operation_wait': {
         checkingOperation = true
-        livePhaseHint = event.summary ? 'Проверяю готовность резюме…' : 'Проверяю предыдущий запрос…'
         syncHeaderStatus()
         break
       }
@@ -1211,6 +1214,7 @@ export function startLiveTurn({
         break
       }
       case 'reasoning': {
+        checkingOperation = false
         if (event.content && streamingTools.size === 0 && runningTools.size === 0) {
           livePhaseHint = 'Думает…'
           syncHeaderStatus()
@@ -1218,6 +1222,7 @@ export function startLiveTurn({
         break
       }
       case 'steer_applied': {
+        checkingOperation = false
         finishStreams(new Date())
         endActivityGroup()
         resolvePendingApprovals('cancelled')
@@ -1229,6 +1234,7 @@ export function startLiveTurn({
       }
       case 'token': {
         if (!event.content) break
+        checkingOperation = false
         if (!measuredPaint && event.content.trim()) {
           measuredPaint = true
           if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -1297,15 +1303,12 @@ export function startLiveTurn({
         clearInterruptedStreamingTools(true)
         if (!pending && !resolveWorkingStageRecord()) pending = createWaitingCard()
         resetStageWorkingStatus()
-        livePhaseHint = event.waitingForFunds
-          ? 'Ждём завершения другого запроса…'
-          : event.rateLimited
-          ? 'Слишком много запросов. Повторяем…'
-          : `Переподключение к ИИ… ${event.attempt}/${event.maxAttempts}`
+        livePhaseHint = event.waitingForFunds ? 'Ждём завершения другого запроса…' : 'Переподключение…'
         syncHeaderStatus()
         break
       }
       case 'round_end': {
+        checkingOperation = false
         if (event.discardDraft) {
           streams.get(event.roundId)?.discard()
           streams.delete(event.roundId)

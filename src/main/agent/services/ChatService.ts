@@ -1,3 +1,4 @@
+import { parseRetryAfterMs, ReconnectTimeout } from '../../services/operationStatus'
 import { RequestDeadline } from './chat/requestDeadline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { readErrorBody } from './chat/providerStream'
@@ -79,23 +80,9 @@ export interface ChatRetry {
   delayMs: number
 }
 
-function parseRetryAfterMs(response: Response): number | undefined {
-  const raw = response.headers?.get('retry-after')?.trim()
-  if (!raw) return undefined
-  const seconds = Number(raw)
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.ceil(seconds * 1000)
-  }
-  const timestamp = Date.parse(raw)
-  if (Number.isFinite(timestamp)) {
-    return Math.max(0, timestamp - Date.now())
-  }
-  return undefined
-}
-
 const closedRoutes = new Set(['provider_rate_limit', 'route_busy', 'route_circuit_open', 'provider_budget', 'provider_unavailable'])
 
-function createHttpApiError(response: Response, bodyText: string, managed: boolean): ApiHttpError {
+function createHttpApiError(response: Response, bodyText: string, dispatch?: ManagedOperation): ApiHttpError {
   const err = new Error(formatHttpApiError(response.status, bodyText)) as ApiHttpError
   err.status = response.status
   try {
@@ -105,7 +92,7 @@ function createHttpApiError(response: Response, bodyText: string, managed: boole
     if (typeof code === 'string') err.code = code
     // Keep the gateway's pre-admission explanation, including when a
     // text-only route remains available but images cannot be sent.
-    if (managed && response.status === 503 && code === 'route_circuit_open' &&
+    if (dispatch && response.status === 503 && code === 'route_circuit_open' &&
         payload.reason === 'provider_paused' && !err.retrySafe && typeof payload.message === 'string') {
       err.message = extractApiErrorMessage(response.status, bodyText)
     }
@@ -117,14 +104,14 @@ function createHttpApiError(response: Response, bodyText: string, managed: boole
     err.permanent = true
   }
   if (response.status === 429) {
-    // Gateway RPM and TPM use a rolling minute. Wait for it to clear once.
-    if (err.code === 'rate_limit' || err.code === 'rate_limit_exceeded' || err.code === 'rate_limited') {
+    // Short retry policies give the rolling rate window a minute to clear.
+    if (!dispatch?.automaticRetries && (err.code === 'rate_limit' || err.code === 'rate_limit_exceeded' || err.code === 'rate_limited')) {
       err.retryAfterMs ??= 60_000
     }
     if (err.code === 'quota_exhausted' || err.code === 'billing_limit_exceeded') err.permanent = true
   }
-  // Never retry earlier than requested, or keep a chat waiting indefinitely.
-  if ((err.retryAfterMs ?? 0) > 120_000) err.permanent = true
+  // Foreground recovery caps waits at the remaining part of its hour.
+  if (!dispatch?.reconnect && (err.retryAfterMs ?? 0) > 120_000) err.permanent = true
   return err
 }
 
@@ -190,7 +177,7 @@ export class ChatService {
         return result
       },
       {
-        maxAttempts: attempts ? 1 : config.maxAttempts,
+        maxAttempts: attempts && !dispatch?.automaticRetries ? 1 : config.maxAttempts,
         baseDelayMs: config.retryBaseDelayMs,
         abortSignal,
         onRetry,
@@ -199,7 +186,7 @@ export class ChatService {
         canRetry: () => !dispatch?.pending
       }
     )
-    // Status polling owns its own backoff. Never nest it in generation retries
+    // Status polling owns its own schedule. Never nest it in generation retries
     // or emit a round_retry that would reset already displayed text.
     const execute = async (): Promise<ChatResponse> => {
       if (!dispatch) return attempt()
@@ -224,12 +211,14 @@ export class ChatService {
         if (saved) return !saved.usage && interrupted?.usage ? { ...saved, usage: interrupted.usage } : saved
       } catch (error) {
         abortSignal?.throwIfAborted()
-        // Only a closed, explicitly declined operation with no output earns
-        // one replacement. Never replay a bare release, a tool or a partial.
+        // Only the Worker can authorize replacing an explicitly declined
+        // operation. Never replay a bare release, a tool or a partial.
         if (error instanceof ReleasedOperationError && error.retrySafe && config.billing &&
             !config.backgroundRequest && !visible && !outputStarted && !partial &&
-            attempts === 1 && (config.maxAttempts ?? 5) > 1) {
-          if (error.retryAfterMs) {
+            (dispatch.automaticRetries || (attempts === 1 && (config.maxAttempts ?? 5) > 1))) {
+          if (dispatch.automaticRetries && dispatch.reconnect) {
+            await dispatch.reconnect.wait(abortSignal, error.retryAfterMs)
+          } else if (error.retryAfterMs) {
             onRetry?.({ attempt: 2, maxAttempts: 2, delayMs: error.retryAfterMs })
             await sleep(error.retryAfterMs, undefined, { signal: abortSignal })
           }
@@ -237,7 +226,7 @@ export class ChatService {
           interrupted = undefined
           return execute()
         }
-        if (!partial || config.recoverSummary) {
+        if (!partial || config.recoverSummary || error instanceof ReconnectTimeout) {
           if (error instanceof Error && error.cause === undefined && failure) {
             Object.defineProperty(error, 'cause', { value: failure, configurable: true })
           }
@@ -369,11 +358,13 @@ export class ChatService {
     const transport = config.requestTransport ?? fetch
     const useZipplyCache = config.authMode === 'zipply' && !useAnthropicApi && !useResponsesApi && Boolean(sessionId)
     const timeoutMs = isStreaming ? STREAM_REQUEST_TIMEOUT_MS : UNARY_REQUEST_TIMEOUT_MS
+    // A health outage can outlast the stream idle timeout. Start that
+    // timeout only after the gateway is ready for an actual request.
+    if (dispatch) await dispatch.ensureReady(abortSignal ?? new AbortController().signal)
     const deadline = new RequestDeadline(abortSignal, timeoutMs)
     const { signal } = deadline
 
     try {
-      await dispatch?.ensureReady(signal)
       const prepared = useZipplyCache && sessionId
         ? await prepareManagedCache({messages:sanitizedMessages,baseUrl,transport,headers,signal,account:config.cacheAccount,
           sessionId,model:cleanModel,tools,forceFull:forceFullCache})
@@ -452,7 +443,7 @@ export class ChatService {
         const text = await readErrorBody(response, signal, Math.min(4000, recovery?.remainingMs ?? 4000))
         const readMs = Math.floor(performance.now() - startedAt)
         if (recovery) recovery.reserveDelay(Math.min(recovery.remainingMs, readMs))
-        const failure = createHttpApiError(response, text, !!dispatch)
+        const failure = createHttpApiError(response, text, dispatch)
         if (dispatch && config.onFundingPause && !config.backgroundRequest && [402,429].includes(response.status) &&
             ['insufficient_balance','context_budget_exceeded','quota_exhausted','billing_limit_exceeded'].includes(failure.code ?? '')) {
           const full = cacheEnv ? JSON.stringify(buildCompletionsBody({
@@ -465,7 +456,7 @@ export class ChatService {
         if (dispatch && failure.retrySafe && closedRoutes.has(failure.code ?? '') &&
             (response.status === 429 || response.status === 503)) {
           // A relative Retry-After starts at response headers. Include time
-          // spent reading the refusal only once in the 30s recovery budget.
+          // spent reading the refusal only once in the recovery budget.
           if (failure.retryAfterMs !== undefined && /^\d+$/.test(response.headers.get('retry-after')?.trim() ?? '')) {
             failure.retryAfterMs = Math.max(0, failure.retryAfterMs - readMs)
           }

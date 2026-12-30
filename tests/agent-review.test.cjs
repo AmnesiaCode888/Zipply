@@ -1136,11 +1136,12 @@ test('a summary may change reasoning effort only after an explicit parameter rej
       reasoningEffort:'none', maxHistoryMessages:2, baseUrl:'https://example.test/api/code',
       requestTransport:async (_,init)=>{
         calls.push(init.method)
+        if (init.method === 'GET') return Response.json({status:'confirmed'})
         return Response.json({error:{message:'Reasoning cannot be disabled'}},
           {status, headers:{'retry-after':'300'}})
       }
     }, ()=>{}, AbortSignal.timeout(3000))
-    assert.deepEqual(calls, status===503 ? ['POST'] : ['POST','POST'])
+    assert.deepEqual(calls, status===503 ? ['POST','GET'] : ['POST','POST'])
   }
 })
 
@@ -1208,7 +1209,7 @@ test('a late summary stays private and uses one POST, restart=' + restart, async
       const body = init.body && JSON.parse(init.body)
       calls.push({ method: init.method, key: init.headers['Idempotency-Key'], body })
       if (init.method === 'GET') {
-        if (restart && now >= 20000 && now < 30000) return new Response(null,{status:503})
+        if (restart && now >= 15000 && now < 3600000) return new Response(null,{status:503})
         return Response.json(now >= 90000 ? {status:'confirmed',answer:summary} : {status:'reserved'})
       }
       if (!body.tools) return new Response('data: {"choices":[{"delta":{"content":"## Objective"}}]}\n\n')

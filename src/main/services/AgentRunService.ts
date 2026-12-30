@@ -1,7 +1,7 @@
 import { messageText, trainingRecorder } from './Training'
 import { zipplyFundingFailure } from '../../shared/apiError'
 import { RENDERER_INTERRUPTED, stopByUser, wasStoppedByUser } from '../agent/core/runTelemetry'
-import { checkOperation, hasSavedAnswer } from './operationStatus'
+import { checkOperation, GatewayRecovery, hasSavedAnswer, ReconnectWindow } from './operationStatus'
 import { validSummary } from '../agent/core/CompactionSummary'
 import { TurnMessages } from '../agent/core/TurnMessages'
 import * as fs from 'fs'
@@ -456,10 +456,13 @@ export class AgentRunService {
             throw new Error('Войдите в Zipply, чтобы продолжить.')
           }
           activeKey = record.operationOwner ? record.pendingOperation ?? null : null
+          const reconnect = scheduled ? undefined : new ReconnectWindow(
+            () => send({ type: 'operation_wait', summary: !!record.pendingSummary }), runSettings.currentAccount
+          )
           const previous = record.pendingOperation ? await checkOperation(runSettings.requestTransport, runSettings.baseUrl,
             record.pendingOperation, controller.signal, undefined, {
               turns: !!record.operationOwner && !record.pendingSummary,
-              onPending: () => send({ type: 'operation_wait', summary: !!record.pendingSummary })
+              recovery: new GatewayRecovery(reconnect)
             }) : undefined
           controller.signal.throwIfAborted()
           if (runSettings.currentAccount?.() === false) throw new Error('Аккаунт изменился. Восстановление остановлено.')
@@ -539,9 +542,8 @@ export class AgentRunService {
               throw new Error('Не удалось проверить запрос. Попробуйте позже.')
             }
             const delay = previous.retryAfterMs ?? 0
-            if (!Number.isSafeInteger(delay) || delay < 0 || delay > 30000) throw new Error('Попробуйте продолжить чуть позже.')
-            if (delay > 0) await import('node:timers/promises').then(t =>
-              t.setTimeout(delay, undefined, {signal:controller.signal}))
+            if (!Number.isSafeInteger(delay) || delay < 0) throw new Error('Попробуйте продолжить чуть позже.')
+            if (delay > 0) await reconnect?.wait(controller.signal, delay)
           } else if ((!previous && record.pendingOperation) || (previous && previous.status !== 'confirmed')) {
             throw new Error('Не удалось проверить запрос. Попробуйте позже.')
           } else if (!params.resume || scheduled) {

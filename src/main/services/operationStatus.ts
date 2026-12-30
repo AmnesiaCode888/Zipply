@@ -21,34 +21,121 @@ export function hasSavedAnswer(operation?: Operation): operation is Operation & 
 
 const recoveryDelays = [0, 1000, 2000, 3000, 4000, 4000, 4000, 4000, 4000, 3000]
 const recoveryLimitMs = 30_000
-const settlementDelays = Array<number>(22).fill(15_000)
+const reconnectIntervalMs = 15_000
+const reconnectLimitMs = 60 * 60_000
+
+export class ReconnectTimeout extends Error {
+  readonly permanent = true
+  constructor() { super('Не удалось восстановить соединение.') }
+}
+
+// One clock for the whole interruption, including failed reads and safe
+// admission retries. An unsuccessful probe must not buy another hour.
+export class ReconnectWindow {
+  private start?: number
+  private wallStart = 0
+
+  constructor(private readonly notify?: () => void, private readonly currentAccount?: () => boolean) {}
+
+  get remainingMs(): number {
+    if (this.start === undefined) return reconnectLimitMs
+    // Count laptop sleep even on platforms where the monotonic timer pauses.
+    const elapsed = Math.max(performance.now() - this.start, Date.now() - this.wallStart)
+    return Math.max(0, Math.ceil(reconnectLimitMs - elapsed))
+  }
+
+  check(): void {
+    if (this.currentAccount?.() === false) {
+      throw Object.assign(new Error('Аккаунт изменился. Восстановление остановлено.'), { permanent: true })
+    }
+    if (!this.remainingMs) throw new ReconnectTimeout()
+  }
+
+  async wait(signal?: AbortSignal, retryAfterMs = 0, spentMs = 0): Promise<void> {
+    signal?.throwIfAborted()
+    this.check()
+    if (this.start === undefined) {
+      this.start = performance.now() - spentMs
+      this.wallStart = Date.now() - spentMs
+      this.notify?.()
+    }
+    const delay = Math.max(0, reconnectIntervalMs - spentMs, retryAfterMs)
+    const remaining = this.remainingMs
+    await sleep(Math.min(delay, remaining), undefined, { signal })
+    signal?.throwIfAborted()
+    if (delay >= remaining) throw new ReconnectTimeout()
+    this.check()
+  }
+}
+
+export function parseRetryAfterMs(response: Response): number | undefined {
+  const raw = response.headers?.get('retry-after')?.trim()
+  if (!raw) return undefined
+  const seconds = Number(raw)
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.ceil(seconds * 1000)
+  }
+  const timestamp = Date.parse(raw)
+  if (Number.isFinite(timestamp)) {
+    return Math.max(0, timestamp - Date.now())
+  }
+  return undefined
+}
 
 async function lookup(transport: typeof fetch, url: string, headers: Record<string, string>, signal: AbortSignal) {
   const response = await transport(url, { method: 'GET', cache: 'no-store', headers, signal })
   if (!response.ok) {
     void response.body?.cancel().catch(() => {})
-    return { status: response.status, result: undefined }
+    return { status: response.status, result: undefined, retryAfterMs: parseRetryAfterMs(response) }
   }
   return { status: response.status, result: await response.json() as Operation }
 }
 
-// Count only recovery time. Normal generation between two outages can take minutes.
-export class GatewayRecovery {
-  constructor(private budget = recoveryLimitMs) {}
+// Every attempt is abortable, including a transport that ignores its signal.
+async function probe(transport: typeof fetch, url: string, headers: Record<string, string>, signal: AbortSignal, remainingMs: number) {
+  const timeout = AbortSignal.timeout(Math.min(4000, remainingMs))
+  const attempt = AbortSignal.any([signal, timeout])
+  const response = await withAbort(lookup(transport, url, headers, attempt), attempt).catch(error => {
+    if (error?.name === 'ZipplyAuthExpiredError') throw error
+    return undefined
+  })
+  signal.throwIfAborted()
+  return response
+}
 
-  get remainingMs(): number { return this.budget }
+// Background tasks keep the short budget so the queue does not stall.
+export class GatewayRecovery {
+  private budget = recoveryLimitMs
+  constructor(readonly reconnect?: ReconnectWindow) {}
+
+  get remainingMs(): number { return this.reconnect?.remainingMs ?? this.budget }
 
   reserveDelay(ms: number): boolean {
+    if (this.reconnect) return ms < this.remainingMs
     if (!this.budget || ms > this.budget) return false
     this.budget -= ms
     return true
   }
 
   async *checks(transport: typeof fetch, url: string, headers: Record<string, string>,
-    signal: AbortSignal, delays: readonly number[] = recoveryDelays) {
+    signal: AbortSignal, delays?: readonly number[]) {
+    if (this.reconnect && !delays) {
+      // Read immediately, then keep probe starts 15s apart. The reader can
+      // return at any yield, so successful requests never show a retry hint.
+      for (let i = 0; i < reconnectLimitMs / reconnectIntervalMs; i++) {
+        signal.throwIfAborted()
+        this.reconnect.check()
+        const started = performance.now()
+        const response = await probe(transport, url, headers, signal, this.remainingMs)
+        this.reconnect.check()
+        yield response
+        await this.reconnect.wait(signal, response?.retryAfterMs, Math.floor(performance.now() - started))
+      }
+      throw new ReconnectTimeout()
+    }
     const deadline = performance.now() + this.budget
     const remainingMs = () => Math.max(0, Math.ceil(deadline - performance.now()))
-    for (const delay of delays) {
+    for (const delay of delays ?? recoveryDelays) {
       signal.throwIfAborted()
       const left = remainingMs()
       if (left <= 0) break
@@ -57,13 +144,7 @@ export class GatewayRecovery {
       signal.throwIfAborted()
       const remaining = remainingMs()
       if (!remaining) break
-      const timeout = AbortSignal.timeout(Math.min(4000, remaining))
-      const attempt = AbortSignal.any([signal, timeout])
-      const response = await withAbort(lookup(transport, url, headers, attempt), attempt).catch(error => {
-        if (error?.name === 'ZipplyAuthExpiredError') throw error
-        return undefined
-      })
-      signal.throwIfAborted()
+      const response = await probe(transport, url, headers, signal, remaining)
       this.budget = remainingMs()
       if (!this.budget) break
       yield response
@@ -90,44 +171,21 @@ export class GatewayRecovery {
 // Poll the original operation through transient connection failures and
 // replication delays. A missing row does not authorize another generation.
 export async function checkOperation(transport: typeof fetch, base: string, key: string, signal: AbortSignal,
-  delays?: readonly number[], options: { turns?: boolean; recovery?: GatewayRecovery; onPending?: () => void } = {}) {
-  const { recovery = new GatewayRecovery(), onPending } = options
+  delays?: readonly number[], options: { turns?: boolean; recovery?: GatewayRecovery; onPending?: () => void; currentAccount?: () => boolean } = {}) {
+  const { onPending } = options
+  const recovery = options.recovery ?? new GatewayRecovery(
+    delays ? undefined : new ReconnectWindow(onPending, options.currentAccount)
+  )
   let last: 'missing' | 'unavailable' | 'pending' = 'unavailable'
   let seenPending = false
-  let misses = 0
   const headers = { 'Idempotency-Key': key, 'X-Zipply-Recover': options.turns ? 'turn-v2' : 'text' }
   const url = base.replace(/\/+$/, '') + '/operation'
-  async function* checks() {
-    yield* recovery.checks(transport, url, headers, signal, delays)
-    if (options.turns && !delays && (last !== 'missing' || seenPending)) {
-      onPending?.()
-      // Limit foreground reconnects. Unacknowledged results remain readable for 72 hours.
-      const reconnect = new GatewayRecovery(20 * 60_000)
-      for await (const response of reconnect.checks(transport, url, headers, signal, Array<number>(240).fill(5000))) {
-        yield response
-        if (response?.status === 404 && misses >= 2) break
-      }
-      return
-    }
-    // A single replica miss at the deadline must not erase a known hold.
-    if (!seenPending || misses >= 2 || !onPending) return
-    // The Worker checks stale holds every minute. Allow several ticks for
-    // delayed receipts, only while the original operation is known to exist.
-    const settlement = new GatewayRecovery(335_000)
-    for await (const response of settlement.checks(transport, url, headers, signal, settlementDelays)) {
-      yield response
-      if (misses >= 2) break
-    }
-  }
-  for await (const response of checks()) {
-    if (!response || response.status === 408 || response.status === 429 || response.status >= 500) {
-      if (options.turns && !seenPending && !misses) onPending?.()
-      misses++
+  for await (const response of recovery.checks(transport, url, headers, signal, delays)) {
+    if (!response || [408, 425, 429, 499].includes(response.status) || response.status >= 500) {
       last = 'unavailable'
       continue
     }
     if (response.status === 404) {
-      misses++
       last = 'missing'
       continue
     }
@@ -154,9 +212,8 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
       throw new Error('Не удалось проверить запрос. Попробуйте позже.')
     }
     if (hasSavedAnswer(result)) return result
-    misses = 0
     last = 'pending'
-    if (!seenPending) onPending?.()
+    if (!seenPending && !recovery.reconnect) onPending?.()
     seenPending = true
   }
   if (!seenPending && last === 'missing') return undefined
