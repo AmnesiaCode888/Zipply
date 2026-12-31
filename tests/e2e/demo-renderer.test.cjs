@@ -5260,7 +5260,16 @@ rendererTest('adding a new tool while stage details are open smoothly animates d
   await stage.locator('.activity-toggle').click()
   const samples = await stage.evaluate(async (stageEl, id) => {
     const details = stageEl.querySelector('.activity-details')
-    await Promise.all(stageEl.getAnimations({ subtree: true }).map(a => a.finished))
+    // ResizeObserver can replace the opening animation as the first tool settles.
+    // Wait for the actual panel to reach a stable height across two frames.
+    await document.fonts.ready
+    let previousHeight = -1
+    for (;;) {
+      await new Promise(requestAnimationFrame)
+      const height = details.getBoundingClientRect().height
+      if (height > 0 && height === previousHeight && !details.getAnimations().length) break
+      previousHeight = height
+    }
     const beforeHeight = details.getBoundingClientRect().height
 
     window.__emitAgentEvent({ type: 'tool_start', callId: 'c2', toolName: 'edit_file', displayLabel: 'Редактирую', displayTarget: 'b.ts', stageId: 's1', roundId: 'r1', requestId: id })
