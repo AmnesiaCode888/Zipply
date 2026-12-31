@@ -19,8 +19,21 @@ async function openProfile(t, brokenSecrets = false) {
     timeout: 15000
   })
   t.after(async () => {
-    await app.close()
-    await fs.rm(profile, { recursive: true, force: true, maxRetries: 3 })
+    // A failed assertion mid-stream can leave a quit confirmation awaiting a user.
+    // Bound teardown to this test's Electron child and report any forced shutdown.
+    const child = app.process()
+    let timedOut = false
+    const watchdog = setTimeout(() => {
+      timedOut = true
+      child.kill()
+    }, 10000)
+    try {
+      await app.close()
+    } finally {
+      clearTimeout(watchdog)
+      await fs.rm(profile, { recursive: true, force: true, maxRetries: 3 })
+    }
+    assert.equal(timedOut, false, 'Electron did not shut down after the recovery test')
   })
   const page = await app.firstWindow({ timeout: 10000 })
   await page.locator('#auth-gate-guest').waitFor({ state: 'visible', timeout: 10000 })
@@ -46,7 +59,7 @@ test('Electron opens with damaged preferences and secrets and recovers its rende
   assert.equal(await fs.readFile(path.join(profile, 'secrets.json'), 'utf8'), '{unreadable')
 })
 
-test('a real socket reset after text and a tool preview retries without duplicate UI or edits', { timeout: 40000 }, async t => {
+test('a real socket reset after text and a tool preview retries without duplicate UI or edits', { timeout: 55000 }, async t => {
   const requests = []
   const server = http.createServer(async (req, res) => {
     const chunks = []
@@ -82,7 +95,11 @@ test('a real socket reset after text and a tool preview retries without duplicat
   const composer = page.locator('.composer-input')
   await composer.fill('Привет')
   await composer.press('Enter')
-  await page.getByText('Восстановлено!', { exact: true }).waitFor({ timeout: 12000 })
+  // Foreground requests now wait 15 seconds before reconnecting, even on a custom API.
+  await page.locator('#chat-status-pill .chat-status-state')
+    .filter({ hasText: 'Переподключение' }).waitFor({ timeout: 10000 })
+  assert.equal(requests.length, 1)
+  await page.getByText('Восстановлено!', { exact: true }).waitFor({ timeout: 25000 })
   assert.equal(requests.length, 2)
   assert.deepEqual(requests[0], requests[1])
   assert.doesNotMatch(await page.locator('body').innerText(), /Прерванный черновик|discarded\.txt/)
