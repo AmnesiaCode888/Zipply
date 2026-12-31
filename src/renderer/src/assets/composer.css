@@ -535,12 +535,6 @@
   color: var(--text-primary);
 }
 
-@property --context-details-offset {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: 16px;
-}
-
 .composer-context-wrap {
   position: relative;
   justify-self: start;
@@ -561,155 +555,80 @@
   transition: background-color 140ms ease, color 140ms ease;
 }
 
-.composer-context-trigger:is(:hover, :focus-visible),
-.composer-context-trigger[aria-expanded='true'] {
-  color: #b8b8b8;
+.composer-context-trigger:is(:hover, :focus-visible, [aria-expanded='true']) {
+  color: var(--text-primary);
+  background: var(--hover-fill);
 }
 
-.composer-context-details {
-  --context-details-offset: 16px;
+.composer-context-details,
+.composer-access-menu {
   position: absolute;
   z-index: 20;
   inset-block-end: 100%;
   inset-inline-start: -5px;
-  inline-size: min(290px, calc(100vw - 32px));
+  inline-size: min(304px, calc(100vw - 32px));
   padding-block-end: 12px;
+}
+
+:is(.composer-context-details, .composer-access-menu)[inert] {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(var(--context-details-offset));
-  clip-path: inset(0 0 var(--context-details-offset) round 16px);
-  transition:
-    opacity 150ms ease,
-    --context-details-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
-    visibility 0s linear 190ms;
 }
 
-.composer-context-trigger[aria-expanded='true'] + .composer-context-details {
-  --context-details-offset: 0px;
-  visibility: visible;
-  opacity: 1;
-  pointer-events: auto;
-  transition:
-    opacity 150ms ease,
-    --context-details-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
-    visibility 0s linear 0s;
+@media (prefers-reduced-motion: no-preference) {
+  .composer-context-details,
+  .composer-access-menu {
+    transition: opacity 150ms ease-out, transform 230ms var(--motion-out), visibility 0s;
+  }
+
+  :is(.composer-context-details, .composer-access-menu)[inert] {
+    transform: translateY(10px);
+    transition: opacity 115ms ease-in, transform 145ms ease-in, visibility 0s 145ms;
+  }
 }
 
-.composer-context-card {
+.composer-context-card,
+.composer-access-card {
   display: grid;
-  gap: 8px;
-  padding: 12px 14px;
-  border-radius: 16px;
-  background: #1c1c1c;
-  box-shadow: var(--control-stroke);
-  color: var(--text-secondary);
-  font: 400 12px/1.45 var(--ui);
+  box-sizing: border-box;
+  max-block-size: calc(100dvh - 100px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 7px;
+  border-radius: 20px;
+  background: var(--popup);
+  box-shadow: 0 10px 28px -4px rgb(0 0 0 / 24%), 0 2px 6px rgb(0 0 0 / 8%);
+  color: var(--text-primary);
+  font: 400 12.5px/17px var(--ui);
   text-align: start;
 }
 
-.composer-context-row {
-  display: grid;
-  gap: 5px;
-}
-
+.composer-context-card { padding: 15px 16px; }
+.composer-context-row { display: grid; gap: 10px; }
 .composer-context-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+  font: 500 14px/19px var(--ui);
 }
-
-.composer-context-pct {
-  font-size: 12px;
-  font-weight: 600;
-  color: #efefef;
-  font-variant-numeric: tabular-nums;
-}
+.composer-context-pct, .composer-context-sub { font-variant-numeric: tabular-nums; }
+.composer-context-sub { color: var(--text-secondary); }
 
 .composer-context-bar {
-  height: 5px;
+  height: 6px;
   border-radius: 999px;
-  background: rgb(255 255 255 / 9%);
+  background: var(--active-fill);
   overflow: hidden;
 }
 
 .composer-context-bar-fill {
   height: 100%;
   width: 0%;
-  border-radius: 999px;
-  background: var(--accent-ink);
+  border-radius: inherit;
+  background: var(--accent);
   transition: width 180ms ease;
-}
-
-.composer-context-sub {
-  font-size: 11px;
-  color: #8a8a8a;
-  font-variant-numeric: tabular-nums;
-}
-
-.composer-context-label {
-  font-size: 11px;
-  color: #7d7d7d;
-}
-
-.composer-context-action {
-  white-space: nowrap;
-}
-
-.composer-context-val {
-  font-size: 12px;
-  color: #efefef;
-  font-variant-numeric: tabular-nums;
-}
-
-.composer-context-segments {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  margin-top: 2px;
-  border-radius: 9px;
-  background: rgb(255 255 255 / 4%);
-}
-
-.composer-context-seg {
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: rgb(255 255 255 / 58%);
-  font: 500 11px/14px var(--ui);
-  cursor: pointer;
-  transition: background-color 130ms ease, color 130ms ease;
-}
-
-.composer-context-seg:hover {
-  color: #efefef;
-}
-
-.composer-context-seg[aria-pressed='true'] {
-  background: rgb(255 255 255 / 11%);
-  color: #efefef;
-}
-
-.composer-context-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  margin-top: 2px;
-}
-
-.composer-context-action {
-  border-radius: 10px;
-  justify-content: center;
-  padding-inline: 8px;
-}
-
-@property --access-menu-offset {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: 16px;
 }
 
 .composer-access-wrap {
@@ -749,62 +668,21 @@
   color: inherit;
 }
 
-.composer-access-menu {
-  --access-menu-offset: 16px;
-  position: absolute;
-  z-index: 20;
-  inset-block-end: 100%;
-  inset-inline-start: -5px;
-  inline-size: min(296px, calc(100vw - 32px));
-  padding-block-end: 12px;
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(var(--access-menu-offset));
-  clip-path: inset(0 0 var(--access-menu-offset) round 16px);
-  transition:
-    opacity 150ms ease,
-    --access-menu-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
-    visibility 0s linear 190ms;
-}
-
-.composer-access-trigger[aria-expanded='true'] + .composer-access-menu {
-  --access-menu-offset: 0px;
-  visibility: visible;
-  opacity: 1;
-  pointer-events: auto;
-  transition:
-    opacity 150ms ease,
-    --access-menu-offset 190ms cubic-bezier(0.36, 0.04, 0.25, 1),
-    visibility 0s linear 0s;
-}
-
-.composer-access-card {
-  display: grid;
-  gap: 3px;
-  padding: 8px;
-  border-radius: 16px;
-  background: #1c1c1c;
-  box-shadow: var(--control-stroke);
-  color: var(--text-secondary);
-  font: 400 12px/1.4 var(--ui);
-  text-align: start;
-}
-
 .composer-access-head {
-  padding: 4px 8px 5px;
-  color: var(--text-muted);
-  font-size: 11.5px;
-  font-weight: 500;
+  padding: 6px 10px 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .composer-access-option {
   display: grid;
-  gap: 2px;
+  grid-template-columns: minmax(0, 1fr) 21px;
+  gap: 2px 6px;
+  align-items: center;
   inline-size: 100%;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 13px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -813,54 +691,24 @@
   transition: background-color 130ms ease;
 }
 
-.composer-access-option:hover,
-.composer-access-option:focus-visible {
-  background: rgb(255 255 255 / 6%);
+.composer-access-option[aria-checked='true'] { background: var(--hover-fill); }
+.composer-access-option:is(:hover, :focus-visible) {
+  background: var(--active-fill);
   outline: none;
 }
-
-.composer-access-option[aria-checked='true'] {
-  background: rgb(255 255 255 / 11%);
+.composer-access-option-title { font: 500 13.5px/18px var(--ui); }
+.composer-access-option-desc { grid-column: 1; color: var(--text-secondary); }
+.composer-access-option .icon-complete {
+  grid-area: 1 / 2 / span 2;
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
 }
-
-.composer-access-option-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.composer-access-option-title {
-  color: #efefef;
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.composer-access-option-badge {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 7%);
-  color: var(--text-muted);
-  font-size: 10.5px;
-  font-weight: 500;
-}
-
-.composer-access-option-desc {
-  color: #8f8f8f;
-  font-size: 11.5px;
-  line-height: 1.35;
-}
+.composer-access-option[aria-checked='false'] .icon-complete { visibility: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-context-details,
-  .composer-context-trigger[aria-expanded='true'] + .composer-context-details,
-  .composer-access-menu,
-  .composer-access-trigger[aria-expanded='true'] + .composer-access-menu {
-    transition: none;
-    clip-path: none;
-    transform: none;
-  }
-
+  .composer-context-bar-fill,
+  .composer-context-trigger,
   .composer-access-trigger,
   .composer-access-option {
     transition: none;
@@ -1191,8 +1039,6 @@
     inset-inline: 0;
     inline-size: auto;
     max-inline-size: calc(100vw - 2 * var(--window-edge-inset));
-    max-block-size: calc(100dvh - 100px);
-    overflow-y: auto;
   }
 
   .composer-access-value {
@@ -1270,8 +1116,6 @@
   .composer-context-details {
     inset-inline-start: -2px;
     inline-size: min(290px, calc(100vw - 2 * var(--window-edge-inset)));
-    max-block-size: calc(100dvh - 100px);
-    overflow-y: auto;
   }
 
   .composer-dune-text,
@@ -1294,15 +1138,8 @@
     max-height: min(140px, max(44px, 26dvh));
   }
 
-  .composer-access-menu,
-  .composer-context-details {
-    max-block-size: calc(100dvh - 88px);
-    overflow-y: auto;
-  }
-
   .composer-context-card {
-    padding: 10px 12px;
-    gap: 6px;
+    padding: 12px;
   }
 
 }

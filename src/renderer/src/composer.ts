@@ -249,7 +249,7 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     contextValue.ariaLabel = description
     contextValue.removeAttribute('title')
     if (contextPctEl) contextPctEl.textContent = estimated ? `≈${percent}` : percent
-    if (contextBarFillEl) contextBarFillEl.style.width = `${Math.max(2, Math.round(ratio * 100))}%`
+    if (contextBarFillEl) contextBarFillEl.style.width = `${ratio * 100}%`
     if (contextWindowEl) contextWindowEl.textContent = counts
   }
 

@@ -252,13 +252,18 @@ export function createQuestionCard(
       syncSubmitState()
     }
 
-    for (const optionText of item.options) {
+    for (const [index, optionText] of item.options.entries()) {
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'question-option-btn'
       btn.ariaPressed = 'false'
-      btn.textContent = optionText
-      btn.append(controlIcon('arrow-right'))
+      const marker = document.createElement('span')
+      marker.className = 'question-option-marker'
+      marker.ariaHidden = 'true'
+      marker.dataset.number = String(index + 1)
+      marker.append(controlIcon('complete'))
+      btn.append(marker, optionText)
+      if (items.length === 1) btn.append(controlIcon('arrow-right'))
       btn.addEventListener('click', () => {
         if (resolved || sending) return
         setSelection(optionText, btn)

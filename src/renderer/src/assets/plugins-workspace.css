@@ -888,9 +888,10 @@
   white-space: normal;
   max-width: 100%;
 }
+.plugins-workspace .settings-action-danger { color: var(--negative); }
 .plugins-workspace .settings-action-danger:is(:hover, :focus-visible) {
-  color: white;
-  background-color: #b61915;
+  color: var(--negative);
+  background-color: var(--active-fill);
 }
 .plugins-workspace .settings-input { border-radius: 13px; font-size: 14px; }
 .plugins-workspace .settings-access-hint {

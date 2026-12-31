@@ -201,6 +201,49 @@ renderer('Zipply quota is independent of the composer and separates different mo
   assert.match(await native.innerText(), /45%/)
 })
 
+for (const paused of [false, true]) {
+  renderer('wallet opens from a ' + (paused ? 'paused' : 'failed') + ' turn with the sidebar closed', async page => {
+    await setup(page, false)
+    await page.evaluate(() => {
+      window.api.provider.checkFunding = async () => window.probe.ready
+        ? { decision: 'ready' }
+        : { decision: 'exhausted', issue: 'insufficient' }
+      window.probe.topUps = 0
+      window.api.auth.openTopUp = async () => { window.probe.topUps++ }
+    })
+    const input = page.locator('.composer-input')
+    await input.fill('Собери отчёт')
+    await input.press('Enter')
+    await page.waitForFunction(() => window.probe.calls.length === 1)
+    await page.evaluate(fundingPaused => window.emitToRenderer({
+      type: 'error', requestId: window.probe.calls[0].requestId, topUp: 'wallet',
+      message: 'insufficient_balance', fundingPaused
+    }), paused)
+    await page.locator('#sidebar-workspace').click()
+    await page.setViewportSize({ width: 410, height: 690 })
+    const wallet = page.getByRole('button', { name: 'Кошелёк', exact: true })
+    await wallet.click()
+    await page.locator('#usage-balance').getByText('$3.21').waitFor()
+    const box = await page.locator('#usage-card').boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= 410 && box.y >= 0 && box.y + box.height <= 690)
+    assert.equal(await page.evaluate(() => window.probe.topUps), 0)
+    await page.locator('#usage-topup').click()
+    assert.equal(await page.evaluate(() => window.probe.topUps), 1)
+    await page.keyboard.press('Escape')
+    if (paused) {
+      const resume = page.getByRole('button', { name: 'Продолжить', exact: true })
+      assert.ok(await resume.isHidden())
+      await page.evaluate(() => {
+        window.probe.ready = true
+        window.dispatchEvent(new Event('focus'))
+      })
+      await resume.waitFor()
+      assert.ok(await wallet.isHidden())
+    }
+    assert.equal(await page.evaluate(() => window.probe.calls.length), 1)
+  })
+}
+
 renderer('profile activity follows the period and failed top-ups offer the same link as the browser', async page => {
   await setup(page, true)
   await page.evaluate(async () => {

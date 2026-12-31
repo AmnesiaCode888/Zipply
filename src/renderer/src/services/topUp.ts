@@ -1,8 +1,21 @@
 import { ZIPPLY_WEB_APP_URL } from '../../../shared/auth'
+import { controlIcon } from '../control-icon'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { refreshProfileAndLimits, refreshZipplyModels } from './authService'
 
 let cancelRefresh: (() => void) | undefined
+
+/** Reuse the account popover. Only its explicit top-up action opens the browser. */
+export function createWalletButton(): HTMLButtonElement | undefined {
+  const card = document.getElementById('usage-card')
+  if (!card || !document.querySelector('#sidebar-usage:not([hidden])')) return
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'chat-wallet'
+  button.popoverTargetElement = card
+  button.append(controlIcon('wallet'), 'Кошелёк')
+  return button
+}
 
 function offerTopUpLink(status: HTMLElement): void {
   const link = ZIPPLY_WEB_APP_URL + '/#plans?tab=topup'

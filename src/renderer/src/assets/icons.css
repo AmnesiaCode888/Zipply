@@ -13,6 +13,7 @@
 }
 
 .icon-minus { --icon-image: url('./minus.svg'); }
+.icon-wallet { --icon-image: url('./wallet.svg'); }
 .icon-warning { --icon-image: url('./warning.svg'); }
 .icon-play { --icon-image: url('./play.svg'); }
 .icon-more { --icon-image: url('./openai-icons/community/more.svg'); }

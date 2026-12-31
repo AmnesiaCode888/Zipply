@@ -1,8 +1,3 @@
-.zipply-context-menu .zipply-menu-item[data-danger]:is(:hover, :focus-visible) {
-  background-color: #b61915;
-  color: white;
-}
-
 /* Dialogs share their proportions, focus treatment and actions. Content and motion
    stay with each feature so a nested picker or editor keeps its own controls. */
 :is(.decision-dialog, .project-dialog, .update-dialog, .app-status-dialog, .maintenance-overlay,

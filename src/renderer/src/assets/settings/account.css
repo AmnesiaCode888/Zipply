@@ -95,7 +95,6 @@
 }
 #settings-account-menu button:hover { background: var(--hover-fill); }
 #settings-account-menu #settings-account-signout { color: var(--negative); }
-#settings-account-menu #settings-account-signout:hover { background: #b61915; color: white; }
 #settings-panel-account #settings-account-funding {
   width: min(260px, 100vw - 20px);
   right: clamp(10px, anchor(right), 100vw - 270px);

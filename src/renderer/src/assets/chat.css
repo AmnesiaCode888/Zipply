@@ -2506,8 +2506,8 @@ zipply-visual [data-series='3'] { --visual-color: #ba50bd; }
 }
 
 .question-card-body {
-  gap: 22px;
-  padding: 16px 10px 14px;
+  gap: 19px;
+  padding: 15px 10px 12px;
 }
 
 .question-card-summary {
@@ -2574,15 +2574,15 @@ zipply-visual [data-series='3'] { --visual-color: #ba50bd; }
 .question-options:not(:empty) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  margin-block-start: 11px;
+  margin-block-start: 8px;
 }
 
 .question-option-btn {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-block-size: 37px;
-  padding: 8px 13px 8px 10px;
+  min-block-size: 38px;
+  padding: 7px 10px 7px 8px;
   border: 0;
   border-radius: 12px;
   background: transparent;
@@ -2595,7 +2595,25 @@ zipply-visual [data-series='3'] { --visual-color: #ba50bd; }
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-.question-option-btn .control-icon {
+.question-option-marker {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  height: 22px;
+  border-radius: 50%;
+  font: 500 12px/1 var(--ui);
+  font-variant-numeric: tabular-nums;
+  background: var(--active-fill);
+  color: var(--text-secondary);
+}
+.question-option-btn[aria-pressed='false'] .question-option-marker::before { content: attr(data-number); }
+.question-option-btn[aria-pressed='false'] .icon-complete { display: none; }
+.question-option-btn[aria-pressed='true'] .question-option-marker {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+
+.question-option-btn > .icon-arrow-right {
   margin-inline-start: auto;
   inline-size: 19px;
   block-size: 19px;
@@ -2608,7 +2626,7 @@ zipply-visual [data-series='3'] { --visual-color: #ba50bd; }
   color: light-dark(var(--text-primary), white);
 }
 
-.question-option-btn:is(:hover, :focus-visible):enabled .control-icon {
+.question-option-btn[aria-pressed='false']:is(:hover, :focus-visible):enabled > .icon-arrow-right {
   opacity: 1;
 }
 
@@ -2623,11 +2641,13 @@ zipply-visual [data-series='3'] { --visual-color: #ba50bd; }
 .question-answer {
   display: flex;
   align-items: center;
-  margin: 15px 3px 0;
+  margin: 10px 2px 0;
   padding-inline-end: 6px;
   border-radius: 22px;
-  background: light-dark(white, #161616);
+  background: light-dark(white, #151515);
 }
+
+.question-answer:focus-within { background: light-dark(white, #101010); }
 
 .question-custom-input {
   box-sizing: border-box;
@@ -4272,11 +4292,37 @@ zipply-spoiler-particles::part(near) {
 .settings-funding-hint { font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
 #settings-account-limits-card .settings-card-header-row { flex-wrap: wrap; gap: 8px; }
 
-.chat-restart-row.funding-pause {
-  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
-  gap:10px; padding:13px 16px; border-radius:16px; margin-block:12px;
-  background:var(--surface); color:var(--text-primary); font-size:14px;
-  box-shadow:inset 0 0 0 .5px color-mix(in srgb,currentColor 22%,transparent);
+.chat-restart-row.funding-pause,
+.chat-funds-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 12px 12px 17px;
+  border-radius: 21px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font: 400 14px/21px var(--ui);
 }
-.chat-restart-row.funding-pause button[hidden] {display:none}
-.chat-restart-row.funding-pause button {background:var(--button-fill);color:white}
+
+.chat-restart-row.funding-pause { margin-block: 12px; }
+.chat-funds-notice .chat-message-assistant { padding: 0; background: transparent; }
+.chat-restart-row.funding-pause button[hidden] { display: none; }
+
+.chat-restart-row.funding-pause button, .chat-funds-notice .chat-wallet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font: 500 13px/18px var(--ui);
+  cursor: pointer;
+}
+
+.chat-wallet .icon-wallet { width: 17px; height: 17px; }
+.chat-wallet:hover { filter: brightness(1.1); }

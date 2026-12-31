@@ -98,8 +98,8 @@
   mask: url('../voice-download.svg?no-inline') center / contain no-repeat;
   background: currentColor;
 }
-.voice-mini-delete-btn { color: var(--text-secondary); }
-.voice-mini-delete-btn:hover:enabled { background: #b61915; color: white; }
+.voice-mini-delete-btn { color: var(--negative); }
+.voice-mini-delete-btn:hover:enabled { background: var(--active-fill); color: var(--negative); }
 .voice-mini-delete-btn .ui-icon { width: 16px; height: 16px; }
 .voice-mini-progress {
   display: grid;

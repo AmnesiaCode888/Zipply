@@ -1,5 +1,6 @@
 import { fundingMessage, type FundingIssue } from '../../../shared/modelQuote'
 import { setPausedNotice } from './limitNotice'
+import { createWalletButton } from './topUp'
 
 // The server re-prices the rejected step. A percentage, including a rounded
 // zero, cannot tell us whether this particular task can continue.
@@ -15,6 +16,8 @@ export function watchFunding(
   label.setAttribute('role', 'status')
   row.classList.add('funding-pause')
   row.prepend(label)
+  const wallet = createWalletButton()
+  if (wallet) row.append(wallet)
   button.textContent = 'Продолжить'
   button.title = 'Продолжить с сохранённого шага'
   let timer: ReturnType<typeof setTimeout>
@@ -25,6 +28,7 @@ export function watchFunding(
   let issue: FundingIssue | undefined
   function display() {
     button.hidden = !ready
+    if (wallet) wallet.hidden = ready || busy || (issue !== 'insufficient' && issue !== 'empty')
     row.toggleAttribute('data-funding-blocked', !ready)
     row.toggleAttribute('data-funding-ready', ready)
     const time =

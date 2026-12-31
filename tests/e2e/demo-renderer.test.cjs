@@ -7796,7 +7796,7 @@ rendererTest('account top-up opens the browser and refreshes the wallet on focus
   await page.locator('#settings-account-plan').filter({ hasText: '$0.95'}).waitFor({timeout:3000})
 })
 
-rendererTest('composer popovers use the theme shadow without clipping', async page => {
+rendererTest('composer popovers have a soft outer shadow, no outline and an unclipped wrapper', async page => {
   await page.goto(rendererUrl)
   for(const width of [960,510,390]){
     await page.setViewportSize({width,height:640})
@@ -7808,9 +7808,15 @@ rendererTest('composer popovers use the theme shadow without clipping', async pa
       const b = await card.boundingBox()
       const t = await trigger.boundingBox()
       assert.ok(b.x >= 0 && b.x+b.width<=width && b.y>=0 && b.y+b.height<t.y)
-      const surface = card
-      const shadow = await surface.evaluate(el=>getComputedStyle(el).boxShadow)
-      assert.ok(shadow.includes('inset') && !shadow.includes('), rgb'))
+      const style = await card.evaluate(el => ({
+        shadow: getComputedStyle(el).boxShadow,
+        border: getComputedStyle(el).borderTopWidth,
+        overflow: getComputedStyle(el.parentElement).overflow
+      }))
+      assert.notEqual(style.shadow, 'none')
+      assert.ok(!style.shadow.includes('inset'))
+      assert.equal(style.border, '0px')
+      assert.equal(style.overflow, 'visible')
       if (name === 'access' && width === 960) {
         const icon = trigger.locator('.icon-lock')
         const before = await icon.evaluate(el=>getComputedStyle(el).maskImage)

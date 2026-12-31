@@ -65,7 +65,21 @@ renderer('creation menu targets the chosen project and confirmation names a task
   await page.keyboard.press('Escape')
   assert.equal(await current.getAttribute('aria-current'),'true')
   await page.locator('#sidebar-workspace').click({button:'right'})
-  await page.getByRole('menuitem',{name:/Удалить чат/}).click()
+  const menuRemove = page.getByRole('menuitem',{name:/Удалить чат/})
+  const dangerStyle = () => menuRemove.evaluate(item => ({
+    label: getComputedStyle(item).color,
+    icon: getComputedStyle(item.querySelector('.zipply-menu-icon')).color,
+    background: getComputedStyle(item).backgroundColor
+  }))
+  const resting = await dangerStyle()
+  assert.equal(resting.label,'rgb(255, 98, 89)')
+  assert.equal(resting.icon,resting.label)
+  await menuRemove.hover()
+  const hovered = await dangerStyle()
+  assert.equal(hovered.label,resting.label)
+  assert.equal(hovered.icon,resting.label)
+  assert.notEqual(hovered.background,'rgb(182, 25, 21)')
+  await menuRemove.click()
   const remove = modal.getByRole('button',{name:'Удалить чат',exact:true})
   await remove.hover()
   assert.equal(await remove.evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(182, 25, 21)')

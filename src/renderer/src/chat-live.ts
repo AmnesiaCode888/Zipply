@@ -6,6 +6,7 @@ import { createQuestionCard, type QuestionCardController } from './question-card
 import { formatModelPerformance } from '../../shared/auth'
 import { getCachedAuthState } from './services/authService'
 import { watchFunding } from './services/fundingPause'
+import { createWalletButton } from './services/topUp'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
 import { reservedNativeId } from '../../shared/native'
@@ -620,7 +621,15 @@ export function startLiveTurn({
     reply.className = 'chat-reply'
     const stamp = createTime()
     const errorBubble = bubble(clean, 'assistant')
-    reply.append(errorBubble, stamp)
+    const wallet = topUp === 'wallet' && createWalletButton()
+    if (wallet) {
+      const notice = document.createElement('div')
+      notice.className = 'chat-funds-notice'
+      notice.append(errorBubble, wallet)
+      reply.append(notice, stamp)
+    } else {
+      reply.append(errorBubble, stamp)
+    }
     consumePendingInto(reply, stamp, errorBubble).dataset.retryNotice = ''
   }
 

@@ -1172,7 +1172,6 @@ body[data-sidebar-open] .sidebar .sidebar-resizer {
 
 .sidebar-footer {
   position: relative;
-  anchor-name: --profile-footer;
   box-sizing: border-box;
   flex: none;
   inline-size: 100%;
@@ -1734,7 +1733,8 @@ body:is([data-section='plugins']) .sidebar-collapsed-actions {
   color: var(--text-secondary);
   transition: color 120ms ease;
 }
-.zipply-menu-item:is(:hover, :focus-visible) .zipply-menu-icon { color: currentColor; }
+.zipply-menu-item[data-danger] { color: var(--negative); }
+.zipply-menu-item:is([data-danger], :hover, :focus-visible) .zipply-menu-icon { color: currentColor; }
 .zipply-menu-label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .zipply-menu-separator {
   flex: none;
@@ -1760,6 +1760,11 @@ body:is([data-section='plugins']) .sidebar-collapsed-actions {
   -webkit-app-region: no-drag;
 }
 
+#sidebar-usage > * { grid-area: 1 / 1; }
+#sidebar-usage .icon-wallet { width: 18px; height: 18px; color: var(--text-primary); }
+#sidebar-usage svg { color: var(--accent); }
+#sidebar-usage circle:first-child { color: var(--text-secondary); }
+
 body[data-sidebar-open] .sidebar #sidebar-usage:not([hidden]) {
   display: grid;
 }
@@ -1768,7 +1773,8 @@ body[data-sidebar-open] .sidebar .sidebar-footer:has(#sidebar-usage:not([hidden]
   inline-size: calc(var(--panel-width) - 2 * var(--sidebar-row-inset) - 40px);
 }
 
-#sidebar-usage:is(:hover, :focus-visible, :has(+ :popover-open)),
+#sidebar-usage:is(:hover, :focus-visible),
+body:has(#usage-card:popover-open) #sidebar-usage,
 #usage-card button:is(:hover, :focus-visible) {
   background: var(--hover-fill);
   color: var(--text-primary);
@@ -1782,8 +1788,10 @@ body[data-sidebar-open] .sidebar .sidebar-footer:has(#sidebar-usage:not([hidden]
 
 #usage-card {
   position: fixed;
-  position-anchor: --profile-footer;
-  inset: auto auto calc(anchor(top) + 4px) anchor(left);
+  /* The invoking button can be in the sidebar or an individual chat turn. */
+  position-anchor: auto;
+  inset: auto auto calc(anchor(top, 52px) + 8px) clamp(12px, anchor(right, 292px) - 280px, 100vw - 292px);
+  position-try-fallbacks: flip-block;
   box-sizing: border-box;
   width: min(280px, 100vw - 24px);
   max-height: calc(100dvh - 84px);
@@ -1798,6 +1806,13 @@ body[data-sidebar-open] .sidebar .sidebar-footer:has(#sidebar-usage:not([hidden]
   font: 400 13.5px/19px var(--ui);
   overflow-wrap: anywhere;
   -webkit-app-region: no-drag;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #usage-card:popover-open {
+    transition: opacity 150ms ease-out, transform 220ms var(--motion-out);
+    @starting-style { opacity: 0; transform: translateY(8px); }
+  }
 }
 
 .usage-header, .usage-plan {
@@ -1837,11 +1852,13 @@ body[data-sidebar-open] .sidebar .sidebar-footer:has(#sidebar-usage:not([hidden]
   display: grid;
   place-items: center;
   border-radius: 50%;
-  width: 20px;
-  height: 20px;
-  background: light-dark(#e3e3e3, #393939);
+  width: 28px;
+  height: 28px;
+  color: var(--accent-text);
+  background: var(--accent);
 }
-#usage-card #usage-topup:hover { background: light-dark(#d5d5d5, #484848); }
+#usage-card #usage-topup:hover { filter: brightness(1.1); }
+#usage-topup .control-icon { width: 18px; height: 18px; }
 #usage-topup:disabled { opacity: .6; }
 
 #usage-rows:not(:empty) {

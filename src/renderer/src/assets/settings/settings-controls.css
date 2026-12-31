@@ -101,9 +101,9 @@
 }
 :where(.settings-pane) .settings-select select option { background: var(--popup); }
 :where(.settings-pane) .settings-action-primary { background: var(--button-fill); color: var(--accent-text); }
-:where(.settings-pane) .settings-action-danger, :where(.settings-pane) .settings-trusted-remove { color: light-dark(var(--negative), #ff928a); }
+:where(.settings-pane) .settings-action-danger, :where(.settings-pane) .settings-trusted-remove { color: var(--negative); }
 .settings-pane .settings-action-danger:is([data-confirming="true"],:enabled:hover),
-.settings-pane .settings-trusted-remove:enabled:hover { background: #b61915; color: white; filter: none; }
+.settings-pane .settings-trusted-remove:enabled:hover { background: var(--active-fill); color: var(--negative); filter: none; }
 :where(.settings-pane) .settings-select select:enabled:hover, :where(.settings-pane) .zipply-select-trigger:enabled:hover, :where(.settings-pane) .settings-action-btn:enabled:hover {
   filter: brightness(1.09);
 }

@@ -11,6 +11,15 @@
   width: min(372px, 100vw - 24px);
   padding: 18px 20px 20px;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .decision-dialog[open] {
+    transition: opacity 150ms ease-out, transform 210ms var(--motion-out);
+    @starting-style { opacity: 0; transform: translateY(8px); }
+  }
+  .decision-dialog[open]::backdrop {
+    animation: panel-backdrop-fade 160ms ease backwards;
+  }
+}
 .decision-dialog h2 {
   margin: 0 1px;
   overflow-wrap: anywhere;

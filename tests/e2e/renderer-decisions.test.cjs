@@ -185,6 +185,50 @@ renderer('an interrupted request is shown as unknown after relaunch without exec
   assert.equal(await page.evaluate(()=>window.probe.calls.length),0)
 })
 
+renderer('question markers keep the option name and reflect changes to a batch answer', async page => {
+  await start(page, {type:'question_request', questionId:'batch', questions:[
+    {question:'Какие файлы?', options:['Все','Только фотографии']},
+    {question:'Куда сохранить?', options:['В проект','В загрузки']}
+  ]})
+  const item = page.locator('.question-item').first()
+  const answer = item.getByRole('button',{name:'Только фотографии',exact:true})
+  await answer.click()
+  assert.equal(await answer.getAttribute('aria-pressed'),'true')
+  assert.ok(await answer.locator('.icon-complete').isVisible())
+  await item.getByRole('textbox').fill('Документы')
+  assert.equal(await answer.getAttribute('aria-pressed'),'false')
+  assert.ok(await answer.locator('.icon-complete').isHidden())
+  assert.equal(await page.evaluate(()=>window.probe.answers.length),0)
+})
+
+renderer('context and access panels slide up with a fade and respect reduced motion', async page => {
+  const panels = [['context','context-details'], ['access','access-menu']]
+  for (const [trigger, panel] of panels) {
+    const id = '#composer-' + panel
+    const button = page.locator('#composer-' + trigger + '-trigger')
+    const { from, transitions } = await button.evaluate(btn => {
+      const menu = document.getElementById(btn.getAttribute('aria-controls'))
+      const from = new DOMMatrix(getComputedStyle(menu).transform).m42
+      btn.click()
+      return { from, transitions: menu.getAnimations().map(anim => anim.transitionProperty).sort() }
+    })
+    assert.ok(from > 0, trigger)
+    assert.deepEqual(transitions, ['opacity','transform'])
+    await page.waitForFunction(sel => getComputedStyle(document.querySelector(sel)).opacity === '1', id)
+    await page.keyboard.press('Escape')
+    await page.locator(id).waitFor({state:'hidden'})
+    assert.ok(await page.locator(id).evaluate(node => node.inert))
+  }
+  await page.emulateMedia({reducedMotion:'reduce'})
+  for (const [trigger, panel] of panels) {
+    await page.locator('#composer-' + trigger + '-trigger').evaluate(btn => btn.click())
+    assert.deepEqual(await page.locator('#composer-' + panel).evaluate(menu => [
+      getComputedStyle(menu).opacity, getComputedStyle(menu).transform, menu.getAnimations().length
+    ]), ['1','none',0])
+    await page.keyboard.press('Escape')
+  }
+}, {reducedMotion:'no-preference'})
+
 renderer('switching to unrestricted access requires a decision for every chat', async page => {
   const trigger = page.locator('#composer-access-trigger')
   await trigger.click()

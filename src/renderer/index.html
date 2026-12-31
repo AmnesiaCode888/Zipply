@@ -217,24 +217,12 @@
             <span class="sidebar-profile-name">Гость</span>
           </button>
           <button id="sidebar-usage" type="button" popovertarget="usage-card" aria-label="Лимиты и баланс" title="Лимиты и баланс" hidden>
-            <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
-              <circle cx="13" cy="13" r="11" stroke="currentColor" stroke-width="2" opacity=".22"/>
-              <circle cx="13" cy="13" r="11" stroke="currentColor" stroke-width="2" pathLength="100" transform="rotate(-90 13 13)"/>
-              <path d="M14.8 5.8 7.7 14h4.4l-.9 6.2 7.1-8.3h-4.4z" fill="currentColor"/>
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2">
+              <circle cx="16" cy="16" r="14" opacity=".2"/>
+              <circle cx="16" cy="16" r="14" pathLength="100" transform="rotate(-90 16 16)"/>
             </svg>
+            <span class="pack-icon control-icon icon-wallet" aria-hidden="true"></span>
           </button>
-          <section id="usage-card" popover aria-labelledby="usage-title">
-            <div class="usage-header">
-              <div id="usage-title" class="usage-plan"></div>
-              <div class="usage-available" hidden><strong id="usage-balance"></strong></div>
-              <button type="button" id="usage-topup" aria-label="Пополнить баланс" hidden>
-                <span class="pack-icon control-icon icon-add" aria-hidden="true"></span>
-              </button>
-            </div>
-            <div id="usage-rows" aria-live="polite"></div>
-            <div id="usage-error" role="status" hidden></div>
-            <button type="button" id="usage-settings">Управлять использованием</button>
-          </section>
         </div>
         <div
           class="panel-resizer sidebar-resizer"
@@ -271,6 +259,18 @@
         </button>
       </div>
     </aside>
+    <section id="usage-card" popover aria-labelledby="usage-title">
+      <div class="usage-header">
+        <div id="usage-title" class="usage-plan"></div>
+        <div class="usage-available" hidden><strong id="usage-balance"></strong></div>
+        <button type="button" id="usage-topup" aria-label="Пополнить баланс" hidden>
+          <span class="pack-icon control-icon icon-add" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div id="usage-rows" aria-live="polite"></div>
+      <div id="usage-error" role="status" hidden></div>
+      <button type="button" id="usage-settings">Управлять использованием</button>
+    </section>
     <dialog class="project-dialog" id="sidebar-project-creator" aria-labelledby="project-dialog-title">
       <header class="project-dialog-header">
         <h2 class="project-dialog-title" id="project-dialog-title">Новый проект</h2>
@@ -652,29 +652,24 @@
                 <section class="composer-access-card" role="radiogroup" aria-label="Для чатов этого окна">
                   <div class="composer-access-head">Для чатов этого окна</div>
                   <button type="button" class="composer-access-option" role="radio" aria-checked="false" data-access-mode="read-only">
-                    <span class="composer-access-option-head">
-                      <span class="composer-access-option-title">Только чтение</span>
-                      <span class="composer-access-option-badge">Строгий</span>
-                    </span>
+                    <span class="composer-access-option-title">Только чтение</span>
                     <span class="composer-access-option-desc">Без правок файлов и запуска команд</span>
+                    <span class="ui-icon pack-icon icon-complete" aria-hidden="true"></span>
                   </button>
                   <button type="button" class="composer-access-option" role="radio" aria-checked="true" data-access-mode="confirm">
-                    <span class="composer-access-option-head">
-                      <span class="composer-access-option-title">С подтверждением</span>
-                    </span>
-                    <span class="composer-access-option-desc">Спрашивать перед правками и командами</span>
+                    <span class="composer-access-option-title">С подтверждением</span>
+                    <span class="composer-access-option-desc">Подтверждать правки и команды</span>
+                    <span class="ui-icon pack-icon icon-complete" aria-hidden="true"></span>
                   </button>
                   <button type="button" class="composer-access-option" role="radio" aria-checked="false" data-access-mode="automatic">
-                    <span class="composer-access-option-head">
-                      <span class="composer-access-option-title">Автоматически</span>
-                    </span>
-                    <span class="composer-access-option-desc">Правки в проекте свободны, опасные команды — с запросом</span>
+                    <span class="composer-access-option-title">Автоматически</span>
+                    <span class="composer-access-option-desc">Правки сразу, опасные команды — с подтверждением</span>
+                    <span class="ui-icon pack-icon icon-complete" aria-hidden="true"></span>
                   </button>
                   <button type="button" class="composer-access-option" role="radio" aria-checked="false" data-access-mode="unrestricted">
-                    <span class="composer-access-option-head">
-                      <span class="composer-access-option-title">Без ограничений</span>
-                    </span>
-                    <span class="composer-access-option-desc">Полный доступ в рабочей папке без запросов</span>
+                    <span class="composer-access-option-title">Без ограничений</span>
+                    <span class="composer-access-option-desc">Полный доступ к папке без запросов</span>
+                    <span class="ui-icon pack-icon icon-complete" aria-hidden="true"></span>
                   </button>
                 </section>
               </div>

@@ -59,7 +59,6 @@
 .settings-access-option[aria-checked='true'] .settings-row-label { font-weight: 500; }
 .settings-pane .settings-access-hint { margin: 6px 10px 0; }
 .settings-pane .settings-trusted-remove { border: none; }
-.settings-pane .settings-trusted-remove:enabled:hover { background: #b61915; color: white; }
 :where(.settings-pane) .settings-row-stacked { flex-wrap: nowrap; }
 :where(.settings-pane) .settings-row-stacked > .settings-row-info { flex: 0 1 auto; }
 .settings-pane .settings-secret-toggle { border-radius: 8px; background: none; }
