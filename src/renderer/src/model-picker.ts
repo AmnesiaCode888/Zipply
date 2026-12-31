@@ -32,14 +32,18 @@ import {
 import { clearHoverMarquee, syncHoverMarquee } from './hover-marquee'
 import { registerStartupTask } from './startup-loader'
 import { rollText } from './text-reel'
+import { reservedNativeId } from '../../shared/native'
+import { syncModelNotice } from './services/limitNotice'
+import { nativeBetaBadge, nativeSummary, nextWeek } from './services/nativeUsage'
 import { planHandoff } from './model-handoff'
 import { effortFor, levelsFor, nameOf } from './model-options'
 
 const DEFAULT_REASONING_LABELS: readonly string[] = ['Low', 'Pro', 'Max']
 
-type CatalogBrandKey = Exclude<ModelBrandKey, 'zipply'>
+type CatalogBrandKey = ModelBrandKey
 
 const BRAND_ORDER: readonly CatalogBrandKey[] = [
+  'zipply',
   'openai',
   'claude',
   'gemini',
@@ -53,6 +57,7 @@ const BRAND_ORDER: readonly CatalogBrandKey[] = [
 ]
 
 const BRAND_GROUP_LABELS: Record<CatalogBrandKey, string> = {
+  zipply: 'Zipply',
   openai: 'OpenAI',
   claude: 'Anthropic',
   gemini: 'Google',
@@ -126,6 +131,49 @@ if (
   let renderedLevel = -1
   let drag: { pointerId: number; startX: number; thumbOffset: number | undefined } | undefined
 
+  const beta = nativeBetaBadge()
+  beta.hidden = true
+  select.append(beta)
+  const mode = document.createElement('div')
+  mode.className = 'native-mode'
+  mode.hidden = true
+  const queueOptions = document.createElement('div')
+  queueOptions.setAttribute('role', 'group')
+  queueOptions.setAttribute('aria-label', 'Очередь генерации')
+  const summary = document.createElement('div')
+  mode.append(queueOptions, summary)
+  reasoning.append(mode)
+  const setTier = (tier: 'priority' | 'flex'): void => {
+    currentModel.dataset.nativeTier = tier
+    for (const button of queueOptions.querySelectorAll('button')) button.ariaPressed = String(button.value === tier)
+  }
+  for (const value of ['priority', 'flex'] as const) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = value === 'priority' ? 'Priority' : 'Flex'
+    button.value = value
+    button.title = value === 'priority' ? 'Основная очередь' : 'Только при свободных слотах. Расходуется тот же лимит.'
+    button.onclick = () => setTier(value)
+    queueOptions.append(button)
+  }
+  const syncNative = (model: ZipplyCodeModel | undefined): void => {
+    const limit = model?.native_limit
+    mode.hidden = !limit
+    beta.hidden = !limit || model?.is_beta === false
+    if (!model || !limit) {
+      delete currentModel.dataset.nativeTier
+      delete currentModel.dataset.nativeId
+      return
+    }
+    const flex = currentModel.dataset.nativeId === model.id && currentModel.dataset.nativeTier === 'flex'
+    currentModel.dataset.nativeId = model.id
+    queueOptions.hidden = !limit.allowFlex || model.is_available === false
+    summary.classList.toggle('native-service-pause', model.is_available === false)
+    setTier(flex && limit.allowFlex ? 'flex' : 'priority')
+    summary.textContent = nativeSummary(model)
+    summary.title = nextWeek(limit)
+  }
+
   const getMaxLevel = (): number => Math.max(0, activeLevels.length - 1)
 
   const findModelMeta = (id: string): ZipplyCodeModel | undefined =>
@@ -154,11 +202,11 @@ if (
     options.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
 
   const formatLevelDisplay = (raw: string): string =>
-    native ? formatReasoningLabel(raw) : raw
+    reservedNativeId(selectedModelId) && raw === 'medium' ? 'Medium' : native ? formatReasoningLabel(raw) : raw
 
   const toCatalogBrand = (modelId: string, iconKey?: string | null): CatalogBrandKey => {
     const resolved = resolveModelBrand(modelId, iconKey)
-    return resolved === 'zipply' ? 'other' : resolved
+    return resolved
   }
 
   const renderActiveCyberBadge = (_meta: ZipplyCodeModel | undefined, _domCyber = false): void => {
@@ -248,6 +296,7 @@ if (
     const ctxText = formatModelContextCompact(getModelContextLength(modelId, meta?.context_length))
     if (ctxText) metaParts.push(ctxText)
     if (meta?.is_default) metaParts.push('По умолчанию')
+    if (meta?.native_limit) metaParts.push(nativeSummary(meta))
 
     const levels = Array.isArray(meta?.reasoning_levels)
       ? meta.reasoning_levels.map(lv => formatReasoningLabel(lv)).filter(Boolean)
@@ -416,6 +465,8 @@ if (
     rollText(modelLabel, displayName)
     const meta = findModelMeta(id)
     renderActiveCyberBadge(meta, domCyber)
+    syncNative(meta)
+    syncModelNotice()
   }
 
   const applySelectionToDom = (btn: HTMLButtonElement): void => {
@@ -493,6 +544,11 @@ if (
         btn.dataset.modelId = m.id
         btn.dataset.displayName = displayName
         btn.dataset.modelBrand = itemBrand
+        if (m.native_limit) {
+          btn.ariaDescription = nativeSummary(m) + '. ' + nextWeek(m.native_limit)
+          btn.dataset.unavailable = String(!m.is_available || !m.native_limit.remainingPercent)
+        }
+        if (m.native_limit && m.is_available === false) btn.setAttribute('aria-disabled', 'true')
         if (locked) {
           btn.dataset.locked = 'true'
           btn.setAttribute('aria-disabled', 'true')
@@ -522,6 +578,14 @@ if (
         textSpan.textContent = displayName
         labelSpan.appendChild(textSpan)
         btn.appendChild(labelSpan)
+        if (m.native_limit && m.is_beta !== false) btn.append(nativeBetaBadge())
+        if (m.native_limit && m.is_available === false) {
+          const note = document.createElement('small')
+          note.className = 'native-service-pause'
+          note.textContent = nativeSummary(m)
+          btn.dataset.offline = 'true'
+          btn.append(note)
+        }
 
         group.appendChild(btn)
       }
@@ -582,7 +646,8 @@ if (
     selectedModelId = status.model
     const byModel = status.reasoningByModel || {}
     const matched = findModelMeta(status.model)
-    selectedModelName = status.model ? nameOf(matched || { id: status.model }) : 'Выбрать модель'
+    selectedModelName = !matched && reservedNativeId(status.model) ? 'Нет доступа'
+      : status.model ? nameOf(matched || { id: status.model }) : 'Выбрать модель'
 
     for (const m of catalogModels.filter(entry => entry.category === 'chat')) {
       const levels = Array.isArray(m.reasoning_levels)
@@ -617,7 +682,14 @@ if (
   picker.addEventListener('beforetoggle', event => {
     endDrag()
     hideHoverCard()
-    if (event.newState === 'open') showCatalog(false)
+    if (event.newState === 'open') {
+      showCatalog(false)
+      if (currentAuthMode === 'zipply' && isElectronAuthAvailable() &&
+          (reservedNativeId(selectedModelId) || catalogModels.some(m => m.native_limit && m.is_available === false) ||
+           Date.now() - (getCachedAuthState().modelsFetchedAt ?? 0) > 30000)) {
+        void refreshZipplyModels().catch(() => undefined)
+      }
+    }
     restoreLevel()
   })
 

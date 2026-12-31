@@ -1,5 +1,5 @@
 @property --composer-actions-offset {
-  syntax: '<length>';
+  syntax: '<length-percentage>';
   inherits: false;
   initial-value: 0px;
 }
@@ -10,8 +10,10 @@
 }
 
 .composer-actions {
-  --composer-actions-offset: 36px;
-  --composer-actions-motion: 210ms;
+  --composer-actions-travel: calc(100% + var(--composer-actions-gap));
+  --composer-actions-offset: var(--composer-actions-travel);
+  --composer-actions-motion: 280ms;
+  --composer-actions-ease: cubic-bezier(.45, 0, .65, .35);
   --composer-actions-inset: 6px;
   --composer-actions-edge-radius: calc(var(--composer-radius) - var(--composer-actions-inset));
   position: fixed;
@@ -31,30 +33,28 @@
   scroll-padding-block: var(--composer-actions-inset);
   border: 0;
   background: var(--control-surface);
-  color: #efefef;
+  color: var(--text-primary);
   font: 400 15px/20px var(--ui);
-  opacity: 0;
   pointer-events: none;
   transform: translateY(var(--composer-actions-offset));
-  /* Clip the moving edge at the panel's resting position. */
+  /* The bottom edge stays above the input while the entire list slides up. */
   clip-path: inset(0 0 var(--composer-actions-offset) round var(--composer-radius));
   transition:
-    opacity 165ms ease-out,
-    --composer-actions-offset var(--composer-actions-motion) cubic-bezier(0.36, 0.04, 0.25, 1),
+    --composer-actions-offset var(--composer-actions-motion) var(--composer-actions-ease),
     display var(--composer-actions-motion) allow-discrete,
     overlay var(--composer-actions-motion) allow-discrete;
 }
 
 .composer-actions:popover-open {
   --composer-actions-offset: 0px;
-  opacity: 1;
+  --composer-actions-motion: 380ms;
+  --composer-actions-ease: cubic-bezier(.28, .46, .23, 1);
   pointer-events: auto;
 }
 
 @starting-style {
   .composer-actions:popover-open {
-    --composer-actions-offset: 36px;
-    opacity: 0;
+    --composer-actions-offset: var(--composer-actions-travel);
   }
 }
 
@@ -72,11 +72,19 @@
 }
 
 .composer-add .icon-add {
-  transition: transform 170ms cubic-bezier(0.36, 0.04, 0.25, 1);
+  width: 22px;
+  height: 22px;
+  transition: transform 220ms cubic-bezier(0.36, 0.04, 0.25, 1);
 }
 
 .composer:has(.composer-actions:popover-open) .composer-add .icon-add {
   transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .composer:has(.composer-actions:popover-open) .composer-add .icon-add {
+    transition-duration: 210ms;
+  }
 }
 
 .composer-action-list,
@@ -116,7 +124,7 @@
 }
 
 .composer-action:disabled {
-  color: #adadad;
+  color: light-dark(#6b6b6b, #adadad);
 }
 
 .composer-action:enabled,
@@ -149,17 +157,6 @@
 
 .composer-files:empty {
   display: none;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  /* The action closest to the composer settles first. */
-  .composer-actions:popover-open .composer-action {
-    --section-shift: -6px;
-    animation: section-enter 185ms var(--motion-out) 82ms backwards;
-  }
-  .composer-actions:popover-open .composer-action:nth-last-child(3) { animation-delay: 64ms; }
-  .composer-actions:popover-open .composer-action:nth-last-child(2) { animation-delay: 46ms; }
-  .composer-actions:popover-open .composer-action:last-child { animation-delay: 28ms; }
 }
 
 @keyframes composer-file-reveal {

@@ -1,0 +1,163 @@
+.zipply-context-menu .zipply-menu-item[data-danger]:is(:hover, :focus-visible) {
+  background-color: #b61915;
+  color: white;
+}
+
+/* Dialogs share their proportions, focus treatment and actions. Content and motion
+   stay with each feature so a nested picker or editor keeps its own controls. */
+:is(.decision-dialog, .project-dialog, .update-dialog, .app-status-dialog, .maintenance-overlay,
+    .revert-confirm-dialog, .ws-conflict-dialog, .stt-onboarding-dialog) {
+  --modal-inset: light-dark(#fff, #171717);
+  --modal-control: light-dark(#e4e4e6, #393939);
+  --modal-action: light-dark(#0063d8, #0a84ff);
+  max-block-size: calc(100dvh - 24px);
+  border: 0;
+  border-radius: 24px;
+  background: light-dark(#f6f6f7, #222);
+  color: var(--text-primary);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 28%);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+:is(.decision-dialog, .project-dialog, .update-dialog, .app-status-dialog,
+    .revert-confirm-dialog, .ws-conflict-dialog, .stt-onboarding-dialog)::backdrop {
+  background: rgb(0 0 0 / 43%);
+  backdrop-filter: blur(2px);
+}
+:is(.decision-dialog h2, .project-dialog-title, .update-dialog-title, .app-status-dialog-title-row h3,
+    .revert-confirm-title, .ws-conflict-dialog h2, .stt-onboarding-title) {
+  font: 600 17px/24px var(--ui);
+  letter-spacing: -.42px;
+  color: var(--text-primary);
+}
+:is(.decision-dialog footer, .project-dialog-actions, .update-dialog-actions, .app-status-dialog-actions,
+    .maintenance-actions, .revert-confirm-actions, .ws-conflict-controls, .stt-onboarding-actions) {
+  gap: 10px;
+  flex-wrap: wrap;
+  & > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    min-block-size: 39px;
+    block-size: auto;
+    border-radius: 20px;
+    padding: 8px 16px;
+    border: 0;
+    box-shadow: none;
+    color: var(--text-primary);
+    background: var(--modal-control);
+    font: 500 14px/21px var(--ui);
+    letter-spacing: -.12px;
+    white-space: normal;
+    text-align: center;
+    overflow-wrap: anywhere;
+    transition: background-color var(--press), transform var(--press);
+  }
+  & > button:is(.decision-allow, .project-dialog-submit, .update-dialog-install, .app-status-btn-primary,
+      .revert-btn-primary, .ws-btn-primary, .settings-action-primary) {
+    background: var(--modal-action);
+    color: white;
+    font-weight: 600;
+  }
+  & > button.decision-danger { background: #a81714; color: white; font-weight: 600; transition-property: transform; }
+  & > button:enabled:hover { filter: brightness(1.09); }
+  & > button.decision-danger:is(:hover, :focus-visible) { background: #b61915; filter: none; }
+  & > button:enabled:active { transform: scale(.98); }
+  & > button:focus-visible { outline: var(--focus-outline); outline-offset: 2px; }
+  & > button:disabled { opacity: .5; cursor: default; }
+}
+:is(.decision-dialog footer, .project-dialog-actions, .update-dialog-actions, .stt-onboarding-actions) > button {
+  flex: 1 1 112px;
+}
+:is(.revert-confirm-actions, .maintenance-actions, .ws-conflict-controls) > button { flex: 1 1 auto; }
+:is(.project-dialog-close, .update-dialog-close, .app-status-dialog .app-status-bar-dismiss) {
+  border-radius: 50%;
+  color: var(--text-secondary);
+  background: var(--hover-fill);
+  &:hover { color: var(--text-primary); background: var(--active-fill); }
+}
+
+.project-dialog { padding: clamp(16px, 4vw, 21px); }
+.project-dialog-form { gap: 10px; margin-block-start: 18px; }
+.project-dialog-form > :is(.project-dialog-input, .project-dialog-path-row) {
+  border-radius: 13px;
+  background: var(--modal-inset);
+  &:focus-within { background: light-dark(#fff, #101010); }
+}
+.project-dialog-input {
+  min-block-size: 41px;
+  padding-inline: 13px;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.project-dialog-input::placeholder, .project-dialog-preview { color: var(--text-secondary); }
+.project-dialog-preview { padding-inline: 4px; }
+.project-dialog-browse { border-radius: 10px; color: var(--text-secondary); }
+.project-dialog-pick {
+  color: var(--text-primary);
+  border-radius: 12px;
+  padding: 7px 6px;
+  background: transparent;
+  font-size: 13.5px;
+  gap: 10px;
+  &:hover { background: var(--hover-fill); }
+}
+:is(.project-dialog-pick, .project-dialog-browse) .ui-icon { width: 18px; height: 18px; color: currentColor; }
+.project-dialog-error { color: var(--negative); }
+.project-dialog-actions { margin-top: 6px; }
+.revert-confirm-icon-box, .revert-confirm-files-card, .update-dialog-notes, .ws-conflict-dialog textarea,
+.app-status-list, .maintenance-badge {
+  background: var(--modal-inset);
+  border-radius: 15px;
+  box-shadow: none;
+  color: var(--text-primary);
+}
+.ws-conflict-dialog textarea:focus-visible { outline: var(--focus-outline); outline-offset: 1px; }
+.revert-confirm-file-name, .maintenance-card, .app-status-item-label { color: var(--text-primary); }
+.app-status-item { border: 0; gap: 8px; padding-block: 9px; }
+.app-status-notice {
+  padding: 5px 2px;
+  background: transparent;
+  box-shadow: none;
+}
+.app-status-item-label, .app-status-notice strong { font-size: 13.5px; }
+.app-status-item-note, .app-status-notice p { font-size: 12.5px; color: var(--text-secondary); }
+.app-status-dialog-actions button { width: 100%; }
+
+.stt-onboarding-dialog :is(.dictation-language, .dictation-polish) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 0;
+  gap: 8px;
+  box-shadow: none;
+}
+.stt-onboarding-dialog .dictation-language .select-with-icon { max-width: 100%; }
+.stt-onboarding-option .voice-mini-model-name { color: inherit; font-size: 14px; }
+.stt-onboarding-option .voice-mini-model-meta {
+  color: var(--text-secondary);
+  font: 400 12px/17px var(--ui);
+  white-space: normal;
+}
+.stt-onboarding-option .voice-mini-tag {
+  padding: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.stt-onboarding-more {
+  align-self: flex-start;
+  color: var(--accent-ink);
+  padding: 2px 0;
+  margin-top: -6px;
+}
+@media (max-width: 420px) {
+  .app-status-item { flex-wrap: wrap; }
+  .app-status-item-main { flex: 1 1 110px; }
+  .stt-onboarding-actions > button { flex-basis: 100%; }
+  .stt-onboarding-dialog .dictation-language { font-size: 13.5px; }
+}

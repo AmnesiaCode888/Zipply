@@ -27,7 +27,7 @@
   --diff-delete: #f0524b;
   --blue: #2998ff;
   --link-color: var(--blue);
-  --accent: #0088ff;
+  --accent: #0a84ff;
   --accent-ink: var(--blue);
   --accent-text: #fff;
   --window-panel-radius: 16px;
@@ -384,11 +384,24 @@ body[data-sizing-panel] {
   inline-size: min(var(--chat-status-width, 128px), var(--chat-status-max-width), var(--chat-status-available-width));
   max-inline-size: 100%;
   min-block-size: var(--controls-height, 38px);
-  padding: 4px 20px;
+  padding: 5px 27.5px;
   border: 0;
+  border-radius: 999px;
+  background: light-dark(var(--surface), #212121);
   box-sizing: border-box;
   cursor: pointer;
   transition: inline-size 230ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease;
+}
+
+.chat-status-pill::before {
+  content: none;
+}
+
+@media (min-width: 630px) and (min-height: 461px) {
+  .chat-status {
+    /* Keep the title centered on the window controls without moving them. */
+    margin-block: -2px -3px;
+  }
 }
 
 .chat-status-pill:hover,
@@ -404,8 +417,9 @@ body[data-sizing-panel] {
 .chat-status-title {
   max-inline-size: 100%;
   overflow: hidden;
-  color: #efefef;
-  font: 600 13px/15px var(--ui);
+  color: light-dark(var(--text-primary), #f5f5f5);
+  font: 600 13.5px/17px var(--ui);
+  letter-spacing: -.14px;
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -414,8 +428,9 @@ body[data-sizing-panel] {
 .chat-status-state {
   max-inline-size: 100%;
   overflow: hidden;
-  color: var(--text-muted);
-  font: 500 11px/13px var(--ui);
+  color: light-dark(var(--text-muted), #a8a8a8);
+  font: 400 11.5px/15px var(--ui);
+  letter-spacing: -.07px;
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -891,7 +906,10 @@ body:is([data-section='plugins'], [data-section='settings']) #window-workspace {
 }
 
 .update-banner {
-  --update-banner-inset: 3px;
+  --window-panel-radius: 20px;
+  padding-inline-end: 8px;
+  box-sizing: border-box;
+  background: light-dark(var(--surface), #222);
   position: relative;
   z-index: 2;
   grid-column: 1 / -1;
@@ -903,7 +921,7 @@ body:is([data-section='plugins'], [data-section='settings']) #window-workspace {
   min-inline-size: 0;
   inline-size: max-content;
   max-inline-size: min(100%, var(--chat-available-width) - 2 * var(--window-edge-inset));
-  min-block-size: var(--controls-height, 38px);
+  min-block-size: 52px;
   font-family: var(--ui);
   pointer-events: auto;
   -webkit-app-region: no-drag;
@@ -925,17 +943,15 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
 }
 
 .update-banner-action {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 1px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  gap: 2px 6px;
   min-inline-size: 0;
-  margin: var(--update-banner-inset);
-  margin-inline-end: 0;
-  padding: 2px 10px 2px 13px;
+  padding: 8px 14px 8px 17px;
   border: 0;
-  border-radius: calc(var(--window-panel-radius) - var(--update-banner-inset)) 7px 7px calc(var(--window-panel-radius) - var(--update-banner-inset));
+  border-radius: var(--window-panel-radius) 10px 10px var(--window-panel-radius);
   background: transparent;
   font: inherit;
   text-align: start;
@@ -943,69 +959,170 @@ body:is([data-section='plugins'], [data-section='settings'], [data-auth-gate='tr
   transition: background-color 140ms ease;
 }
 
-.update-banner-download {
-  align-self: center;
-  margin-inline: 5px;
-  padding: 7px 12px;
-  border: 0;
-  border-radius: 999px;
-  color: var(--accent-text);
-  background: var(--accent);
-  box-shadow: var(--accent-stroke);
-  font: 600 12px/1.2 var(--ui);
-  cursor: pointer;
+.update-banner-action:has(.update-progress:not([hidden])) {
+  box-sizing: border-box;
+  inline-size: 205px;
+  padding-inline: 18px 15px;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 4px 5px;
 }
 
-.update-banner-download:hover {
-  background: color-mix(in srgb, var(--accent) 88%, white);
-}
+.update-banner-action:enabled:hover { background-color: var(--hover-fill); }
+.update-banner-action:disabled { cursor: default; }
+.update-banner button:focus-visible { outline: var(--focus-outline); outline-offset: -2px; }
 
-.update-banner-action:hover {
-  background-color: var(--hover-fill);
-}
-
-.update-banner-action:focus-visible {
-  outline: var(--focus-outline);
-  outline-offset: -1px;
-}
-
-.update-banner-title {
-  max-inline-size: 100%;
+.update-banner-title,
+.update-banner-subtitle {
   overflow: hidden;
-  color: #efefef;
-  font: 600 12.5px/15px var(--ui);
+  color: var(--text-primary);
+  font: 600 13px/17px var(--ui);
+  letter-spacing: -.24px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .update-banner-subtitle {
-  max-inline-size: 100%;
-  overflow: hidden;
-  color: var(--accent-ink);
-  font: 500 11px/13px var(--ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-secondary);
+  font: 400 11px/14px var(--ui);
+  letter-spacing: normal;
 }
 
+.update-banner-subtitle[role='alert'] {
+  max-inline-size: 230px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.update-banner-action:has(.update-progress:not([hidden])) .update-banner-subtitle {
+  color: light-dark(#555, #c4c4c4);
+  font: 500 12px/17px var(--ui);
+  font-variant-numeric: tabular-nums;
+}
+
+@property --update-progress {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+/* Subtract the mark's width so it stays on the rail even at 0% and 100%. */
+.update-progress {
+  grid-column: 1 / -1;
+  position: relative;
+  color: light-dark(#262626, #f1f0e6);
+}
+
+.update-progress svg {
+  display: block;
+  margin-left: calc((100% - 22px) * var(--update-progress));
+}
+
+.update-progress::before,
+.update-progress::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  block-size: 4px;
+  border-radius: 4px;
+  background: light-dark(#ccc, #494949);
+}
+
+.update-progress::before {
+  left: 0;
+  inline-size: max(0px, (100% - 22px) * var(--update-progress) - 4px);
+  background: var(--accent);
+}
+
+.update-progress::after {
+  right: 0;
+  inline-size: max(0px, (100% - 22px) * (1 - var(--update-progress)) - 4px);
+}
+
+.update-banner[data-status='paused'] .update-progress::before,
+.update-progress[data-indeterminate]::before { background: currentColor; }
+
+.update-banner-download,
 .update-banner-dismiss {
   flex: none;
   display: grid;
   place-items: center;
-  inline-size: 28px;
-  margin: var(--update-banner-inset);
-  margin-inline-start: 1px;
-  padding: 0;
+  align-self: center;
+  block-size: 30px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 7px calc(var(--window-panel-radius) - var(--update-banner-inset)) calc(var(--window-panel-radius) - var(--update-banner-inset)) 7px;
-  background: transparent;
-  color: #b8b8b8;
+  border-radius: 999px;
+  background: light-dark(#222, #ededed);
+  color: light-dark(#fff, #181818);
+  font: 600 12px/1 var(--ui);
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 }
 
+.update-banner-download { margin-inline-end: 5px; }
+.update-banner-download:hover { background: light-dark(#333, white); }
+.update-banner:is([data-status='downloading'], [data-status='paused']) .update-banner-download {
+  display: flex;
+  justify-content: center;
+  inline-size: 30px;
+  padding: 0;
+  font-size: 0;
+  background: light-dark(#ddd, #393939);
+  color: var(--text-primary);
+}
+
+.update-banner:is([data-status='downloading'], [data-status='paused']) .update-banner-download:hover {
+  background: light-dark(#d1d1d1, #484848);
+}
+
+.update-banner[data-status='downloading'] .update-banner-download::before {
+  content: '';
+  width: 3px;
+  height: 11px;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow: 5px 0 currentColor;
+  transform: translateX(-2.5px);
+}
+
+.update-banner[data-status='paused'] .update-banner-download::before {
+  content: '';
+  width: 10px;
+  height: 12px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transform: translateX(1px);
+}
+
+.update-banner-dismiss {
+  inline-size: 28px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .update-progress { transition: --update-progress 240ms ease-out; }
+  .update-banner[data-status='downloading'] .update-progress[data-indeterminate] {
+    animation: update-wait 1.5s ease-in-out infinite alternate;
+  }
+  .update-banner[data-status='paused'] .update-progress ellipse,
+  .update-progress[data-complete] ellipse {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: update-blink 180ms ease-in-out 110ms;
+  }
+  .update-progress[data-complete] svg {
+    animation: update-finish 310ms ease-out;
+  }
+}
+
+@keyframes update-wait { to { --update-progress: 1; } }
+@keyframes update-blink { 50% { transform: scaleY(.15); } }
+@keyframes update-finish { 55% { transform: translateY(-1.6px); } }
+
 .update-banner-dismiss:hover {
   background-color: var(--hover-fill);
-  color: #ededed;
+  color: var(--text-primary);
 }
 
 .update-banner-dismiss:focus-visible {

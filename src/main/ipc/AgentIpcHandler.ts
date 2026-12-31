@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import { stopByUser } from '../agent/core/runTelemetry'
+import { RENDERER_INTERRUPTED, stopByUser } from '../agent/core/runTelemetry'
+import { ReconnectWindow } from '../services/operationStatus'
 import { ChatService } from '../agent/services/ChatService'
 import { cleanGeneratedTitle } from '../../shared/chatTitle'
 import type { ProviderSettings } from '../services/ProviderSettings'
@@ -163,8 +164,14 @@ export class AgentIpcHandler {
       if (this.pendingResumes.has(key)) return
       const controller = new AbortController()
       this.pendingResumes.set(key, { sessionId, controller })
+      const onDestroyed = (): void => controller.abort(RENDERER_INTERRUPTED)
+      event.sender.once('destroyed', onDestroyed)
+      const reconnect = new ReconnectWindow(() => {
+        if (!event.sender.isDestroyed()) event.sender.send('agent:event', { type: 'operation_wait', summary: false, requestId })
+      })
       try {
-        const record = typeof sessionId === 'string' && sessionId ? await journal?.load(sessionId) ?? null : null
+        const record = journal && typeof sessionId === 'string'
+          ? await reconnect.journal(() => journal.load(sessionId), controller.signal) : null
         const resumeError = (message: string): void => {
           if (!event.sender.isDestroyed()) event.sender.send('agent:event', { type: 'error', message, requestId })
         }
@@ -192,7 +199,7 @@ export class AgentIpcHandler {
           }
           return
         }
-        const reconciliation = await journal.reconcileDiskState(record)
+        const reconciliation = await reconnect.journal(() => journal.reconcileDiskState(record), controller.signal)
         if (typeof sessionId === 'string' && this.runs.hasActiveRun(sessionId)) return resumeError('Запуск этого чата ещё выполняется.')
         await this.runs.execute(event.sender, {
           history: record.history,
@@ -202,7 +209,14 @@ export class AgentIpcHandler {
           sessionId: typeof sessionId === 'string' ? sessionId : undefined,
           resume: { record, reconciliation }
         }, controller)
+      } catch {
+        // An IPC event has no rejected promise for the renderer to observe.
+        // Never start from fallbackHistory when the journal could not be read.
+        if (!event.sender.isDestroyed()) event.sender.send('agent:event', controller.signal.aborted
+          ? { type: 'done', requestId }
+          : { type: 'error', requestId, message: 'Не удалось восстановить запуск из журнала. Проверьте доступ к файлам.' })
       } finally {
+        event.sender.removeListener('destroyed', onDestroyed)
         this.pendingResumes.delete(key)
       }
     })
@@ -249,6 +263,8 @@ export class AgentIpcHandler {
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 12_000)
       try {
+        const sessionId = typeof settings?.sessionId === 'string' ? settings.sessionId : ''
+        if (sessionId && (await this.journal?.load(sessionId))?.nativeHistory) return null
         const titleConfig = this.provider?.getTitleConfig()
         if (!titleConfig) return null
         // A title runs outside the agent journal. Use the existing local title
@@ -350,7 +366,7 @@ export class AgentIpcHandler {
       const source = typeof rawText === 'string' ? rawText.trim() : ''
       if (!source || source.length > 8000) return null
       const titleConfig = this.provider?.getTitleConfig()
-      if (!titleConfig) return null
+      if (!titleConfig || titleConfig.native) return null
 
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 10_000)

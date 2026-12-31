@@ -60,7 +60,7 @@ export interface WindowApi {
   provider: {
     training?: (action:import('../shared/training').TrainingAction, state?:import('../shared/training').TrainingPreference) =>
       Promise<import('../shared/training').TrainingPreference|null>
-    checkFunding?: (session:string,request:string) => Promise<{decision:string;resetsAt?:number|null}|null>
+    checkFunding?: (session:string,request:string) => Promise<{decision:string;resetsAt?:number|null;issue?:import('../shared/modelQuote').FundingIssue}|null>
     quoteHistory?: (model: string, bytes: number) => Promise<import('../shared/modelQuote').ModelQuote | null>
     getStatus: () => Promise<ProviderStatus>
     save: (settings: ProviderSettingsInput) => Promise<ProviderStatus>

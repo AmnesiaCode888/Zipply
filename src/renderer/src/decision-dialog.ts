@@ -3,6 +3,7 @@ export interface Decision {
   detail: string
   confirm: string
   subject?: string
+  variant?: 'delete-chat'
   danger?: boolean
   signal?: AbortSignal
   ownerDocument?: Document
@@ -15,6 +16,7 @@ export function askDecision(options: Decision): Promise<boolean> {
   if (signal?.aborted || document.querySelector('.decision-dialog[open]')) return Promise.resolve(false)
   const dialog = document.createElement('dialog')
   dialog.className = 'decision-dialog'
+  if (options.variant) dialog.dataset.variant = options.variant
   dialog.setAttribute('aria-labelledby', 'decision-title')
   dialog.setAttribute('aria-describedby', 'decision-detail')
   const title = document.createElement('h2')

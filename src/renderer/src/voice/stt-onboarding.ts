@@ -82,8 +82,8 @@ export function initSttOnboarding(requestedModels?: readonly LocalSttModelStatus
     const desc = document.createElement('p')
     desc.className = 'stt-onboarding-desc'
     desc.textContent = requestedModels
-      ? 'Модель для выбранного языка не скачана. Выберите модель и нажмите «Скачать». Аудио обрабатывается на устройстве.'
-      : 'Для диктовки нужна локальная модель. Аудио обрабатывается на устройстве. Настроить это можно и позже в разделе «Голос».'
+      ? 'Модель для выбранного языка не скачана. Выберите её в списке.'
+      : 'Скачайте модель для диктовки. Она распознаёт речь прямо на устройстве.'
     desc.id = 'stt-onboarding-desc'
     dialog.setAttribute('aria-describedby', desc.id)
     header.append(title, desc)

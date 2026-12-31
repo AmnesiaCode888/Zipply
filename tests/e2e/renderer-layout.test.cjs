@@ -129,7 +129,7 @@ async function borders(page) {
 }
 
 for(const scale of [1,2]) {
-  renderer('release surfaces match the original field, title and attachment edges at '+scale+'x', async page => {
+  renderer('chat field and title are borderless and preserve attachment edges at '+scale+'x', async page => {
     await chat(page,'A')
     assert.ok(await page.locator('.composer-send').isDisabled())
     await page.evaluate(() => {
@@ -143,8 +143,7 @@ for(const scale of [1,2]) {
     })
     await page.locator('.composer-file[data-status="ready"]').waitFor()
     await page.mouse.move(0,0)
-    // Sampled in the same Chromium build from the 8ff81e0 renderer.
-    const expected = [[16,scale===2?55:45,36,36], [16,scale===2?38:34,32,32],
+    const expected = [[16,36,36,36], [16,33,33,33],
       [36,36,36,36], [36,36,36,36], [36,28,28,28]]
     const samples = await borders(page)
     for (const [i, edges] of samples.entries()) for (const side of edges) {
@@ -153,7 +152,7 @@ for(const scale of [1,2]) {
     }
     await page.locator('.composer-input').fill('Действие')
     const color = el=>getComputedStyle(el).backgroundColor
-    assert.equal(await page.locator('.composer-send').evaluate(color),'rgb(0, 136, 255)')
+    assert.equal(await page.locator('.composer-send').evaluate(color),'rgb(10, 132, 255)')
     await systemTheme(page)
     await page.emulateMedia({ colorScheme:'light' })
     await page.waitForFunction(()=>document.documentElement.dataset.scheme==='light')
@@ -285,6 +284,63 @@ renderer('coarse pointers can reach the small composer symbols without changing 
     assert.ok(found,selector)
   }
 }, {hasTouch:true})
+
+renderer('chat actions slide vertically as one unit and skip motion when requested', async page => {
+  await chat(page, 'B')
+  const sample = () => page.evaluate(() => {
+    const field = document.querySelector('.composer-field').getBoundingClientRect()
+    const pop = document.querySelector('#composer-actions')
+    document.querySelector('.composer-add').click()
+    const motion = pop.getAnimations().find(a => a.transitionProperty === '--composer-actions-offset')
+    const duration = motion.effect.getTiming().duration
+    const frames = [0, .5, .99].map(progress => {
+      motion.currentTime = duration * progress
+      const box = pop.getBoundingClientRect()
+      return {
+        offset: Math.round(box.y - field.y),
+        aligned: box.x === field.x && box.width === field.width,
+        opaque: getComputedStyle(pop).opacity === '1',
+        movingRows: pop.querySelector('.composer-action-list').getAnimations({subtree:true}).length
+      }
+    })
+    return {duration, frames}
+  })
+  const open = await sample()
+  await page.waitForFunction(() => !document.querySelector('#composer-actions').getAnimations().length)
+  const closed = await sample()
+  assert.equal(open.duration, 380)
+  assert.equal(closed.duration, 280)
+  for (const f of [...open.frames, ...closed.frames]) {
+    assert.ok(f.aligned && f.opaque)
+    assert.equal(f.movingRows, 0)
+  }
+  assert.equal(open.frames[0].offset, 0)
+  assert.ok(open.frames[1].offset < 0 && open.frames[1].offset > open.frames[2].offset)
+  assert.equal(closed.frames[0].offset, -184)
+  assert.ok(closed.frames[1].offset > -184 && closed.frames[1].offset < closed.frames[2].offset)
+  await page.locator('#composer-actions').waitFor({ state:'hidden' })
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.locator('.composer-add').click()
+  assert.equal(await page.locator('#composer-actions').evaluate(n => n.getAnimations({subtree:true}).length), 0)
+  await page.keyboard.press('Escape')
+  assert.ok(await page.locator('.composer-add:focus').isVisible())
+}, {reducedMotion:'no-preference'})
+
+renderer('reply actions keep menu focus and reuse a request without clearing or sending the draft', async page => {
+  await chat(page, 'B')
+  const more = page.locator('[data-message-action=more]')
+  await more.press('Enter')
+  assert.equal(await more.getAttribute('aria-expanded'), 'true')
+  await page.keyboard.press('Escape')
+  assert.ok(await more.evaluate(el => document.activeElement === el))
+  const input = page.locator('.composer-input')
+  await input.fill('Черновик')
+  await page.locator('[data-message-action=repeat]').click()
+  assert.equal(await input.innerText(), 'Черновик\nQuestion B')
+  assert.ok(await input.evaluate(el => document.activeElement === el))
+  assert.equal(await page.locator('.chat-turn').count(), 1)
+  assert.equal(await page.evaluate(() => window.probe.calls.length), 0)
+})
 
 renderer('documents and plan use their original rows and stay accessible when the tray fills', async page=>{
   await chat(page,'B')

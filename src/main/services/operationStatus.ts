@@ -51,6 +51,21 @@ export class ReconnectWindow {
     if (!this.remainingMs) throw new ReconnectTimeout()
   }
 
+  // Repeat only the local journal action. Repeating its caller could dispatch
+  // a generation, run a tool or acknowledge an answer a second time.
+  async journal<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    for (;;) {
+      try {
+        // Even Stop needs one attempt to save the last draft or clear an unsent key.
+        return await action()
+      } catch (error) {
+        if (signal?.aborted || (error as { permanent?: boolean } | null)?.permanent ||
+            (error instanceof Error && error.name === 'ZipplyAuthExpiredError')) throw error
+        await this.wait(signal)
+      }
+    }
+  }
+
   async wait(signal?: AbortSignal, retryAfterMs = 0, spentMs = 0): Promise<void> {
     signal?.throwIfAborted()
     this.check()
@@ -88,7 +103,11 @@ async function lookup(transport: typeof fetch, url: string, headers: Record<stri
     void response.body?.cancel().catch(() => {})
     return { status: response.status, result: undefined, retryAfterMs: parseRetryAfterMs(response) }
   }
-  return { status: response.status, result: await response.json() as Operation }
+  const result = await response.json() as Operation
+  const delay = result?.retryAfterMs
+  const retryAfterMs = parseRetryAfterMs(response) ??
+    (typeof delay === 'number' && Number.isSafeInteger(delay) && delay >= 0 ? delay : undefined)
+  return { status: response.status, result, retryAfterMs }
 }
 
 // Every attempt is abortable, including a transport that ignores its signal.
@@ -168,10 +187,31 @@ export class GatewayRecovery {
   }
 }
 
+function validTurn(turn: NonNullable<Operation['turn']>): boolean {
+  const { text, toolCalls, finishReason } = turn
+  if (typeof text !== 'string' || finishReason !== 'tool_calls' || !Array.isArray(toolCalls) || !toolCalls.length) return false
+  const ids = new Set<string>()
+  return toolCalls.every(call => {
+    if (!call || typeof call.id !== 'string' || !call.id || ids.has(call.id) ||
+        typeof call.name !== 'string' || !call.name || typeof call.argumentsJson !== 'string') return false
+    ids.add(call.id)
+    try {
+      const args = JSON.parse(call.argumentsJson)
+      return !!args && typeof args === 'object' && !Array.isArray(args)
+    } catch { return false }
+  })
+}
+
 // Poll the original operation through transient connection failures and
 // replication delays. A missing row does not authorize another generation.
 export async function checkOperation(transport: typeof fetch, base: string, key: string, signal: AbortSignal,
-  delays?: readonly number[], options: { turns?: boolean; recovery?: GatewayRecovery; onPending?: () => void; currentAccount?: () => boolean } = {}) {
+  delays?: readonly number[], options: {
+    turns?: boolean
+    live?: boolean
+    recovery?: GatewayRecovery
+    onPending?: () => void
+    currentAccount?: () => boolean
+  } = {}) {
   const { onPending } = options
   const recovery = options.recovery ?? new GatewayRecovery(
     delays ? undefined : new ReconnectWindow(onPending, options.currentAccount)
@@ -189,23 +229,37 @@ export async function checkOperation(transport: typeof fetch, base: string, key:
       last = 'missing'
       continue
     }
-    if (response.status >= 300) throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
+    if (response.status >= 300) {
+      if (recovery.reconnect && ![401, 402, 403].includes(response.status)) continue
+      throw new Error('Не удалось проверить прошлый запрос. Повторите позже.')
+    }
     const { result } = response
+    // A proxy can return a successful HTTP status with a partial or unrelated
+    // JSON body. Read the same key again, never trust fragments as tool calls.
+    if (!result || typeof result.status !== 'string' ||
+        (result.answer != null && typeof result.answer !== 'string')) {
+      last = 'unavailable'
+      continue
+    }
     // Older servers saved raw deltas. Match the live stream's visible text,
     // including whitespace, before checking any already displayed prefix.
     if (typeof result?.answer === 'string') result.answer = result.answer.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '')
-    if (options.turns && result?.turn) {
-      const {text,toolCalls,finishReason} = result.turn
-      const ids = new Set<string>()
-      if (typeof text !== 'string' || finishReason !== 'tool_calls' || !Array.isArray(toolCalls) || !toolCalls.length ||
-          toolCalls.some(c => {
-            if (!c || typeof c.id !== 'string' || !c.id || ids.has(c.id) || typeof c.name !== 'string' || !c.name || typeof c.argumentsJson !== 'string') return true
-            ids.add(c.id)
-            const args = JSON.parse(c.argumentsJson)
-            return !args || typeof args !== 'object' || Array.isArray(args)
-          })) throw new Error('Сохранённые команды повреждены.')
+    if (options.turns && result.turn != null) {
+      if (!validTurn(result.turn)) {
+        if (!recovery.reconnect) throw new Error('Сохранённые команды повреждены.')
+        last = 'unavailable'
+        continue
+      }
       if (['confirmed','released','reserved','pending'].includes(result.status ?? '')) return result
     } else if (result) delete result.turn
+    // Settlement can precede publication of the receipt. Keep reading the
+    // live operation when the server explicitly asks us to wait.
+    if (options.live && result.next_action === 'wait' && !hasSavedAnswer(result) &&
+        (result.status === 'confirmed' || (result.status === 'released' && !result.charge_nano))) {
+      last = 'pending'
+      seenPending = true
+      continue
+    }
     if (result?.status === 'confirmed') return result
     if (result?.status === 'released' && (result.charge_nano == null || result.charge_nano === 0)) return result
     if (result?.status !== 'reserved' && result?.status !== 'pending') {

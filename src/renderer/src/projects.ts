@@ -265,7 +265,7 @@ export function createProjectsController() {
         { kind: 'separator' },
         {
           label: 'Удалить проект',
-          icon: 'icon-close',
+          icon: 'icon-delete',
           danger: true,
           action: () => { void deleteProject() }
         }

@@ -150,7 +150,7 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.equal(await page.locator('.sidebar').isVisible(), false)
 
     await page.locator('#auth-gate-guest').click()
-    assert.match(await page.locator('#chat-status-pill .chat-status-state').textContent(), /Своя API/)
+    assert.match(await page.locator('#chat-status-pill .chat-status-state').textContent(), /Свой API/)
     await page.locator('#auth-guest-preset-trigger').click()
     assert.equal(await page.locator('#auth-guest-preset-select [role="option"]').count(), 16)
     await page.locator('#auth-guest-preset-select [role="option"][data-value="openrouter"]').click()
@@ -205,8 +205,8 @@ test('Electron auth-gate blocks workspace until Guest custom API entry, exposes 
     assert.match(await page.locator('#settings-panel-account').textContent(), /Гостевой режим/)
 
     await settingsNav.getByRole('tab', { name: 'Модели' }).click()
-    assert.equal(await settingsView.getByRole('radiogroup', { name: 'Провайдер' }).count(), 1)
-    assert.equal(await page.locator('#settings-provider-mode-custom').getAttribute('aria-checked'), 'true')
+    assert.equal(await settingsView.locator('#settings-provider-trigger').isVisible(), true)
+    assert.equal(await page.locator('#settings-provider-source').getAttribute('data-value'), 'guest')
     assert.equal(await page.locator('#settings-router-base-url').inputValue(), mock.baseUrl)
     assert.equal(await page.locator('#settings-model-main-select').getAttribute('data-value'), 'custom-e2e-model')
     assert.equal(await page.locator('#settings-model-classifier-select').count(), 0)

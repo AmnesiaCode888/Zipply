@@ -4,6 +4,7 @@ import { getCachedAttachmentPreviewMap, USER_ENTRY_SELECTOR } from './chat-timel
 import { normalizeUserEntryPayload, resolveUserEntryCopyText } from './composer-segments'
 import { resolveTargetFileIcon } from './file-icons'
 import { bindReplyMenus } from './reply-menu'
+import { addToDraft } from './services/draftInsert'
 
 export interface MessageActionsContext {
   sessionId: string
@@ -32,6 +33,20 @@ const ACTION_LABELS: Record<CheckpointFileAction, string> = {
   recreate: 'вернуть'
 }
 
+function userMessageText(userEl: HTMLElement): string {
+  const parsed = normalizeUserEntryPayload({
+    content: userEl.dataset.rawText ?? userEl.textContent ?? '',
+    rawAttachmentsJson: userEl.dataset.attachments,
+    rawSegmentsJson: userEl.dataset.segments
+  })
+  return resolveUserEntryCopyText({
+    rawText: userEl.dataset.rawText,
+    textContent: userEl.textContent ?? '',
+    attachments: parsed.attachments,
+    segments: parsed.segments
+  })
+}
+
 async function copyMessageText(button: HTMLButtonElement): Promise<void> {
   const entry = button.closest('.chat-entry')
   if (!entry) return
@@ -39,22 +54,7 @@ async function copyMessageText(button: HTMLButtonElement): Promise<void> {
   const userEl = entry.querySelector<HTMLElement>('.chat-user-group')
     ?? entry.querySelector<HTMLElement>('.chat-message-user')
   const assistantEl = entry.querySelector<HTMLElement>('.chat-message-assistant')
-  let text = ''
-  if (userEl) {
-    const parsed = normalizeUserEntryPayload({
-      content: userEl.dataset.rawText ?? userEl.textContent ?? '',
-      rawAttachmentsJson: userEl.dataset.attachments,
-      rawSegmentsJson: userEl.dataset.segments
-    })
-    text = resolveUserEntryCopyText({
-      rawText: userEl.dataset.rawText,
-      textContent: userEl.textContent ?? '',
-      attachments: parsed.attachments,
-      segments: parsed.segments
-    })
-  } else {
-    text = assistantEl?.dataset.markdown ?? assistantEl?.textContent ?? ''
-  }
+  const text = userEl ? userMessageText(userEl) : assistantEl?.dataset.markdown ?? assistantEl?.textContent ?? ''
 
   let copied = false
   try {
@@ -402,6 +402,20 @@ export function initMessageActions({
     const action = button.dataset.messageAction
     if (action === 'copy') {
       void copyMessageText(button)
+      return
+    }
+
+    if (action === 'repeat') {
+      // Reuse the nearest request as editable text. Never resubmit a tool call.
+      let entry = button.closest('.chat-entry')?.previousElementSibling
+      while (entry) {
+        const request = entry.querySelector<HTMLElement>(USER_ENTRY_SELECTOR)
+        if (request) {
+          addToDraft(getContext().sessionId, userMessageText(request))
+          break
+        }
+        entry = entry.previousElementSibling
+      }
       return
     }
 

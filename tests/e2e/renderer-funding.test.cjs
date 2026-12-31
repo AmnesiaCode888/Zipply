@@ -8,7 +8,8 @@ renderer('funding pause keeps a draft and only resumes a server-approved saved s
       ...window.api.provider,
       checkFunding: async () => ({
         decision: window.probe.ready ? 'ready' : 'exhausted',
-        resetsAt: Date.now() + 3600000,
+        issue: window.probe.issue || 'limit',
+        resetsAt: window.probe.issue ? null : Date.now() + 3600000,
       }),
     }
     window.api.agent.getJournal = async () => ({
@@ -36,7 +37,18 @@ renderer('funding pause keeps a draft and only resumes a server-approved saved s
   )
   const pause = page.locator('.funding-pause')
   await pause.waitFor()
-  assert.match(await pause.innerText(), /Лимиты закончились до/)
+  await pause.getByText(/Лимиты закончились до/).waitFor()
+  for (const [issue, message] of [
+    ['insufficient', 'Недостаточно средств на балансе.'],
+    ['empty', 'Баланс закончился.'],
+  ]) {
+    await page.evaluate((value) => {
+      window.probe.issue = value
+      window.dispatchEvent(new Event('focus'))
+    }, issue)
+    await pause.getByText(message, { exact: true }).waitFor()
+    assert.equal(await pause.locator('button').isVisible(), false)
+  }
   assert.equal(await pause.locator('button').isVisible(), false)
   await input.fill('Draft for later')
   assert.equal(await page.locator('.composer-send').isDisabled(), true)

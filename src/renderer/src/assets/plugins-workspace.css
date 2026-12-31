@@ -880,6 +880,72 @@
   font: 400 12.5px/17px var(--ui);
 }
 
+/* Keep form and connection actions visually consistent with settings. */
+.plugins-workspace .settings-card { box-shadow: none; border-radius: 22px; }
+.plugins-workspace .settings-action-btn {
+  border-radius: 999px;
+  box-shadow: none;
+  white-space: normal;
+  max-width: 100%;
+}
+.plugins-workspace .settings-action-danger:is(:hover, :focus-visible) {
+  color: white;
+  background-color: #b61915;
+}
+.plugins-workspace .settings-input { border-radius: 13px; font-size: 14px; }
+.plugins-workspace .settings-access-hint {
+  padding: 2px 0 0;
+  color: var(--text-secondary);
+  background: transparent;
+  box-shadow: none;
+  line-height: 1.45;
+}
+.plugins-workspace .settings-row { flex-wrap: wrap; gap: 8px; }
+.plugins-workspace .plugins-segments {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  align-self: flex-start;
+  border-radius: 16px;
+  background: light-dark(#e7e7e7, #101010);
+}
+.plugins-segments .settings-segment, .plugins-segment-thumb { border-radius: 12px; }
+.plugins-workspace .settings-row-stacked:has(.plugins-segments) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+}
+.plugins-workspace .settings-access-hint { grid-column: 1 / -1; }
+.plugins-workspace .plugins-preset-btn {
+  border-radius: 18px;
+  box-shadow: none;
+  gap: 4px 13px;
+}
+.plugins-preset-desc { color: var(--text-secondary); }
+
+@media (max-width: 629px) {
+  .plugins-workspace .settings-row-stacked:has(.plugins-segments) { grid-template-columns: minmax(0, 1fr); }
+  .plugins-workspace .plugins-segments { inline-size: 100%; }
+  .plugins-segments .settings-segment { flex: 1 1 auto; }
+}
+@media (max-width: 480px) {
+  .plugins-workspace .plugins-form-pane .plugins-segments { display: grid; gap: 0; background: var(--surface); }
+  .plugins-form-pane .plugins-segments .settings-segment {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 10px;
+    color: var(--text-primary);
+  }
+  .plugins-form-pane .settings-segment[aria-checked='true']::after {
+    content: '';
+    width: 17px;
+    height: 17px;
+    margin-left: 6px;
+    background: var(--accent-ink);
+    mask: url('./openai-icons/community/check.svg') center / contain no-repeat;
+  }
+}
+
 /* Responsive rules */
 @media (max-width: 629px) {
   .plugins-content { padding: 16px 10px 24px; }

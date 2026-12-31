@@ -276,21 +276,26 @@ body[data-work-open] .window-header .chat-status {
 
 .workspace-tool-options {
   display: grid;
-  gap: 5px;
+  padding: 4px;
+  gap: 1px;
+  border-radius: 18px;
+  background: light-dark(#fff, #202020);
 }
 
 .workspace-card-picker button {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 10px;
-  min-block-size: 42px;
-  padding: 0 11px;
-  border-radius: 9px;
-  color: #dedede;
-  font-size: 14px;
+  grid-template-columns: 19px minmax(0, 1fr);
+  gap: 12px;
+  min-block-size: 44px;
+  padding: 0 12px;
+  border-radius: 14px;
+  color: var(--text-primary);
+  font: 500 14px/19px var(--ui);
   transition: background-color 140ms ease, color 140ms ease;
   text-align: start;
 }
+.workspace-card-picker button .ui-icon { width: 19px; height: 19px; color: var(--text-secondary); }
+.workspace-card-picker button:is(:hover, :focus-visible) .ui-icon { color: inherit; }
 
 .workspace-card-picker button:is(:hover, :focus-visible) {
   background-color: #303030;
@@ -375,7 +380,7 @@ body[data-work-open] .window-header .chat-status {
 }
 
 .workspace-card-picker p {
-  margin: 0 0 10px;
+  margin: 0 0 10px 12px;
   color: var(--text-muted);
   font: 500 13px/18px var(--ui);
 }

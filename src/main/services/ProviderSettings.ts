@@ -1,3 +1,4 @@
+import { NATIVE_ACCESS_LOST, NATIVE_OFFLINE, reservedNativeId } from '../../shared/native'
 import {
   getApiPreset,
   isApiPresetId,
@@ -148,7 +149,7 @@ function normalizeStoredProfile(presetId: ApiPresetId, raw: unknown): StoredCust
     model: typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : defaults.model,
     fastModel: typeof obj.fastModel === 'string' && obj.fastModel.trim() ? obj.fastModel.trim() : defaults.fastModel,
     apiKey: typeof obj.apiKey === 'string' ? obj.apiKey.trim() : '',
-    models: Array.isArray(obj.models) ? normalizeCodeModelsResponse({ data: obj.models }) : []
+    models: Array.isArray(obj.models) ? normalizeCodeModelsResponse({ data: obj.models }).filter(m => !reservedNativeId(m.id)) : []
   }
 }
 
@@ -256,7 +257,7 @@ export class ProviderSettings {
           }
         }
 
-        const flatModels = Array.isArray(parsed.guestModels) ? normalizeCodeModelsResponse({ data: parsed.guestModels }) : []
+        const flatModels = Array.isArray(parsed.guestModels) ? normalizeCodeModelsResponse({ data: parsed.guestModels }).filter(m => !reservedNativeId(m.id)) : []
         if (!guestPresetProfiles[guestPresetId]) {
           guestPresetProfiles[guestPresetId] = normalizeStoredProfile(guestPresetId, {
             baseUrl: flatBaseUrl,
@@ -340,11 +341,18 @@ export class ProviderSettings {
   } {
     const models = this.auth?.getState().models ?? []
     const chatModels = models.filter(m => m.category === 'chat')
-    const defaultChat = pickDefaultCategoryModel(models, 'chat', DEFAULT_ZIPPLY_MODELS.model)
+    const defaultChat = pickDefaultCategoryModel(models.filter(m => !reservedNativeId(m.id)), 'chat', DEFAULT_ZIPPLY_MODELS.model)
     const savedChat = chatModels.find(m => m.id === saved.zipplyModel)
+    // Never resolve a vanished Native selection to an external default.
+    if (reservedNativeId(saved.zipplyModel)) {
+      const stored = saved.reasoningByModel[saved.zipplyModel]
+      const reasoningEffort = stored && savedChat?.reasoning_levels?.includes(stored)
+        ? stored : savedChat?.default_reasoning_effort || 'default'
+      return { chatModel: savedChat, model: saved.zipplyModel, fastModel: saved.zipplyModel, reasoningEffort }
+    }
     const chatModel = (savedChat && !isModelLocked(savedChat) ? savedChat : undefined) ?? defaultChat
     const model = chatModel?.id || (!isModelLocked(savedChat) ? saved.zipplyModel : '') || DEFAULT_ZIPPLY_MODELS.model
-    const fastModel = (saved.zipplyFastModel && chatModels.some(m => m.id === saved.zipplyFastModel && !isModelLocked(m))
+    const fastModel = (saved.zipplyFastModel && !reservedNativeId(saved.zipplyFastModel) && chatModels.some(m => m.id === saved.zipplyFastModel && !isModelLocked(m))
       ? saved.zipplyFastModel
       : defaultChat?.id) || DEFAULT_ZIPPLY_MODELS.fastModel
 
@@ -439,6 +447,10 @@ export class ProviderSettings {
     const saved = this.load()
     const cleanModel = normalizeModelId(model, 'основная', true, saved.guestModel)
     const authMode: AuthMode = this.auth ? this.auth.getState().authMode : saved.authMode
+    if (reservedNativeId(cleanModel) && (authMode !== 'zipply' ||
+        !this.auth?.getState().models.some(m => m.id === cleanModel && m.native_limit && !isModelLocked(m)))) {
+      throw new Error(NATIVE_ACCESS_LOST)
+    }
     const nextReasoning = { ...saved.reasoningByModel }
     if (typeof reasoningEffort === 'string' && reasoningEffort.trim()) {
       nextReasoning[cleanModel] = reasoningEffort.trim()
@@ -491,6 +503,10 @@ export class ProviderSettings {
       }
       const model = raw.model ? normalizeModelId(raw.model, 'основная', false, previous.zipplyModel) : ''
       const fastModel = raw.fastModel ? normalizeModelId(raw.fastModel, 'быстрая', false, previous.zipplyFastModel) : ''
+      if (reservedNativeId(model) && model !== previous.zipplyModel &&
+          !this.auth?.getState().models.some(m => m.id === model && m.native_limit && !isModelLocked(m))) {
+        throw new Error(NATIVE_ACCESS_LOST)
+      }
       if (model && typeof raw.reasoningEffort === 'string' && raw.reasoningEffort.trim()) {
         nextReasoning[model] = raw.reasoningEffort.trim()
       }
@@ -525,6 +541,7 @@ export class ProviderSettings {
       const guestApiMode = normalizeGuestApiMode(raw.apiMode ?? prevProfile.apiMode, resolvedPresetId)
       const guestModel = normalizeModelId(raw.model, 'основная', true, prevProfile.model || resolvedDef.defaultModels.model)
       const guestFastModel = normalizeModelId(raw.fastModel, 'быстрая', false, prevProfile.fastModel || resolvedDef.defaultModels.fastModel)
+      if (reservedNativeId(guestModel) || reservedNativeId(guestFastModel)) throw new Error(NATIVE_ACCESS_LOST)
       if (typeof raw.apiKey !== 'undefined' && typeof raw.apiKey !== 'string') {
         throw new Error('Некорректный API-ключ.')
       }
@@ -598,6 +615,31 @@ export class ProviderSettings {
       const owner = this.auth.getState().profile?.id
       const transport = this.auth.createAuthorizedFetch()
       const currentAccount = () => !owner || this.auth?.getState().profile?.id === owner
+      if (reservedNativeId(resolved.model)) {
+        const m = resolved.chatModel
+        if (!owner || !m?.native_limit || !m.max_output_tokens || isModelLocked(m)) throw new Error(NATIVE_ACCESS_LOST)
+        if (m.is_available === false) {
+          this.auth.invalidateModelsCache?.()
+          throw new Error(NATIVE_OFFLINE)
+        }
+        const baseUrl = resolveZipplyCodeBaseUrl()
+        return {
+          authMode, model: m.id, fastModel: m.id, baseUrl, apiMode: 'chat_completions',
+          contextLength: m.context_length, maxTokens: m.max_output_tokens,
+          native: { id: m.id, maxOutput: m.max_output_tokens, tools: !!m.supports_tools,
+            allowFlex: m.native_limit.allowFlex, tier: 'priority' },
+          reasoningEffort: resolved.reasoningEffort, turnRecovery: false, cacheAccount: owner,
+          currentAccount: () => currentAccount() && this.auth?.getState().authMode === 'zipply',
+          requestTransport: async (input, init) => {
+            if (!currentAccount() || this.auth?.getState().authMode !== 'zipply' ||
+                (input !== baseUrl + '/native/chat/completions' && input !== baseUrl + '/native/cancel')) {
+              throw new Error(NATIVE_ACCESS_LOST)
+            }
+            return transport(input, { ...init, redirect: 'manual' })
+          },
+          onModelError: () => this.auth?.invalidateModelsCache?.()
+        }
+      }
       return {
         authMode: 'zipply',
         billing: { id: crypto.randomUUID(), source: owner ? `overage:${owner}` : 'balance' },
@@ -623,6 +665,7 @@ export class ProviderSettings {
     if (!saved.guestBaseUrl.trim()) {
       throw new Error('Укажите Base URL сервера в настройках «Провайдер и модели».')
     }
+    if (reservedNativeId(saved.guestModel) || reservedNativeId(saved.guestFastModel)) throw new Error(NATIVE_ACCESS_LOST)
     if (!saved.guestModel.trim()) {
       throw new Error('Укажите основную модель в настройках «Провайдер и модели».')
     }
@@ -691,7 +734,7 @@ export class ProviderSettings {
       throw new Error(`Не удалось импортировать модели из API (HTTP ${res.status}).`)
     }
 
-    const imported = enrichPresetModels(targetPresetId, normalizeCodeModelsResponse(await res.json()))
+    const imported = enrichPresetModels(targetPresetId, normalizeCodeModelsResponse(await res.json()).filter(m => !reservedNativeId(m.id)))
     if (imported.length === 0) {
       throw new Error(`Сервер ${targetBaseUrl}/models не вернул доступных моделей.`)
     }

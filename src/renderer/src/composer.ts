@@ -1378,7 +1378,10 @@ if (form && input && tray && send && stack && field && header && feed && list) {
     for (const { target, borderBoxSize: [size] } of entries) {
       const property = measuredElements.get(target)
       if (property) (workspace ?? feed).style.setProperty(property, `${size.blockSize}px`)
-      if (target === field) field?.toggleAttribute('data-multiline', size.blockSize > 49)
+      if (target === field) {
+        const singleLine = parseFloat(getComputedStyle(field).getPropertyValue('--composer-field-height'))
+        field.toggleAttribute('data-multiline', size.blockSize > singleLine + 1)
+      }
     }
   })
   for (const element of measuredElements.keys()) {

@@ -82,13 +82,13 @@ const greetingPattern = /^(привет|здравствуй(?:те)?|ку|ха�
 
 const TITLE_FETCH_TIMEOUT_MS = 14_000
 
-async function requestLightModelTitle(message: string): Promise<string | null> {
+async function requestLightModelTitle(message: string, sessionId: string): Promise<string | null> {
   const generateTitle = typeof window !== 'undefined' ? window.api?.agent?.generateTitle : undefined
   if (!generateTitle) return null
   let timeoutId: number | undefined
   try {
     const raw = await Promise.race([
-      generateTitle(message),
+      generateTitle(message, { sessionId }),
       new Promise<null>(resolve => {
         timeoutId = window.setTimeout(() => resolve(null), TITLE_FETCH_TIMEOUT_MS)
       })
@@ -278,7 +278,7 @@ export function bindDemoChatSessions({
         { kind: 'separator' },
         {
           label: 'Удалить',
-          icon: 'icon-close',
+          icon: 'icon-delete',
           danger: true,
           action: () => { void removeChat(chat) }
         }
@@ -611,11 +611,11 @@ export function bindDemoChatSessions({
       return
     }
     if (!await askDecision({
-      title: 'Удалить чат «' + chat.title + '»?',
-      detail: chat.activeTurn
-        ? 'Текущий запрос будет остановлен. История и черновик удалятся, файлы проекта останутся.'
-        : 'История и черновик удалятся. Файлы проекта останутся.',
-      confirm: 'Удалить',
+      variant: 'delete-chat',
+      title: 'Удалить «' + chat.title + '»?',
+      detail: (chat.activeTurn ? 'Текущий запрос будет остановлен.\n' : '') +
+        'История чата и черновик удалятся.\nФайлы проекта останутся.',
+      confirm: 'Удалить чат',
       danger: true
     })) return
     if (!chats.includes(chat) || deleting.has(chat.id) || hasEditorChanges(chat.id)) return
@@ -730,7 +730,7 @@ export function bindDemoChatSessions({
     const seq = chat.titleSeq ?? 0
     const initial = chat.title
     const fallbackTitle = generatePermanentTitle(message)
-    const generatedPromise = requestLightModelTitle(message)
+    const generatedPromise = requestLightModelTitle(message, chat.id)
     const delayPromise = new Promise<void>(resolve => {
       chat.titleTimer = window.setTimeout(() => {
         chat.titleTimer = undefined

@@ -1,11 +1,7 @@
+import type { ZipplyAuthState } from '../../../../shared/auth'
 import { connectionFeedback } from '../../services/connectionFeedback'
-import { displayPercent, formatWallet, limitsFreshness, usageLabels as names } from '../../services/usage'
-import type {
-  SubscriptionWindowSnapshot,
-  UsageHistory,
-  UsageHistoryDay,
-  ZipplyAuthState
-} from '../../../../shared/auth'
+import { allowanceName, modelAllowances, modelLimitLabel, modelLimitNote, nextWeek, percent, unavailableUntil } from '../../services/nativeUsage'
+import { formatWallet, limitsFreshness, usageProgress, usageWindow } from '../../services/usage'
 import {
   enterGuestMode,
   isElectronAuthAvailable,
@@ -18,10 +14,9 @@ import {
   subscribeAuthState
 } from '../../services/authService'
 import { bindTopUp } from '../../services/topUp'
-import { CHAT_STORAGE_KEY } from '../../../../shared/chatSession'
-import { loadPersistedSessions } from '../../services/chatPersistence'
 import type { SettingsStatusState } from '../settings-controls'
 import { askDecision } from '../../decision-dialog'
+import { mountAccountActivity } from './account-activity'
 
 export interface AccountSectionContext {
   root: HTMLElement
@@ -33,267 +28,128 @@ export interface AccountSectionHandle {
   refresh(): Promise<void>
 }
 
-function formatResetAt(iso: string | null): string {
-  if (!iso) return '—'
+function expiryDate(iso?: string | null): string {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return ''
+  return 'До ' + new Date(iso).toLocaleDateString('ru-RU', {
+    day: 'numeric', month: 'long', year: 'numeric'
+  }).replace(/\s*г\.$/, '')
+}
+
+function resetDate(iso: string | null): string {
+  if (!iso || !Number.isFinite(Date.parse(iso))) return ''
   const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return '—'
-  return new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' }).format(date)
+  const day = date.toDateString() === new Date().toDateString()
+    ? 'сегодня'
+    : date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
+  return 'Сброс ' + day + ' в ' + date.toLocaleTimeString('ru-RU', { timeStyle: 'short' })
 }
 
-function renderSubscriptionWindow(
-  label: string,
-  win: SubscriptionWindowSnapshot | undefined,
-  textEl: HTMLElement | null,
-  fillEl: HTMLElement | null,
-  resetEl: HTMLElement | null
-): void {
-  if (!win || win.remainingPercent === null) {
-    if (textEl) textEl.textContent = `${label} · ${win?.status === 'unlimited' ? 'без лимита' : 'нет данных'}`
-    if (fillEl) {
-      fillEl.style.width = '0%'
-      fillEl.removeAttribute('data-tone')
-    }
-    if (resetEl) resetEl.textContent = win?.resetsAt ? `Сброс ${formatResetAt(win.resetsAt)}` : ''
-    return
-  }
-  const remaining = displayPercent(win.remainingPercent, win.status)
-  const used = displayPercent(win.usedPercent ?? 100 - remaining)
-  if (textEl) {
-    textEl.textContent = `${label} · осталось ${remaining}% (исп. ${used}%)`
-  }
-  if (fillEl) {
-    fillEl.style.width = `${remaining}%`
-    if (used >= 95) fillEl.dataset.tone = 'danger'
-    else if (used >= 80) fillEl.dataset.tone = 'warn'
-    else fillEl.removeAttribute('data-tone')
-  }
-  if (resetEl) {
-    resetEl.textContent = win.resetsAt ? `Сброс ${formatResetAt(win.resetsAt)}` : ''
-  }
+function quotaRow(name: string, note: string, value: string, remaining: number | null, expandable = false) {
+  const row = document.createElement(expandable ? 'summary' : 'div')
+  row.className = 'settings-limit-item'
+  const caption = document.createElement('span')
+  const title = document.createElement('span')
+  title.textContent = name
+  caption.append(title)
+  const subtitle = document.createElement('small')
+  subtitle.textContent = note
+  if (note) caption.append(subtitle)
+  const amount = document.createElement('strong')
+  amount.textContent = value
+  row.append(caption)
+  if (remaining !== null) row.append(usageProgress(remaining))
+  row.append(amount)
+  return row
 }
 
-const ACTIVITY_COLS = 28
-const ACTIVITY_ROWS = 7
-const DAY_FORMATTER = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })
-const MONTH_FORMATTER = new Intl.DateTimeFormat('ru-RU', { month: 'short' })
-
-function dayKey(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, '0')
-  const d = String(date.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}`
-}
-
-function parseIsoDate(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number)
-  return new Date(y, (m || 1) - 1, d || 1)
-}
-
-function formatDayMeta(day: UsageHistoryDay): string {
-  if (!day.requests && !day.tokens) return 'Нет активности'
-  const parts = [`${day.requests} запр.`]
-  if (typeof day.tokens !== 'number' || (day.missing && day.missing === day.requests)) {
-    parts.push('Нет данных о токенах')
-  } else {
-    parts.push(`${day.tokens.toLocaleString('ru-RU')} ток.${day.missing ? ' (частично)' : ''}`)
-  }
-  return parts.join(' · ')
-}
-
-async function buildFallbackDays(): Promise<UsageHistoryDay[]> {
-  const counts = new Map<string, number>()
-  try {
-    let sessions = window.api?.workspace?.loadSessions?.()?.sessions
-    if (!sessions || sessions.length === 0) {
-      const loaded = await loadPersistedSessions()
-      sessions = loaded.sessions
-    }
-    if ((!sessions || sessions.length === 0) && typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(CHAT_STORAGE_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw)
-        if (Array.isArray(parsed)) sessions = parsed
-      }
-    }
-    for (const session of sessions ?? []) {
-      const weight = Math.max(1, session.messages?.length ?? 1)
-      const timestamps = new Set<number>()
-      if (session.createdAt) timestamps.add(session.createdAt)
-      if (session.updatedAt) timestamps.add(session.updatedAt)
-      for (const ts of timestamps) {
-        const key = dayKey(new Date(ts))
-        counts.set(key, (counts.get(key) ?? 0) + weight)
-      }
-    }
-  } catch {
-    // Ignore storage read errors in standalone/demo contexts.
-  }
-
-  const totalDays = ACTIVITY_COLS * ACTIVITY_ROWS
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const days: UsageHistoryDay[] = []
-  for (let offset = totalDays - 1; offset >= 0; offset--) {
-    const dt = new Date(today)
-    dt.setDate(today.getDate() - offset)
-    const key = dayKey(dt)
-    const requests = counts.get(key) ?? 0
-    const level = requests === 0 ? 0 : requests <= 3 ? 1 : requests <= 8 ? 2 : requests <= 16 ? 3 : 4
-    days.push({ date: key, requests, units: 0, level })
-  }
-  return days
-}
-
-async function renderDailyActivityGrid(
-  history: UsageHistory | null | undefined,
-  gridEl: HTMLElement | null,
-  monthsEl: HTMLElement | null,
-  tooltipEl: HTMLElement | null,
-  tooltipDateEl: HTMLElement | null,
-  tooltipMetaEl: HTMLElement | null
-): Promise<void> {
-  if (!gridEl) return
-  const days = history?.days?.length ? history.days : await buildFallbackDays()
-  if (days.length === 0) return
-
-  const firstDate = parseIsoDate(days[0].date)
-  const leadingEmpty = (firstDate.getDay() + 6) % 7
-  const padded: Array<UsageHistoryDay | null> = [
-    ...Array.from({ length: leadingEmpty }, () => null),
-    ...days
-  ]
-
-  const cols: Array<Array<UsageHistoryDay | null>> = []
-  for (let i = 0; i < padded.length; i += 7) {
-    const slice = padded.slice(i, i + 7)
-    while (slice.length < 7) slice.push(null)
-    cols.push(slice)
-  }
-
-  gridEl.style.gridTemplateColumns = `repeat(${cols.length}, minmax(0, 1fr))`
-
-  const showTooltip = (day: UsageHistoryDay, colIdx: number): void => {
-    if (!tooltipEl || !tooltipDateEl || !tooltipMetaEl) return
-    tooltipDateEl.textContent = DAY_FORMATTER.format(parseIsoDate(day.date))
-    tooltipMetaEl.textContent = formatDayMeta(day)
-    const xPct = ((colIdx + 0.5) / Math.max(1, cols.length)) * 100
-    tooltipEl.style.left = `${xPct}%`
-    tooltipEl.dataset.align = xPct < 18 ? 'left' : xPct > 82 ? 'right' : 'center'
-    tooltipEl.hidden = false
-  }
-
-  const colNodes = cols.map((col, colIdx) => {
-    const colEl = document.createElement('div')
-    colEl.className = 'settings-activity-col'
-    for (const day of col) {
-      if (!day) {
-        const emptyEl = document.createElement('span')
-        emptyEl.className = 'settings-activity-dot-empty'
-        colEl.append(emptyEl)
-        continue
-      }
-      const effectiveLevel = day.level > 0 ? day.level : day.requests > 0 || day.units > 0 ? 1 : 0
-      const level = Math.max(0, Math.min(4, Math.round(effectiveLevel)))
-      const dot = document.createElement('span')
-      dot.className = 'settings-activity-dot'
-      dot.dataset.level = String(level)
-      dot.addEventListener('mouseenter', () => showTooltip(day, colIdx))
-      colEl.append(dot)
-    }
-    return colEl
+function renderQuotas(container: HTMLElement, state: ZipplyAuthState): void {
+  const rows = (state.limits?.subscription?.windows ?? []).map(win => {
+    const { name, value, remaining } = usageWindow(win)
+    const row = quotaRow(name, resetDate(win.resetsAt), value, remaining)
+    if (win.usedPercent != null) row.title = 'Использовано ' + percent(win.usedPercent)
+    return row
   })
-
-  gridEl.replaceChildren(...colNodes)
-
-  if (monthsEl) {
-    const rawLabels: Array<{ col: number; label: string }> = []
-    let lastMonth = -1
-    cols.forEach((col, colIdx) => {
-      const firstReal = col.find((d): d is UsageHistoryDay => d !== null)
-      if (!firstReal) return
-      const dt = parseIsoDate(firstReal.date)
-      const month = dt.getMonth()
-      if (month !== lastMonth) {
-        const raw = MONTH_FORMATTER.format(dt)
-        rawLabels.push({ col: colIdx, label: raw.endsWith('.') ? raw : `${raw}.` })
-        lastMonth = month
-      }
-    })
-    const labels: Array<{ col: number; label: string }> = []
-    for (let i = 0; i < rawLabels.length; i++) {
-      const curr = rawLabels[i]
-      const next = rawLabels[i + 1]
-      if (next && next.col - curr.col < 3) continue
-      if (cols.length - curr.col < 2) continue
-      labels.push(curr)
-    }
-    monthsEl.replaceChildren(
-      ...labels.map(m => {
-        const span = document.createElement('span')
-        span.className = 'settings-activity-month'
-        span.style.left = `${(m.col / Math.max(1, cols.length)) * 100}%`
-        span.textContent = m.label
-        return span
-      })
+  const group = modelAllowances(state)
+  if (group) {
+    const { balance, models, status } = group
+    const details = document.createElement('details')
+    details.id = 'settings-account-native'
+    details.open = !!container.querySelector('details[open]')
+    const row = quotaRow(
+      modelLimitLabel, status || modelLimitNote, balance ? percent(balance.remainingPercent) : 'По моделям',
+      balance?.remainingPercent ?? null, true
     )
+    row.title = 'Лимиты и доступность моделей'
+    if (status) row.querySelector('small')?.setAttribute('role', 'status')
+    details.append(row)
+    for (const model of models) {
+      const entry = document.createElement('div')
+      entry.className = 'settings-allowance'
+      const name = document.createElement('span')
+      name.textContent = allowanceName(state, model)
+      if (model.is_beta !== false) {
+        const beta = document.createElement('span')
+        beta.className = 'settings-account-beta'
+        beta.textContent = 'Beta'
+        name.append(beta)
+      }
+      entry.append(name)
+      const info = document.createElement('small')
+      const limit = model.balance
+      info.textContent = [
+        models.length > 1 && model.online === false ? unavailableUntil(model.resumeAtUtc) : '',
+        !balance ? 'Осталось ' + percent(limit.remainingPercent) : '',
+        !balance ? nextWeek(limit) : '',
+        !balance && limit.heldPercent ? 'В резерве ' + percent(limit.heldPercent) : ''
+      ].filter(Boolean).join(' · ')
+      if (info.textContent) entry.append(info)
+      details.append(entry)
+    }
+    if (balance) {
+      const detail = document.createElement('small')
+      detail.textContent = [
+        nextWeek(balance), 'Использовано ' + percent(balance.usedPercent),
+        balance.heldPercent ? 'В резерве ' + percent(balance.heldPercent) : ''
+      ].filter(Boolean).join(' · ')
+      details.append(detail)
+    }
+    rows.push(details)
   }
+  container.replaceChildren(...rows)
+  container.hidden = !rows.length
 }
 
 export function mountAccountSection(ctx: AccountSectionContext): AccountSectionHandle {
   const { root, showStatus, onModeChanged } = ctx
-
   const panel = root.querySelector<HTMLElement>('#settings-panel-account')
-  if (!panel) {
-    return { refresh: async () => {} }
-  }
+  if (!panel) return { refresh: async () => {} }
 
+  const get = (id: string) => panel.querySelector<HTMLElement>('#settings-account-' + id)!
+  const button = (id: string) => panel.querySelector<HTMLButtonElement>('#settings-account-' + id)!
   const syncAvatar = bindAuthAvatar(panel.querySelector<HTMLImageElement>('#settings-account-avatar'))
-  const nameEl = panel.querySelector<HTMLElement>('#settings-account-name')
-  const metaEl = panel.querySelector<HTMLElement>('#settings-account-meta')
-  const modeBadgeEl = panel.querySelector<HTMLElement>('#settings-account-mode-badge')
-  const telegramAlertEl = panel.querySelector<HTMLElement>('#settings-account-telegram-alert')
+  const updateActivity = mountAccountActivity(panel)
+  const refreshBtn = button('refresh')
+  const webBtn = button('web')
+  const topUp = button('topup')
+  const switchGuestBtn = button('switch-guest')
+  const signInBtn = button('signin')
+  const signOutBtn = button('signout')
+  const menu = get('menu')
+  const paymentStatus = get('payment-status')
+  const quotas = get('quotas')
+  const initial = get('initial')
   let accountId = ''
-  const limitsCardEl = panel.querySelector<HTMLElement>('#settings-account-limits-card')
-  const planEl = panel.querySelector<HTMLElement>('#settings-account-plan')
-  const freshness = document.createElement('small')
-  freshness.setAttribute('role', 'status')
-  freshness.hidden = true
-  planEl?.after(freshness)
-  const activityWrapEl = panel.querySelector<HTMLElement>('#settings-account-activity-wrap')
-  const activityGridEl = panel.querySelector<HTMLElement>('#settings-account-activity-grid')
-  const activityMonthsEl = panel.querySelector<HTMLElement>('#settings-account-activity-months')
-  const activityTooltipEl = panel.querySelector<HTMLElement>('#settings-account-activity-tooltip')
-  const activityTooltipDateEl = panel.querySelector<HTMLElement>('#settings-activity-tooltip-date')
-  const activityTooltipMetaEl = panel.querySelector<HTMLElement>('#settings-activity-tooltip-meta')
-
-  activityWrapEl?.addEventListener('mouseleave', () => {
-    if (activityTooltipEl) activityTooltipEl.hidden = true
-  })
-
-  const fiveHoursTextEl = panel.querySelector<HTMLElement>('#settings-limit-5h-text')
-  const fiveHoursFillEl = panel.querySelector<HTMLElement>('#settings-limit-5h-fill')
-  const fiveHoursResetEl = panel.querySelector<HTMLElement>('#settings-limit-5h-reset')
-
-  const weekTextEl = panel.querySelector<HTMLElement>('#settings-limit-week-text')
-  const weekFillEl = panel.querySelector<HTMLElement>('#settings-limit-week-fill')
-  const weekResetEl = panel.querySelector<HTMLElement>('#settings-limit-week-reset')
-
-  const refreshBtn = panel.querySelector<HTMLButtonElement>('#settings-account-refresh')
-  const webBtn = panel.querySelector<HTMLButtonElement>('#settings-account-web')
-  const topUp = panel.querySelector<HTMLButtonElement>('#settings-account-topup')
-  const fundingHint = panel.querySelector<HTMLElement>('.settings-funding-hint')
-  if (topUp) bindTopUp(topUp, message => showStatus(message, 'error'))
-  const switchGuestBtn = panel.querySelector<HTMLButtonElement>('#settings-account-switch-guest')
-  const signInBtn = panel.querySelector<HTMLButtonElement>('#settings-account-signin')
-  const signOutBtn = panel.querySelector<HTMLButtonElement>('#settings-account-signout')
-
   let busy = false
+
+  bindTopUp(topUp, paymentStatus)
+  menu.addEventListener('click', () => menu.hidePopover(), { capture: true })
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && panel.querySelector(':popover-open')) event.stopPropagation()
+  })
 
   const setButtonsDisabled = (disabled: boolean): void => {
     busy = disabled
-    for (const btn of [refreshBtn, switchGuestBtn, signInBtn, signOutBtn]) {
-      if (btn) btn.disabled = disabled
-    }
+    for (const btn of [refreshBtn, switchGuestBtn, signInBtn, signOutBtn]) btn.disabled = disabled
   }
 
   const applyState = (state: ZipplyAuthState): void => {
@@ -301,126 +157,68 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     const isAuthed = isZipply && state.sessionStatus === 'authenticated'
     const isExpired = isZipply && state.sessionStatus === 'expired'
     const electron = isElectronAuthAvailable()
-
-    if (nameEl) {
-      if (isAuthed) {
-        nameEl.textContent = state.profile?.displayName || 'Пользователь Zipply'
-      } else if (isExpired) {
-        nameEl.textContent = state.profile?.displayName || 'Сессия Zipply истекла'
-      } else {
-        nameEl.textContent = 'Гость'
-      }
+    const { profile, limits } = state
+    const nextId = isAuthed && profile?.id ? String(profile.id) : ''
+    if (accountId !== nextId || !isAuthed) {
+      paymentStatus.hidden = true
+      quotas.replaceChildren()
+      for (const popover of panel.querySelectorAll<HTMLElement>(':popover-open')) popover.hidePopover()
     }
+    accountId = nextId
 
-    if (metaEl) {
-      if (isAuthed && state.profile) {
-        const handle = state.profile.username ? `@${state.profile.username.replace(/^@/, '')}` : state.profile.email || 'Аккаунт Zipply'
-        metaEl.textContent = handle
-        metaEl.dataset.accent = state.profile.username ? 'true' : 'false'
-      } else if (isExpired) {
-        metaEl.textContent = 'Сессия истекла'
-        metaEl.dataset.accent = 'false'
-      } else {
-        metaEl.textContent = 'Гостевой режим • свой API'
-        metaEl.dataset.accent = 'false'
-      }
-    }
-
-    if (modeBadgeEl) {
-      modeBadgeEl.hidden = false
-      if (isAuthed) {
-        modeBadgeEl.textContent = 'Аккаунт Zipply'
-        modeBadgeEl.dataset.saved = 'true'
-        modeBadgeEl.dataset.state = 'zipply'
-      } else if (isExpired) {
-        modeBadgeEl.textContent = 'Сессия истекла'
-        modeBadgeEl.dataset.saved = 'false'
-        modeBadgeEl.dataset.state = 'expired'
-      } else {
-        modeBadgeEl.textContent = 'Гостевой режим'
-        modeBadgeEl.dataset.saved = 'false'
-        modeBadgeEl.dataset.state = 'guest'
-      }
-    }
-
-    if (limitsCardEl) {
-      limitsCardEl.hidden = !isZipply
-    }
-
-    if (telegramAlertEl) {
-      telegramAlertEl.hidden = !(isZipply && state.limits?.requiresTelegramLink)
-    }
-
-    freshness.textContent = isAuthed ? limitsFreshness(state) : ''
-    freshness.hidden = !freshness.textContent
-    if (isZipply) {
-      const sub = state.limits?.subscription
-      const windows = sub?.windows.filter(w => Object.hasOwn(names, w.window)) ?? []
-      const rows = [
-        [fiveHoursTextEl, fiveHoursFillEl, fiveHoursResetEl],
-        [weekTextEl, weekFillEl, weekResetEl]
-      ]
-      rows.forEach(([label, fill, reset], index) => {
-        const win = windows[index]
-        const item = label?.closest<HTMLElement>('.settings-limit-item')
-        if (item) item.hidden = !win
-        if (win) renderSubscriptionWindow(names[win.window], win, label, fill, reset)
-      })
-      if (planEl) {
-        const amount = formatWallet(state.limits?.wallet)
-        const balance = amount ? 'Баланс ' + amount : ''
-        const walletSuffix = balance ? ' · ' + balance : ''
-        if (sub?.planName || state.limits?.activePlanId) {
-          const name = sub?.planName || state.limits?.activePlanId
-          const expRaw = sub?.expiresAt || state.limits?.activeExpiresAt
-          const exp = expRaw ? ` (до ${formatResetAt(expRaw)})` : ''
-          planEl.textContent = `Тариф: ${name}${exp}${walletSuffix}`
-        } else {
-          planEl.textContent = state.limits
-            ? balance || 'Баланс недоступен'
-            : 'Лимиты не загружены'
-        }
-      }
-    }
-    void renderDailyActivityGrid(
-      state.history,
-      activityGridEl,
-      activityMonthsEl,
-      activityTooltipEl,
-      activityTooltipDateEl,
-      activityTooltipMetaEl
-    )
-
-    if (topUp) topUp.hidden = !isAuthed || !electron
-    accountId = isAuthed && state.profile?.id ? String(state.profile.id) : ''
-    if (fundingHint) fundingHint.hidden = !isAuthed
-    if (refreshBtn) refreshBtn.hidden = !isZipply || !electron
-    if (switchGuestBtn) switchGuestBtn.hidden = !isZipply || !electron
-    if (signOutBtn) signOutBtn.hidden = !isZipply || !electron
-    if (signInBtn) {
-      signInBtn.hidden = isAuthed
-      signInBtn.textContent = isExpired ? 'Войти снова через Zipply' : 'Войти через Zipply'
-    }
-    if (webBtn) webBtn.hidden = !electron
-
+    const name = isAuthed || isExpired
+      ? profile?.displayName || (isExpired ? 'Сессия Zipply истекла' : 'Пользователь Zipply')
+      : 'Гость'
+    get('name').textContent = name
+    get('meta').textContent = isAuthed
+      ? profile?.username ? '@' + profile.username.replace(/^@/, '') : profile?.email || 'Аккаунт Zipply'
+      : isExpired ? 'Сессия истекла' : 'Гостевой режим • свой API'
+    get('mode-badge').hidden = !isAuthed || !state.sessionOnly
+    initial.textContent = isAuthed ? (Array.from(name.trim())[0] || '').toUpperCase() : ''
+    initial.toggleAttribute('data-letter-a', /^[АA]$/.test(initial.textContent))
     syncAvatar(state)
+
+    get('telegram-alert').hidden = !(isZipply && limits?.requiresTelegramLink)
+    get('limits-card').hidden = !isZipply
+    if (isZipply) {
+      const sub = limits?.subscription
+      get('tier').textContent = sub?.planName || limits?.activePlanId || sub?.planId ||
+        (sub ? 'Подписка' : limits ? 'Кошелёк' : 'Лимиты не загружены')
+      const expiry = sub?.expiresAt || limits?.activeExpiresAt
+      get('expiry').textContent = expiryDate(expiry)
+      get('expiry').title = expiry && Number.isFinite(Date.parse(expiry)) ? new Date(expiry).toLocaleString('ru-RU') : ''
+      get('money').hidden = !isAuthed && !limits?.wallet
+      get('balance').textContent = formatWallet(limits?.wallet)
+      get('wallet-note').textContent = limits?.wallet ? 'На балансе' : 'О списаниях'
+      renderQuotas(quotas, state)
+      get('remaining').textContent = quotas.hidden ? 'Баланс и подписка' : 'Осталось'
+      get('updated').textContent = isAuthed ? limitsFreshness(state) : ''
+      get('updated').title = state.limitsFetchedAt ? new Date(state.limitsFetchedAt).toLocaleString('ru-RU') : ''
+    }
+    void updateActivity(state.history)
+
+    topUp.hidden = !isAuthed || !electron
+    refreshBtn.hidden = !isZipply || !electron
+    get('more').hidden = !isZipply || !electron
+    get('footer').hidden = isAuthed
+    signInBtn.hidden = isAuthed
+    signInBtn.textContent = isExpired ? 'Войти снова через Zipply' : 'Войти через Zipply'
+    webBtn.hidden = !electron
   }
 
   const refresh = async (): Promise<void> => {
     try {
-      const state = await loadAuthState()
-      applyState(state)
+      await loadAuthState()
     } catch {
       /* ignore */
     }
   }
 
-  refreshBtn?.addEventListener('click', async () => {
+  refreshBtn.addEventListener('click', async () => {
     if (busy) return
     setButtonsDisabled(true)
     try {
       const next = await refreshProfileAndLimits()
-      applyState(next)
       if (next.sessionStatus === 'expired') {
         showStatus('Сессия Zipply истекла. Войдите снова.', 'error')
       } else if (next.limitsStale) {
@@ -435,11 +233,11 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }
   })
 
-  webBtn?.addEventListener('click', () => {
+  webBtn.addEventListener('click', () => {
     void openZipplySessionsWeb().catch(() => showStatus('Не удалось открыть список сеансов.', 'error'))
   })
 
-  signInBtn?.addEventListener('click', async () => {
+  signInBtn.addEventListener('click', async () => {
     if (!isElectronAuthAvailable()) {
       showStatus('Вход через Zipply доступен только в приложении Zipply Desktop', 'neutral')
       return
@@ -449,7 +247,6 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     showStatus('Откройте окно браузера для входа в Zipply…', 'neutral')
     try {
       const next = await startZipplySignIn()
-      applyState(next)
       if (next.sessionStatus === 'authenticated') {
         showStatus('Вход через Zipply выполнен', 'success')
         onModeChanged?.()
@@ -463,7 +260,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }
   })
 
-  switchGuestBtn?.addEventListener('click', async () => {
+  switchGuestBtn.addEventListener('click', async () => {
     if (busy) return
     const account = accountId
     if (!await askDecision({
@@ -473,8 +270,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }) || busy || account !== accountId || root.hidden) return
     setButtonsDisabled(true)
     try {
-      const next = await enterGuestMode()
-      applyState(next)
+      await enterGuestMode()
       showStatus('Включён гостевой режим со своим API', 'success')
       onModeChanged?.()
     } catch (error) {
@@ -484,7 +280,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }
   })
 
-  signOutBtn?.addEventListener('click', async () => {
+  signOutBtn.addEventListener('click', async () => {
     if (busy) return
     const account = accountId
     if (!await askDecision({
@@ -494,8 +290,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }) || busy || account !== accountId || root.hidden) return
     setButtonsDisabled(true)
     try {
-      const next = await signOutZipply()
-      applyState(next)
+      await signOutZipply()
       showStatus('Вы вышли из аккаунта Zipply', 'neutral')
       onModeChanged?.()
     } catch (error) {
@@ -505,10 +300,7 @@ export function mountAccountSection(ctx: AccountSectionContext): AccountSectionH
     }
   })
 
-  subscribeAuthState(state => {
-    applyState(state)
-  })
-
+  subscribeAuthState(applyState)
   void refresh()
 
   return { refresh }

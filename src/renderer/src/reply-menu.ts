@@ -14,7 +14,7 @@ export function activityMenuEntry(row: HTMLElement): ContextMenuEntry {
 }
 
 export function bindReplyMenus(feed: HTMLElement): void {
-  const selector = '.chat-message-actions-assistant button[data-message-action="copy"]'
+  const selector = '.chat-message-actions-assistant button:is([data-message-action="copy"], [data-message-action="more"])'
 
   function show(trigger: HTMLButtonElement, at?: MouseEvent, start?: 'first' | 'last'): void {
     const turn = trigger.closest<HTMLElement>('.chat-turn')
@@ -42,6 +42,11 @@ export function bindReplyMenus(feed: HTMLElement): void {
     else showButtonMenu(trigger, entries, start)
   }
 
+  feed.addEventListener('click', event => {
+    if (event.defaultPrevented || !(event.target instanceof Element)) return
+    const button = event.target.closest<HTMLButtonElement>('.chat-message-actions-assistant button[data-message-action="more"]')
+    if (button) show(button)
+  })
   feed.addEventListener('keydown', event => {
     if (event.isComposing || event.defaultPrevented || !(event.target instanceof Element)) return
     const button = event.target.closest<HTMLButtonElement>(selector)

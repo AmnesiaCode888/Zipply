@@ -16,6 +16,7 @@ function initUpdateBanner(): void {
   const actionBtn = document.getElementById('update-banner-action') as HTMLButtonElement | null
   const downloadBtn = document.getElementById('update-banner-download') as HTMLButtonElement | null
   const titleEl = document.getElementById('update-banner-title')
+  const progress = banner?.querySelector<HTMLElement>('.update-progress')
   const subtitleEl = document.getElementById('update-banner-subtitle')
   const dismissBtn = document.getElementById('update-banner-dismiss') as HTMLButtonElement | null
   const dialog = document.getElementById('update-dialog') as HTMLDialogElement | null
@@ -77,11 +78,6 @@ function initUpdateBanner(): void {
     isMandatory = state.mandatory === true
     const visibleStatuses = ['available', 'downloading', 'paused', 'ready', 'installing']
     const retry = state.status === 'error' && hasDirectDownload && Boolean(version)
-    if (downloadBtn) {
-      const pause = state.status === 'downloading' && Boolean(updates.pause)
-      downloadBtn.hidden = !hasDirectDownload || (!['available', 'paused'].includes(state.status) && !retry && !pause)
-      downloadBtn.textContent = pause ? 'Пауза' : state.status === 'paused' ? 'Продолжить' : retry ? 'Повторить' : 'Скачать'
-    }
     const canShow =
       (visibleStatuses.includes(state.status) || retry) &&
       (hasDirectDownload || isValidHttpsUrl(state.releaseUrl) || state.status === 'ready') &&
@@ -96,22 +92,37 @@ function initUpdateBanner(): void {
     activeVersion = version
     banner.dataset.status = state.status
     if (dismissBtn) dismissBtn.hidden = isMandatory
+    const paused = state.status === 'paused'
+    const transferring = paused || state.status === 'downloading'
+    const ready = state.status === 'ready'
+    if (downloadBtn) {
+      const pause = state.status === 'downloading' && Boolean(updates.pause)
+      downloadBtn.hidden = !ready && !(hasDirectDownload && (state.status === 'available' || paused || retry || pause))
+      const label = ready ? (external ? 'Открыть' : 'Установить')
+        : pause ? 'Пауза' : paused ? 'Продолжить' : retry ? 'Повторить' : 'Скачать'
+      downloadBtn.textContent = label
+      downloadBtn.title = ready ? (external ? 'Открыть установщик' : 'Установить и перезапустить') : label
+      downloadBtn.setAttribute('aria-label', downloadBtn.title)
+    }
+    const percent = typeof state.progressPercent === 'number' && Number.isFinite(state.progressPercent)
+      ? Math.min(100, Math.max(0, Math.round(state.progressPercent))) : null
+    if (progress) {
+      progress.hidden = !transferring
+      progress.toggleAttribute('data-indeterminate', percent === null)
+      progress.toggleAttribute('data-complete', percent === 100)
+      progress.style.setProperty('--update-progress', String((percent ?? 0) / 100))
+    }
 
     if (retry) {
       titleEl.textContent = 'Ошибка загрузки'
       if (subtitleEl) subtitleEl.textContent = state.error || version || ''
-    } else if (state.status === 'paused') {
-      titleEl.textContent = 'Загрузка приостановлена'
-      if (subtitleEl) subtitleEl.textContent = version ?? ''
-    } else if (state.status === 'downloading') {
-      const pct = typeof state.progressPercent === 'number' ? `${state.progressPercent}%` : '…'
-      titleEl.textContent = version ? `Загрузка ${version}` : 'Загрузка обновления'
-      if (subtitleEl) subtitleEl.textContent = `Скачивается (${pct})`
-    } else if (state.status === 'ready') {
-      titleEl.textContent = version ? `Готова версия ${version}` : 'Обновление готово'
-      if (subtitleEl) subtitleEl.textContent = state.error || state.checkError || (
-        state.installMode === 'external' ? 'Нажмите, чтобы открыть установщик' : 'Нажмите, чтобы установить и перезапустить'
-      )
+    } else if (transferring || ready) {
+      titleEl.textContent = version ? `Обновление ${version}` : 'Обновление'
+      if (subtitleEl) {
+        subtitleEl.textContent = ready
+          ? state.error || state.checkError || (external ? 'Через установщик' : 'С перезапуском')
+          : percent === null ? '…' : `${percent}%`
+      }
     } else if (state.status === 'installing') {
       titleEl.textContent = 'Установка обновления…'
       if (subtitleEl) subtitleEl.textContent = 'Приложение скоро перезапустится'
@@ -128,7 +139,11 @@ function initUpdateBanner(): void {
     const validImages = (state.releaseImages ?? []).filter((src) => isValidHttpsUrl(src))
     hasDetails = Boolean(notes || validImages.length > 0)
     actionBtn.disabled = state.status === 'installing' || (!hasDetails && state.status === 'downloading' && !updates.pause)
-    actionBtn.title = [titleEl.textContent, subtitleEl?.textContent].filter(Boolean).join(' · ')
+    actionBtn.title = [
+      titleEl.textContent, paused ? 'Загрузка приостановлена' : '', subtitleEl?.textContent,
+      hasDetails ? 'Что нового' : ''
+    ].filter(Boolean).join(' · ')
+    actionBtn.setAttribute('aria-label', actionBtn.title)
 
     if (dialogTitle) {
       dialogTitle.textContent =
@@ -175,7 +190,13 @@ function initUpdateBanner(): void {
     void runUpdateAction(
       () => ({ status: currentStatus, version: activeVersion, direct: hasDirectDownload, external }),
       applyState, message => {
-        if (subtitleEl) { subtitleEl.role = 'alert'; subtitleEl.textContent = message }
+        if (progress) progress.hidden = true
+        if (subtitleEl) {
+          subtitleEl.role = 'alert'
+          subtitleEl.textContent = message
+          actionBtn.title = message
+          actionBtn.setAttribute('aria-label', message)
+        }
       }
     )
   }

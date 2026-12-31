@@ -1,3 +1,4 @@
+import { fundingIssue, type ModelQuote } from '../../shared/modelQuote'
 import { fitRejectedHistory } from '../../shared/contextHandoff'
 import { ContextCompactor } from '../agent/core/ContextCompactor'
 import type { RunJournalRecord } from '../agent/core/RunJournal'
@@ -38,10 +39,11 @@ export async function checkFunding(cfg: ChatConfig, pause: NonNullable<RunJourna
     response = await quote(cold)
   }
   if (!response.ok || !cfg.currentAccount?.()) return null
-  const result = (await response.json()) as { decision?: string; resetsAt?: number }
+  const result = (await response.json()) as Partial<ModelQuote> & { resetsAt?: number }
   if (!['ready', 'busy', 'exhausted'].includes(result.decision ?? '') || !cfg.currentAccount?.()) return null
   return {
     decision: result.decision,
+    issue: result.decision === 'exhausted' ? fundingIssue(result) : undefined,
     resetsAt: Number.isSafeInteger(result.resetsAt) ? result.resetsAt : null,
   }
 }

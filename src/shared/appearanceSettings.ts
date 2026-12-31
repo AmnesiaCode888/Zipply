@@ -1,5 +1,5 @@
 export const APPEARANCE_STORAGE_KEY = 'zipply_appearance_v1'
-export const DEFAULT_ACCENT = '#0088ff'
+export const DEFAULT_ACCENT = '#0a84ff'
 export const MIN_INTERFACE_SCALE = 80
 export const MAX_INTERFACE_SCALE = 125
 

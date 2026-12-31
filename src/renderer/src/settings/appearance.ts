@@ -49,13 +49,30 @@ function syncPixel(): void {
 }
 
 root.dataset.platform = platform
-const exampleSearch = document.getElementById('settings-example-search')
-if (exampleSearch && platform === 'darwin') exampleSearch.textContent = '⌘ K'
+if (platform === 'darwin') {
+  for (const key of document.querySelectorAll('.interface-sample kbd')) key.textContent = '⌘ K'
+}
 bindLayoutMarkers()
 applyTheme(preference('theme') ?? 'dark')
 syncPixel()
 system.addEventListener('change', resolveScheme)
 const reset = bindInterface(preference('interface'), value => save('interface', value))
+const size = document.querySelector<HTMLSelectElement>('#style-size')
+if (size) {
+  for (const step of document.querySelectorAll<HTMLButtonElement>('#settings-panel-themes [data-size-step]')) {
+    const direction = Number(step.dataset.sizeStep)
+    const sync = (): void => {
+      const next = size.selectedIndex + direction
+      step.disabled = next < 0 || next >= size.length
+    }
+    step.addEventListener('click', () => {
+      size.selectedIndex += direction
+      size.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    window.addEventListener('zipply:interface-change', sync)
+    sync()
+  }
+}
 window.addEventListener('zipply:reset-interface', () => {
   reset()
   if (save('theme', 'dark')) applyTheme('dark')

@@ -47,11 +47,11 @@ test('first-run STT onboarding prompts after unlock with GigaAM v4 recommended a
     assert.match(await recommendedOpt.textContent(), /Рекомендуется/)
     assert.match(await dialog.locator('#stt-onboarding-confirm').textContent(), /Скачать/)
 
-    await dialog.getByRole('button', { name: 'Английский' }).click()
+    await dialog.getByRole('combobox', { name: 'Язык диктовки' }).selectOption('en')
     assert.equal(await dialog.locator('[aria-checked="true"]').getAttribute('data-model-id'), 'faster-whisper-large-v3-turbo')
     await dialog.locator('select').selectOption('fr')
     assert.equal(await dialog.locator('[data-model-id="gigaam-v4"]').count(), 0)
-    await dialog.getByRole('button', { name: 'Русский' }).click()
+    await dialog.getByRole('combobox', { name: 'Язык диктовки' }).selectOption('ru')
     await dialog.locator('.stt-onboarding-more').click()
     assert.equal(await dialog.locator('[role="radio"][data-model-id="faster-whisper-large-v3-turbo"]').isVisible(), true)
 

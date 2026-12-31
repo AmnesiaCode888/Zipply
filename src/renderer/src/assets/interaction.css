@@ -4,28 +4,40 @@
 .question-limit { color: var(--text-muted); font: 400 12px/16px var(--ui); }
 .question-limit:empty, .decision-error:empty { display: none; }
 .decision-error { padding: 0 15px 10px; font: 400 13px/18px var(--ui); }
-.question-custom-input[aria-invalid="true"] + .question-limit, .decision-error { color: var(--negative); }
+.question-answer:has([aria-invalid="true"]) + .question-limit, .decision-error { color: var(--negative); }
 
 .decision-dialog {
-  color: var(--text-primary);
-  background: var(--dialog);
-  border: 0;
-  border-radius: 19px;
-  box-shadow: var(--popup-shadow);
-  max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 24px);
   box-sizing: border-box;
+  width: min(372px, 100vw - 24px);
+  padding: 18px 20px 20px;
 }
-.decision-dialog::backdrop { background: rgb(0 0 0 / 36%); }
-.decision-dialog { padding: 20px; width: min(372px, 100vw - 24px); }
-.decision-dialog h2 { font: 600 16px/21px var(--ui); letter-spacing: -.27px; margin: 0; overflow-wrap: anywhere; }
-.decision-dialog p { font: 400 13px/18px var(--ui); color: var(--text-secondary); margin: 10px 0 0; }
-.decision-dialog code { margin-top: 10px; padding: 7px 10px; border-radius: 8px; background: var(--hover-fill); display: block; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
-.decision-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; margin-top: 18px; }
-.decision-dialog button { min-height: 30px; border-radius: 9px; background: var(--active-fill); color: var(--text-primary); border: 0; padding: 5px 13px; font: 500 13px/18px var(--ui); }
-.decision-dialog .decision-allow { background: var(--button-fill); color: var(--accent-text); }
-.decision-dialog .decision-danger { background: light-dark(#c22723,#c82b27); color: white; }
-.decision-dialog button:hover { filter: brightness(1.09); }
+.decision-dialog h2 {
+  margin: 0 1px;
+  overflow-wrap: anywhere;
+}
+.decision-dialog p {
+  margin: 9px 1px 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font: 400 14px/21px var(--ui);
+  letter-spacing: -.13px;
+  color: light-dark(var(--text-secondary), #bdbdbd);
+}
+.decision-dialog code {
+  display: block;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--modal-inset);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.decision-dialog footer {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 25px;
+}
 .decision-dialog:has(.decision-paths) { width: min(440px, 100vw - 24px); }
 .decision-dialog .decision-paths {
   border-radius: 9px;
@@ -40,8 +52,22 @@
 }
 .decision-paths li { overflow-wrap: anywhere; white-space: pre-wrap; padding: 4px 0; unicode-bidi: isolate; }
 .decision-paths li + li { box-shadow: inset 0 var(--pixel) var(--outline); }
-.shortcuts-dialog dl { display: grid; grid-template-columns: 1fr max-content; gap: 8px; font: 400 13px/18px var(--ui); }
-.shortcuts-dialog dd { text-align: end; margin: 0; color: var(--text-secondary); font-weight: 500; }
+.shortcuts-dialog dl {
+  display: grid;
+  grid-template-columns: 1fr max-content;
+  align-items: center;
+  gap: 9px;
+  font: 400 13px/18px var(--ui);
+}
+.shortcuts-dialog dd { display: flex; justify-content: flex-end; gap: 4px; margin: 0; }
+.shortcuts-dialog kbd {
+  min-width: 24px;
+  padding: 2px 0;
+  background: var(--modal-control);
+  border-radius: 7px;
+  text-align: center;
+  font: 500 13px/20px var(--ui);
+}
 .handoff-choice {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -51,6 +77,7 @@
   padding: 2px;
 }
 .handoff-choice button {
+  border: 0;
   padding: 4px 6px;
   background: transparent;
   color: var(--text-primary);

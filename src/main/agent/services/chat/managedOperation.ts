@@ -22,7 +22,7 @@ export class ManagedOperation {
 
   private key = randomUUID()
 
-  constructor(private readonly config: ChatConfig) {
+  constructor(private readonly config: ChatConfig, private readonly abortSignal?: AbortSignal) {
     // Background work shares a serialized queue and must not block it for an hour.
     this.admissionRecovery = new GatewayRecovery(config.backgroundRequest ? undefined :
       new ReconnectWindow(() => config.onOperationPending?.(!!config.recoverSummary), config.currentAccount))
@@ -46,11 +46,16 @@ export class ManagedOperation {
   get pending(): boolean { return this.inFlight }
   get recovery(): GatewayRecovery { return this.replacementRecovery ?? this.admissionRecovery }
 
-  private async checkpoint(key: string | null): Promise<void> {
-    if (this.config.backgroundRequest) return
+  private async checkpoint(key: string | null, reconnect = true): Promise<void> {
+    const save = this.config.trackOperation
+    if (this.config.backgroundRequest || !save) return
     try {
-      await this.config.trackOperation?.(key)
+      // The stream idle timer cannot turn a disk outage into a permanent
+      // failure. Recheck the request deadline before dispatching below.
+      if (reconnect && this.automaticRetries && this.reconnect) await this.reconnect.journal(() => save(key), this.abortSignal)
+      else await save(key)
     } catch (error) {
+      if ((error as { permanent?: boolean } | null)?.permanent) throw error
       throw Object.assign(new Error('Не удалось сохранить состояние запроса.', { cause: error }), { permanent: true })
     }
   }
@@ -79,18 +84,26 @@ export class ManagedOperation {
       throw error
     }
     this.inFlight = true
-    const response = await send()
+    let response: Response
+    try {
+      response = await send()
+    } catch (error) {
+      // Only the authenticated transport knows that token refresh failed
+      // before dispatch. Ordinary network errors keep the original key.
+      if ((error as { beforeDispatch?: boolean } | null)?.beforeDispatch) await this.declined()
+      throw error
+    }
     this.operationId = response.headers.get('x-operation-id') ?? undefined
-    // These are explicit refusals. Clear the key before waiting
-    // for Retry-After, so a restart never polls an unadmitted request.
-    if ([400, 401, 402, 403, 404, 413, 422, 429].includes(response.status)) await this.declined()
+    // ChatService reads 402/429 before clearing the key so a disk failure
+    // cannot hide an exhausted limit behind a long reconnect.
+    if ([400, 401, 403, 404, 413, 422].includes(response.status)) await this.declined()
     return response
   }
 
-  async declined(): Promise<void> {
+  async declined(reconnect = true): Promise<void> {
     if (!this.inFlight) return
     this.inFlight = false
-    await this.checkpoint(null)
+    await this.checkpoint(null, reconnect)
   }
 
   // The gateway confirms that every attempted route rejected the request and
@@ -113,11 +126,14 @@ export class ManagedOperation {
     if (!config.requestTransport) {
       throw Object.assign(new Error('Войдите в Zipply, чтобы проверить предыдущий запрос.'), { permanent: true })
     }
-    if (!config.backgroundRequest && !config.recoverSummary && prefix) await config.beforeOperationRecovery?.()
+    if (!config.backgroundRequest && !config.recoverSummary && prefix && config.beforeOperationRecovery) {
+      if (this.automaticRetries && this.reconnect) await this.reconnect.journal(config.beforeOperationRecovery, signal)
+      else await config.beforeOperationRecovery()
+    }
     const prior = await checkOperation(config.requestTransport, config.baseUrl || ZIPPLY_CODE_API_BASE_URL,
       this.key, signal ?? new AbortController().signal, undefined, {
         turns: !!(config.turnRecovery && config.trackOperation && !config.recoverSummary && !config.backgroundRequest),
-        recovery: this.recovery
+        recovery: this.recovery, live: this.automaticRetries
       })
     if (config.currentAccount?.() === false) throw Object.assign(new Error('Аккаунт изменился. Восстановление остановлено.'), {permanent:true})
     if (!prior) {
@@ -136,7 +152,8 @@ export class ManagedOperation {
     if (prior.status === 'released') {
       // Keep the key for verification on resume. Only restartDeclined clears it
       // when the live request actually takes a proven safe replacement.
-      const noDebit = prior.charge_nano === 0 && typeof prior.settled === 'number' && prior.settled > 0
+      const noDebit = prior.charge_nano === 0 && typeof prior.settled === 'number' &&
+        Number.isSafeInteger(prior.settled) && prior.settled > 0
       const delay = prior.retryAfterMs ?? 0
       const safe = prior.retrySafe === true && noDebit &&
         (prior.next_action === undefined || prior.next_action === 'retry_after') &&

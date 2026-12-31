@@ -1,0 +1,89 @@
+#settings-panel-providers .settings-segments { flex-wrap: nowrap; }
+#settings-panel-providers #settings-provider-source { inline-size: auto; }
+
+#settings-router-base-url-row .settings-row-desc { display: block; }
+#settings-router-base-url,
+#settings-panel-providers .settings-api-format .settings-segments { flex-basis: max(64%, 318px); }
+#settings-router-base-url-row .settings-row-info,
+#settings-panel-providers .settings-api-format .settings-row-info { min-width: max-content; }
+
+/* Some providers support only one API format. */
+#settings-panel-providers .settings-api-format .settings-segments:not(:has(:enabled ~ :enabled)) {
+  flex-basis: auto;
+  justify-content: flex-end;
+  background: none;
+  padding: 0;
+  & .settings-segment {
+    flex: none;
+    background: none;
+    box-shadow: none;
+    padding-inline: 0;
+    cursor: default;
+  }
+}
+
+#settings-router-preset-row .settings-row-info { min-width: 0; }
+#settings-panel-providers .zipply-select {
+  inline-size: min(58%, 292px);
+  max-inline-size: 100%;
+}
+
+#settings-panel-providers :is(.settings-model-custom-wrap, .settings-model-meta) {
+  flex-basis: 100%;
+  margin: 0;
+  min-width: 0;
+}
+
+#settings-panel-providers .settings-model-meta {
+  background: none;
+  padding: 0;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+#settings-panel-providers .settings-model-meta-tags { flex: none; max-inline-size: 40%; }
+#settings-panel-providers .settings-model-meta-desc { font-size: 12.5px; text-wrap: pretty; }
+#settings-panel-providers .settings-ctx-badge {
+  background: var(--hover-fill);
+  font-weight: 400;
+}
+
+#settings-panel-providers .settings-secret-wrap .settings-input {
+  padding-inline-end: 88px;
+  text-overflow: ellipsis;
+}
+#settings-panel-providers .settings-secret-toggle { background: none; }
+#settings-panel-providers .settings-provider-import:has(button[hidden]) { display: none; }
+#settings-guest-import-hint { flex: 1 1 190px; margin: 0; text-wrap: balance; }
+#settings-models-reset {
+  align-self: flex-start;
+  color: var(--accent-ink);
+  background: none;
+  box-shadow: none;
+  padding: 5px 0;
+  margin-bottom: 10px;
+  text-align: left;
+}
+
+@container settings-main (max-width: 500px) {
+  #settings-panel-providers .settings-api-format .settings-segments:has(:enabled ~ :enabled),
+  #settings-router-base-url {
+    flex-basis: 100%;
+  }
+  #settings-panel-providers .settings-api-format .settings-segments { width: auto; }
+  #settings-router-base-url-row .settings-row-desc { display: inline; margin-inline-start: 4px; }
+  #settings-panel-providers .settings-api-format .settings-segment { padding-inline: 5px; }
+  #settings-panel-providers .settings-model-select { inline-size: 100%; }
+  #settings-panel-providers .settings-model-select .zipply-select-trigger {
+    justify-content: space-between;
+    background: var(--prefs-field, var(--editor));
+    padding-inline: 10px;
+  }
+}
+
+@container settings-main (max-width: 380px) {
+  #settings-provider-zipply-info .settings-row-info { flex-basis: 100%; }
+  #settings-panel-providers .settings-api-format .settings-segment span { display: none; }
+  #settings-guest-import-models { width: 100%; }
+}

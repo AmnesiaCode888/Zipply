@@ -1,4 +1,6 @@
+import { NativeAccessView } from './nativeAccessView'
 import { measure, taskContext } from './PerformanceSamples'
+import { withAbort } from './withAbort'
 import * as crypto from 'crypto'
 import { EventEmitter } from 'events'
 import * as fs from 'fs/promises'
@@ -22,7 +24,7 @@ import {
   type ZipplyUserProfile
 } from '../../shared/auth'
 import type { AppStorage } from './AppStorage'
-import type { SecretStore } from './SecretStore'
+import type { ConnectionSecrets } from './SecretStore'
 import { buildZipplyClientHeaders } from '../../shared/telemetry'
 
 const OAUTH_TOKENS_SECRET_KEY = 'zipply_oauth_tokens_v1'
@@ -78,7 +80,7 @@ export class ZipplyAuthExpiredError extends Error {
 
 export interface ZipplyAuthServiceDeps {
   userDataDir: string
-  secrets: Pick<SecretStore, 'get' | 'set'>
+  secrets: ConnectionSecrets
   storage: Pick<AppStorage, 'get' | 'set'>
   openExternal: (url: string) => Promise<void>
   focusWindow?: () => void
@@ -144,6 +146,9 @@ export class ZipplyAuthService extends EventEmitter {
   private signInAttempt = 0
   private profileRefreshPromise: Promise<void> | null = null
   private historyRefreshPromise: Promise<void> | null = null
+  private accessView = new NativeAccessView()
+  private nativeRecheck?: NodeJS.Timeout
+  private limitsRequestOrder = 0
   private limitsRefreshPromise: Promise<ZipplyLimitsSnapshot | null> | null = null
   private avatarWrites = Promise.resolve()
   private refreshPromise: Promise<string> | null = null
@@ -160,7 +165,8 @@ export class ZipplyAuthService extends EventEmitter {
     this.avatarMetaPath = path.join(deps.userDataDir, 'oauth-avatar.meta.json')
 
     const tokens = this.readTokens()
-    const saved = this.readCache()
+    // An inaccessible keyring may still own the on-disk profile and avatar.
+    const saved: AuthCachePayload = deps.secrets.sessionOnly ? {} : this.readCache()
     const cache: AuthCachePayload = tokens ? saved : { authMode: saved.authMode }
     const authMode: AuthMode = tokens
       ? 'zipply'
@@ -176,13 +182,14 @@ export class ZipplyAuthService extends EventEmitter {
     this.cachedState = {
       authMode,
       sessionStatus,
+      ...(deps.secrets.sessionOnly && { sessionOnly: true }),
       profile: cache.profile ?? null,
       avatarVersion: typeof cache.avatarVersion === 'number' ? cache.avatarVersion : 0,
-      limits: cache.limits ?? null,
+      limits: cache.limits ? { ...cache.limits, native: undefined } : null,
       limitsFetchedAt: cache.limits && Number.isSafeInteger(cache.limitsFetchedAt) ? cache.limitsFetchedAt : null,
       limitsStale: !!cache.limits,
       history: cache.history ?? null,
-      models: Array.isArray(cache.models) ? normalizeCodeModelsResponse({ data: cache.models }) : [],
+      models: Array.isArray(cache.models) ? normalizeCodeModelsResponse({ data: cache.models }).filter(model => !model.native_limit) : [],
       modelsFetchedAt: typeof cache.modelsFetchedAt === 'number' ? cache.modelsFetchedAt : null,
       lastError: null
     }
@@ -275,6 +282,7 @@ export class ZipplyAuthService extends EventEmitter {
     const profile = this.cachedState.profile
     if (!profile?.id || !profile.avatarUrl || !this.hasTokens() || this.cachedState.authMode !== 'zipply') return null
     if (this.cachedAvatar) return this.cachedAvatar.profileId === profile.id ? this.cachedAvatar : null
+    if (this.deps.secrets.sessionOnly) return null
     const version = this.cachedState.avatarVersion
     const writes = this.avatarWrites
     try {
@@ -324,10 +332,7 @@ export class ZipplyAuthService extends EventEmitter {
     }
   }
 
-  public async startDeviceSignIn(): Promise<ZipplyAuthState> {
-    this.cancelSignIn()
-    const controller = new AbortController()
-    this.pendingDeviceAbort = controller
+  private async requestDeviceCode(signal: AbortSignal) {
     const initRes = await this.fetchFn(`${this.apiBaseUrl}/api/oauth/device/code`, {
       method: 'POST',
       headers: {
@@ -338,10 +343,9 @@ export class ZipplyAuthService extends EventEmitter {
         client_id: ZIPPLY_OAUTH_CLIENT_ID,
         scope: ZIPPLY_OAUTH_SCOPES
       }),
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
+      signal: AbortSignal.any([signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
     })
     if (!initRes.ok) {
-      this.pendingDeviceAbort = null
       throw new Error(`Не удалось запросить код входа (HTTP ${initRes.status}).`)
     }
     const initData = (await initRes.json()) as {
@@ -353,26 +357,33 @@ export class ZipplyAuthService extends EventEmitter {
       interval?: number
     }
     if (!initData.device_code || !initData.user_code) {
-      this.pendingDeviceAbort = null
       throw new Error('Сервер не вернул код подтверждения.')
     }
-    const expiresInMs = Math.max(60, Number(initData.expires_in) || 600) * 1000
-    const expiresAt = Date.now() + expiresInMs
-    let pollIntervalMs = Math.max(2, Number(initData.interval) || 3) * 1000
-    const verificationUri = initData.verification_uri_complete || initData.verification_uri || `${this.authorizeUiUrl.replace(/\/oauth\/authorize$/, '')}/#device`
+    return {
+      deviceCode: initData.device_code,
+      userCode: initData.user_code,
+      expiresAt: Date.now() + Math.max(60, Number(initData.expires_in) || 600) * 1000,
+      intervalMs: Math.max(2, Number(initData.interval) || 3) * 1000,
+      verificationUri: initData.verification_uri_complete || initData.verification_uri || `${this.authorizeUiUrl.replace(/\/oauth\/authorize$/, '')}/#device`
+    }
+  }
 
-    this.updateState({
-      sessionStatus: 'authorizing',
-      lastError: null,
-      deviceFlow: {
-        userCode: initData.user_code,
-        verificationUri,
-        expiresAt
-      }
-    })
-    void this.deps.openExternal(verificationUri).catch(() => {})
+  public async startDeviceSignIn(): Promise<ZipplyAuthState> {
+    this.cancelSignIn()
+    const controller = new AbortController()
+    this.pendingDeviceAbort = controller
 
     try {
+      const { deviceCode, userCode, expiresAt, verificationUri, intervalMs } = await this.requestDeviceCode(controller.signal)
+      if (controller.signal.aborted) throw new Error('Авторизация отменена.')
+      let pollIntervalMs = intervalMs
+      this.updateState({
+        sessionStatus: 'authorizing',
+        lastError: null,
+        deviceFlow: { userCode, verificationUri, expiresAt }
+      })
+      void this.deps.openExternal(verificationUri).catch(() => {})
+
       while (Date.now() < expiresAt) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => {
@@ -402,7 +413,7 @@ export class ZipplyAuthService extends EventEmitter {
             },
             body: JSON.stringify({
               grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-              device_code: initData.device_code,
+              device_code: deviceCode,
               client_id: ZIPPLY_OAUTH_CLIENT_ID
             }),
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)])
@@ -427,13 +438,13 @@ export class ZipplyAuthService extends EventEmitter {
           if (controller.signal.aborted) throw new Error('Авторизация отменена.')
           await this.resetAccount()
           if (controller.signal.aborted) throw new Error('Авторизация отменена.')
-          this.pendingDeviceAbort = null
           this.writeTokens({
             accessToken: tokenBody.access_token,
             refreshToken: tokenBody.refresh_token,
             expiresAt: Date.now() + Math.max(60, Number(tokenBody.expires_in) || 3600) * 1000,
             scope: tokenBody.scope || ZIPPLY_OAUTH_SCOPES
           })
+          this.pendingDeviceAbort = null
           this.updateState({
             authMode: 'zipply',
             sessionStatus: 'authenticated',
@@ -453,10 +464,10 @@ export class ZipplyAuthService extends EventEmitter {
         if (tokenBody.error === 'access_denied') {
           throw new Error('Вход по коду отклонён в браузере.')
         }
-        if (tokenBody.error === 'expired_token') {
+        if (tokenBody.error === 'expired_token' || tokenBody.error === 'invalid_grant') {
           throw new Error('Срок действия кода истёк. Попробуйте снова.')
         }
-        throw new Error(`Ошибка входа по коду (${tokenBody.error || tokenRes.status}).`)
+        throw new Error(`Ошибка входа по коду (HTTP ${tokenRes.status}).`)
       }
       throw new Error('Срок действия кода истёк. Попробуйте снова.')
     } catch (error) {
@@ -573,6 +584,8 @@ export class ZipplyAuthService extends EventEmitter {
 
   private invalidateSession(): void {
     this.sessionEpoch++
+    clearTimeout(this.nativeRecheck)
+    this.accessView = new NativeAccessView()
     this.refreshPromise = null
     this.modelsRefreshPromise = null
     this.profileRefreshPromise = null
@@ -650,6 +663,7 @@ export class ZipplyAuthService extends EventEmitter {
 
     const run = (async (): Promise<string> => {
       const discovery = await this.getDiscovery()
+      if (epoch !== this.sessionEpoch) throw new ZipplyAuthExpiredError()
       const body = new URLSearchParams({
         grant_type: 'refresh_token',
         client_id: ZIPPLY_OAUTH_CLIENT_ID,
@@ -712,8 +726,17 @@ export class ZipplyAuthService extends EventEmitter {
 
   public createAuthorizedFetch(): typeof fetch {
     const trusted = new URL(this.apiBaseUrl)
+    // A queued retry must stay with the session that created the transport.
+    const epoch = this.sessionEpoch
+    const owner = this.cachedState.profile?.id
+    const mode = this.cachedState.authMode
     return async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
-      const epoch = this.sessionEpoch
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+      const checkSession = (): void => {
+        signal?.throwIfAborted()
+        if (epoch !== this.sessionEpoch || mode !== this.cachedState.authMode ||
+            (owner && owner !== this.cachedState.profile?.id)) throw new ZipplyAuthExpiredError()
+      }
       const initialRawUrl = typeof input === 'string'
         ? input
         : input instanceof URL
@@ -725,6 +748,7 @@ export class ZipplyAuthService extends EventEmitter {
         let currentUrl = targetUrl
         const manualRedirect = init?.redirect === 'manual'
         for (let hop = 0; hop <= 3; hop++) {
+          if (hop) checkSession()
           const headers = new Headers(init?.headers)
           headers.set('Authorization', `Bearer ${token}`)
           if (this.deps.appVersion) {
@@ -779,14 +803,27 @@ export class ZipplyAuthService extends EventEmitter {
         throw new Error('Слишком много перенаправлений при авторизованном запросе.')
       }
 
-      const token = await this.getValidAccessToken()
-      const response = await sendWithToken(token)
-      if (response.status !== 401 || init?.signal?.aborted) {
-        return response
+      let rejectedToken: string | undefined
+      for (;;) {
+        let token: string
+        try {
+          checkSession()
+          const pending = rejectedToken === undefined ? this.getValidAccessToken() : this.refreshSession(rejectedToken)
+          // Other requests may still need the same token rotation after Stop.
+          token = await (signal ? withAbort(pending, signal) : pending)
+          checkSession()
+        } catch (error) {
+          signal?.throwIfAborted()
+          // The generation has either never left the client or was refused
+          // with 401. Only token failures are safe to retry without a lookup.
+          const failure = error instanceof Error && Object.isExtensible(error) ? error : new Error(String(error), { cause: error })
+          throw Object.assign(failure, { beforeDispatch: true })
+        }
+        const response = await sendWithToken(token)
+        if (response.status !== 401 || rejectedToken !== undefined || signal?.aborted) return response
+        void response.body?.cancel().catch(() => {})
+        rejectedToken = token
       }
-      if (epoch !== this.sessionEpoch) throw new ZipplyAuthExpiredError()
-      const refreshed = await this.refreshSession(token)
-      return sendWithToken(refreshed)
     }
   }
 
@@ -798,15 +835,30 @@ export class ZipplyAuthService extends EventEmitter {
     const run = !options.force && this.limitsRefreshPromise
       ? this.limitsRefreshPromise
       : this.fetchLimits().catch(() => null)
+    if (run !== this.limitsRefreshPromise) this.limitsRequestOrder = this.accessView.begin()
+    const order = this.limitsRequestOrder
     this.limitsRefreshPromise = run
     const limits = await run
     if (this.limitsRefreshPromise === run && epoch === this.sessionEpoch) {
       this.limitsRefreshPromise = null
-      this.updateState(limits
-        ? { limits, limitsFetchedAt: Date.now(), limitsStale: false }
-        : { limitsStale: true })
+      if (limits) {
+        const patch = this.accessView.limits(order, limits, this.cachedState)
+        this.updateState({ ...patch, limitsFetchedAt: Date.now(), limitsStale: false })
+        if (patch.modelsFetchedAt === null) void this.refreshMissingModels(epoch)
+      } else this.updateState({ limitsStale: true })
     }
     return this.getState()
+  }
+
+  private async refreshMissingModels(epoch: number) {
+    // Let an existing catalog load finish before scheduling at most one
+    // extra fetch for a grant that was absent from its older snapshot.
+    if (this.modelsRefreshPromise) await this.modelsRefreshPromise.catch(() => {})
+    if (epoch !== this.sessionEpoch) return
+    const { limits, models } = this.cachedState
+    if (limits?.native?.some(row => !models.some(model => model.id === row.id))) {
+      await this.refreshModels({ force: true }).catch(() => {})
+    }
   }
 
   private async fetchLimits(): Promise<ZipplyLimitsSnapshot | null> {
@@ -879,6 +931,7 @@ export class ZipplyAuthService extends EventEmitter {
       return this.getState()
     }
     if (this.modelsRefreshPromise) return this.modelsRefreshPromise
+    const order = this.accessView.begin()
 
     const run = (async (): Promise<ZipplyAuthState> => {
       const authedFetch = this.createAuthorizedFetch()
@@ -893,7 +946,7 @@ export class ZipplyAuthService extends EventEmitter {
       const list = Array.isArray(payload) ? payload : payload?.data
       if (epoch === this.sessionEpoch && (models.length > 0 || (Array.isArray(list) && list.length === 0))) {
         this.supportsTurns = (payload as {recovery?: string})?.recovery === 'turn-v2'
-        this.updateState({ models, modelsFetchedAt: Date.now(), lastError: null })
+        this.updateState({ ...this.accessView.catalog(order, models, this.cachedState), lastError: null })
       }
       return this.getState()
     })()
@@ -925,8 +978,10 @@ export class ZipplyAuthService extends EventEmitter {
   public dispose(): void {
     this.disposed = true
     clearTimeout(this.stopRetry)
+    clearTimeout(this.nativeRecheck)
     this.sessionEpoch++
     this.cancelSignIn()
+    if (this.deps.secrets.sessionOnly) this.clearTokens()
   }
 
   private async readJsonSafely<T>(res: Response, label: string): Promise<T | null> {
@@ -981,6 +1036,7 @@ export class ZipplyAuthService extends EventEmitter {
       if (this.cachedAvatar?.profileId === profileId && this.cachedAvatar.mimeType === mimeType &&
           Buffer.from(this.cachedAvatar.bytes).equals(bytes)) return false
       this.cachedAvatar = { profileId, bytes, mimeType }
+      if (this.deps.secrets.sessionOnly) return true
       const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
       this.avatarWrites = this.avatarWrites.then(async () => {
         await fs.mkdir(path.dirname(this.avatarBinPath), { recursive: true })
@@ -997,6 +1053,7 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   private async hasAvatarCacheFiles(): Promise<boolean> {
+    if (this.deps.secrets.sessionOnly) return false
     try {
       await fs.access(this.avatarBinPath)
       return true
@@ -1007,6 +1064,7 @@ export class ZipplyAuthService extends EventEmitter {
 
   private async clearAvatarCache(): Promise<void> {
     this.cachedAvatar = null
+    if (this.deps.secrets.sessionOnly) return
     this.avatarWrites = this.avatarWrites.then(async () => {
       await Promise.allSettled([fs.unlink(this.avatarBinPath), fs.unlink(this.avatarMetaPath)])
     })
@@ -1171,7 +1229,11 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   private writeTokens(tokens: StoredOAuthTokens): void {
-    this.deps.secrets.set(OAUTH_TOKENS_SECRET_KEY, JSON.stringify(tokens))
+    try {
+      this.deps.secrets.set(OAUTH_TOKENS_SECRET_KEY, JSON.stringify(tokens))
+    } catch {
+      throw new Error('Не удалось сохранить сессию Zipply.')
+    }
   }
 
   private clearTokens(): void {
@@ -1190,22 +1252,41 @@ export class ZipplyAuthService extends EventEmitter {
   }
 
   private writeCache(state: ZipplyAuthState): void {
+    if (this.deps.secrets.sessionOnly) return
     const payload: AuthCachePayload = {
       authMode: state.authMode,
       profile: state.profile,
       avatarVersion: state.avatarVersion,
-      limits: state.limits,
+      limits: state.limits ? { ...state.limits, native: undefined } : null,
       limitsFetchedAt: state.limitsFetchedAt,
       history: state.history ?? null,
-      models: state.models,
+      models: state.models.filter(model => !model.native_limit),
       turnRecovery: this.supportsTurns,
-      modelsFetchedAt: state.modelsFetchedAt
+      modelsFetchedAt: state.models.some(model => model.native_limit) ? null : state.modelsFetchedAt
     }
     try { this.deps.storage.set(AUTH_CACHE_STORAGE_KEY, JSON.stringify(payload)) } catch {}
   }
 
+  // A server-side pause can expire while the picker or account panel is open.
+  // Refresh once, without resending the turn or assuming the GPU came back.
+  private scheduleNativeRecheck(): void {
+    clearTimeout(this.nativeRecheck)
+    if (this.disposed || !this.hasTokens()) return
+    const now = Date.now()
+    const resumes = this.cachedState.models.flatMap(model => {
+      const ms = !model.is_available && model.native_limit && model.resume_at_utc ? Date.parse(model.resume_at_utc) : 0
+      return ms > now && ms - now <= 86400000 ? [ms] : []
+    })
+    if (!resumes.length) return
+    const epoch = this.sessionEpoch
+    this.nativeRecheck = setTimeout(() => {
+      if (!this.disposed && epoch === this.sessionEpoch) void this.refreshModels({ force: true }).catch(() => {})
+    }, Math.min(...resumes) - now + 250).unref()
+  }
+
   private updateState(patch: Partial<ZipplyAuthState>): void {
     this.cachedState = { ...this.cachedState, ...patch }
+    if (patch.models) this.scheduleNativeRecheck()
     if (patch.profile === null) this.supportsTurns = false
     if (patch.profile) void this.flushStops()
     this.writeCache(this.cachedState)

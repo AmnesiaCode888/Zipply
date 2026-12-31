@@ -4,15 +4,22 @@ import { closeAllSettingsDropdowns, hideSecrets } from './settings-controls'
  * edits local and serialize mutations that replace a provider profile. */
 export function bindProviderEdits(root: HTMLElement, save: HTMLButtonElement | null) {
   const panel = root.querySelector<HTMLElement>('#settings-panel-providers')
-  const controls = panel?.querySelectorAll<HTMLElement>('.settings-card, [data-setting="authMode"]')
+  const controls = panel?.querySelectorAll<HTMLElement>('.settings-card')
   let pending = false
   let dirty = false
   let generation = 0
   let origin: HTMLElement | null = null
 
-  panel?.addEventListener('input', () => { dirty = true })
+  const setDirty = (value: boolean): void => {
+    dirty = value
+    if (save) save.dataset.dirty = String(value)
+  }
+  panel?.addEventListener('input', () => setDirty(true))
   panel?.addEventListener('click', event => {
-    if ((event.target as Element)?.closest('[role="radio"],[role="option"]')) dirty = true
+    const option = (event.target as Element)?.closest('[role="radio"],[role="option"]')
+    if (option && !['aria-disabled', 'aria-checked', 'aria-selected'].some(attr => option.getAttribute(attr) === 'true')) {
+      setDirty(true)
+    }
   }, true)
   const lock = (busy: boolean): void => {
     pending = busy
@@ -25,10 +32,10 @@ export function bindProviderEdits(root: HTMLElement, save: HTMLButtonElement | n
     get pending() { return pending },
     get dirty() { return dirty },
     get generation() { return generation },
-    reset() { dirty = false },
+    reset() { setDirty(false) },
     discard() {
       generation++
-      dirty = false
+      setDirty(false)
       origin = null
       hideSecrets(root)
       root.querySelectorAll<HTMLInputElement>('.settings-secret-wrap input').forEach(input => { input.value = '' })

@@ -139,3 +139,20 @@ test('paused funding after cache expiry shortens a large cold preview without bu
   assert.equal(await checkFunding(f.cfg, pause), null)
   assert.equal(requests.length, 2)
 })
+
+test('funding checks distinguish wallet and subscription pauses without relying on rounded cash', async () => {
+  const { checkFunding } = load('src/main/services/FundingCheck.ts')
+  const f = setup('funding')
+  const pause = { owner: 'funding', payload: '{}' }
+  for (const [fields, issue] of [
+    [{ hasWalletBalance: true, included: true }, 'insufficient'],
+    [{ cash: 1, included: false }, 'insufficient'],
+    [{ hasWalletBalance: false, included: false }, 'empty'],
+    [{ hasWalletBalance: false, included: true }, 'limit'],
+    [{ decision: 'busy', hasWalletBalance: true }, undefined],
+    [{ decision: 'ready', hasWalletBalance: true }, undefined],
+  ]) {
+    f.cfg.requestTransport = async () => Response.json({ decision: 'exhausted', cash: 0, ...fields })
+    assert.equal((await checkFunding(f.cfg, pause)).issue, issue)
+  }
+})

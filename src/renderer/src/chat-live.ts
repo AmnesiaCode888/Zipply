@@ -8,6 +8,7 @@ import { getCachedAuthState } from './services/authService'
 import { watchFunding } from './services/fundingPause'
 import { showPlanSnapshot } from './agent-plan'
 import { formatDisplayErrorMessage } from '../../shared/apiError'
+import { reservedNativeId } from '../../shared/native'
 import { chooseHistory, selectedModel } from './model-handoff'
 import { resolveHistorySnapshots } from '../../shared/historySnapshots'
 import { isSubagentActiveStatus } from '../../shared/subagents'
@@ -196,6 +197,15 @@ const TOOL_STATUS: ReadonlyMap<string, string> = new Map([
   ['tool_search', 'Ищет инструменты MCP…']
 ])
 
+// Background updates from a subagent or a preview can arrive while the
+// primary operation is still offline.
+const OPERATION_PROGRESS = new Set<AgentEvent['type']>([
+  'context_status', 'native_queue', 'token', 'reasoning', 'round_end', 'steer_applied',
+  'tool_call_stream', 'tool_start', 'tool_result', 'stage_start', 'stage_rewrite',
+  'assistant_message', 'assistant_commentary', 'assistant_attachments', 'answer_committed',
+  'approval_request', 'question_request', 'history', 'plan_progress'
+])
+
 function resolveToolStatus(toolName: string): string {
   if (toolName.startsWith('mcp__')) return 'Выполняет MCP…'
   return TOOL_STATUS.get(toolName) ?? 'Работает…'
@@ -300,7 +310,7 @@ export function startLiveTurn({
   const recentSlowPhrases = new Set<string>()
   let heartbeatTimer: number | undefined
   let livePhaseHint = 'Думает…'
-  let checkingOperation = false
+  let operationWait: string | undefined
   const animations: Promise<unknown>[] = []
   let settled = false
   let started = false
@@ -378,8 +388,8 @@ export function startLiveTurn({
       setChatLiveStatus(sessionId, true, 'Ждёт решения…')
       return
     }
-    if (checkingOperation) {
-      setChatLiveStatus(sessionId, true, 'Переподключение…')
+    if (operationWait) {
+      setChatLiveStatus(sessionId, true, operationWait)
       return
     }
     const toolStatuses = new Set<string>()
@@ -586,15 +596,25 @@ export function startLiveTurn({
     commitCommentaryStream(roundKey)
     const stream = streams.get(roundKey)
     if (!stream) return
+    streams.delete(roundKey)
+    if (roundKey === resumedRound && stream.getText() === prefix) {
+      stream.finish()
+      return
+    }
     const text = stream.getText().trim()
     stream.discard()
-    streams.delete(roundKey)
+    pendingReplyAttachments.unshift(...streamedAttachments)
+    streamedAttachments = []
     if (text) attachCommentary(roundKey, text, targetStageId)
   }
 
   const appendErrorNotice = (message: string, topUp?: 'wallet' | 'subscription'): void => {
     failed = true
-    const clean = topUp ? 'Лимит исчерпан.' : formatDisplayErrorMessage(message)
+    const clean = topUp === 'subscription'
+      ? 'Лимит исчерпан.'
+      : topUp === 'wallet'
+        ? 'Недостаточно средств на балансе.'
+        : formatDisplayErrorMessage(message)
     if (!clean) return
     const reply = document.createElement('div')
     reply.className = 'chat-reply'
@@ -669,6 +689,17 @@ export function startLiveTurn({
       })
     })
     row.append(button)
+    if (reservedNativeId(turnModel) && !pendingOperation && !paused) {
+      const choose = document.createElement('button')
+      choose.type = 'button'
+      choose.textContent = 'Сменить модель'
+      choose.title = 'Внешняя модель использует подписку или кошелёк. Передача истории требует подтверждения.'
+      choose.onclick = () => {
+        document.querySelector<HTMLButtonElement>('.composer-model-trigger')?.click()
+        document.querySelector<HTMLButtonElement>('.model-picker-select')?.click()
+      }
+      row.append(choose)
+    }
     turn.append(row)
     if (paused) watchFunding(sessionId, requestId, row, button)
   }
@@ -754,6 +785,11 @@ export function startLiveTurn({
       receivedEvents.add(event.eventId)
     }
 
+    const reconnected = operationWait && OPERATION_PROGRESS.has(event.type)
+    if (reconnected) {
+      operationWait = undefined
+      livePhaseHint = 'Думает…'
+    }
     switch (event.type) {
       case 'subagent_update': {
         let view = subagents.get(event.agent.id)
@@ -796,17 +832,20 @@ export function startLiveTurn({
         }
         break
       }
+      case 'native_queue': {
+        const q = event.queue
+        pending?.setQueue(q?.position)
+        livePhaseHint = q ? (q.flex ? 'Flex' : 'Очередь') + ' · №' + q.position + ' · ' + q.waitSeconds + ' с'
+          : 'Думает…'
+        syncHeaderStatus()
+        break
+      }
       case 'operation_wait': {
-        checkingOperation = true
+        operationWait = 'Переподключение…'
         syncHeaderStatus()
         break
       }
       case 'context_status': {
-        if (checkingOperation) {
-          checkingOperation = false
-          livePhaseHint = 'Думает…'
-          syncHeaderStatus()
-        }
         const { estimatedTokens, promptTokens, limit, compacted } = event
         const status = { estimatedTokens, promptTokens, limit, compacted, modelId: event.modelId || turnModel || undefined }
         if (isAgentContextStatus(status)) {
@@ -1214,7 +1253,6 @@ export function startLiveTurn({
         break
       }
       case 'reasoning': {
-        checkingOperation = false
         if (event.content && streamingTools.size === 0 && runningTools.size === 0) {
           livePhaseHint = 'Думает…'
           syncHeaderStatus()
@@ -1222,7 +1260,6 @@ export function startLiveTurn({
         break
       }
       case 'steer_applied': {
-        checkingOperation = false
         finishStreams(new Date())
         endActivityGroup()
         resolvePendingApprovals('cancelled')
@@ -1234,7 +1271,6 @@ export function startLiveTurn({
       }
       case 'token': {
         if (!event.content) break
-        checkingOperation = false
         if (!measuredPaint && event.content.trim()) {
           measuredPaint = true
           if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -1290,25 +1326,16 @@ export function startLiveTurn({
       }
       case 'round_retry': {
         const retried = streams.get(event.roundId)
-        if (retried && resumedRound === event.roundId) {
-          retried.finish()
-          createReplyStream(turn, prefix, undefined, { resumeReply: retried.reply }).finish()
-          resumedRound = undefined
-        } else retried?.discard()
-        streams.delete(event.roundId)
-        commentaryStreams.get(event.roundId)?.stream.discard()
-        commentaryStreams.delete(event.roundId)
-        pendingReplyAttachments.unshift(...streamedAttachments)
-        streamedAttachments = []
+        retried?.retry(resumedRound === event.roundId ? prefix.length : 0)
+        commentaryStreams.get(event.roundId)?.stream.retry()
         clearInterruptedStreamingTools(true)
-        if (!pending && !resolveWorkingStageRecord()) pending = createWaitingCard()
+        if (!retried && !pending && !resolveWorkingStageRecord()) pending = createWaitingCard()
         resetStageWorkingStatus()
-        livePhaseHint = event.waitingForFunds ? 'Ждём завершения другого запроса…' : 'Переподключение…'
+        operationWait = event.waitingForFunds ? 'Ждём завершения другого запроса…' : 'Переподключение…'
         syncHeaderStatus()
         break
       }
       case 'round_end': {
-        checkingOperation = false
         if (event.discardDraft) {
           streams.get(event.roundId)?.discard()
           streams.delete(event.roundId)
@@ -1319,15 +1346,13 @@ export function startLiveTurn({
           clearInterruptedStreamingTools(true)
           break
         }
+        const roundKey = event.roundId || '__default__'
+        if (event.hasToolCalls) foldRoundStream(roundKey)
         prefix = ''
         resumedRound = undefined
         previewStage = undefined
         streamedAttachments = []
-        const roundKey = event.roundId || '__default__'
-        if (event.hasToolCalls) {
-          foldRoundStream(roundKey)
-          break
-        }
+        if (event.hasToolCalls) break
         if (promoteCommentaryStreamToReply(roundKey, new Date())) break
         const stream = streams.get(roundKey)
         if (!stream) break
@@ -1373,6 +1398,7 @@ export function startLiveTurn({
       default:
         break
     }
+    if (reconnected) syncHeaderStatus()
   }
 
   const launch = (): void => {
@@ -1385,6 +1411,8 @@ export function startLiveTurn({
     unsubscribe = agent.onEvent(handleEvent)
     const chatConfig = {
       ...toChatConfig(loadSettings()),
+      ...(reservedNativeId(turnModel) && document.getElementById('composer-model')?.dataset.nativeTier === 'flex'
+        ? { nativeTier: 'flex' } : {}),
       ...(planMode ? { planMode: true } : {}),
       ...(workspacePath ? { workspacePath } : {})
     }
@@ -1438,6 +1466,7 @@ export function startLiveTurn({
       if (pending) turn.append(pending.entry)
       else pending = createWaitingCard()
       resolvePendingApprovals('cancelled')
+      operationWait = undefined
       livePhaseHint = 'Учитываю поправку…'
       syncHeaderStatus()
       const steerPayload: AgentSteerPayload = workOptions?.contentParts?.length

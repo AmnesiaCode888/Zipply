@@ -123,6 +123,9 @@ export class AgentRunService {
       taskBudgetCents: _ignoredTaskBudgetCents,
       training: _ignoredTraining, trainingWorker: _ignoredWorker, onFundingPause: _ignoredPause,
       billing: _ignoredBilling,
+      native: _ignoredNative,
+      onNativeQueue: _ignoredNativeQueue,
+      nativeTier,
       overageAccount: _legacyOverage,
       authMode: _ignoredAuthMode,
       baseUrl: _ignoredBaseUrl,
@@ -184,6 +187,9 @@ export class AgentRunService {
       : []
     const runSettings: ChatConfig = { ...safeRendererSettings, ...providerConfig, trustedFolders: runTrustedFolders,
       harnessExperiments: harnessExperiments() }
+    if (runSettings.native && nativeTier === 'flex' && runSettings.native.allowFlex) {
+      runSettings.native = { ...runSettings.native, tier: 'flex' }
+    }
     if (resume?.record.taskState.planMode) runSettings.planMode = true
     if (scheduled) {
       if (runSettings.accessMode !== 'read-only') runSettings.accessMode = 'confirm'
@@ -203,8 +209,14 @@ export class AgentRunService {
     const sessionKey = typeof sessionId === 'string' && sessionId ? `${sender.id}:${sessionId}` : undefined
     const previous = this.activeControllers.get(requestKey)
     const previousSession = sessionKey ? this.activeSessionSteers.get(sessionKey) : undefined
+    // The disk journal is shared by all windows and the Telegram bridge. Only
+    // the sender that owns a run can supersede it with another one.
+    if (sessionId && this.journal && !previousSession && this.hasActiveRun(sessionId)) {
+      sender.send('agent:event', { type: 'error', requestId, message: 'Запуск этого чата ещё выполняется.' })
+      return
+    }
     const runId = `run_${randomUUID()}`
-    if (providerConfig?.authMode === 'zipply') {
+    if (providerConfig?.authMode === 'zipply' && !providerConfig.native) {
       const account = providerConfig.cacheAccount
       runSettings.billing = {
         id: runId,
@@ -222,7 +234,8 @@ export class AgentRunService {
       if (!journalReady) { startupSteers.push(entry); return }
       // appendSteer and checkpoint share the same per-session queue. The
       // matching checkpoint must commit before steer_applied is emitted.
-      void this.journal.appendSteer(sessionId, entry, runId).catch(() => {
+      const store = this.journal
+      void journalStep(() => store.appendSteer(sessionId, entry, runId)).catch(() => {
         send({ type: 'assistant_commentary', content: 'Не удалось сохранить уточнение. Проверьте его перед продолжением.' })
       })
     }
@@ -254,7 +267,7 @@ export class AgentRunService {
     const send = (agentEvent: AgentEvent): void => {
       try {
         if (isCurrent() && !sender.isDestroyed()) {
-          const topUp = agentEvent.type === 'error' && providerConfig?.authMode === 'zipply'
+          const topUp = agentEvent.type === 'error' && providerConfig?.authMode === 'zipply' && !providerConfig.native
             ? zipplyFundingFailure(agentEvent.message) : undefined
           sender.send('agent:event', { ...agentEvent, requestId, ...(fundingPaused && agentEvent.type === 'error' ? { fundingPaused: true } : {}), ...(topUp ? { topUp } : {}) })
           if (agentEvent.type === 'done') replyCompleted = true
@@ -262,6 +275,26 @@ export class AgentRunService {
       } catch {}
     }
 
+    const operationPending = (summary = false): void => send({ type: 'operation_wait', summary })
+    // Keep retries in submission order, including fire-and-forget steers.
+    // Otherwise an appliedSteerIds checkpoint can overtake its failed append.
+    let journalTail = Promise.resolve()
+    let journalRecovery: ReconnectWindow | undefined
+    const journalStep = <T>(action: () => Promise<T>, reconnect = true): Promise<T> => {
+      if (scheduled || runSettings.maxAttempts !== undefined) return action()
+      const next = journalTail.then(async () => {
+        // Quota notices and cleanup after terminal errors only need the
+        // store's short I/O retries. Never start a second hour of waiting.
+        if (!reconnect) return action()
+        // A queue of failed writes gets one recovery window, including cleanup.
+        journalRecovery ??= new ReconnectWindow(operationPending, runSettings.currentAccount)
+        const saved = await journalRecovery.journal(action, controller.signal)
+        journalRecovery = undefined
+        return saved
+      })
+      journalTail = next.then(() => {}, () => {})
+      return next
+    }
     let warnedAboutBackup = false
     const warnBackup = (): void => {
       if (warnedAboutBackup) return
@@ -334,13 +367,34 @@ export class AgentRunService {
         }
       }, {once:true})
       let record: RunJournalRecord | undefined
+      if (runSettings.native && (!journal || !sessionId || sender.id < 0)) {
+        throw new Error('Откройте сохранённый чат в приложении Zipply.')
+      }
       if (journal && sessionId) {
+        const previousRun = await journalStep(() => journal.load(sessionId))
+        let approvedTransferFrom: string | undefined
+        if (previousRun?.nativeHistory && !runSettings.native) {
+          if (scheduled || sender.id < 0) throw new Error('Перенос истории требует подтверждения в приложении.')
+          const funding = runSettings.authMode === 'zipply'
+            ? 'Будет использован лимит внешних моделей или денежный баланс Zipply.'
+            : 'Используется ваш API-ключ и баланс внешнего провайдера.'
+          const approved = await this.interactions.createConfirmAction(interactionCtx)({
+            kind: 'network', approvalPolicy: 'always',
+            command: 'Передать историю из Native внешней модели ' + runSettings.model + '?',
+            target: runSettings.model,
+            details: funding + ' Разрешение только на этот запуск и его шаги.'
+          })
+          if (!approved || !isCurrent() || runSettings.currentAccount?.() === false) {
+            throw new Error('История сохранена. Запрос внешней модели не отправлен.')
+          }
+          approvedTransferFrom = previousRun.runId
+        }
         const latestUser = (history || []).findLast(message => message?.role === 'user')
         const goal = this.extractUserText(latestUser) || settings?.taskState?.goal || ''
         const continueRequest = /^(?:продолжай|продолжи|продолжить|дальше|continue|resume)[.!\s]*$/iu.test(goal.trim())
-        const managedTurn = runSettings.authMode === 'zipply' && !scheduled && !!history?.length
+        const managedTurn = runSettings.authMode === 'zipply' && !runSettings.native && !scheduled && !!history?.length
         if (!resume && (continueRequest || managedTurn)) {
-          const prior = await journal.load(sessionId)
+          const prior = previousRun
           const previousUser = (items: AgentHistoryMessage[]) => this.extractUserText(items.findLast(m => m.role === 'user' && !m.name))
           const last = previousUser((history ?? []).slice(0, -1))
           // A resubmitted identical history can arrive through chat(), e.g.
@@ -357,7 +411,7 @@ export class AgentRunService {
             !!prior.taskState.planMode === !!runSettings.planMode) {
             if (unfinished) history = prior.history
             runSettings.taskState = prior.taskState
-            resume = { record: prior, reconciliation: await journal.reconcileDiskState(prior) }
+            resume = { record: prior, reconciliation: await journalStep(() => journal.reconcileDiskState(prior)) }
           }
         }
         const resumeInterrupted = !params.resume && !!resume && (resume.record.pendingOperation ||
@@ -372,7 +426,8 @@ export class AgentRunService {
               path.resolve(safeRendererSettings.workspacePath.trim()) !== workspacePath) || owner !== runSettings.cacheAccount || runSettings.authMode !== 'zipply' ||
             resume?.record.workspacePath !== workspacePath || resume.record.operationAccess !== runSettings.accessMode))
           throw new Error('Для продолжения восстановите исходный аккаунт, папку и режим доступа.')
-        record = await journal.startRun({
+        if (!isCurrent()) return
+        const initial = {
           runId,
           sessionId,
           requestId,
@@ -385,12 +440,18 @@ export class AgentRunService {
           history: history || [],
           resumeRunId: resumeInterrupted ? resume?.record.runId : params.resume?.record.runId,
           continuePlanRunId: !params.resume && !resumeInterrupted ? resume?.record.runId : undefined,
-          trainingOwner: providerConfig?.authMode === 'zipply' ? providerConfig.cacheAccount : undefined,
+          native: !!runSettings.native, approvedTransferFrom,
+          trainingOwner: providerConfig?.authMode === 'zipply' && !runSettings.native && !previousRun?.nativeHistory
+            ? providerConfig.cacheAccount : undefined,
           recoverCompaction: managedTurn,
           recall: runSettings.harnessExperiments?.recall,
           recoveredWrites: resume?.reconciliation.recoveredWrites
+        }
+        record = await journalStep(() => {
+          if (!isCurrent()) throw Object.assign(new Error('Запуск заменён.'), { permanent: true })
+          return journal.startRun(initial)
         })
-        if (record.trainingChat && providerConfig) {
+        if (record.trainingChat && providerConfig && !record.nativeHistory) {
           runSettings.training = trainingRecorder(providerConfig, record.trainingChat, runId)
           if (latestUser && !resume && !latestUser.name) runSettings.training?.({kind:'user',text:messageText(latestUser)})
         }
@@ -451,7 +512,7 @@ export class AgentRunService {
       if (journal && sessionId && record) {
         // Starting a resume preserves the key, even if checking its status fails.
         // This keeps the retry button tied to the current request without losing the previous charge.
-        if (record.pendingOperation || (runSettings.authMode === 'zipply' && record.partialText)) {
+        if (!runSettings.native && (record.pendingOperation || (runSettings.authMode === 'zipply' && record.partialText))) {
           if (runSettings.authMode !== 'zipply' || !runSettings.requestTransport || !runSettings.baseUrl) {
             throw new Error('Войдите в Zipply, чтобы продолжить.')
           }
@@ -480,7 +541,10 @@ export class AgentRunService {
             }
             const suffix = visible.slice(streamed.length)
             const answer: AgentHistoryMessage = { role: 'assistant', content: partial + suffix || safe }
-            await journal.updateProgress(sessionId, { history: [...record.history, answer], pendingOperation: null, partialText: null }, runId)
+            const recovered = [...record.history, answer]
+            await journalStep(() => journal.updateProgress(sessionId, {
+              history: recovered, pendingOperation: null, partialText: null
+            }, runId))
             runSettings.training?.({kind:'assistant',text:String(answer.content),status:'recovered',operation:previous.id})
             acknowledge(record.pendingOperation)
             if (suffix) send({ type: 'token', content: suffix })
@@ -517,7 +581,7 @@ export class AgentRunService {
               record.history.push(...pair)
               history = record.history
               batch.completed.push(id)
-              await journal.updateProgress(sessionId,{history,pendingBatch:batch},runId)
+              await journalStep(() => journal.updateProgress(sessionId,{history,pendingBatch:batch},runId))
             }
             if (batch?.started.some(id => !batch.completed.includes(id)))
               throw new Error('Неизвестен результат прерванной команды. Проверьте изменения перед повтором.')
@@ -553,9 +617,10 @@ export class AgentRunService {
           }
           controller.signal.throwIfAborted()
           if (runSettings.currentAccount?.() === false) throw new Error('Аккаунт изменился. Восстановление остановлено.')
-          if (!restoredTurn) await journal.updateProgress(sessionId, {
-            pendingOperation: null, compactionSummaries: record.compactionSummaries
-          }, runId)
+          if (!restoredTurn) {
+            const { compactionSummaries } = record
+            await journalStep(() => journal.updateProgress(sessionId, { pendingOperation: null, compactionSummaries }, runId))
+          }
         }
         const restored: AgentSteerPayload[] = []
         for (const steer of record.pendingSteers) {
@@ -573,7 +638,8 @@ export class AgentRunService {
         compactionSummaries: record?.compactionSummaries,
         compactionChunkTokens: record?.compactionChunkTokens,
         compactionHistoryLength: record?.compactionHistoryLength,
-        onOperationPending: summary => send({ type: 'operation_wait', summary }),
+        onOperationPending: operationPending,
+        onNativeQueue: runSettings.native ? queue => send({ type: 'native_queue', queue }) : undefined,
         resumePartialText: record?.partialText,
         resumeContext: resume
           ? (resume.reconciliation.reconciliationNote || '<system_reminder>Продолжи прерванный запуск с сохранённого состояния задачи.</system_reminder>') +
@@ -606,26 +672,26 @@ export class AgentRunService {
         },
         onFundingPause: !scheduled && journal && sessionId && runSettings.cacheAccount ? async (payload, full) => {
           if (controller.signal.aborted || runSettings.currentAccount?.() === false) return
-          await journal.updateProgress(sessionId, {
-            fundingPause: { owner:runSettings.cacheAccount!, payload, full }
-          },runId)
+          await journalStep(() => journal.updateProgress(sessionId, {
+            pendingOperation: null, fundingPause: { owner:runSettings.cacheAccount!, payload, full }
+          },runId), false)
           fundingPaused = true
         } : undefined,
-        trackOperation: journal && sessionId
+        trackOperation: journal && sessionId && !runSettings.native
           ? async pendingOperation => {
               if (pendingOperation && runSettings.currentAccount?.() === false)
-                throw new Error('Аккаунт изменился. Остановлена отправка запроса.')
+                throw Object.assign(new Error('Аккаунт изменился. Остановлена отправка запроса.'), { permanent: true })
               if (pendingOperation) fundingPaused = false
               deliveredKey = pendingOperation
               activeKey = runSettings.turnRecovery ? pendingOperation : null
-              await journal.updateProgress(sessionId, {pendingOperation,
+              await journal.updateProgress(sessionId, {pendingOperation, discardOperationDraft: pendingOperation === null,
                 operationOwner: activeKey ? runSettings.cacheAccount : undefined,
                 operationAccess: activeKey ? runSettings.accessMode : undefined}, runId)
             }
           : undefined,
         onRunCheckpoint: journal && sessionId
           ? async checkpoint => {
-              await journal.updateProgress(sessionId, checkpoint, runId)
+              await journalStep(() => journal.updateProgress(sessionId, checkpoint, runId))
               if (checkpoint.pendingOperation === null) {
                 if (checkpoint.history && !checkpoint.pendingBatch) acknowledge(deliveredKey ?? activeKey)
                 deliveredKey = activeKey = null
@@ -633,11 +699,11 @@ export class AgentRunService {
             }
           : undefined,
         onMutationStart: journal && sessionId
-          ? (call, checkpoint) => journal.recordToolStart(sessionId, call, runId, checkpoint)
+          ? (call, checkpoint) => journalStep(() => journal.recordToolStart(sessionId, call, runId, checkpoint))
           : undefined,
         onMutationResult: journal && sessionId
           ? async (result, checkpoint) => {
-              await journal.recordToolResult(sessionId, result, runId, checkpoint)
+              await journalStep(() => journal.recordToolResult(sessionId, result, runId, checkpoint))
               if (!result.notStarted && (!result.error || result.interrupted)) {
                 this.changes?.notifyChanged(workspacePath)
               }
@@ -717,14 +783,17 @@ export class AgentRunService {
             ? 'incomplete'
             : 'completed'
       runSettings.training?.({kind:'run',text:'',status:finalStatus})
-      if (journal && sessionId) {
+      if (journal && sessionId && journalReady) {
         // A steer accepted before this point is queued ahead of finishRun.
         // A later submission would otherwise acknowledge an already closed journal.
         const active = sessionKey && this.activeSessionSteers.get(sessionKey)
         if (active && active.runId === runId) active.sealed = true
         const journalStatus = controller.signal.reason === RENDERER_INTERRUPTED ? 'interrupted' : finalStatus
         const manualStop = wasStoppedByUser(controller.signal) && lastSummary?.reason !== 'completed'
-        const saved = await journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId, manualStop).catch(() => {
+        const saved = await journalStep(
+          () => journal.finishRun(sessionId, journalStatus, lastSummary, undefined, runId, manualStop),
+          !hadError
+        ).catch(() => {
           send({ type: 'assistant_commentary', content: 'Не удалось сохранить итог запуска. При возобновлении проверьте состояние файлов.' })
         })
         if (saved?.pending && terminalEvent?.type === 'error') terminalEvent = { ...terminalEvent, pendingOperation: true }

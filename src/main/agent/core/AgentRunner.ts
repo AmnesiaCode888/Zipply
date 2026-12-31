@@ -322,7 +322,10 @@ export class AgentRunner {
     let repairPlan = false
     const schema = () => {
       const defs = ToolExecutor.buildToolDefs(agent, [], readOnlyMode, { editMode: config.editMode, planMode: config.planMode })
-      const projected = discovery?.project(defs) ?? defs
+      const offered = config.native
+        ? defs.filter(t => config.native?.tools && t.function.name !== 'web_search')
+        : defs
+      const projected = discovery?.project(offered) ?? offered
       const available = pausePlan ? projected.filter(t => t.function.name !== 'update_plan') : projected
       blackboard.setArtifact('availableTools', new Set(available.map(t => t.function.name)), false)
       blackboard.setArtifact('readOnlyMode', readOnlyMode, false)
@@ -934,6 +937,9 @@ export class AgentRunner {
       }
       let projection: OpenAiMessage[] | undefined
       const prepareContext = async (force = false) => {
+        // Native admission counts the complete, templated input on its target
+        // engine. Local estimates are advisory and cannot discard history.
+        if (config.native) return messages
         const view = await ContextCompactor.compactForRequest(messages, {
           ...compactOptions,
           ...(force ? { force, summarize: chunk => summarizeWithSignal(chunk, 'forced') }
@@ -1010,7 +1016,7 @@ export class AgentRunner {
           messageText(requestMessages[lastUserIndex].content),
           typeof previousReply?.content === 'string' ? latestVisualType(previousReply.content) : undefined
         )
-        const modelMessages = exploration.project(requestMessages).map(message => {
+        const modelMessages = config.native ? [...requestMessages] : exploration.project(requestMessages).map(message => {
           if (message.role !== 'assistant' || typeof message.content !== 'string' || message.responsesOutput?.length || message.anthropicBlocks?.length) return message
           const content = compactVisualHistory(message.content)
           return content === message.content ? message : { ...message, content }
@@ -1117,7 +1123,7 @@ export class AgentRunner {
         try {
           // Check the final projection (after state deltas, hints and resumed text)
           // inside the cleanup boundary, before issuing any billable request.
-          if (inputTokens > requestBudget) {
+          if (!config.native && inputTokens > requestBudget) {
             throw new Error(`Запрос с обязательными инструкциями превышает бюджет входа модели (${inputTokens} из ${requestBudget}). История сохранена.`)
           }
           runBudget.assertCanGenerate()
@@ -1255,7 +1261,7 @@ export class AgentRunner {
         try { response = await sendRequest(projection ?? messages) }
         catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          if (streamed || abortSignal?.aborted || abortedBySteer || /context[_ ]budget[_ ]exceeded/i.test(message)) throw error
+          if (config.native || streamed || abortSignal?.aborted || abortedBySteer || /context[_ ]budget[_ ]exceeded/i.test(message)) throw error
           // A managed 5xx or stream failure can include context-limit text
           // even when a generation has already been accepted and billed.
           if (config.authMode === 'zipply' && !/^API error HTTP (?:400|413|422)\b/i.test(message)) throw error
@@ -1271,7 +1277,6 @@ export class AgentRunner {
             throw new Error('Модель отклонила контекст, но автоматически сократить его не удалось. История сохранена; сократите запрос или проверьте размер контекста модели.')
           }
           perf.retries++
-          if (sizeRejected) safeEmit({ type: 'assistant_commentary', roundId, content: 'Запрос слишком большой. Сокращаю историю и вывод инструментов на устройстве. Текущее сообщение сохраню целиком.' })
           if (sizeRejected) {
             // Do not replace saved history on a second rejection.
             response = await sendRequest(shortened)
@@ -1284,7 +1289,7 @@ export class AgentRunner {
             response = await sendRequest(messages)
           }
         }
-        const fallbackModel = typeof config.fallbackModel === 'string' ? config.fallbackModel.trim() : ''
+        const fallbackModel = !config.native && typeof config.fallbackModel === 'string' ? config.fallbackModel.trim() : ''
         if (
           response.status === 'incomplete' &&
           response.incompleteReason === 'content_filter' &&
@@ -1297,7 +1302,6 @@ export class AgentRunner {
           streamed = false
           perf.retries++
           safeEmit({ type: 'round_retry', roundId, attempt: 2, maxAttempts: 2, delayMs: 0 })
-          safeEmit({ type: 'assistant_commentary', content: `Ответ остановлен фильтром провайдера — повторяю раунд на резервной модели ${fallbackModel}.`, roundId })
           response = await sendRequest(projection ?? messages, fallbackModel)
         }
         abortSignal?.throwIfAborted()

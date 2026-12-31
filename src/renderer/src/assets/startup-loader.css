@@ -5,8 +5,7 @@
   display: grid;
   place-items: center;
   background: var(--background, #101010);
-  color: #f5f5f5;
-  text-align: center;
+  color: light-dark(#262626, #f1f0e6);
   user-select: none;
   -webkit-app-region: drag;
   transition: opacity 240ms cubic-bezier(0.36, 0.04, 0.25, 1), visibility 240ms step-end;
@@ -18,143 +17,58 @@
   pointer-events: none;
 }
 
-.startup-loader-content {
-  display: grid;
-  justify-items: center;
-  inline-size: 100%;
-  max-inline-size: 560px;
-  gap: 16px;
-  padding-inline: 24px;
-  box-sizing: border-box;
-  transition: transform 240ms cubic-bezier(0.36, 0.04, 0.25, 1);
+.startup-loader-arc {
+  stroke: var(--accent);
+  opacity: 0;
 }
 
-.startup-loader.is-hiding .startup-loader-content {
-  transform: translateY(-6px);
-}
-
-.startup-loader-mark {
-  display: block;
-  inline-size: 88px;
-  block-size: auto;
-  animation: startup-loader-breathe 2.4s ease-in-out infinite;
-}
-
-.startup-loader-text {
-  position: relative;
-  display: grid;
-  place-items: start center;
-  inline-size: 100%;
-  min-block-size: 68px;
-  box-sizing: border-box;
-  margin: 0;
-  padding-inline: 16px;
-  font: 400 28px/34px var(--ui);
-  color: #f5f5f5;
-  text-wrap: balance;
-}
-
-.startup-loader-copy {
-  display: block;
-  inline-size: fit-content;
-  max-inline-size: 100%;
-}
-
-.startup-loader-previous {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: 50%;
-  display: block;
-  inline-size: fit-content;
-  max-inline-size: 100%;
-  translate: -50% 0;
-  pointer-events: none;
-  user-select: none;
-}
-
-.startup-loader-dots {
-  display: inline;
-  letter-spacing: 0.08em;
-}
-
-.startup-loader-dot {
-  display: inline-block;
-  animation: startup-loader-dot 1.15s ease-in-out infinite;
-  animation-delay: calc(var(--dot-index, 0) * 160ms);
-}
-
-.startup-loader-previous .startup-loader-dot {
-  animation: none;
-}
-
-@keyframes startup-loader-breathe {
-  0%,
-  100% {
-    opacity: 0.88;
-    transform: scale(1);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1.03);
-  }
-}
-
-@keyframes startup-loader-dot {
-  0%,
-  65%,
-  100% {
-    opacity: 0.38;
-    transform: translateY(0);
-  }
-
-  30% {
-    opacity: 1;
-    transform: translateY(-3px);
-  }
-}
-
-@media (max-width: 420px) {
-  .startup-loader-content {
-    padding-inline: 14px;
-    gap: 12px;
-  }
-
+@media (prefers-reduced-motion: no-preference) {
   .startup-loader-mark {
-    inline-size: 64px;
+    animation: startup-float 1.8s ease-in-out infinite;
   }
 
-  .startup-loader-text {
-    min-block-size: 52px;
-    font-size: 21px;
-    line-height: 26px;
+  .startup-loader-arc {
+    animation: startup-sweep 1.8s linear infinite alternate;
+  }
+
+  .startup-loader-eyes {
+    animation: startup-follow 1.8s ease-in-out infinite alternate;
+  }
+
+  .startup-loader-eyes ellipse {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: startup-blink 1.8s ease-in-out infinite;
   }
 }
 
-@media (max-height: 360px) {
-  .startup-loader-content {
-    gap: 10px;
-  }
-
-  .startup-loader-mark {
-    inline-size: 52px;
-  }
-
-  .startup-loader-text {
-    min-block-size: 52px;
-    font-size: 21px;
-    line-height: 26px;
-  }
+@keyframes startup-float {
+  0%, 100% { transform: translateY(0); }
+  25% { transform: translateY(.75px); }
+  75% { transform: translateY(-.75px); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .startup-loader,
-  .startup-loader-content {
-    transition: none;
-  }
+/* The head and tail accelerate separately as the highlight travels over the arch. */
+@keyframes startup-sweep {
+  0%, 7%  { stroke-dasharray: 0 2000; stroke-dashoffset: 0; opacity: 0; }
+  17%     { stroke-dasharray: 0 2000; stroke-dashoffset: 0; opacity: 1; }
+  29%     { stroke-dasharray: 140 2000; stroke-dashoffset: 0; }
+  39%     { stroke-dasharray: 307 2000; stroke-dashoffset: -85; }
+  49%     { stroke-dasharray: 367 2000; stroke-dashoffset: -317; }
+  59%     { stroke-dasharray: 307 2000; stroke-dashoffset: -608; }
+  69%     { stroke-dasharray: 140 2000; stroke-dashoffset: -860; }
+  81%     { stroke-dasharray: 0 2000; stroke-dashoffset: -1000; opacity: 1; }
+  94%, 100% { stroke-dasharray: 0 2000; stroke-dashoffset: -1000; opacity: 0; }
+}
 
-  .startup-loader-mark,
-  .startup-loader-dot {
-    animation: none;
-  }
+@keyframes startup-follow {
+  0%, 100% { transform: none; }
+  18%, 27% { transform: translateX(-23px); }
+  52% { transform: translateY(-11px); }
+  79%, 85% { transform: translateX(23px); }
+}
+
+@keyframes startup-blink {
+  0%, 84%, 98%, 100% { transform: none; }
+  91% { transform: scale(1.015, .14); }
 }

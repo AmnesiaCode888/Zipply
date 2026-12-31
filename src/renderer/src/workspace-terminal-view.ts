@@ -785,7 +785,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     if (!selected && live && active.origin !== 'ai') {
       items.push({
         label: 'Вставить',
-        icon: 'icon-edit',
+        icon: 'icon-paste',
         action: () => {
           void readTextFromClipboard().then(text => {
             if (!current() || !isTerminalLive(activeSession()?.status ?? 'exited')) return
@@ -802,7 +802,7 @@ export function mountWorkspaceTerminalView(container: HTMLElement): MountedViewH
     }
     items.push({
       label: 'Выделить всё',
-      icon: 'icon-format',
+      icon: 'icon-select-all',
       action: () => {
         if (!current()) return
         xterm.selectAll()

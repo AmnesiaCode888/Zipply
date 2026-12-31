@@ -299,17 +299,22 @@ function applyGateView(state: ZipplyAuthState): void {
   }
 
   if (titleEl && subtitleEl) {
-    let nextTitle = 'Как войдешь?'
+    let nextTitle = 'Вход в Zipply'
     let nextSubtitle = ''
 
     if (isAuthorizing) {
-      nextTitle = state.deviceFlow ? 'Введи код на сайте' : 'Подтверди в браузере'
+      nextTitle = state.deviceFlow ? 'Введите код на сайте' : 'Подтвердите вход'
     } else if (guestFormOpen) {
-      nextTitle = 'Своя API'
-      nextSubtitle = 'Укажи OpenAI-совместимый Base URL и модель.'
+      nextTitle = 'Свой API'
+      nextSubtitle = 'Укажите адрес API и название модели.'
     } else if (isExpired) {
       nextTitle = 'Сессия истекла'
-      nextSubtitle = 'Войди снова через Zipply или переключись на свою API.'
+      nextSubtitle = 'Войдите снова или подключите свой API.'
+    }
+    if (state.sessionOnly && !isAuthorizing) {
+      nextSubtitle = guestFormOpen
+        ? 'Системное хранилище недоступно. Ключ и настройки API сохранятся только до закрытия Zipply.'
+        : 'Системное хранилище недоступно. После перезапуска Zipply нужно будет войти снова.'
     }
 
     if (titleReelEl) {

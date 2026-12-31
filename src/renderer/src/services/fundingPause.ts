@@ -1,3 +1,4 @@
+import { fundingMessage, type FundingIssue } from '../../../shared/modelQuote'
 import { setPausedNotice } from './limitNotice'
 
 // The server re-prices the rejected step. A percentage, including a rounded
@@ -21,6 +22,7 @@ export function watchFunding(
   let ready = false
   let busy = false
   let reset = 0
+  let issue: FundingIssue | undefined
   function display() {
     button.hidden = !ready
     row.toggleAttribute('data-funding-blocked', !ready)
@@ -34,14 +36,12 @@ export function watchFunding(
             minute: '2-digit',
           })
         : ''
-    label.textContent = ready
-      ? 'Можно продолжить работу'
-      : busy
-        ? 'Ждём завершения другого запроса'
-        : time
-          ? 'Лимиты закончились до ' + time
-          : 'Лимиты закончились'
-    if (row.isConnected) setPausedNotice(request, !ready && !busy)
+    if (ready) label.textContent = 'Можно продолжить работу'
+    else if (busy) label.textContent = 'Ждём завершения другого запроса'
+    else if (!issue) label.textContent = 'Проверяем баланс…'
+    else if (issue === 'limit') label.textContent = time ? 'Лимиты закончились до ' + time : 'Лимиты закончились'
+    else label.textContent = fundingMessage(issue) + (time ? ' Лимиты обновятся ' + time + '.' : '')
+    if (row.isConnected) setPausedNotice(request, !ready)
     window.dispatchEvent(new Event('zipply:funding-change'))
   }
   function stop() {
@@ -67,6 +67,7 @@ export function watchFunding(
       if (result) {
         busy = result.decision === 'busy'
         ready = result.decision === 'ready'
+        issue = result.issue ?? (result.resetsAt ? 'limit' : 'insufficient')
         reset = result.resetsAt ?? 0
         display()
       }

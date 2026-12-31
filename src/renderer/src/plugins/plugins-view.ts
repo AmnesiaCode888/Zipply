@@ -162,13 +162,13 @@ function createSegments(
     group.append(btn)
   }
   group.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    if (event.defaultPrevented || event.isComposing || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
     const buttons = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]:enabled')]
     if (!buttons.length) return
     event.preventDefault()
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
-      : (index + (event.key === 'ArrowLeft' ? -1 : 1) + buttons.length) % buttons.length
+      : (index + (event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length
     buttons[next].focus()
     buttons[next].click()
   })

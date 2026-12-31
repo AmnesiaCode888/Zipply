@@ -14,6 +14,23 @@ export interface SettingsSearchHandle {
   isActive(): boolean
 }
 
+function normalize(text: string): string {
+  return text.toLowerCase().replaceAll('ё', 'е')
+}
+
+// Keep hidden account menus, credentials and inactive provider controls out
+// of the search index. Reading text nodes also works for filtered-out rows.
+function searchText(element: HTMLElement): string {
+  if (element.hidden || element.hasAttribute('popover') || element.getAttribute('aria-hidden') === 'true' ||
+      /^(INPUT|TEXTAREA|SVG)$/i.test(element.tagName)) return ''
+  const parts = [element.dataset.keywords ?? '', element.getAttribute('aria-label') ?? '']
+  for (const child of element.childNodes) {
+    if (child.nodeType === 1) parts.push(searchText(child as HTMLElement))
+    if (child.nodeType === 3) parts.push(child.textContent ?? '')
+  }
+  return parts.join(' ')
+}
+
 export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSearchHandle {
   const { input, clearButton, panels, emptyState, heading, onSearchLabel, subtitle, onRestoreTab } = options
   if (!input) {
@@ -26,7 +43,7 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
   let active = false
 
   const applyFilter = (): void => {
-    const query = input.value.trim().toLowerCase()
+    const query = normalize(input.value.trim())
     if (clearButton) clearButton.hidden = query.length === 0
 
     if (!query) {
@@ -50,13 +67,14 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
     }
 
     active = true
+    const terms = query.split(/\s+/)
     let totalMatches = 0
 
     for (const panel of panels) {
       panel.hidden = false
       panel.inert = false
       const label = panel.querySelector<HTMLElement>('.settings-panel-section-label')
-      const panelLabelText = (panel.dataset.panelLabel || '').toLowerCase()
+      const panelLabel = panel.dataset.panelLabel ?? ''
       let panelMatches = 0
 
       for (const block of panel.querySelectorAll<HTMLElement>('.settings-card, [data-search-block]')) {
@@ -64,30 +82,29 @@ export function bindSettingsSearch(options: SettingsSearchOptions): SettingsSear
           delete block.dataset.searchHidden
           continue
         }
-        const blockTitle = (block.querySelector('.settings-card-title')?.textContent || '').toLowerCase()
+        const blockTitle = block.querySelector('.settings-card-title')?.textContent ?? ''
+        const matches = (entry: HTMLElement): boolean => {
+          const text = normalize([panelLabel, blockTitle, searchText(entry)].join(' '))
+          return terms.every(term => text.includes(term))
+        }
         const rows = [...block.querySelectorAll<HTMLElement>('.settings-row')]
         let blockMatches = 0
 
-        if (rows.length > 0) {
+        if (rows.length > 0 && block.dataset.searchBlock !== 'group') {
           for (const row of rows) {
             if (row.hidden) {
               delete row.dataset.searchHidden
               continue
             }
-            const text = (row.textContent || '').toLowerCase()
-            const matched = text.includes(query) || blockTitle.includes(query) || panelLabelText.includes(query)
-            if (matched) {
+            if (matches(row)) {
               delete row.dataset.searchHidden
               blockMatches++
             } else {
               row.dataset.searchHidden = 'true'
             }
           }
-        } else {
-          const text = (block.textContent || '').toLowerCase()
-          if (text.includes(query) || blockTitle.includes(query) || panelLabelText.includes(query)) {
-            blockMatches = 1
-          }
+        } else if (matches(block)) {
+          blockMatches = 1
         }
 
         if (blockMatches > 0) {

@@ -1,5 +1,6 @@
 import type { OpenAiMessage } from '../../core/ContextCompactor'
 import { applyAnthropicCacheControl } from './messageSanitizer'
+import { nativeQueue } from '../../../../shared/native'
 import { checkProviderError, parseProviderChunk } from './providerError'
 import { readProviderStream } from './providerStream'
 import type { RequestDeadline } from './requestDeadline'
@@ -169,7 +170,8 @@ export async function parseCompletionsStream(
   onToolCallChunk?: (callId: string, name: string, argsDelta: string, fullArgs: string) => void,
   paidStream = false,
   deadline?: RequestDeadline,
-  onInterrupted?: (partial: ChatResponse) => void
+  onInterrupted?: (partial: ChatResponse) => void,
+  native?: { queue: NonNullable<ChatConfig['onNativeQueue']> }
 ): Promise<ChatResponse> {
   let contentBuf = ''
   let reasoningBuf = ''
@@ -196,6 +198,7 @@ export async function parseCompletionsStream(
 
   const processLine = (trimmed: string): boolean => {
     if (!trimmed) return false
+    if (native && trimmed === ': alive') deadline?.progress()
     if (!trimmed.startsWith('data:')) return false
     const payload = trimmed.slice(5).trim()
     if (!payload) return false
@@ -205,7 +208,16 @@ export async function parseCompletionsStream(
     }
     const chunk = parseProviderChunk(payload, value => { usage = normalizeUsage(value) ?? usage })
 
+    if (native && chunk.zipply_queue) {
+      const waiting = nativeQueue(chunk.zipply_queue)
+      if (waiting) {
+        deadline?.progress()
+        native.queue(waiting.position > 0 ? waiting : null)
+      }
+      return false
+    }
     const choice = chunk.choices?.[0]
+    if (native && choice) native.queue(null)
     // After finish_reason only usage is allowed to update this response.
     if (!choice || hasTerminalChoice()) return false
 
@@ -331,6 +343,9 @@ export async function parseCompletionsStream(
     ...(tc.streamId !== tc.id ? { streamId: tc.streamId } : {})
   }))
 
+  if (native && (!seenDone || !hasTerminalChoice() || !usage || toolProtocolError)) {
+    throw new Error('Поток Native прерван. Повторный запуск и выполнение незавершённых инструментов отключены.')
+  }
   let status: ChatResponseStatus
   if (finishReason === 'length' || finishReason === 'content_filter') {
     status = 'incomplete'

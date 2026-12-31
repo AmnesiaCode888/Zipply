@@ -148,6 +148,7 @@ export interface PlanStep {
 }
 
 export type AgentEvent =
+  | { type: 'native_queue'; queue: import('./native').NativeQueue | null; requestId?: string }
   | { type: 'subagent_update'; agent: SubagentSnapshot; requestId?: string }
   | { type: 'uncensored_mode_prompt'; promptId: string; sessionId: string; requestId: string }
   | { type: 'uncensored_mode_enabled'; requestId?: string }

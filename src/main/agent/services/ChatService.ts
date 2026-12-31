@@ -1,4 +1,6 @@
-import { parseRetryAfterMs, ReconnectTimeout } from '../../services/operationStatus'
+import { parseRetryAfterMs, ReconnectTimeout, ReconnectWindow } from '../../services/operationStatus'
+import { nativeChat } from './chat/nativeChat'
+import { NATIVE_ACCESS_LOST, reservedNativeId } from '../../../shared/native'
 import { RequestDeadline } from './chat/requestDeadline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { readErrorBody } from './chat/providerStream'
@@ -6,9 +8,10 @@ import { prepareManagedCache } from './chat/prepareManagedCache'
 import { isNonTransientApiError, retryWithBackoff } from './chat/retry'
 import { ManagedOperation, ReleasedOperationError } from './chat/managedOperation'
 import { createHash } from 'crypto'
-import { extractApiErrorMessage, formatHttpApiError } from '../../../shared/apiError'
+import { apiErrorCode, exhaustedLimit, extractApiErrorMessage, formatHttpApiError } from '../../../shared/apiError'
 import { ZIPPLY_CODE_API_BASE_URL } from '../../../shared/auth'
 import type { OpenAiMessage } from '../core/ContextCompactor'
+import { invalidBatch } from '../core/RoundMessages'
 import { debugLogger } from '../../services/DebugLogger'
 import { withAbort } from '../../services/withAbort'
 import { resolveMessageAttachments, sanitizeMessages as sanitizeChatMessages } from './chat/messageSanitizer'
@@ -86,9 +89,10 @@ function createHttpApiError(response: Response, bodyText: string, dispatch?: Man
   const err = new Error(formatHttpApiError(response.status, bodyText)) as ApiHttpError
   err.status = response.status
   try {
-    const payload = JSON.parse(bodyText)?.error
-    const code = payload?.code
-    err.retrySafe = payload?.retrySafe === true
+    const data = JSON.parse(bodyText)
+    const payload = data?.error ?? data
+    const code = apiErrorCode(payload, data?.code)
+    if (typeof payload?.retrySafe === 'boolean') err.retrySafe = payload.retrySafe
     if (typeof code === 'string') err.code = code
     // Keep the gateway's pre-admission explanation, including when a
     // text-only route remains available but images cannot be sent.
@@ -108,10 +112,8 @@ function createHttpApiError(response: Response, bodyText: string, dispatch?: Man
     if (!dispatch?.automaticRetries && (err.code === 'rate_limit' || err.code === 'rate_limit_exceeded' || err.code === 'rate_limited')) {
       err.retryAfterMs ??= 60_000
     }
-    if (err.code === 'quota_exhausted' || err.code === 'billing_limit_exceeded') err.permanent = true
+    if (err.retrySafe === false || exhaustedLimit(err.code)) err.permanent = true
   }
-  // Foreground recovery caps waits at the remaining part of its hour.
-  if (!dispatch?.reconnect && (err.retryAfterMs ?? 0) > 120_000) err.permanent = true
   return err
 }
 
@@ -132,8 +134,14 @@ export class ChatService {
     abortSignal?: AbortSignal,
     onRetry?: (retry: ChatRetry) => void
   ): Promise<ChatResponse> {
+    if (config.native) {
+      return nativeChat(config, messages, tools, onContentChunk, onReasoningChunk, onToolCallChunk, abortSignal)
+    }
+    if (reservedNativeId(config.model)) throw new Error(NATIVE_ACCESS_LOST)
     const managed = config.authMode === 'zipply'
-    const dispatch = managed ? new ManagedOperation(config) : undefined
+    const dispatch = managed ? new ManagedOperation(config, abortSignal) : undefined
+    const externalReconnect = !managed && !config.backgroundRequest && config.maxAttempts === undefined &&
+      config.onOperationPending ? new ReconnectWindow(() => config.onOperationPending?.(!!config.recoverSummary)) : undefined
     // A parse error can throw after text was already rendered. A recovered
     // answer must extend that exact prefix, never emit it a second time.
     let visible = ''
@@ -172,7 +180,14 @@ export class ChatService {
         if (result.status === 'completed' && !result.content.trim() && !result.toolCalls.length && !result.messageItems?.some(item => item.text.trim()) &&
             (config.requireVisibleOutput || !result.reasoningContent?.trim())) {
           requestConfig.onDiscardedGeneration?.(result)
-          throw Object.assign(new Error('Провайдер вернул пустой ответ.'), { permanent: managed })
+          throw new Error('Провайдер вернул пустой ответ.')
+        }
+        if (result.status === 'completed' && config.turnRecovery && dispatch?.pending) {
+          const invalid = invalidBatch(result)
+          if (invalid) {
+            requestConfig.onDiscardedGeneration?.(result)
+            throw new Error(invalid)
+          }
         }
         return result
       },
@@ -182,6 +197,7 @@ export class ChatService {
         abortSignal,
         onRetry,
         recovery: dispatch?.admissionRecovery,
+        externalReconnect,
         label: 'Chat',
         canRetry: () => !dispatch?.pending
       }
@@ -200,8 +216,7 @@ export class ChatService {
       } catch (error) {
         if (!dispatch.pending || abortSignal?.aborted) throw error
         failure = (error instanceof Error ? error : new Error(String(error))) as ApiHttpError
-        const duplicate = failure.status === 409 && /^request_(confirmed|pending|reserved|released)$/.test(failure.code ?? '')
-        if (!duplicate && isNonTransientApiError(failure, true)) throw error
+        if (isNonTransientApiError(failure, true)) throw error
         debugLogger.log('llm', 'recovery_started', {
           status: failure.status, errorType: failure.name, visibleLength: visible.length
         }, { sessionId: typeof config.sessionId === 'string' ? config.sessionId : undefined, level: 'warn' })
@@ -211,10 +226,11 @@ export class ChatService {
         if (saved) return !saved.usage && interrupted?.usage ? { ...saved, usage: interrupted.usage } : saved
       } catch (error) {
         abortSignal?.throwIfAborted()
-        // Only the Worker can authorize replacing an explicitly declined
-        // operation. Never replay a bare release, a tool or a partial.
+        // Only the gateway can authorize replacing an uncharged operation.
+        // A live draft may be replaced before any tool has been dispatched.
+        const hasDraft = !!visible || outputStarted || !!partial
         if (error instanceof ReleasedOperationError && error.retrySafe && config.billing &&
-            !config.backgroundRequest && !visible && !outputStarted && !partial &&
+            !config.backgroundRequest && (!hasDraft || (dispatch.automaticRetries && onRetry && config.trackOperation)) &&
             (dispatch.automaticRetries || (attempts === 1 && (config.maxAttempts ?? 5) > 1))) {
           if (dispatch.automaticRetries && dispatch.reconnect) {
             await dispatch.reconnect.wait(abortSignal, error.retryAfterMs)
@@ -223,6 +239,11 @@ export class ChatService {
             await sleep(error.retryAfterMs, undefined, { signal: abortSignal })
           }
           if (!await dispatch.restartDeclined()) throw error
+          if (hasDraft) {
+            onRetry?.({ attempt: attempts + 1, maxAttempts: attempts + 1, delayMs: 0 })
+            visible = ''
+            outputStarted = false
+          }
           interrupted = undefined
           return execute()
         }
@@ -440,18 +461,36 @@ export class ChatService {
       if (!response.ok) {
         const recovery = response.status >= 500 ? dispatch?.recovery : undefined
         const startedAt = performance.now()
-        const text = await readErrorBody(response, signal, Math.min(4000, recovery?.remainingMs ?? 4000))
+        const limitResponse = response.status === 402 || response.status === 429
+        let text: string
+        try {
+          text = await readErrorBody(response, abortSignal ?? signal, Math.min(4000, recovery?.remainingMs ?? 4000))
+        } catch (error) {
+          if (limitResponse) await dispatch?.declined()
+          throw error
+        }
         const readMs = Math.floor(performance.now() - startedAt)
         if (recovery) recovery.reserveDelay(Math.min(recovery.remainingMs, readMs))
         const failure = createHttpApiError(response, text, dispatch)
-        if (dispatch && config.onFundingPause && !config.backgroundRequest && [402,429].includes(response.status) &&
-            ['insufficient_balance','context_budget_exceeded','quota_exhausted','billing_limit_exceeded'].includes(failure.code ?? '')) {
+        if (dispatch && limitResponse) {
+          const exhausted = response.status === 402 || exhaustedLimit(failure.code)
+          try { await dispatch.declined(!exhausted) }
+          catch (cause) {
+            if (!exhausted) throw cause
+            failure.cause = cause
+          }
+        }
+        if (dispatch && config.onFundingPause && !config.backgroundRequest && limitResponse &&
+            ['insufficient_balance','context_budget_exceeded','quota_exhausted','billing_limit_exceeded','insufficient_quota'].includes(failure.code ?? '')) {
           const full = cacheEnv ? JSON.stringify(buildCompletionsBody({
             cleanModel, messages: sanitizedMessages, tools, config, isStreaming, isOpenAI,
             isOpenRouter, cacheSeed, baseUrl, omitOptionalFields: omittedFields
           })) : undefined
-          await config.onFundingPause(payloadJson, full)
           failure.permanent = true
+          // A failure to persist the top-up shortcut must never trigger a
+          // fresh request or obscure the original quota/balance error.
+          try { await config.onFundingPause(payloadJson, full) }
+          catch (cause) { failure.cause = cause }
         }
         if (dispatch && failure.retrySafe && closedRoutes.has(failure.code ?? '') &&
             (response.status === 429 || response.status === 503)) {

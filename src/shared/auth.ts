@@ -1,4 +1,5 @@
 import { formatModelDisplayName } from './models'
+import { nativeAllowances, nativeId, nativeLimit, nativeResume, reservedNativeId, type NativeAllowance, type NativeLimit } from './native'
 
 export type AuthMode = 'unselected' | 'zipply' | 'guest'
 export type ZipplySessionStatus = 'signed_out' | 'authorizing' | 'authenticated' | 'expired'
@@ -13,6 +14,14 @@ export const ZIPPLY_OAUTH_CLIENT_ID = 'zipply-code'
 export const ZIPPLY_OAUTH_SCOPES = 'profile:read limits:read code:api'
 
 export interface ZipplyCodeModel {
+  accounting_group?: 'zipply-native'
+  native_limit?: NativeLimit
+  is_available?: boolean
+  is_beta?: boolean
+  resume_at_utc?: string | null
+  max_output_tokens?: number
+  supports_tools?: boolean
+  supports_json?: boolean
   id: string
   display_name: string
   description?: string | null
@@ -68,6 +77,7 @@ export interface ZipplySubscriptionSnapshot {
 }
 
 export interface ZipplyLimitsSnapshot {
+  native?: NativeAllowance[]
   fiveHours: UsageWindowSnapshot
   week: UsageWindowSnapshot
   cycle?: UsageWindowSnapshot | null
@@ -115,6 +125,7 @@ export interface ZipplyDeviceFlowState {
 export interface ZipplyAuthState {
   authMode: AuthMode
   sessionStatus: ZipplySessionStatus
+  sessionOnly?: boolean
   profile: ZipplyUserProfile | null
   avatarVersion: number
   limits: ZipplyLimitsSnapshot | null
@@ -239,6 +250,7 @@ export function mapUsageLimitsDtoToSnapshot(raw: unknown): ZipplyLimitsSnapshot 
       }
     : null
   return {
+    ...(Array.isArray(dto.native) ? { native: nativeAllowances(dto.native) } : {}),
     fiveHours: mapWindowSnapshot(dto.fiveHours),
     week: mapWindowSnapshot(dto.week),
     ...(dto.cycle ? { cycle: mapWindowSnapshot(dto.cycle) } : {}),
@@ -289,6 +301,10 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
     const rec = asRecord(item)
     const id = asNonEmptyString(rec?.id)
     if (!id || seen.has(id)) continue
+    const balance = rec?.accounting_group === 'zipply-native' && nativeId(id) ? nativeLimit(rec.native_limit) : undefined
+    const output = asFiniteNumber(rec?.max_output_tokens)
+    if ((reservedNativeId(id) || rec?.accounting_group === 'zipply-native') &&
+        (!balance || !Number.isSafeInteger(output) || output < 1)) continue
     seen.add(id)
     const rawLevels = Array.isArray(rec?.reasoning_levels)
       ? rec.reasoning_levels
@@ -330,6 +346,12 @@ export function normalizeCodeModelsResponse(raw: unknown): ZipplyCodeModel[] {
       description: asNonEmptyString(rec?.description),
       category: normalizeModelCategory(rec?.category),
       context_length: contextLen,
+      ...(balance && {
+        accounting_group: 'zipply-native' as const, native_limit: balance, max_output_tokens: output,
+        is_available: rec?.is_available === true, is_beta: rec?.is_beta !== false,
+        resume_at_utc: rec?.is_available === true ? null : nativeResume(rec?.resume_at_utc),
+        supports_tools: rec?.supports_tools === true, supports_json: rec?.supports_json === true
+      }),
       ...(typeof rec?.avg_ttft_ms === 'number' && Number.isFinite(rec.avg_ttft_ms) && rec.avg_ttft_ms > 0
         ? { avg_ttft_ms: rec.avg_ttft_ms } : {}),
       ...(typeof rec?.avg_tokens_per_second === 'number' && Number.isFinite(rec.avg_tokens_per_second) && rec.avg_tokens_per_second > 0

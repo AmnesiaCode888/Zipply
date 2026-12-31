@@ -1,4 +1,4 @@
-import { formatDisplayErrorMessage } from '../../../../shared/apiError'
+import { apiErrorCode, exhaustedLimit, formatDisplayErrorMessage } from '../../../../shared/apiError'
 
 export function parseProviderChunk(payload: string, onUsage?: (usage: unknown) => void): any {
   let event: unknown
@@ -30,13 +30,15 @@ export function checkProviderError(payload: any): void {
       payload?.type !== 'response.cancelled' && status !== 'failed' && status !== 'cancelled' &&
       choice?.finish_reason !== 'error' && payload?.stop_reason !== 'error' && payload?.delta?.stop_reason !== 'error') return
 
-  const code = error?.code ?? error?.type ?? payload?.code
+  const code = apiErrorCode(error, payload?.code)
   const detail = typeof error === 'string' ? error : error?.message ?? payload?.message ?? code
   const message = typeof detail === 'string' && detail.trim()
     ? formatDisplayErrorMessage(detail).slice(0, 300) : 'сбой при получении ответа'
-  const numericStatus = Number(error?.status ?? error?.status_code ?? code)
+  const numericStatus = Number(error?.status ?? error?.status_code ?? payload?.status_code ?? error?.code ?? payload?.code ?? code)
   const permanent = /^(?:invalid_request_error|invalid_api_key|authentication_error|permission_error|not_found_error|insufficient_quota|context_length_exceeded|billing_error)$/i.test(String(code))
-  throw Object.assign(new Error(`Ошибка провайдера: ${message}`), {
+  const reason = typeof code === 'string' && exhaustedLimit(code) ? formatDisplayErrorMessage(code) : message
+  throw Object.assign(new Error(`Ошибка провайдера: ${reason}`), {
+    ...(typeof code === 'string' && { code }),
     status: numericStatus >= 400 && numericStatus < 600 ? numericStatus : undefined,
     permanent
   })

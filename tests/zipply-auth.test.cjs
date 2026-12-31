@@ -45,6 +45,150 @@ function createMemorySecrets() {
   }
 }
 
+test('Linux selects Secret Service on standalone desktops and respects KWallet and explicit settings', () => {
+  const { configureLinuxPasswordStore, SecretStore } = load('src/main/services/SecretStore.ts')
+  const switches = []
+  const commandLine = {
+    hasSwitch: key => switches.some(([name]) => name === key),
+    appendSwitch: (...args) => switches.push(args)
+  }
+  configureLinuxPasswordStore(commandLine, { XDG_CURRENT_DESKTOP: 'KDE' })
+  configureLinuxPasswordStore(commandLine, { DESKTOP_SESSION: 'plasmawayland' })
+  assert.deepEqual(switches, [])
+  configureLinuxPasswordStore(commandLine, { XDG_CURRENT_DESKTOP: 'Hyprland' })
+  assert.deepEqual(switches, [['password-store', 'gnome-libsecret']])
+  switches[0][1] = 'kwallet6'
+  configureLinuxPasswordStore(commandLine, {})
+  assert.deepEqual(switches, [['password-store', 'kwallet6']])
+
+  const store = new SecretStore('.', { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'kwallet6' })
+  assert.equal(store.forConnections('linux'), store)
+  const basic = new SecretStore('.', { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'basic_text' })
+  assert.equal(basic.forConnections('linux').sessionOnly, true)
+  assert.equal(basic.forConnections('win32'), basic)
+  assert.equal(basic.forConnections('darwin'), basic)
+})
+
+test('Linux without a keyring signs in by code and browser, rotates tokens and leaves the locked profile intact', async t => {
+  const { SecretStore } = load('src/main/services/SecretStore.ts')
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const { ProviderSettings } = load('src/main/services/ProviderSettings.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-keyring-'))
+  t.after(() => fs.rm(userDataDir, { recursive: true, force: true }))
+  const locked = JSON.stringify({ zipply_oauth_tokens_v1: 'locked', provider_settings_v2: 'locked' })
+  const secretFile = path.join(userDataDir, 'secrets.json')
+  const avatarFile = path.join(userDataDir, 'oauth-avatar.bin')
+  await fs.writeFile(secretFile, locked)
+  await fs.writeFile(avatarFile, 'locked-avatar')
+  const storage = createMemoryStorage()
+  const cache = JSON.stringify({ authMode: 'zipply', profile: { id: 'old' } })
+  storage.set('zipply_oauth_cache_v1', cache)
+  const store = new SecretStore(userDataDir, { isEncryptionAvailable: () => false })
+  const secrets = store.forConnections('linux')
+  const revoked = []
+  const deps = {
+    userDataDir, storage, secrets,
+    openExternal: async url => {
+      const u = new URL(url)
+      if (u.searchParams.has('redirect_uri')) {
+        const cb = new URL(u.searchParams.get('redirect_uri'))
+        cb.searchParams.set('state', u.searchParams.get('state'))
+        cb.searchParams.set('code', 'approved')
+        await fetch(cb)
+      }
+    },
+    fetchFn: async (url, init) => {
+      const route = new URL(url).pathname
+      if (route === '/api/oauth/device/code') {
+        return Response.json({ device_code: 'private-device', user_code: 'ABCD-2345', interval: 2 })
+      }
+      if (route === '/api/oauth/device/token' || route === '/api/oauth/token') {
+        const rotated = new URLSearchParams(init.body).get('grant_type') === 'refresh_token'
+        return Response.json({ access_token: rotated ? 'private-next' : 'private-first', refresh_token: 'private-refresh' })
+      }
+      if (route === '/api/oauth/revoke') revoked.push(JSON.parse(init.body).token)
+      if (route === '/api/auth/me') return Response.json({ id: 'new', avatarUrl: '/avatar' })
+      if (route === '/avatar') return new Response('new-avatar', { headers: { 'content-type': 'image/png' } })
+      if (route === '/api/code/models') return Response.json({ data: [{ id: 'one' }, { id: 'two' }] })
+      return new Response(null, { status: 404 })
+    }
+  }
+  const auth = new ZipplyAuthService(deps)
+  const provider = new ProviderSettings(secrets, auth)
+  assert.equal(auth.getState().sessionOnly, true)
+  assert.equal(auth.getState().sessionStatus, 'signed_out')
+  const device = await auth.startDeviceSignIn()
+  assert.equal(device.sessionStatus, 'authenticated')
+  assert.equal(device.deviceFlow, null)
+  assert.equal(device.profile.id, 'new')
+  assert.doesNotMatch(JSON.stringify(device), /private-/)
+  assert.equal(Buffer.from((await auth.getAvatar()).bytes).toString(), 'new-avatar')
+  assert.equal(await auth.getValidAccessToken(), 'private-first')
+  await auth.refreshSession()
+  assert.equal(await auth.getValidAccessToken(), 'private-next')
+  provider.setActiveModel('two')
+  assert.equal(provider.getChatConfig().model, 'two')
+  await auth.signOut()
+  assert.equal(auth.hasTokens(), false)
+  assert.deepEqual(revoked.sort(), ['private-next', 'private-refresh'])
+  assert.equal((await auth.startSignIn()).sessionStatus, 'authenticated')
+  auth.dispose()
+  assert.equal(auth.hasTokens(), false)
+  const restarted = new ZipplyAuthService({ ...deps, secrets: store.forConnections('linux') })
+  assert.equal(restarted.getState().sessionStatus, 'signed_out')
+  restarted.dispose()
+  assert.equal(await fs.readFile(secretFile, 'utf8'), locked)
+  assert.equal(await fs.readFile(avatarFile, 'utf8'), 'locked-avatar')
+  assert.equal(storage.get('zipply_oauth_cache_v1').value, cache)
+  assert.deepEqual((await fs.readdir(userDataDir)).sort(), ['oauth-avatar.bin', 'secrets.json'])
+  assert.throws(() => store.set('unrelated', 'secret'), /хранилище недоступно/)
+})
+
+test('a failed token write clears the device code and gives safe feedback', async t => {
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const { connectionFeedback } = load('src/renderer/src/services/connectionFeedback.ts')
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-write-failed-'))
+  t.after(() => fs.rm(userDataDir, { recursive: true, force: true }))
+  const auth = new ZipplyAuthService({
+    userDataDir, storage: createMemoryStorage(), openExternal: async () => {},
+    secrets: { get: () => '', set: (_, value) => { if (value) throw new Error('disk full ' + value) } },
+    fetchFn: async url => url.endsWith('/code')
+      ? Response.json({ device_code: 'private-device', user_code: 'ABCD-2345', interval: 2 })
+      : Response.json({ access_token: 'private-access', refresh_token: 'private-refresh' })
+  })
+  await assert.rejects(auth.startDeviceSignIn(), /Не удалось сохранить сессию/)
+  const state = auth.getState()
+  assert.equal(state.sessionStatus, 'signed_out')
+  assert.equal(state.deviceFlow, null)
+  assert.doesNotMatch(JSON.stringify(state), /private-|disk full/)
+  assert.match(connectionFeedback(state.lastError, ''), /хранилищу/)
+  auth.dispose()
+})
+
+test('a cancelled device code response cannot reopen the browser or replace a new attempt', async t => {
+  const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
+  const opened = []
+  let finish
+  const firstResponse = new Promise(resolve => { finish = resolve })
+  let requests = 0
+  const auth = new ZipplyAuthService({
+    userDataDir: os.tmpdir(), storage: createMemoryStorage(), secrets: createMemorySecrets(),
+    openExternal: async url => { opened.push(url) },
+    fetchFn: async () => ++requests === 1 ? firstResponse : Response.json({ device_code: 'new', user_code: 'NEW' })
+  })
+  t.after(() => auth.dispose())
+  const old = auth.startDeviceSignIn()
+  const current = auth.startDeviceSignIn()
+  await new Promise(resolve => setImmediate(resolve))
+  finish(Response.json({ device_code: 'old', user_code: 'OLD' }))
+  await assert.rejects(old, /отменена/)
+  assert.equal(auth.getState().deviceFlow.userCode, 'NEW')
+  assert.equal(opened.length, 1)
+  auth.cancelSignIn()
+  await assert.rejects(current, /отменена/)
+  assert.equal(auth.getState().deviceFlow, null)
+})
+
 test('offline Stop survives restart, is account-scoped and clears after acknowledgement',async t=>{
   const { ZipplyAuthService } = load('src/main/services/ZipplyAuthService.ts')
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zipply-stop-'))

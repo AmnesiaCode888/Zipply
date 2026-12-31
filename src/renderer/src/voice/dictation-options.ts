@@ -22,31 +22,22 @@ export function rankedModels<T extends LocalSttModelCatalogEntry>(models: readon
 }
 
 export function dictationOptions(onChange: (language: DictationLanguage) => void) {
-  const languages = document.createElement('div')
-  languages.className = 'dictation-languages'
-  const other = document.createElement('select')
-  other.setAttribute('aria-label', 'Другие языки')
-  const buttons = (['ru', 'en'] as const).map(code => {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.textContent = DICTATION_LANGUAGES[code]
-    button.addEventListener('click', () => choose(code))
-    languages.append(button)
-    return button
-  })
-  for (const [code, label] of Object.entries({ other: 'Другие языки', ...DICTATION_LANGUAGES })) {
-    if (code === 'ru' || code === 'en') continue
+  const languages = document.createElement('label')
+  languages.className = 'settings-row dictation-language'
+  languages.append('Язык диктовки')
+  const languageSelect = document.createElement('select')
+  languageSelect.setAttribute('aria-label', 'Язык диктовки')
+  for (const [code, label] of Object.entries(DICTATION_LANGUAGES)) {
     const option = document.createElement('option')
     option.value = code
-    option.disabled = code === 'other'
     option.textContent = label
-    other.append(option)
+    languageSelect.append(option)
   }
-  other.addEventListener('change', () => choose(other.value as DictationLanguage))
-  languages.append(selectWithIcon(other))
+  languageSelect.addEventListener('change', () => choose(languageSelect.value as DictationLanguage))
+  languages.append(selectWithIcon(languageSelect))
 
   const polish = document.createElement('label')
-  polish.className = 'dictation-polish'
+  polish.className = 'settings-row dictation-polish'
   const toggle = document.createElement('input')
   toggle.type = 'checkbox'
   toggle.addEventListener('change', () => localStorage.setItem(polishKey, toggle.checked ? 'on' : 'off'))
@@ -59,11 +50,7 @@ export function dictationOptions(onChange: (language: DictationLanguage) => void
   polish.append(copy, toggle)
 
   function sync() {
-    const lang = dictationLanguage()
-    buttons[0].setAttribute('aria-pressed', String(lang === 'ru'))
-    buttons[1].setAttribute('aria-pressed', String(lang === 'en'))
-    other.value = lang === 'ru' || lang === 'en' ? 'other' : lang
-    other.dataset.active = String(other.value !== 'other')
+    languageSelect.value = dictationLanguage()
     toggle.checked = polishEnabled()
   }
 
@@ -75,6 +62,6 @@ export function dictationOptions(onChange: (language: DictationLanguage) => void
 
   sync()
   return { languages, polish, sync, lock(locked: boolean) {
-    for (const control of [...buttons, other]) control.disabled = locked
+    languageSelect.disabled = locked
   } }
 }

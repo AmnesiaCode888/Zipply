@@ -67,6 +67,13 @@ function animateMark(row: Element, delay: number): void {
     icon.querySelector('path')!.animate([
       { strokeDashoffset: 1 }, { strokeDashoffset: 0 }
     ], { id: 'plan-check', duration: 260, delay: delay + 65, easing: easeSize, fill: 'backwards' })
+    row.querySelector('.agent-step-ink')!.animate([
+      { clipPath: 'inset(0 100% 0 -5px)' },
+      { clipPath: 'inset(0 -5px 0 -5px)' }
+    ], {
+      id: 'plan-ink', duration: 460, delay: delay + 70,
+      easing: 'cubic-bezier(.36,.06,.65,.95)', fill: 'backwards'
+    })
   }
 }
 
@@ -108,7 +115,7 @@ export function updatePlanRows(details: HTMLDetailsElement, list: HTMLOListEleme
       animateMark(row, delay)
       return
     }
-    // Let the connector grow with the note. Only use FLIP if the list itself changed.
+    // Only use FLIP if the list itself changed.
     const delta = old.bounds.top - bounds.top - (rect.top - next.top)
     if (sameOrder && Math.abs(old.bounds.height - rect.height) > .5) {
       resize(row, old.bounds.height, true, 275)

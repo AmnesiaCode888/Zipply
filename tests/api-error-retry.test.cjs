@@ -59,7 +59,7 @@ test('ChatService.chat retries transient 502/503/504 errors and succeeds', async
 
   const res = await ChatService.chat(
     {
-      model: 'zipply-1-lite',
+      model: 'external-retry-fixture',
       stream: false,
       retryBaseDelayMs: 0,
       requestTransport: async () => {
@@ -90,7 +90,7 @@ test('ChatService.chat exhausts 5 attempts on persistent 502 HTML without leakin
   await assert.rejects(
     ChatService.chat(
       {
-        model: 'zipply-1-lite',
+        model: 'external-retry-fixture',
         stream: false,
         retryBaseDelayMs: 0,
         requestTransport: async () => {
@@ -197,8 +197,8 @@ test('cancellation interrupts router backoff without another request', async () 
 
 test('chat maps provider errors to actionable messages without leaking response bodies', () => {
   const {formatDisplayErrorMessage: show} = load('src/shared/apiError.ts')
-  assert.equal(show('API error HTTP 402: insufficient balance'), 'Лимит исчерпан.')
-  assert.equal(show('API error HTTP 402: context budget exceeded'), 'Лимит исчерпан.')
+  assert.equal(show('API error HTTP 402: insufficient balance'), 'Недостаточно средств на балансе.')
+  assert.equal(show('API error HTTP 402: context budget exceeded'), 'Недостаточно средств на балансе.')
   assert.match(show('API error HTTP 400: context_length_exceeded'), /новый чат/)
   assert.match(show('fetch failed'), /интернет/)
   assert.equal(show('Проверка статуса остановлена. Повторный запрос не отправлен.'), 'Не удалось восстановить соединение.')

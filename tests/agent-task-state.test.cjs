@@ -410,7 +410,7 @@ test('AgentRunner retries once on fallbackModel when primary hits content_filter
   assert.ok(events.slice(0, reset).some(e => e.type === 'token' && e.content === 'Partial response'))
   assert.ok(events.slice(reset).some(e => e.type === 'token' && e.content === 'Handled by fallback.'))
   assert.ok(events.some(e => e.type === 'token' && e.content.includes('Handled by fallback.')))
-  assert.ok(events.some(e => e.type === 'assistant_commentary' && e.content.includes('deepseek-v4-1-flash-1017-uncensored')))
+  assert.ok(!events.some(e => e.type === 'assistant_commentary' && e.content.includes('deepseek-v4-1-flash-1017-uncensored')))
 })
 
 test('ContextCompactor swaps precomputed background summary without re-calling summarize and preserves >=15K tail', async () => {

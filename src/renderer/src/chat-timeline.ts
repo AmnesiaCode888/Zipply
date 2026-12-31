@@ -53,12 +53,14 @@ export interface TimelineActionRow {
 
 export interface PendingPlaceholderController {
   entry: HTMLElement
+  setQueue: (position?: number) => void
   setElapsed: (seconds?: number) => void
   replaceWith: (nextItem: HTMLElement, nextStamp?: HTMLTimeElement, surface?: HTMLElement) => HTMLElement
   remove: () => void
 }
 
 export interface StageCommentaryStream {
+  retry: () => void
   appendToken: (chunk: string) => void
   flush: () => void
   finish: () => void
@@ -90,6 +92,7 @@ export interface StageView {
 export interface ReplyStreamController {
   entry: HTMLElement
   reply: HTMLElement
+  retry: (prefixLength: number) => void
   appendToken: (chunk: string) => void
   finish: (completedAt?: Date) => void
   removeIfEmpty: () => void
@@ -1053,30 +1056,28 @@ function createMessageActions({
   const bar = document.createElement('div')
   bar.className = `chat-message-actions chat-message-actions-${role}`
 
-  const copyBtn = document.createElement('button')
-  copyBtn.type = 'button'
-  copyBtn.className = 'chat-message-action-btn'
-  copyBtn.dataset.messageAction = 'copy'
-  copyBtn.title = 'Скопировать'
-  copyBtn.ariaLabel = 'Скопировать сообщение'
-  const copyIcon = document.createElement('span')
-  copyIcon.className = 'ui-icon pack-icon icon-copy'
-  copyIcon.ariaHidden = 'true'
-  copyBtn.append(copyIcon)
-  bar.append(copyBtn)
+  const action = (name: string, label: string): HTMLButtonElement => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'chat-message-action-btn'
+    button.dataset.messageAction = name
+    button.title = label
+    button.ariaLabel = label
+    const icon = document.createElement('span')
+    icon.className = `ui-icon pack-icon icon-${name}`
+    icon.ariaHidden = 'true'
+    button.append(icon)
+    bar.append(button)
+    return button
+  }
 
-  if (allowRevert) {
-    const revertBtn = document.createElement('button')
-    revertBtn.type = 'button'
-    revertBtn.className = 'chat-message-action-btn'
-    revertBtn.dataset.messageAction = 'revert'
-    revertBtn.title = 'Вернуться к этому сообщению'
-    revertBtn.ariaLabel = 'Вернуться к этому сообщению'
-    const revertIcon = document.createElement('span')
-    revertIcon.className = 'ui-icon pack-icon icon-revert'
-    revertIcon.ariaHidden = 'true'
-    revertBtn.append(revertIcon)
-    bar.append(revertBtn)
+  action('copy', 'Скопировать').ariaLabel = 'Скопировать сообщение'
+  if (allowRevert) action('revert', 'Вернуться к этому сообщению')
+  if (role === 'assistant') {
+    action('repeat', 'Добавить текст запроса в поле ввода')
+    const more = action('more', 'Другие действия с ответом')
+    more.ariaHasPopup = 'menu'
+    more.ariaExpanded = 'false'
   }
 
   return bar
@@ -1582,6 +1583,9 @@ export function createPendingPlaceholder(turn: HTMLElement, performanceLabel = '
 
   return {
     entry,
+    setQueue: position => {
+      copy.textContent = position ? 'Место в очереди · ' + position : 'Готовлю ответ…'
+    },
     setElapsed: seconds => {
       if (typeof seconds === 'number' && seconds >= 1) {
         elapsed.hidden = false
@@ -1785,6 +1789,7 @@ function advanceStreamCursor(text: string, index: number, steps: number, blockSy
 }
 
 interface StreamTextBuffer {
+  retry: (prefixLength?: number) => void
   append: (chunk: string) => void
   consume: (now: number, forceAll: boolean) => { text: string; changed: boolean; pending: boolean }
   getText: () => string
@@ -1792,16 +1797,44 @@ interface StreamTextBuffer {
   hasTrimmedContent: () => boolean
 }
 
+// A feed snapshot can be taken between IPC events, while the visible draft
+// still includes a previous attempt or is waiting for the next animation frame.
+const liveText = new WeakMap<Element, () => string>()
+export function currentStreamText(node?: Element | null): string | undefined {
+  return node ? liveText.get(node)?.() : undefined
+}
+
 function createStreamTextBuffer(initialText: string, blockSyntax: boolean): StreamTextBuffer {
   let targetText = initialText
   let visibleLength = initialText.length
   let lastStepAt = 0
+  // Keep the draft on screen while the new attempt repeats its prefix. Only
+  // confirmed characters may enter history, a tool preface or a stopped reply.
+  let replayAt: number | undefined
+  const getText = (): string => replayAt === undefined ? targetText : targetText.slice(0, replayAt)
 
   return {
+    retry: (prefixLength = 0) => { replayAt = prefixLength },
     append: chunk => {
+      if (replayAt !== undefined) {
+        const overlap = Math.min(chunk.length, targetText.length - replayAt)
+        if (targetText.startsWith(chunk.slice(0, overlap), replayAt)) {
+          replayAt += overlap
+          if (replayAt < targetText.length) return
+          chunk = chunk.slice(overlap)
+        } else {
+          targetText = targetText.slice(0, replayAt)
+          visibleLength = Math.min(visibleLength, replayAt)
+        }
+        replayAt = undefined
+      }
       targetText += chunk
     },
     consume: (now, forceAll) => {
+      if (forceAll && replayAt !== undefined) {
+        targetText = getText()
+        replayAt = undefined
+      }
       if (forceAll || reducedMotion.matches) {
         const changed = visibleLength !== targetText.length
         visibleLength = targetText.length
@@ -1827,9 +1860,9 @@ function createStreamTextBuffer(initialText: string, blockSyntax: boolean): Stre
       lastStepAt = pending ? now : 0
       return { text: targetText.slice(0, visibleLength), changed, pending }
     },
-    getText: () => targetText,
-    hasContent: () => targetText.length > 0,
-    hasTrimmedContent: () => targetText.trim().length > 0
+    getText,
+    hasContent: () => (replayAt ?? targetText.length) > 0,
+    hasTrimmedContent: () => getText().trim().length > 0
   }
 }
 
@@ -2092,6 +2125,7 @@ export function createStageView(
               const created = createCommentaryItem(clean, displayText)
               item = created.item
               body = created.body
+              if (!finished) liveText.set(item, buffer.getText)
               actions.append(item)
               return
             }
@@ -2113,9 +2147,11 @@ export function createStageView(
 
       const stopVisibility = (): void => {
         document.removeEventListener('visibilitychange', onVisibilityResume)
+        if (item) liveText.delete(item)
       }
 
       return {
+        retry: buffer.retry,
         appendToken: chunk => {
           if (!chunk || finished) return
           buffer.append(chunk)
@@ -2300,6 +2336,7 @@ export function createReplyStream(
   const codeCache: MarkdownCodeCache = new Map()
   const renderedBlocks: Array<{ html: string; nodeCount: number }> = []
   const buffer = createStreamTextBuffer(initialText, true)
+  liveText.set(message, buffer.getText)
   let rawText = initialText
   const renderReply = (streaming: boolean, reveal: boolean): void => {
     // Parse the full document so definitions below a block can still change its HTML.
@@ -2406,6 +2443,7 @@ export function createReplyStream(
   }
 
   const cleanupObserver = (): void => {
+    liveText.delete(message)
     document.removeEventListener('visibilitychange', onVisibilityResume)
     cancelRender()
     flushMarkdown()
@@ -2420,6 +2458,7 @@ export function createReplyStream(
   return {
     entry,
     reply,
+    retry: buffer.retry,
     appendToken: chunk => {
       if (!chunk || finished) return
       buffer.append(chunk)
@@ -2443,6 +2482,7 @@ export function createReplyStream(
     },
     discard: () => {
       finished = true
+      liveText.delete(message)
       document.removeEventListener('visibilitychange', onVisibilityResume)
       codeCache.clear()
       renderedBlocks.length = 0

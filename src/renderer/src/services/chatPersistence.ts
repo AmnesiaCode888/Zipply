@@ -14,6 +14,7 @@ import {
   createAssistantAttachmentsReply,
   createStageView,
   createUserMessageView,
+  currentStreamText,
   markTurnTime,
   setReplyAttachments,
   USER_ENTRY_SELECTOR
@@ -168,7 +169,7 @@ export function serializeContainerToMessages(
         const items = Array.from(stage.querySelectorAll<HTMLElement>('.activity-actions > li'))
         for (const itemEl of items) {
           if (itemEl.classList.contains('activity-commentary')) {
-            const note = (itemEl.dataset.commentary || itemEl.textContent || '').trim()
+            const note = (currentStreamText(itemEl) ?? itemEl.dataset.commentary ?? itemEl.textContent ?? '').trim()
             if (note) {
               assistantBlocks.push(saveBlock(itemEl, {
                 type: 'thinking',
@@ -232,7 +233,7 @@ export function serializeContainerToMessages(
         if (replyAtts.length) {
           assistantAttachments.push(...replyAtts)
         }
-        const markdown = (replyBubble?.dataset.markdown ?? replyBubble?.textContent ?? '').trim()
+        const markdown = (currentStreamText(replyBubble) ?? replyBubble?.dataset.markdown ?? replyBubble?.textContent ?? '').trim()
         if (markdown) {
           assistantContent = assistantContent ? `${assistantContent}\n\n${markdown}` : markdown
           for (const poll of replyBubble!.querySelectorAll<HTMLElement>('zipply-visual[data-visual-type="poll"]')) {

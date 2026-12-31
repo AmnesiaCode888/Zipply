@@ -147,6 +147,10 @@ function createDomEnv(t) {
       this.type = ''
     }
     get childElementCount() { return this.children.length }
+    get nodeType() { return 1 }
+    get childNodes() {
+      return this._textContent ? [{ nodeType: 3, textContent: this._textContent }, ...this.children] : this.children
+    }
     get textContent() {
       if (this.children.length === 0) return this._textContent
       return this._textContent + this.children.map(c => c.textContent || '').join('')
@@ -556,10 +560,7 @@ test('mountProvidersModelsSection separates Zipply catalog select from Custom AP
   const { mountProvidersModelsSection, loadAuthState } = loadSettingsOverhaulBundle()
 
   const panel = dom.el('section', 'settings-panel-providers')
-  const authModeGroup = dom.el('div', '', 'settings-segment-group', { 'data-setting': 'authMode', role: 'radiogroup' })
-  const zipplyModeBtn = dom.el('button', 'settings-provider-mode-zipply', '', { role: 'radio', 'data-value': 'zipply', 'aria-checked': 'true' })
-  const customModeBtn = dom.el('button', 'settings-provider-mode-custom', '', { role: 'radio', 'data-value': 'guest', 'aria-checked': 'false' })
-  authModeGroup.append(zipplyModeBtn, customModeBtn)
+  const authModeGroup = createSelectNode(dom.el, 'settings-provider-source', 'zipply')
 
   const zipplyInfo = dom.el('div', 'settings-provider-zipply-info')
   const zipplyAuthed = dom.el('div', 'settings-provider-zipply-authed')
@@ -678,7 +679,7 @@ test('mountProvidersModelsSection separates Zipply catalog select from Custom AP
   assert.equal(mainSelect.dataset.value, 'glm-5-3')
 
   // Switch to Custom API ("Свой API") -> restores saved customApi snapshot and enables manual ID option
-  customModeBtn.click()
+  authModeGroup.querySelector('[data-value="guest"]').click()
   assert.equal(guestCard.hidden, false)
   assert.equal(tavilyCard.hidden, false)
   assert.equal(baseUrlInput.value, 'http://localhost:11434/v1')
@@ -702,11 +703,7 @@ test('mountProvidersModelsSection switches between API presets with isolated dra
   const { mountProvidersModelsSection, loadAuthState } = loadSettingsOverhaulBundle()
 
   const panel = dom.el('section', 'settings-panel-providers')
-  const authModeGroup = dom.el('div', '', 'settings-segment-group', { 'data-setting': 'authMode', role: 'radiogroup' })
-  authModeGroup.append(
-    dom.el('button', 'settings-provider-mode-zipply', '', { role: 'radio', 'data-value': 'zipply', 'aria-checked': 'false' }),
-    dom.el('button', 'settings-provider-mode-custom', '', { role: 'radio', 'data-value': 'guest', 'aria-checked': 'true' })
-  )
+  const authModeGroup = createSelectNode(dom.el, 'settings-provider-source', 'guest')
   const zipplyInfo = dom.el('div', 'settings-provider-zipply-info', '', { hidden: true })
   const zipplyAuthed = dom.el('div', 'settings-provider-zipply-authed')
   const zipplyUnauthed = dom.el('div', 'settings-provider-zipply-unauthed', '', { hidden: true })

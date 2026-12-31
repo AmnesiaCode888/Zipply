@@ -2,6 +2,11 @@
  * Show only user-actionable categories, never interpolate an IPC payload. */
 export function connectionFeedback(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  if (/Не удалось сохранить сессию Zipply|Защищённое хранилище недоступно/i.test(message)) {
+    return 'Не удалось сохранить данные входа. Проверьте доступ к системному хранилищу и свободное место на диске.'
+  }
+  if (/Срок действия кода истёк/i.test(message)) return 'Код больше не действует. Запросите новый код.'
+  if (/Вход по коду отклонён в браузере/i.test(message)) return 'Вход отклонён в браузере. Попробуйте снова.'
   if (/HTTP (401|403)\b|unauthori[sz]ed|invalid[_ -]?api[_ -]?key/i.test(message)) {
     return 'Доступ отклонён. Проверьте ключ и разрешения подключения.'
   }

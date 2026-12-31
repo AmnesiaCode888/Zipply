@@ -37,7 +37,7 @@ function accentText(color: string): string {
 function settingsSwatches(group: HTMLElement, custom: HTMLElement): void {
   const palette = [
     [DEFAULT_ACCENT, 'Синий'], ['#9e3da5', 'Фиолетовый'], ['#f64e9d', 'Розовый'],
-    ['#e63939', 'Красный'], ['#ff8200', 'Оранжевый'], ['#ffcb21', 'Жёлтый'],
+    ['#b61915', 'Красный'], ['#ff8200', 'Оранжевый'], ['#ffd60a', 'Жёлтый'],
     ['#5bb841', 'Зелёный'], ['#98989b', 'Графитовый']
   ]
   const buttons = palette.map(([value, name]) => {

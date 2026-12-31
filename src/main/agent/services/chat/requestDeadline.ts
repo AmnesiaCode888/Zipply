@@ -22,7 +22,8 @@ export class RequestDeadline {
     checkIdle()
   }
 
-  // Only actual model output renews the wait, never pings or empty frames.
+  // Provider parsers choose progress explicitly. Only the authenticated
+  // Native queue's own position and alive frames also reset the idle clock.
   progress(): void {
     this.lastProgress = performance.now()
   }

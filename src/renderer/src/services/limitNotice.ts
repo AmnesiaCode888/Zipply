@@ -1,4 +1,5 @@
 import type { ZipplyAuthState } from '../../../shared/auth'
+import { reservedNativeId } from '../../../shared/native'
 import { quotaPeriod } from './usage'
 
 const dismissed = new Map<string, string>()
@@ -10,6 +11,10 @@ let lastLimits = ''
 export function setPausedNotice(request:string, blocked:boolean) {
   if (blocked) paused.add(request)
   else paused.delete(request)
+  if (snapshot) render(snapshot)
+}
+
+export function syncModelNotice(): void {
   if (snapshot) render(snapshot)
 }
 
@@ -34,8 +39,15 @@ function render(state: ZipplyAuthState): void {
     return
   }
   const key = 'zipply-limit:' + account
-  const period = paused.size ? 'pause:' + paused.values().next().value :
-    (state.limits?.wallet?.available ?? 0) > 0 ? null : quotaPeriod(state.limits?.subscription)
+  // A paused turn has its own, more precise message. Never override it
+  // with a stale account-wide warning or reset the period dismissal.
+  if (paused.size || reservedNativeId(document.getElementById('composer-model')?.dataset?.modelId)) {
+    notice.hidden = true
+    return
+  }
+  const wallet = state.limits?.wallet
+  const positive = (wallet?.balance ?? ((wallet?.available ?? 0) + (wallet?.reserved ?? 0))) > 0
+  const period = positive ? null : quotaPeriod(state.limits?.subscription)
   if (!period) {
     notice.hidden = true
     if (state.limits && !state.limitsStale) {

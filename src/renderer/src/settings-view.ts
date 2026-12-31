@@ -1,3 +1,4 @@
+import { DEFAULT_ACCENT } from '../../shared/appearanceSettings'
 import { rollText } from './text-reel'
 import { loadSettings, saveSettings, SETTINGS_CHANGED_EVENT, type AppSettings } from './services/settingsService'
 import {
@@ -45,6 +46,19 @@ if (workspace && trigger) {
   const heading = workspace.querySelector<HTMLElement>('.settings-panel-heading')
   const subtitle = workspace.querySelector<HTMLElement>('#settings-panel-subtitle')
   const content = workspace.querySelector<HTMLElement>('.settings-content')
+  // Only ordinary preferences opt into full-row toggling. Consent and account
+  // controls still require a direct click on their own button.
+  content?.addEventListener('click', event => {
+    const target = event.target
+    if (!(target instanceof Element) || event.defaultPrevented || target.closest('button, input, select, textarea, a, label')) return
+    if (window.getSelection()?.isCollapsed === false) return
+    const toggle = target.closest('.settings-row')?.querySelector<HTMLButtonElement>(
+      ':scope > .settings-switch:is([data-setting], [data-style]):enabled'
+    )
+    if (!toggle) return
+    toggle.focus({ preventScroll: true })
+    toggle.click()
+  })
   const status = workspace.querySelector<HTMLElement>('.settings-status')
   const tabs = [...(settingsNav ?? document).querySelectorAll<HTMLButtonElement>('.settings-tab')]
   const panels = [...workspace.querySelectorAll<HTMLElement>('.settings-panel')]
@@ -154,6 +168,8 @@ if (workspace && trigger) {
         systemData.refreshStorageSize()
       }
       workspace.dataset.searching = 'true'
+      if (content) content.scrollTop = 0
+      if (routerSaveButton) routerSaveButton.hidden = !!workspace.querySelector('#settings-panel-providers[data-search-hidden]')
       setTopbarLabel(label)
     },
     subtitle,
@@ -175,7 +191,7 @@ if (workspace && trigger) {
     onResetAll: () => {
       window.dispatchEvent(new CustomEvent('zipply:reset-interface'))
       agentTerminal.resetPromptDisplay()
-      const defaultSwatch = workspace.querySelector<HTMLButtonElement>('.appearance-swatch[data-accent="#0088ff"]')
+      const defaultSwatch = workspace.querySelector<HTMLButtonElement>(`.appearance-swatch[data-accent="${DEFAULT_ACCENT}"]`)
       if (defaultSwatch && defaultSwatch.ariaPressed !== 'true') defaultSwatch.click()
       const autoScale = workspace.querySelector<HTMLButtonElement>('.appearance-auto')
       if (autoScale && !autoScale.disabled && autoScale.ariaPressed !== 'true') autoScale.click()

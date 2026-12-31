@@ -106,6 +106,7 @@ depend = libxtst
 depend = libsecret
 depend = alsa-lib
 depend = xdg-utils
+optdepend = gnome-keyring: Remember sign-in and API keys with Secret Service
 optdepend = libappindicator-gtk3: System tray support
 optdepend = c-ares: Async DNS resolver
 optdepend = ffmpeg: Multimedia playback

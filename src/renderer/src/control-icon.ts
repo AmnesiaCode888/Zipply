@@ -1,7 +1,7 @@
 type ControlIcon =
   | 'add' | 'minus' | 'close' | 'complete' | 'revert' | 'refresh' | 'warning' | 'play' | 'more'
   | 'chevron' | 'chevron-up' | 'chevron-left' | 'chevron-right'
-  | 'arrow-left' | 'arrow-right' | 'arrow-down' | 'folder'
+  | 'arrow-left' | 'arrow-right' | 'arrow-down' | 'send' | 'folder'
 
 /** Decorative SVG mask. The control owns its accessible name. */
 export function controlIcon(name: ControlIcon): HTMLSpanElement {

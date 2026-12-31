@@ -29,13 +29,6 @@ import {
 
 const ACCESS_MODES = new Set<AccessMode>(['read-only', 'confirm', 'automatic', 'unrestricted'])
 
-const ACCESS_MODE_HINTS: Record<AccessMode, string> = {
-  'read-only': 'Агент может только читать файлы и анализировать проект, без изменений и команд.',
-  confirm: 'Агент запрашивает разрешение перед записью файлов и запуском команд.',
-  automatic: 'Агент свободно редактирует файлы в проекте, но спрашивает перед потенциально опасными командами.',
-  unrestricted: 'Полная автономия без подтверждений.'
-}
-
 export interface AgentTerminalContext {
   root: HTMLElement
   getAppSettings: () => AppSettings
@@ -53,7 +46,6 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
   const { root, getAppSettings, setAppSettings, showStatus, onStorageChanged } = ctx
 
   const accessGroup = root.querySelector<HTMLElement>('[data-setting="accessMode"]')
-  const accessHint = root.querySelector<HTMLElement>('#settings-access-hint')
   const trustedFoldersRow = root.querySelector<HTMLElement>('#settings-trusted-folders-row')
   const trustedFoldersList = root.querySelector<HTMLElement>('#settings-trusted-folders-list')
   const promptField = root.querySelector<HTMLTextAreaElement>('#settings-system-prompt')
@@ -262,7 +254,6 @@ export function mountAgentTerminalSection(ctx: AgentTerminalContext): AgentTermi
   const sync = (): void => {
     const settings = getAppSettings()
     selectSegment(accessGroup, settings.accessMode)
-    if (accessHint) accessHint.textContent = ACCESS_MODE_HINTS[settings.accessMode]
     renderTrustedFolders()
     populateShellOptions()
     updateShellDescription()

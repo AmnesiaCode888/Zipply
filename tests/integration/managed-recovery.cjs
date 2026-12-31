@@ -26,7 +26,7 @@ const history = [{role:'user', content:'Old request'}, {role:'assistant', conten
   {role:'user', content:'Continue the task'}]
 const prompt = [{role:'user', content:'Give an example'}]
 const digest = value => createHash('sha256').update(value).digest('base64url')
-let mf, db, agent, upstream
+let mf, db, agent, upstream, usagePage
 const select = async (q, ...args) => (await db.prepare(q).bind(...args).all()).results
 const run = async (q, ...args) => db.prepare(q).bind(...args).run()
 
@@ -58,6 +58,8 @@ before(async () => {
     durableObjects:{TURNS:{className:'TurnOwner',useSQLite:true}},
     bindings:{TURN_RECOVERY:'1',ORIGIN:origin,LOCAL_SIGNUP:'true',AI_TEST_KEY:'test-upstream'},
     outboundService:async request => {
+      if (request.method === 'GET' && usagePage && new URL(request.url).pathname.endsWith('/me/usage'))
+        return WorkerResponse.json({usage:{recent:usagePage()}})
       assert.equal(request.method, 'POST')
       assert.equal(new URL(request.url).pathname.endsWith('/chat/completions'), true)
       return upstream(await request.json(),new URL(request.url).hostname)
@@ -744,6 +746,41 @@ for (const mode of ['resume','resubmit','typed again']) {
     assert.deepEqual(await f.wallet(),settled(1))
   })
 }
+
+test('turn-v2 waits for a verified zero-token 503 receipt before replacing the request once',async t=>{
+  let now=0, lookups=0, receipts=0
+  t.mock.method(performance,'now',()=>now)
+  t.mock.method(require('node:timers/promises'),'setTimeout',async ms=>{now+=ms})
+  const id=randomUUID()
+  usagePage=()=>{
+    receipts++
+    return [{id,inputTokens:'0',cachedTokens:'0',outputTokens:'0',costNanocredits:'0',debitedNanocredits:'0'}]
+  }
+  t.after(()=>{usagePage=undefined})
+  const f=await fixture(t,(_,i)=>i===1
+    ? new WorkerResponse(null,{status:503,headers:{'x-compute-cheap-request-id':id}})
+    : reply(finished),undefined,undefined,flash,true)
+  f.beforeLookup(async ()=>{
+    if (++lookups!==2) return
+    assert.equal(f.sent.length,1)
+    await run('UPDATE inference_reconcile_queue SET due_at=0 WHERE attempt_id IN (SELECT id FROM inference_attempts WHERE provider_call_id=?)',id)
+    await (await mf.getWorker()).scheduled({cron:'* * * * *'})
+  })
+  const record=await f.execute()
+  assert.equal(receipts,1)
+  assert.equal(record.status,'completed',f.errors().join(' '))
+  assert.equal(f.tokens(),finished)
+  assert.equal(f.sent.length,2)
+  assert.deepEqual(f.calls.map(c=>c.method),['POST','GET','GET','POST'])
+  assert.equal(f.calls[1].operation.retrySafe,undefined)
+  assert.equal(f.calls[2].operation.retrySafe,true)
+  assert.equal(f.calls[2].operation.charge_nano,0)
+  assert.notEqual(f.calls[0].key,f.calls[3].key)
+  const wallet=await f.wallet()
+  assert.equal(wallet.debits.length,1)
+  assert.ok(wallet.debits[0]<0)
+  assert.equal(wallet.reserved_nano,0)
+})
 
 test('an explicit refusal lost in transit permits one replacement and only one debit',async t => {
   const waits = []

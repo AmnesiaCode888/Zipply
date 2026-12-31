@@ -6,11 +6,10 @@ const labels = {
   pending: 'Предстоит', in_progress: 'В работе', completed: 'Готово', blocked: 'Заблокировано'
 }
 const paths = {
-  plan: 'M1.5 4l1.5 1.5L5.5 2.7M9 4.25h9M1.5 10l1.5 1.5 2.5-2.8M9 10.25h9M2.5 16h2M9 16h9',
   chevron: 'M7.5 5l5 5-5 5',
-  completed: 'M6 10l2.7 2.7 5.5-5.6',
-  blocked: 'M8 7.5v5M12 7.5v5',
-  in_progress: 'M6 10a4 4 0 1 0 8 0 4 4 0 1 0-8 0',
+  completed: 'M5 10l3.35 3.4L15 6.6',
+  blocked: 'M7.5 6.5v7M12.5 6.5v7',
+  in_progress: '',
   pending: ''
 }
 
@@ -19,12 +18,14 @@ function planIcon(name: keyof typeof paths): SVGSVGElement {
   const svg = document.createElementNS(ns, 'svg')
   svg.setAttribute('viewBox', '0 0 20 20')
   svg.setAttribute('aria-hidden', 'true')
-  if (name !== 'plan' && name !== 'chevron') {
-    const circle = document.createElementNS(ns, 'circle')
-    circle.setAttribute('cx', '10')
-    circle.setAttribute('cy', '10')
-    circle.setAttribute('r', name === 'pending' ? '6.5' : '8')
-    svg.append(circle)
+  if (name === 'in_progress') {
+    for (const x of [5, 10, 15]) {
+      const dot = document.createElementNS(ns, 'circle')
+      dot.setAttribute('cx', String(x))
+      dot.setAttribute('cy', '10')
+      dot.setAttribute('r', '1.4')
+      svg.append(dot)
+    }
   }
   if (paths[name]) {
     const path = document.createElementNS(ns, 'path')
@@ -41,7 +42,9 @@ function syncStep(item: HTMLLIElement, step: PlanStep): void {
     status.className = 'agent-step-mark'
     status.setAttribute('role', 'img')
     const copy = document.createElement('span')
-    copy.append(document.createTextNode(''))
+    const title = document.createElement('span')
+    title.className = 'agent-step-title'
+    copy.append(title)
     item.append(status, copy)
   }
   if (item.dataset.state !== step.status) {
@@ -52,12 +55,23 @@ function syncStep(item: HTMLLIElement, step: PlanStep): void {
     status.replaceChildren(planIcon(step.status))
   }
   const copy = item.lastElementChild!
-  const title = copy.firstChild as Text
-  if (title.data !== step.text) title.data = step.text
+  const title = copy.firstElementChild as HTMLElement
+  if (title.textContent !== step.text) title.textContent = step.text
+  let ink = copy.querySelector<HTMLElement>('.agent-step-ink')
+  if (step.status === 'completed') {
+    if (!ink) {
+      ink = document.createElement('span')
+      ink.className = 'agent-step-ink'
+      ink.setAttribute('aria-hidden', 'true')
+      title.after(ink)
+    }
+    // Let the browser wrap the decoration at the exact same word boundaries.
+    ink.dataset.text = step.text
+  } else ink?.remove()
   const note = step.status === 'blocked' ? step.blocker
     : step.status === 'completed' ? step.result
     : step.status === 'in_progress' ? step.nextAction : undefined
-  const detail = copy.firstElementChild
+  const detail = copy.querySelector('.agent-step-detail')
   if (!note || note === step.text) {
     detail?.remove()
   } else if (detail?.textContent !== note) {
@@ -92,7 +106,7 @@ export function showPlanSnapshot(stage: HTMLElement, steps: unknown, totals?: un
     count.className = 'text-reel'
     count.setAttribute('aria-live', 'polite')
     count.setAttribute('aria-atomic', 'true')
-    summary.append(planIcon('plan'), 'План работы', count, planIcon('chevron'))
+    summary.append('План работы', count, planIcon('chevron'))
     const list = document.createElement('ol')
     const panel = document.createElement('div')
     panel.className = 'agent-plan-panel'

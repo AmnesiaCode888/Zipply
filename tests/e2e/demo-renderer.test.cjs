@@ -1296,7 +1296,7 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   assert.equal(await providersTab.getAttribute('aria-selected'), 'true')
   assert.equal(await settingsView.locator('.settings-content').evaluate(node => node.scrollTop), 0)
   assert.equal(await settingsView.locator('#settings-panel-providers').isVisible(), true)
-  const connection = settingsView.locator('#settings-guest-connection-card')
+  const connection = settingsView.locator('#settings-provider-selector-card')
   const models = settingsView.locator('#settings-models-card')
   const previousSize = page.viewportSize()
   await page.setViewportSize({ width: 1440, height: 860 })
@@ -1306,10 +1306,12 @@ rendererTest('avatar profile opens no-caps settings with real Router, 2 model ro
   await page.setViewportSize(previousSize)
   assert.ok((await models.boundingBox()).y > (await connection.boundingBox()).y)
 
-  const providerGroup = settingsView.getByRole('radiogroup', { name: 'Провайдер' })
-  assert.equal(await providerGroup.isVisible(), true)
-  assert.equal(await settingsView.locator('#settings-provider-mode-custom').getAttribute('aria-checked'), 'true')
-  assert.equal(await settingsView.locator('#settings-provider-mode-zipply').isDisabled(), true)
+  const source = settingsView.locator('#settings-provider-source')
+  assert.equal(await source.isVisible(), true)
+  assert.equal(await source.getAttribute('data-value'), 'guest')
+  await source.locator('#settings-provider-trigger').click()
+  assert.equal(await source.getByRole('option', { name: 'Аккаунт Zipply' }).isDisabled(), true)
+  await page.keyboard.press('Escape')
 
   const mainSelect = settingsView.locator('#settings-model-main-select')
   const fastSelect = settingsView.locator('#settings-model-fast-select')
@@ -1421,7 +1423,7 @@ rendererTest('settings replace the chat in its existing column, with Account fir
   assert.ok(topBarLayout.searchWrap.right <= topBarLayout.sections.right)
   assert.ok(topBarLayout.searchWrap.top >= topBarLayout.sections.top)
   assert.equal(topBarLayout.searchBorder, '0px')
-  assert.match(topBarLayout.searchShadow, /inset/)
+  assert.equal(topBarLayout.searchShadow, 'none')
 
   const profileMetrics = await page.evaluate(() => {
     const header = document.querySelector('#settings-panel-account .settings-account-header')
@@ -1454,7 +1456,7 @@ rendererTest('settings replace the chat in its existing column, with Account fir
   assert.equal(profileMetrics.cardShadow, 'none')
   assert.ok(profileMetrics.footerTop >= profileMetrics.cardBottom - 1)
   assert.equal(profileMetrics.btnBorder, '0px')
-  assert.match(profileMetrics.btnShadow, /0\.03\).*1px inset/)
+  assert.equal(profileMetrics.btnShadow, 'none')
 
   const searchInput = page.locator('#settings-search')
   await searchInput.fill('Гостевой')
@@ -4155,6 +4157,7 @@ rendererTest('live plan reveals rows in order and only animates changes to exist
 
   const result = await plan.evaluate(async details => {
     const motions = () => details.getAnimations({ subtree: true })
+      .filter(motion => motion.effect.getTiming().iterations !== Infinity)
     await Promise.allSettled(motions().map(a => a.finished))
     const last = details.querySelector('li:last-child').lastElementChild
     const [a, b, c] = window.__steps
@@ -4162,17 +4165,18 @@ rendererTest('live plan reveals rows in order and only animates changes to exist
     const next = [done, { ...b, status: 'in_progress' }, c]
     window.__progress(next)
     const check = motions().find(a => a.id === 'plan-check')
+    const ink = motions().find(a => a.id === 'plan-ink')
     const ids = motions().map(a => a.id || a.animationName)
     window.__progress(next)
-    const same = motions().find(a => a.id === 'plan-check') === check
+    const same = motions().find(a => a.id === 'plan-check') === check && motions().find(a => a.id === 'plan-ink') === ink
     const stable = last === details.querySelector('li:last-child').lastElementChild
     await Promise.allSettled(motions().map(a => a.finished))
     window.__progress([c, done, b])
     const moved = last === details.querySelector('li:first-child').lastElementChild
-    const replay = motions().some(a => a.id === 'plan-check')
+    const replay = motions().some(a => a.id === 'plan-check' || a.id === 'plan-ink')
     return { ids, same, stable, moved, replay }
   })
-  for (const id of ['plan-result', 'plan-check', 'text-reel-roll']) assert.ok(result.ids.includes(id), id)
+  for (const id of ['plan-result', 'plan-check', 'plan-ink', 'text-reel-roll']) assert.ok(result.ids.includes(id), id)
   assert.ok(!result.ids.includes('plan-step') && !result.ids.includes('plan-heading'))
   assert.ok(result.same && result.stable && result.moved && !result.replay)
   await plan.locator('summary').press('Enter')
@@ -4217,28 +4221,31 @@ rendererTest('plan progress restores a single compact card with step details on 
     return {
       count: color('summary > span'),
       done: color('li[data-state=completed]'),
-      fill: getComputedStyle(el.querySelector('li[data-state=completed] circle')).fill,
+      fill: getComputedStyle(el.querySelector('li[data-state=completed] .agent-step-mark')).backgroundColor,
+      stroke: getComputedStyle(el.querySelector('.agent-step-ink'), '::before').backgroundColor,
       check: color('li[data-state=completed] .agent-step-mark'),
       current: color('li[data-state=in_progress] .agent-step-mark'),
       detail: color('li[data-state=completed] .agent-step-detail')
     }
   })
   const initial = await planColors()
-  assert.equal(initial.done, 'rgb(41, 152, 255)')
-  assert.equal(initial.fill, 'rgb(0, 136, 255)')
+  assert.equal(initial.done, 'rgb(170, 170, 170)')
+  assert.equal(initial.fill, 'rgb(10, 132, 255)')
+  assert.equal(initial.stroke, initial.fill)
   assert.equal(initial.done, initial.count)
-  assert.equal(initial.check, initial.done)
-  assert.equal(initial.current, initial.done)
+  assert.equal(initial.check, 'rgb(255, 255, 255)')
+  assert.equal(initial.current, 'rgb(239, 239, 239)')
   assert.match(initial.detail, /^rgb\((\d+), \1, \1\)$/)
   await page.locator('#appearance-custom-color').evaluate(input => {
     input.value = '#20a860'
     input.dispatchEvent(new Event('change', { bubbles: true }))
   })
   const custom = await planColors()
-  assert.notEqual(custom.done, initial.done)
+  assert.equal(custom.done, initial.done)
+  assert.equal(custom.stroke, custom.fill)
   assert.equal(custom.fill, 'rgb(32, 168, 96)')
   assert.equal(custom.detail, initial.detail)
-  await page.locator('.appearance-swatch[data-accent="#0088ff"]').evaluate(button => button.click())
+  await page.locator('.appearance-swatch[data-accent="#0a84ff"]').evaluate(button => button.click())
   assert.deepEqual(await planColors(), initial)
   assert.deepEqual(await plan.getByRole('img').evaluateAll(icons => icons.map(icon => icon.getAttribute('aria-label'))),
     ['Готово', 'Заблокировано', 'В работе'])
@@ -4698,7 +4705,7 @@ rendererTest('live turn shows interactive question_request options and temporary
     window.api.auth = { openTopUp: async () => { window.__topUp = true } }
     window.__emitAgentEvent({ type:'error', topUp:'wallet', message:'API error HTTP 402: insufficient balance', requestId:window.__chatCalls[3].requestId })
   })
-  await page.locator('.chat-reply').getByText('Лимит исчерпан.', { exact: true }).waitFor()
+  await page.locator('.chat-reply').getByText('Недостаточно средств на балансе.', { exact: true }).waitFor()
   assert.equal(await page.locator('.chat-reply .zipply-topup').count(), 0)
   assert.equal(await page.locator('.composer-send').getAttribute('data-stop'), null)
   assert.equal(await page.locator('.composer-send').isDisabled(), true)
@@ -5004,7 +5011,7 @@ rendererTest('parallel tool streaming renders slot diff stats, live header statu
     pillBg: getComputedStyle(document.querySelector('#chat-status-pill')).backgroundColor,
     feedMask: getComputedStyle(document.querySelector('#chat-feed')).maskImage
   }))
-  assert.equal(headerMask.pillBg, 'rgb(32, 32, 32)')
+  assert.equal(headerMask.pillBg, 'rgb(33, 33, 33)')
   assert.match(headerMask.feedMask, /linear-gradient/)
 
   await sendMessage(page, 'Напиши 4 файла параллельно')
@@ -6101,14 +6108,15 @@ rendererTest('attachments tray, inline chips, paste, messenger media grid, light
   assert.match(await page.locator('.composer-input').evaluate(el => el.textContent), /Что на/)
 })
 
-rendererTest('startup loader waits for session loading, rotates funny phrases, and hides', async page => {
+rendererTest('startup loader follows the arc while waiting for sessions and respects reduced motion', async page => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.addInitScript(() => {
+    const sessions = new Promise(resolve => {
+      window.__startSessions = () => resolve({ sessions: [], errors: [] })
+    })
     window.api = {
       workspace: {
-        initializeSessions: () => new Promise(resolve => {
-          window.setTimeout(() => resolve({ sessions: [], errors: [] }), 1_500)
-        })
+        initializeSessions: () => sessions
       }
     }
   })
@@ -6118,15 +6126,22 @@ rendererTest('startup loader waits for session loading, rotates funny phrases, a
   await loader.waitFor({ state: 'visible' })
   await loader.locator('.startup-loader-mark').waitFor({ state: 'visible' })
 
-  const firstPhrase = await loader.locator('.startup-loader-copy').textContent()
-  assert.ok(firstPhrase && firstPhrase.length > 0)
-
-  await page.waitForFunction(initial => {
-    const copy = document.querySelector('#startup-loader .startup-loader-copy')
-    return Boolean(copy && copy.textContent && copy.textContent !== initial)
-  }, firstPhrase)
-
-  await loader.waitFor({ state: 'detached' })
+  assert.equal(await loader.getAttribute('aria-label'), 'Загрузка приложения')
+  assert.equal((await loader.textContent()).trim(), '')
+  await page.waitForFunction(() => window.__startSessions && document.querySelector('.startup-loader-arc').getAnimations().length)
+  const sweep = await loader.locator('.startup-loader-arc').evaluate(el => {
+    const [motion] = el.getAnimations()
+    motion.pause()
+    return [500, 1200].map(ms => {
+      motion.currentTime = ms
+      return parseFloat(getComputedStyle(el).strokeDashoffset)
+    })
+  })
+  assert.ok(sweep[0] > sweep[1])
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await loader.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
+  await page.evaluate(() => window.__startSessions())
+  await loader.waitFor({ state: 'detached', timeout: 2500 })
 })
 
 rendererTest('phone layout adapts cleanly at 320x568, 320x300, and 640x360 across shell, panels, popovers, and settings', async page => {
@@ -6390,9 +6405,9 @@ rendererTest('user attachment bubble unifies single/many photos, files, and left
   })
 
   assert.equal(singleMetrics.groupBg, singleMetrics.sendBg)
-  assert.equal(singleMetrics.groupRadius, '16px')
+  assert.equal(singleMetrics.groupRadius, '22px')
   assert.equal(singleMetrics.groupOverflow, 'hidden')
-  assert.equal(singleMetrics.mediaRadius, '13px')
+  assert.equal(singleMetrics.mediaRadius, '19px')
   assert.equal(singleMetrics.mediaBg, singleMetrics.groupBg)
   assert.equal(singleMetrics.imgTransform, 'none')
   assert.equal(singleMetrics.imgFilter, 'none')
@@ -6435,7 +6450,7 @@ rendererTest('user attachment bubble unifies single/many photos, files, and left
   })
   assert.equal(gridStyles.gap, '2px')
   assert.equal(gridStyles.bg, singleMetrics.groupBg)
-  assert.equal(gridStyles.radius, '13px')
+  assert.equal(gridStyles.radius, '19px')
 
   await secondGroup.locator('.chat-media-tile').nth(3).click()
   const lightbox = page.locator('.media-lightbox')
@@ -6589,8 +6604,8 @@ rendererTest('assistant can attach stage and reply images/files rendered in unif
     }
   })
   assert.equal(aiMetrics.bg, 'rgb(32, 32, 32)')
-  assert.equal(aiMetrics.radius, '16px')
-  assert.equal(aiMetrics.mediaRadius, '13px')
+  assert.equal(aiMetrics.radius, '23px')
+  assert.equal(aiMetrics.mediaRadius, '20px')
   assert.ok(Math.abs(aiMetrics.insetLeft - 3) <= 0.5)
   assert.ok(Math.abs(aiMetrics.insetTop - 3) <= 0.5)
 
@@ -7833,9 +7848,11 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
     win => window.__setLimits({subscription:{planId:'plus',windows:[win]}}),
     {window:'week',status,remainingPercent,resetsAt})
   await setQuota('active',97)
-  await card.getByText('Свободно 100%').waitFor({ timeout: 2000 })
+  await card.getByText('97%', { exact: true }).waitFor({ timeout: 2000 })
+  assert.equal(await card.locator('progress').evaluate(node => node.value), 97)
   await setQuota('active',2)
-  await card.getByText('Свободно 0%').waitFor({ timeout: 2000 })
+  await card.getByText('2%', { exact: true }).waitFor({ timeout: 2000 })
+  assert.equal(await card.locator('progress').evaluate(node => node.value), 2)
   const notice = page.locator('#limit-notice')
   assert.equal(await notice.isVisible(),false)
   await page.keyboard.press('Escape')
@@ -7853,7 +7870,7 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
   await page.evaluate(() => window.__setLimits({ subscription: { planName: 'Pro', windows: [
     { window: 'week', remainingPercent: 65, heldPercent: 12 }, { window: 'cycle', remainingPercent: 75 }
   ] } }))
-  await card.getByText('Свободно 65%').waitFor({ timeout: 2000 })
+  await card.getByText('65%', { exact: true }).waitFor({ timeout: 2000 })
   assert.equal(await card.locator('progress').count(), 2)
   assert.equal(await card.getByText(/Временно занято/).count(), 0)
   assert.equal(await page.locator('#usage-topup').isVisible(), false)
@@ -7862,9 +7879,10 @@ rendererTest('sidebar usage shows the wallet or live plan limits and links to ac
   await page.locator('#settings-panel-account').waitFor({ timeout: 2000 })
   assert.equal(await page.locator('#settings-task-budget').count(), 0)
   assert.equal(await page.locator('#settings-wallet-overage input').count(), 0)
-  const hint = page.locator('#settings-panel-account .settings-funding-hint')
+  await page.locator('#settings-account-money').click()
+  const hint = page.locator('#settings-account-funding')
   await hint.waitFor({state:'visible', timeout:3000})
-  assert.match(await hint.textContent(), /автоматически оплатит API-кошелёк/)
+  assert.match(await hint.textContent(), /автоматически спишут с баланса/)
 
 })
 
@@ -8048,16 +8066,34 @@ rendererTest('update banner pauses and resumes the package download', async page
     let emit
     window.api = { updates:{
       getState:async () => ({ ...base, status:'downloading' }),
-      onStateChanged:listener => { emit=listener },
+      onStateChanged:listener => {
+        emit=listener
+        window.__progress = progressPercent => emit({ ...base, status:'downloading', progressPercent })
+      },
       pause:async () => emit({ ...base, status:'paused' }),
       download:async () => emit({ ...base, status:'downloading' }),
     } }
   })
   await page.goto(rendererUrl)
   const action = page.locator('#update-banner-download')
+  const track = page.locator('.update-progress')
+  const position = () => track.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const face = el.querySelector('svg').getBoundingClientRect()
+    return (face.left - rect.left) / (rect.width - face.width)
+  })
+  assert.ok(Math.abs(await position() - .4) < .001)
   await action.filter({ hasText:'Пауза' }).click()
+  assert.ok(Math.abs(await position() - .4) < .001)
   await action.filter({ hasText:'Продолжить' }).click()
   await action.filter({ hasText:'Пауза' }).waitFor()
+  for (const percent of [0, 85, 100, 103]) {
+    await page.evaluate(value => window.__progress(value), percent)
+    assert.ok(Math.abs(await position() - Math.min(percent, 100) / 100) < .001)
+  }
+  await page.evaluate(() => window.__progress(null))
+  assert.equal(await page.locator('#update-banner-subtitle').textContent(), '…')
+  assert.ok(await track.evaluate(el => el.hasAttribute('data-indeterminate')))
 })
 
 rendererTest('offline update checks keep install available and show the last successful check', async page => {

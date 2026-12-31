@@ -32,7 +32,11 @@ function shortcuts(): void {
     const term = document.createElement('dt')
     term.textContent = label
     const code = document.createElement('dd')
-    code.textContent = command
+    for (const key of command.split(' ')) {
+      const cap = document.createElement('kbd')
+      cap.textContent = key
+      code.append(cap)
+    }
     keys.append(term, code)
   }
   const footer = document.createElement('footer')

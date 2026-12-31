@@ -26,7 +26,7 @@ test('ChatService does not retry non-transient HTTP 400 errors and parses array 
   await assert.rejects(
     ChatService.chat(
       {
-        model: 'zipply-1-lite',
+        model: 'external-invalid-fixture',
         stream: false,
         requestTransport: async () => {
           attempts++

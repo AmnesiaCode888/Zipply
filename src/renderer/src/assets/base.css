@@ -23,7 +23,9 @@
 @import './settings/settings-controls.css';
 @import './settings/appearance.css';
 @import './settings/settings-details.css';
+@import './settings/providers.css';
 @import './interaction.css';
+@import './surfaces.css';
 @import './search.css';
 @import './workspace/comparison.css';
 @import './workspace/agents.css';

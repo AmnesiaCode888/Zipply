@@ -16,6 +16,15 @@ export interface ChatConfig extends SandboxPolicyConfigLike {
   summaryGenerationLimit?: number
   onDiscardedGeneration?: (response: ChatResponse) => void
   authMode?: AuthMode
+  /** Set only by ProviderSettings from the signed-in account's catalog. */
+  native?: {
+    id: string
+    maxOutput: number
+    tools: boolean
+    allowFlex: boolean
+    tier: 'priority' | 'flex'
+  }
+  onNativeQueue?: (queue: import('../../../../shared/native').NativeQueue | null) => void
   cacheAccount?: string
   turnRecovery?: boolean
   currentAccount?: () => boolean

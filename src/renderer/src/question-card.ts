@@ -3,6 +3,7 @@ import type { QuestionRequest, QuestionAnswer, QuestionItem } from '../../shared
 import { anchorChatFeedScroll } from './chat-scroll-anchor'
 import { recordDecision, type ReplyResult } from './services/interactionReply'
 import { focusAfterAnswer } from './interaction-focus'
+import { controlIcon } from './control-icon'
 
 const answerLimit = 4000
 let nextQuestionBodyId = 1
@@ -36,6 +37,7 @@ export function createQuestionCard(
   header.type = 'button'
   header.className = 'approval-card-header question-card-toggle'
   header.disabled = true
+  header.hidden = true
 
   const icon = document.createElement('span')
   icon.className = 'ui-icon pack-icon icon-thinking approval-card-icon'
@@ -54,7 +56,7 @@ export function createQuestionCard(
   chevron.ariaHidden = 'true'
   chevron.hidden = true
 
-  header.append(icon, title, statusBadge, chevron)
+  header.append(icon, title, chevron)
 
   const bodyWrap = document.createElement('div')
   bodyWrap.className = 'question-card-collapse'
@@ -137,13 +139,15 @@ export function createQuestionCard(
     card.dataset.status = state
     for (const ctrl of allControls) ctrl.disabled = true
     renderCompletedSummary(state, summaryLabel)
-    footerActions.remove()
+    header.insertBefore(statusBadge, chevron)
     statusBadge.textContent = summaryLabel
     statusBadge.title = summaryLabel
     header.disabled = false
+    header.hidden = false
     header.setAttribute('aria-controls', bodyWrap.id)
     chevron.hidden = false
-    setExpanded(false, from)
+    // The summary header replaces part of the pending body when the card closes.
+    setExpanded(false, Math.max(0, from - header.getBoundingClientRect().height))
     snapshot(summaryLabel, false, state === 'answered')
     onChange?.()
   }
@@ -184,14 +188,42 @@ export function createQuestionCard(
     submitBtn.disabled = resolved || sending || selections.some(invalid)
   }
 
+  const skipBtn = document.createElement('button')
+  skipBtn.type = 'button'
+  skipBtn.className = 'approval-btn approval-btn-reject'
+  skipBtn.textContent = 'Пропустить'
+  skipBtn.addEventListener('click', () => finishWith('cancelled', null, 'Пропущено'))
+
+  const submitBtn = document.createElement('button')
+  submitBtn.type = 'button'
+  submitBtn.className = 'approval-btn approval-btn-approve'
+  submitBtn.ariaLabel = items.length > 1 ? 'Отправить ответы' : 'Ответить'
+  submitBtn.title = submitBtn.ariaLabel
+  submitBtn.append(controlIcon('send'))
+  submitBtn.disabled = true
+  allControls.push(skipBtn, submitBtn)
+
+  const submitAnswers = (): void => {
+    const answers = selections.map(value => value.trim())
+    void finishWith('answered', isBatch ? answers : answers[0], isBatch ? 'Отправлено' : answers[0])
+  }
+  submitBtn.addEventListener('click', submitAnswers)
+
   items.forEach((item, qIdx) => {
     const block = document.createElement('div')
     block.className = 'question-item'
+    block.role = 'group'
 
+    const heading = document.createElement('div')
+    heading.className = 'question-item-heading'
     const qText = document.createElement('div')
     qText.className = 'approval-card-command question-item-prompt'
+    qText.id = bodyWrap.id + '-prompt-' + qIdx
+    block.setAttribute('aria-labelledby', qText.id)
     qText.textContent = item.question
-    block.append(qText)
+    heading.append(qText)
+    if (qIdx === 0) heading.append(statusBadge, skipBtn)
+    block.append(heading)
 
     const optRow = document.createElement('div')
     optRow.className = 'question-options'
@@ -226,14 +258,11 @@ export function createQuestionCard(
       btn.className = 'question-option-btn'
       btn.ariaPressed = 'false'
       btn.textContent = optionText
+      btn.append(controlIcon('arrow-right'))
       btn.addEventListener('click', () => {
         if (resolved || sending) return
         setSelection(optionText, btn)
-        if (!isBatch) {
-          finishWith('answered', optionText, optionText)
-        } else if (selections.every(v => v.trim())) {
-          finishWith('answered', selections.map(v => v.trim()), 'Отправлено')
-        }
+        submitAnswers()
       })
       optBtns.push(btn)
       allControls.push(btn)
@@ -246,44 +275,19 @@ export function createQuestionCard(
     customInput.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.repeat && !event.isComposing && event.keyCode !== 229 && customInput.value.trim()) {
         event.preventDefault()
-        if (!isBatch) {
-          finishWith('answered', customInput.value.trim(), customInput.value.trim())
-        } else if (selections.every(v => v.trim())) {
-          finishWith('answered', selections.map(v => v.trim()), 'Отправлено')
-        }
+        submitAnswers()
       }
     })
     allControls.push(customInput)
-    block.append(optRow, customInput, limit)
+    const answer = document.createElement('div')
+    answer.className = 'question-answer'
+    answer.append(customInput)
+    if (qIdx === items.length - 1) answer.append(submitBtn)
+    block.append(optRow, answer, limit)
     body.append(block)
   })
 
-  const footerActions = document.createElement('div')
-  footerActions.className = 'approval-card-actions'
-
-  const skipBtn = document.createElement('button')
-  skipBtn.type = 'button'
-  skipBtn.className = 'approval-btn approval-btn-reject'
-  skipBtn.textContent = 'Пропустить'
-  skipBtn.addEventListener('click', () => finishWith('cancelled', null, 'Пропущено'))
-
-  const submitBtn = document.createElement('button')
-  submitBtn.type = 'button'
-  submitBtn.className = 'approval-btn approval-btn-approve'
-  submitBtn.textContent = 'Ответить'
-  submitBtn.disabled = true
-  submitBtn.addEventListener('click', () => {
-    if (selections.some(v => !v.trim())) return
-    if (isBatch) {
-      finishWith('answered', selections.map(v => v.trim()), 'Отправлено')
-    } else {
-      finishWith('answered', selections[0].trim(), selections[0].trim())
-    }
-  })
-  allControls.push(skipBtn, submitBtn)
-  footerActions.append(skipBtn, submitBtn)
-
-  bodyInner.append(body, warning, footerActions)
+  bodyInner.append(body, warning)
   bodyWrap.append(bodyInner)
   card.append(header, bodyWrap)
   return {

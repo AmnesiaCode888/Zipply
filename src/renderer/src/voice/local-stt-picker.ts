@@ -40,7 +40,7 @@ interface RowRefs {
 }
 
 function formatSizeMb(sizeMb: number): string {
-  return sizeMb >= 1000 ? `${(sizeMb / 1024).toFixed(1)} ГБ` : `${sizeMb} МБ`
+  return sizeMb >= 1000 ? `${(sizeMb / 1024).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ГБ` : `${sizeMb} МБ`
 }
 
 export function getShortModelLabel(modelId?: string): string {
@@ -59,16 +59,16 @@ export function getShortModelLabel(modelId?: string): string {
 function formatCompactMeta(model: LocalSttModelStatus): string {
   const shortDesc =
     model.id === 'gigaam-v4'
-      ? 'RU + EN, пунктуация'
+      ? 'Русский и английский'
       : model.id === 'gigaam-v3'
         ? 'Русский, пунктуация'
         : model.id === 'faster-whisper-large-v3-turbo'
           ? '42 языка и словарь'
           : model.id === 'parakeet-v3'
-            ? '25 языков, автоязык'
+            ? '25 языков'
             : model.badge
-  const shortLatency = model.latencyLabel.replace(/^Меньше\s+/i, '< ')
-  return `${shortDesc} · ${shortLatency} · ${formatSizeMb(model.sizeMb)}`
+  const latency = model.latencyLabel.replace('Меньше', 'меньше').replaceAll('.', ',')
+  return `${shortDesc} · ${latency}`
 }
 
 export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalSttPickerController {
@@ -88,7 +88,10 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
   const allowDelete = options.allowDelete !== false
 
   const root = document.createElement('div')
-  root.className = 'voice-mini-models-list'
+  root.className = 'settings-card voice-mini-models-list'
+  const heading = document.createElement('h4')
+  heading.className = 'settings-card-title'
+  heading.textContent = 'Модели распознавания'
 
   const primaryWrap = document.createElement('div')
   primaryWrap.className = 'voice-mini-models-group'
@@ -124,8 +127,14 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
     moreExpanded = false
     syncAllRows()
   })
-  root.append(controls.languages, primaryWrap, moreToggle, extraCollapse, controls.polish)
-  options.container.replaceChildren(root)
+  const preferences = document.createElement('div')
+  preferences.className = 'settings-card'
+  const title = document.createElement('h4')
+  title.className = 'settings-card-title'
+  title.textContent = 'Голосовой ввод'
+  preferences.append(title, controls.languages, controls.polish)
+  root.append(heading, primaryWrap, moreToggle, extraCollapse)
+  options.container.replaceChildren(preferences, root)
 
   const isSelected = (entry: LocalSttModelStatus): boolean => {
     const sel = selectedId.toLowerCase()
@@ -141,8 +150,8 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
     moreToggle.hidden = extraCount === 0
     moreToggle.setAttribute('aria-expanded', String(moreExpanded))
     moreToggle.textContent = moreExpanded
-      ? 'Скрыть другие модели'
-      : `Другие модели (${extraCount})`
+      ? 'Скрыть дополнительные модели'
+      : `Ещё ${extraCount} ${extraCount === 1 ? 'модель' : extraCount < 5 ? 'модели' : 'моделей'}`
     extraCollapse.dataset.expanded = moreExpanded ? 'true' : 'false'
     extraCollapse.inert = !moreExpanded
   }
@@ -161,13 +170,14 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
 
     const title = document.createElement('span')
     title.className = 'voice-mini-model-name'
-    title.textContent = model.label
+    title.textContent = getShortModelLabel(model.id)
+    title.title = model.label
     titleLine.append(title)
 
     if (model.recommended) {
       const tag = document.createElement('span')
-      tag.className = model.recommended ? 'voice-mini-tag is-accent' : 'voice-mini-tag'
-      tag.textContent = model.recommended ? 'Рекомендуется' : 'Словарь'
+      tag.className = 'voice-mini-tag'
+      tag.textContent = 'Рекомендуется'
       titleLine.append(tag)
     }
 
@@ -189,7 +199,10 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       options.onSelectModel?.(refs.model.id, true)
     })
 
-    row.append(infoBtn, actions)
+    const size = document.createElement('span')
+    size.className = 'voice-model-size'
+    size.textContent = formatSizeMb(model.sizeMb)
+    row.append(infoBtn, size, actions)
     return refs
   }
 
@@ -214,9 +227,11 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
         refs.progressBadge = badge
       }
       const pct = Math.max(0, Math.min(100, Math.round(prog?.percent ?? 0)))
-      refs.progressBadge.textContent = prog && prog.downloadedMb > 0
-        ? `${pct}% · ${prog.downloadedMb} МБ`
-        : pct > 0 ? `${pct}%` : 'Загрузка…'
+      refs.progressBadge.textContent = pct > 0 ? `${pct}%` : '…'
+      refs.progressBadge.title = prog && prog.downloadedMb > 0
+        ? `${prog.downloadedMb} МБ из ${formatSizeMb(model.sizeMb)}` : 'Загрузка…'
+      refs.progressBadge.setAttribute('aria-label', `Загрузка ${model.label}, ${pct}%`)
+      refs.progressBadge.style.setProperty('--download', pct + '%')
       if (refs.actions.firstElementChild !== refs.progressBadge || refs.actions.childElementCount !== 1) {
         refs.actions.replaceChildren(refs.progressBadge)
       }
@@ -229,7 +244,8 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
         if (!refs.activeBadge) {
           const badge = document.createElement('span')
           badge.className = 'voice-mini-active'
-          badge.textContent = 'Выбрана'
+          badge.title = 'Выбрана'
+          badge.append(controlIcon('complete'))
           refs.activeBadge = badge
         }
         actionNodes.push(refs.activeBadge)
@@ -296,7 +312,7 @@ export function mountLocalSttPicker(options: MountLocalSttPickerOptions): LocalS
       const dlBtn = document.createElement('button')
       dlBtn.type = 'button'
       dlBtn.className = 'voice-mini-btn voice-mini-download-btn'
-      dlBtn.textContent = 'Скачать'
+      dlBtn.setAttribute('aria-label', `Скачать ${model.label}, ${formatSizeMb(model.sizeMb)}`)
       dlBtn.addEventListener('click', async (ev) => {
         ev.stopPropagation()
         await triggerDownload(refs.model)

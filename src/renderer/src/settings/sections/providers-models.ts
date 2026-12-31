@@ -1,3 +1,5 @@
+import { reservedNativeId } from '../../../../shared/native'
+import { nativeSummary } from '../../services/nativeUsage'
 import {
   API_PRESETS,
   getApiPreset,
@@ -93,14 +95,17 @@ function toSelectOption(model: ZipplyCodeModel): SelectOptionItem {
   const ctx = formatModelContextCompact(getModelContextLength(model.id, model.context_length))
   const lockMsg = formatModelLockMessage(model)
   const parts: string[] = []
+  const offline = !!model.native_limit && model.is_available === false
+  if (model.native_limit) parts.push(nativeSummary(model))
   if (lockMsg) parts.push(lockMsg)
   if (displayName !== model.id) parts.push(model.id)
   if (ctx) parts.push(ctx)
   if (model.description) parts.push(model.description)
   return {
     value: model.id,
-    label: displayName,
-    ...(isModelLocked(model) ? { disabled: true } : {}),
+    label: displayName + (model.native_limit && model.is_beta !== false ? ' · Beta' : '') +
+      (offline ? ' · ' + nativeSummary(model) : ''),
+    ...(isModelLocked(model) || offline ? { disabled: true } : {}),
     ...(parts.length > 0 ? { title: parts.join(' · ') } : {})
   }
 }
@@ -108,8 +113,7 @@ function toSelectOption(model: ZipplyCodeModel): SelectOptionItem {
 export function mountProvidersModelsSection(ctx: ProvidersModelsContext): ProvidersModelsHandle {
   const { root, isOpen, showStatus, onStorageChanged } = ctx
 
-  const authModeGroup = root.querySelector<HTMLElement>('[data-setting="authMode"]')
-  const zipplyModeBtn = root.querySelector<HTMLButtonElement>('#settings-provider-mode-zipply')
+  const source = root.querySelector<HTMLElement>('#settings-provider-source')
   const zipplyInfoCard = root.querySelector<HTMLElement>('#settings-provider-zipply-info')
   const zipplyAuthedRow = root.querySelector<HTMLElement>('#settings-provider-zipply-authed')
   const zipplyUnauthedRow = root.querySelector<HTMLElement>('#settings-provider-zipply-unauthed')
@@ -499,11 +503,10 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     const authState = getCachedAuthState()
     const isZipplyAuthed = electron && (authState.sessionStatus === 'authenticated' || (provider.authMode === 'zipply' && provider.hasKey))
 
-    selectSegment(authModeGroup, mode)
-    if (zipplyModeBtn) {
-      zipplyModeBtn.disabled = !electron
-      zipplyModeBtn.title = electron ? '' : 'Аккаунт Zipply доступен в приложении Zipply Desktop'
-    }
+    sourceSelect?.setOptions([
+      { value: 'zipply', label: 'Аккаунт Zipply', disabled: !electron, title: electron ? '' : 'Доступен в Zipply Desktop' },
+      { value: 'guest', label: 'Свой API' }
+    ], mode)
 
     if (zipplyInfoCard) zipplyInfoCard.hidden = !isZipply
     if (zipplyAuthedRow) zipplyAuthedRow.hidden = !isZipply || !isZipplyAuthed
@@ -539,8 +542,13 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
       const targetMain = provider.authMode === 'zipply' ? (provider.model || DEFAULT_ZIPPLY_MODELS.model) : DEFAULT_ZIPPLY_MODELS.model
       const targetFast = provider.authMode === 'zipply' ? (provider.fastModel || DEFAULT_ZIPPLY_MODELS.fastModel) : DEFAULT_ZIPPLY_MODELS.fastModel
 
+      if (reservedNativeId(targetMain) && !chatOpts.some(item => item.value === targetMain)) {
+        chatOpts.push({ value: targetMain, label: 'Нет доступа', disabled: true })
+      }
       mainField.setOptions(chatOpts, targetMain, false)
-      fastField.setOptions(chatOpts, targetFast, false)
+      const fast = reservedNativeId(targetMain)
+        ? chatOpts.filter(item => item.value === targetMain) : chatOpts.filter(item => !reservedNativeId(item.value))
+      fastField.setOptions(fast, targetFast, false)
       return
     }
 
@@ -590,7 +598,7 @@ export function mountProvidersModelsSection(ctx: ProvidersModelsContext): Provid
     }
   }
 
-  bindSegmentGroup(authModeGroup, value => {
+  const sourceSelect = bindCustomSelect(source, value => {
     hideSecrets(root)
     const targetMode: 'zipply' | 'guest' = value === 'zipply' && isElectronAuthAvailable() ? 'zipply' : 'guest'
     if (targetMode === draftMode) return

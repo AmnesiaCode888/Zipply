@@ -24,6 +24,7 @@ import { LocalSttService } from './services/LocalSttService'
 import { SpeechRecognitionService } from './services/SpeechRecognitionService'
 import { TrayCoordinator } from './services/TrayCoordinator'
 import { TrayManager } from './services/TrayManager'
+import { reservedNativeId } from '../shared/native'
 import { ProviderSettings } from './services/ProviderSettings'
 import { isApiPresetId } from '../shared/apiPresets'
 import { ZipplyAuthService } from './services/ZipplyAuthService'
@@ -34,7 +35,7 @@ import { isMainFrame, requireMainFrame } from './ipc/agentIpcTypes'
 import { UpdateService } from './services/UpdateService'
 import { AppStatusService } from './services/AppStatusService'
 import { AppStatusIpcHandler } from './ipc/AppStatusIpcHandler'
-import { SecretStore } from './services/SecretStore'
+import { configureLinuxPasswordStore, SecretStore } from './services/SecretStore'
 import { processManager } from './agent/services/ProcessManager'
 import { terminalSessionManager } from './agent/services/TerminalSessionManager'
 import { setupLinuxUserDataPath, migrateLegacyLinuxFolders } from './services/PlatformPaths'
@@ -61,6 +62,7 @@ import { POWER_RESUME_CHANNEL, TRAY_COMMAND_CHANNEL, TRAY_SETTINGS_SYNC_CHANNEL 
 setupLinuxUserDataPath()
 
 if (app?.commandLine?.appendSwitch) {
+  if (process.platform === 'linux') configureLinuxPasswordStore(app.commandLine)
   app.commandLine.appendSwitch('enable-features', 'ChromeWideEchoCancellation')
   app.commandLine.appendSwitch('disable-renderer-backgrounding')
   app.commandLine.appendSwitch('disable-background-timer-throttling')
@@ -197,9 +199,10 @@ app.whenReady().then(async () => {
     rawWebOrigin && (/^https:\/\//i.test(rawWebOrigin) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(rawWebOrigin))
       ? rawWebOrigin
       : undefined
+  const connectionSecrets = secrets.forConnections()
   const authService = new ZipplyAuthService({
     userDataDir: app.getPath('userData'),
-    secrets,
+    secrets: connectionSecrets,
     storage,
     appVersion,
     ...(envApiOrigin ? { apiBaseUrl: envApiOrigin } : {}),
@@ -219,9 +222,10 @@ app.whenReady().then(async () => {
   }
   new AuthIpcHandler(authService, safeOpenExternal).register()
 
-  const provider = new ProviderSettings(secrets, authService)
+  const provider = new ProviderSettings(connectionSecrets, authService)
   ipcMain.handle('provider:quoteHistory', async (event, model: unknown, bytes: unknown) => {
     requireMainFrame(event)
+    if (reservedNativeId(model)) return null
     const cfg = provider.getChatConfig()
     if (cfg.authMode !== 'zipply' || !cfg.requestTransport || !cfg.baseUrl || typeof model !== 'string' || !model || model.length > 256 ||
         typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > 4000000) return null
@@ -515,7 +519,8 @@ app.whenReady().then(async () => {
     interactions: agentIpcHandler.getInteractionBroker(),
     getModelLabel: () => {
       try {
-        return provider.getChatConfig().model || 'Zipply 1 Lite'
+        const cfg = provider.getChatConfig()
+        return cfg.native ? 'Только в приложении' : cfg.model || 'Не настроена'
       } catch {
         return 'Не настроена'
       }

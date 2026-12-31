@@ -14,7 +14,7 @@ function getAuthGateStatusLabel(view: AuthGateView): { busy: boolean; text: stri
     case 'authorizing':
       return { busy: true, text: 'Подтверди в браузере' }
     case 'guest':
-      return { busy: false, text: 'Своя API' }
+      return { busy: false, text: 'Свой API' }
     case 'expired':
       return { busy: false, text: 'Сессия истекла' }
     default:

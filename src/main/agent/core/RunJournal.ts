@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'crypto'
 import * as fs from 'fs/promises'
 import * as path from 'path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentHistoryMessage, AgentRunSummary } from '../../../shared/agentEvents'
 import { isSubagentActiveStatus, type SubagentRole, type SubagentStatus } from '../../../shared/subagents'
 import type { AgentTaskState } from './Blackboard'
@@ -56,6 +57,8 @@ export interface PendingBatch {
 
 interface FundingPause { owner:string; payload:string; full?:string }
 export interface RunJournalRecord {
+  /** Stays with the transcript when the active provider changes. */
+  nativeHistory?: true
   trainingChat?: {id:string; owner:string; started:number}
   fundingPause?: FundingPause
   operationOwner?: string
@@ -147,10 +150,29 @@ export interface JournalToolResult {
   notStarted?: boolean
 }
 
-type JournalProgress = Partial<RunJournalCheckpoint>
+type JournalProgress = Partial<RunJournalCheckpoint> & { discardOperationDraft?: boolean }
 const UNKNOWN_SNAPSHOT = '__UNKNOWN__'
 const RESOLVED_WRITE_RESULT = 'Сверка журнала подтвердила, что файл уже содержит ожидаемый результат записи.'
 const HISTORY_ROLES = new Set(['system', 'developer', 'user', 'assistant', 'tool'])
+
+// Replaying a checkpoint against a different owner or transcript is unsafe.
+// Actual I/O errors retain their original code for the run's reconnect loop.
+class JournalConflictError extends Error {
+  readonly permanent = true
+}
+
+// Keep short file locks (including Windows sharing violations) inside the
+// session queue. Retry only I/O, never user actions or progress mutations.
+async function retryJournalIO<T>(operation: () => Promise<T>): Promise<T> {
+  const delays = [25, 75, 200, 500]
+  for (let attempt = 0; ; attempt++) {
+    try { return await operation() }
+    catch (error) {
+      if (attempt >= delays.length) throw error
+      await sleep(delays[attempt])
+    }
+  }
+}
 
 function canResumeJournal(record: RunJournalRecord | null): record is RunJournalRecord {
   if (!record) return false
@@ -169,6 +191,10 @@ function parseHistory(value: unknown): AgentHistoryMessage[] | null {
 
 function applyProgress(record: RunJournalRecord, progress: JournalProgress): void {
   if (progress.fundingPause) record.fundingPause = progress.fundingPause
+  if (progress.discardOperationDraft && record.pendingOperation && progress.pendingOperation === null) {
+    // Keep a prefix from a previous manual pause, never the rejected attempt.
+    record.partialText = record.partialText?.slice(0, record.operationOffset ?? 0) || undefined
+  }
   if (progress.pendingOperation !== undefined) {
     if (progress.pendingOperation) record.fundingPause = undefined
     record.operationOwner = progress.operationOwner
@@ -190,7 +216,7 @@ function applyProgress(record: RunJournalRecord, progress: JournalProgress): voi
   if (progress.taskState) record.taskState = progress.taskState
   if (progress.appliedSteerIds?.length) {
     if (!progress.appliedSteerIds.every((id, i) => record.pendingSteers[i]?.id === id)) {
-      throw new Error('Очередь уточнений изменилась. Уточнения не подтверждены.')
+      throw new JournalConflictError('Очередь уточнений изменилась. Уточнения не подтверждены.')
     }
     record.pendingSteers.splice(0, progress.appliedSteerIds.length)
     return
@@ -211,7 +237,10 @@ function isInsideWorkspace(relativePath: string): boolean {
 
 export class RunJournalStore {
   private readonly dir: string
-  private writeQueues = new Map<string, Promise<void>>()
+  private static readonly writeQueues = new Map<string, Promise<void>>()
+  // Only bytes already synced and renamed by this live store may repair a
+  // missing file. Never fall back to a stale copy on access or parse errors.
+  private readonly activeSnapshots = new Map<string, string>()
 
   constructor(storageDir: string, private readonly sessionCreated?: (id:string)=>Promise<number|undefined>) {
     this.dir = path.resolve(storageDir)
@@ -223,21 +252,22 @@ export class RunJournalStore {
   }
 
   private enqueue<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    const key = this.fileForSession(sessionId)
-    const prev = this.writeQueues.get(key) ?? Promise.resolve()
+    const file = this.fileForSession(sessionId)
+    const key = process.platform === 'win32' ? file.toLowerCase() : file
+    const queues = RunJournalStore.writeQueues
+    const prev = queues.get(key) ?? Promise.resolve()
     const next = prev.then(fn, fn)
     const pending = next.then(() => {}, () => {})
-    this.writeQueues.set(key, pending)
+    queues.set(key, pending)
     void pending.then(() => {
-      if (this.writeQueues.get(key) === pending) this.writeQueues.delete(key)
+      if (queues.get(key) === pending) queues.delete(key)
     })
     return next
   }
 
-  private async readUnsafe(sessionId: string): Promise<RunJournalRecord | null> {
+  private validateRecord(sessionId: string, input: RunJournalRecord | string): RunJournalRecord | null {
     try {
-      const raw = await fs.readFile(this.fileForSession(sessionId), 'utf8')
-      const parsed = JSON.parse(raw) as RunJournalRecord
+      const parsed: RunJournalRecord = typeof input === 'string' ? JSON.parse(input) : input
       if (!parsed || typeof parsed !== 'object' || parsed.sessionId !== sessionId ||
         typeof parsed.runId !== 'string' || typeof parsed.workspacePath !== 'string' ||
         typeof parsed.agentId !== 'string' || typeof parsed.taskState?.goal !== 'string' ||
@@ -255,7 +285,7 @@ export class RunJournalStore {
         const { content } = history[legacyIndex]
         const snapshot = typeof content === 'string' ? parseHistory(JSON.parse(content)) : null
         if (!snapshot) return null
-        parsed.history = [...snapshot, ...history.slice(legacyIndex + 1)]
+        return { ...parsed, history: [...snapshot, ...history.slice(legacyIndex + 1)] }
       }
       return parsed
     } catch {
@@ -263,22 +293,61 @@ export class RunJournalStore {
     }
   }
 
-  private async writeUnsafe(record: RunJournalRecord): Promise<void> {
-    await fs.mkdir(this.dir, { recursive: true })
-    const target = this.fileForSession(record.sessionId)
-    const temp = `${target}.${randomUUID()}.tmp`
-    try {
-      const handle = await fs.open(temp, 'wx')
-      try {
-        await handle.writeFile(`${JSON.stringify(record)}\n`, 'utf8')
-        await handle.sync()
-      } finally {
-        await handle.close()
+  private async readUnsafe(sessionId: string): Promise<RunJournalRecord | null> {
+    const target = this.fileForSession(sessionId)
+    const snapshot = this.activeSnapshots.get(sessionId)
+    return retryJournalIO(async () => {
+      let raw: string
+      try { raw = await fs.readFile(target, 'utf8') }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        // A disappearing directory entry can reappear with a newer run.
+        // Confirm absence before treating this as a new or lost journal.
+        const present = await fs.stat(target).catch((err: NodeJS.ErrnoException) => {
+          if (err.code !== 'ENOENT') throw err
+        })
+        if (present) throw error
+        if (!snapshot) return null
+        raw = snapshot
       }
-      await fs.rename(temp, target)
-    } finally {
-      await fs.unlink(temp).catch(() => {})
+      const record = this.validateRecord(sessionId, raw)
+      if (!record) throw new JournalConflictError('Не удалось прочитать журнал запуска. Файл сохранён без изменений.')
+      if (snapshot && raw !== snapshot) this.activeSnapshots.delete(sessionId)
+      return record
+    })
+  }
+
+  private async writeUnsafe(record: RunJournalRecord): Promise<void> {
+    const target = this.fileForSession(record.sessionId)
+    // Reject malformed checkpoints before replacing the last recoverable one.
+    if (!this.validateRecord(record.sessionId, record)) {
+      throw new JournalConflictError('Некорректное состояние запуска. Журнал сохранён без изменений.')
     }
+    let raw: string
+    try {
+      raw = `${JSON.stringify(record)}\n`
+    } catch (cause) {
+      throw new JournalConflictError('Не удалось подготовить журнал запуска.', { cause })
+    }
+    await retryJournalIO(async () => {
+      await fs.mkdir(this.dir, { recursive: true })
+      const temp = `${target}.${randomUUID()}.tmp`
+      const handle = await fs.open(temp, 'wx', 0o600)
+      try {
+        try {
+          await handle.writeFile(raw, 'utf8')
+          await handle.sync()
+        } finally {
+          await handle.close()
+        }
+        await fs.rename(temp, target)
+      } catch (error) {
+        await fs.unlink(temp).catch(() => {})
+        throw error
+      }
+    })
+    if (record.status === 'running') this.activeSnapshots.set(record.sessionId, raw)
+    else this.activeSnapshots.delete(record.sessionId)
   }
 
   async load(sessionId: string): Promise<RunJournalRecord | null> {
@@ -298,6 +367,8 @@ export class RunJournalStore {
     taskState: AgentTaskState
     history: AgentHistoryMessage[]
     trainingOwner?: string
+    native?: boolean
+    approvedTransferFrom?: string
     resumeRunId?: string
     continuePlanRunId?: string
     recoverCompaction?: boolean
@@ -306,7 +377,15 @@ export class RunJournalStore {
   }): Promise<RunJournalRecord> {
     return this.enqueue(input.sessionId, async () => {
       const continuing = input.resumeRunId || input.continuePlanRunId
-      const stored = continuing || input.trainingOwner || input.recoverCompaction || input.recall ? await this.readUnsafe(input.sessionId) : null
+      const stored = await this.readUnsafe(input.sessionId)
+      // Compare inside the journal queue. A concurrent run or chat restoration
+      // invalidates consent for the previous state of this conversation.
+      if (stored?.nativeHistory && !input.native && input.approvedTransferFrom !== stored.runId) {
+        throw new JournalConflictError('Для отправки истории внешней модели требуется подтверждение.')
+      }
+      if (input.native && (stored?.pendingOperation || stored?.fundingPause)) {
+        throw new JournalConflictError('Сначала завершите предыдущий запрос на исходной модели или начните новый чат.')
+      }
       const previous = continuing ? stored : null
       // Typing a follow-up instead of clicking Continue can require the same
       // summary. Carry only the internal operation, never an old final reply,
@@ -319,10 +398,10 @@ export class RunJournalStore {
       if (input.continuePlanRunId && (!previous || previous.runId !== input.continuePlanRunId ||
         previous.workspacePath !== input.workspacePath || previous.agentId !== input.agentId ||
         !previous.taskState.plan?.some(step => step.status !== 'completed'))) {
-        throw new Error('План изменился перед продолжением.')
+        throw new JournalConflictError('План изменился перед продолжением.')
       }
       if (input.resumeRunId && (!canResumeJournal(previous) || previous.runId !== input.resumeRunId)) {
-        throw new Error('Журнал возобновляемого запуска изменился.')
+        throw new JournalConflictError('Журнал возобновляемого запуска изменился.')
       }
       const now = Date.now()
       for (const recovery of input.recoveredWrites ?? []) {
@@ -345,7 +424,7 @@ export class RunJournalStore {
         if (created !== 0) trainingChat = {id:randomUUID(), owner:input.trainingOwner, started: Math.min(now,created ?? now)}
       }
       const record: RunJournalRecord = {
-        trainingChat,
+        ...(input.native || stored?.nativeHistory ? { nativeHistory: true } : { trainingChat }),
         runId: input.runId,
         sessionId: input.sessionId,
         requestId: input.requestId,
@@ -392,7 +471,7 @@ export class RunJournalStore {
     return this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
       if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) {
-        if (runId) throw new Error('Активный журнал запуска недоступен.')
+        if (runId) throw new JournalConflictError('Активный журнал запуска недоступен.')
         return
       }
       const rawTargets = input.targetPaths ?? extractToolTargetPaths(input.toolName, input.argsJson)
@@ -482,7 +561,7 @@ export class RunJournalStore {
       const record = await this.readUnsafe(sessionId)
       if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) {
         if (input.pendingBatch || input.appliedSteerIds?.length || (runId && input.pendingOperation !== undefined)) {
-          throw new Error('Не удалось сохранить состояние запроса.')
+          throw new JournalConflictError('Не удалось сохранить состояние запроса. Активный запуск изменился.')
         }
         return
       }
@@ -498,7 +577,7 @@ export class RunJournalStore {
     await this.enqueue(sessionId, async () => {
       const record = await this.readUnsafe(sessionId)
       if (!record || (runId && (record.runId !== runId || record.status !== 'running'))) {
-        throw new Error('Не удалось сохранить уточнение для этого запуска.')
+        throw new JournalConflictError('Не удалось сохранить уточнение для этого запуска.')
       }
       if (record.pendingSteers.some(item => item.id === entry.id)) return
       record.pendingSteers.push(await versionSteer(record.workspacePath, entry))

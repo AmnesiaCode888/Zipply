@@ -126,7 +126,7 @@ export function mountTelegramSection(deps: TelegramSectionDeps): TelegramSection
       } else if (state.status === 'error' && state.error) {
         statusDesc.textContent = 'Не удалось подключиться. Проверьте токен и доступ к сети.'
       } else if (state.hasToken) {
-        statusDesc.textContent = 'Включите тумблер, чтобы запустить опрос обновлений'
+        statusDesc.textContent = 'Включите бота, чтобы получать сообщения из Telegram.'
       } else {
         statusDesc.textContent = 'Создайте бота через @BotFather и вставьте токен ниже'
       }

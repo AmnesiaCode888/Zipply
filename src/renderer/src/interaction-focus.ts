@@ -6,7 +6,7 @@ export function focusAfterAnswer(card: HTMLElement) {
         (document.activeElement !== document.body && !card.contains(document.activeElement))) return
     const next = [...document.querySelectorAll<HTMLElement>('.chat-messages .approval-card[data-status="pending"]')]
       .find(node => node !== card && node.ariaBusy !== 'true')
-    const target = retry ?? next?.querySelector<HTMLElement>('button:enabled, input:enabled') ??
+    const target = retry ?? next?.querySelector<HTMLElement>('button:enabled:not(.question-card .approval-btn-reject), input:enabled') ??
       document.querySelector<HTMLElement>('.composer-input')
     target?.focus({ preventScroll: true })
     if (retry || next) target?.scrollIntoView({ block: 'nearest' })

@@ -35,7 +35,7 @@
   .chat-visual-title, .chat-visual-value, .chat-poll-option, .chat-message-actions button,
   .workspace-tab, .workspace-card, .workspace-card-picker button, .workspace-add-tab, .workspace-tab-dismiss,
   .auth-gate-title, .auth-gate button:not(#auth-gate-zipply, #auth-guest-submit), .auth-gate input,
-  .update-dialog-title, .app-status-bar, .update-banner, .update-banner button, .app-status-dialog,
+  .update-dialog-title, .app-status-bar, .update-banner, .app-status-dialog,
   .model-picker button, .model-hover-card, .zipply-menu-item, .zipply-context-menu, .project-dialog,
   .approval-card, .question-card, .composer-file, .chat-status-details, .composer-menu button,
   .ws-files, .ws-viewer, .ws-tree-row, .ws-toolbar button, .ws-editor {

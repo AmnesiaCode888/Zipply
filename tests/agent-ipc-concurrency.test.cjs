@@ -49,7 +49,7 @@ function harness(options = {}) {
         telemetryModule = telemetry.exports
         return telemetryModule
       }
-      if (['./Training', './PlatformPaths', './operationStatus', './withAbort', '../services/AgentRunService',
+      if (['./Training', './PlatformPaths', './operationStatus', '../services/operationStatus', './withAbort', '../services/AgentRunService',
         '../agent/core/CompactionSummary', '../agent/core/journalHistory'].includes(id)) {
         const svcFile = path.resolve('src/main/services', `${id}.ts`)
         const svc = new Module(svcFile, module)
@@ -177,6 +177,55 @@ test('stop while loading resume preserves request identity and never starts anot
   assert.equal(started[0].resumeRunId, 'old')
   assert.equal(finished[0][1], 'cancelled')
   assert.equal(finished[0][5], true)
+})
+
+test('resume retries only the journal read and reconciliation, never the entire agent or fallback history', async t => {
+  const waits = []
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { waits.push(ms) })
+  const record = { runId: 'old', history: [{ role: 'user', content: 'saved' }], taskState: { goal: 'saved' }, pendingSteers: [] }
+  let loads = 0, checks = 0, starts = 0
+  const journal = {
+    load: async () => { if (!loads++) throw new Error('busy'); return record },
+    isResumable: () => true,
+    reconcileDiskState: async () => { if (!checks++) throw new Error('locked'); return {} },
+    startRun: async input => { starts++; return { ...input, tools: [], pendingSteers: [] } },
+    finishRun: async () => ({ pending: false })
+  }
+  const { handlers, runs, sender, mainEvent } = harness({ journal })
+  const owner = sender(3), events = []
+  owner.send = (_, event) => events.push(event)
+  const pending = handlers['agent:resume'](mainEvent(owner), {
+    sessionId: 'chat', requestId: 'resume', expectedRunId: 'old', settings: { workspacePath: process.cwd() },
+    fallbackHistory: [{ role: 'user', content: 'fallback' }]
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events.map(event => event.type), ['operation_wait'])
+  assert.equal(runs.length, 1)
+  runs[0].emit({ type: 'done' })
+  runs[0].resolve()
+  await pending
+  assert.deepEqual(waits, [15000, 15000])
+  assert.deepEqual([loads, checks, starts], [3, 2, 1])
+  assert.deepEqual(events.map(event => event.type), ['operation_wait', 'done'])
+  // Only the sender-wide process cleanup listener outlives a completed run.
+  assert.equal(owner.listenerCount('destroyed'), 1)
+})
+
+test('Stop during a resume outage releases the pending IPC request without resubmitting history', async () => {
+  let loads = 0
+  const journal = { load: async () => { loads++; throw new Error('disk busy') } }
+  const { handlers, runs, sender, mainEvent } = harness({ journal })
+  const owner = sender(8), event = mainEvent(owner), notifications = []
+  const payload = { sessionId: 'chat', requestId: 'resume', fallbackHistory: [{ role: 'user', content: 'fallback' }] }
+  owner.send = (_, msg) => {
+    notifications.push(msg.type)
+    if (msg.type === 'operation_wait') handlers['agent:cancel'](event, { ...payload, source: 'stop' })
+  }
+  await handlers['agent:resume'](event, payload)
+  await handlers['agent:resume'](event, payload)
+  assert.equal(runs.length, 0)
+  assert.equal(loads, 2)
+  assert.deepEqual(notifications, ['operation_wait', 'done', 'operation_wait', 'done'])
 })
 
 test('replacing an id retains the new controller after the old request finishes', async () => {

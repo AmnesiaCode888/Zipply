@@ -2,6 +2,20 @@ const HTML_START_RE = /^\s*(?:<!doctype\s+html\b|<!--\[if\b|<html[\s>]|<head[\s>
 const HTML_TAG_RE = /<(?:html|head|body|title|h1|h2|div|p|section|script|style)\b[^>]*>/i
 const API_HTTP_ERROR_RE = /^(API error HTTP|Embeddings API error HTTP)\s+(\d{3}):\s*([\s\S]+)$/i
 
+export function exhaustedLimit(code?: string): boolean {
+  return /^(?:insufficient_balance|insufficient_quota|quota_exhausted|context_budget_exceeded|billing_limit_exceeded|task_budget_exceeded|native_quota_exhausted)$/i.test(code ?? '')
+}
+
+// Some gateways use error: "quota_exhausted". Never treat a free-form
+// message as a machine code, since codes are also used in run telemetry.
+export function apiErrorCode(error: unknown, fallback?: unknown): string | undefined {
+  const fields = error as { code?: unknown; type?: unknown } | null
+  for (const candidate of [fields?.code, fallback, fields?.type, error]) {
+    if (typeof candidate === 'string' && /^[a-z0-9_.-]{1,96}$/i.test(candidate)) return candidate.toLowerCase()
+  }
+  return undefined
+}
+
 const HTTP_STATUS_DESCRIPTIONS: Record<number, string> = {
   408: 'Превышено время ожидания запроса (Request Timeout)',
   429: 'Лимит запросов исчерпан (Too Many Requests)',
@@ -92,8 +106,11 @@ export function formatHttpApiError(status: number, rawBody: string, prefix = 'AP
   const message = extractApiErrorMessage(status, rawBody)
   if (status === 429 && prefix === 'API error HTTP') {
     try {
-      const error = JSON.parse(rawBody)?.error
-      if (error?.code === 'quota_exhausted') return 'Лимит подписки исчерпан.'
+      const data = JSON.parse(rawBody)
+      const error = data?.error ?? data
+      const code = apiErrorCode(error, data?.code)
+      if (code === 'quota_exhausted' || code === 'billing_limit_exceeded' || code === 'insufficient_quota') return 'Лимит подписки исчерпан.'
+      if (code === 'insufficient_balance' || code === 'context_budget_exceeded') return 'Недостаточно средств на балансе.'
     } catch { /* Non-JSON response */ }
     return 'Слишком много запросов. Попробуйте чуть позже.'
   }
@@ -136,10 +153,9 @@ export function formatDisplayErrorMessage(rawMessage: string): string {
   if (/images unsupported|too many images/.test(reason)) return 'Маршрут не принимает эти изображения. Уменьшите их количество или смените модель.'
   if (/context (?:length|window)|too many tokens|prompt too long|context exceeded/.test(reason))
     return 'Диалог не помещается в контекст модели. Начните новый чат или сократите вложения.'
-  if (/context budget exceeded/.test(reason))
-    return 'Лимит исчерпан.'
-  if (status === 402 || /insufficient (?:balance|funds|credits|quota)|balance too low/.test(reason))
-    return 'Лимит исчерпан.'
+  if (/context budget exceeded|insufficient (?:balance|funds|credits)|balance too low/.test(reason))
+    return 'Недостаточно средств на балансе.'
+  if (status === 402 || /insufficient quota/.test(reason)) return 'Лимит исчерпан.'
   if (/invalid api key|incorrect api key|api key revoked/.test(reason))
     return 'Ключ API недействителен. Проверьте его в настройках провайдера.'
   if (status === 401 || /token expired|invalid token|session expired/.test(reason))

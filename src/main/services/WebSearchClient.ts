@@ -31,6 +31,7 @@ export interface WebSearchParams {
 }
 
 export interface WebSearchConfigContext {
+  native?: unknown
   authMode?: AuthMode
   tavilyKey?: string
   workspacePath?: string
@@ -122,6 +123,7 @@ export async function executeWebSearch(
   abortSignal?: AbortSignal,
   fallbackTransport: typeof fetch = fetch
 ): Promise<WebSearchOutput> {
+  if (config?.native) throw new Error('Внешний платный поиск отключён для Native.')
   const transport = config?.requestTransport ?? fallbackTransport
   const query = params.query.trim()
   const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS)

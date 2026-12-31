@@ -861,9 +861,9 @@ export function mountWorkspaceFilesView(container: HTMLElement):
     const items: ContextMenuEntry[] = []
 
     if (!entry) {
-      if (ws?.createFile) items.push({ label: 'Новый файл', icon: 'icon-edit', action: () => startPrompt({ kind: 'create_file', parentDir: '' }) })
-      if (ws?.createDir) items.push({ label: 'Новая папка', icon: 'icon-folder', action: () => startPrompt({ kind: 'create_dir', parentDir: '' }) })
-      items.push({ label: 'Обновить', icon: 'icon-search', action: () => void refreshTree() })
+      if (ws?.createFile) items.push({ label: 'Новый файл', icon: 'icon-new-file', action: () => startPrompt({ kind: 'create_file', parentDir: '' }) })
+      if (ws?.createDir) items.push({ label: 'Новая папка', icon: 'icon-new-folder', action: () => startPrompt({ kind: 'create_dir', parentDir: '' }) })
+      items.push({ label: 'Обновить', icon: 'icon-refresh', action: () => void refreshTree() })
       if (typeof ws?.openFolder === 'function') items.push({ label: 'Открыть папку', icon: 'icon-folder', action: () => void intents.reveal() })
       showContextMenu(event, items)
       return
@@ -876,13 +876,13 @@ export function mountWorkspaceFilesView(container: HTMLElement):
         items.push({ label: 'Добавить в чат', icon: 'icon-attach', action: () => void intents.attach(norm) })
       }
     } else {
-      if (ws?.createFile) items.push({ label: 'Новый файл здесь', icon: 'icon-edit', action: () => { expandedDirs.add(norm); startPrompt({ kind: 'create_file', parentDir: norm }) } })
-      if (ws?.createDir) items.push({ label: 'Новая папка здесь', icon: 'icon-folder', action: () => { expandedDirs.add(norm); startPrompt({ kind: 'create_dir', parentDir: norm }) } })
+      if (ws?.createFile) items.push({ label: 'Новый файл здесь', icon: 'icon-new-file', action: () => { expandedDirs.add(norm); startPrompt({ kind: 'create_file', parentDir: norm }) } })
+      if (ws?.createDir) items.push({ label: 'Новая папка здесь', icon: 'icon-new-folder', action: () => { expandedDirs.add(norm); startPrompt({ kind: 'create_dir', parentDir: norm }) } })
     }
 
     items.push({
       label: 'Копировать путь',
-      icon: 'icon-link',
+      icon: 'icon-copy',
       action: () => void intents.copy(norm)
     })
 
@@ -900,7 +900,7 @@ export function mountWorkspaceFilesView(container: HTMLElement):
 
     if (ws?.deleteEntry) {
       items.push({ kind: 'separator' })
-      items.push({ label: 'Удалить', icon: 'icon-close', danger: true, action: () => startPrompt({ kind: 'delete', entry }) })
+      items.push({ label: 'Удалить', icon: 'icon-delete', danger: true, action: () => startPrompt({ kind: 'delete', entry }) })
     }
 
     showContextMenu(event, items)
