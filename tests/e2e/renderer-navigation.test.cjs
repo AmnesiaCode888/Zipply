@@ -116,6 +116,20 @@ renderer('manual panel visibility survives task switches and responsive drawers'
   assert.deepEqual(await state(),['true','false'])
 })
 
+renderer('opening the project dialog never steals focus back from the path field', async page => {
+  await page.locator('#sidebar-workspace').click()
+  await page.locator('.sidebar-new-project').evaluate(async button => {
+    button.click()
+    document.getElementById('project-create-path').focus()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  })
+  await page.keyboard.insertText('D:\\Projects\\MyApp')
+  assert.equal(await page.locator('#project-create-path').inputValue(), 'D:\\Projects\\MyApp')
+  assert.equal(await page.locator('#project-create-name').inputValue(), '')
+  await page.keyboard.press('Enter')
+  await page.getByText('MyApp', {exact:true}).first().waitFor()
+})
+
 renderer('an open creation form submits once even when Enter is repeated', async page=>{
   await page.evaluate(()=>{
     window.api.workspace.createProject = () => new Promise(resolve=>{

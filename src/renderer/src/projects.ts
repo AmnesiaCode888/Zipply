@@ -537,7 +537,7 @@ export function createProjectsController() {
         if (typeof creator.showModal === 'function') creator.showModal()
         else creator.setAttribute('open', '')
       }
-      requestAnimationFrame(() => createNameInput?.focus())
+      createNameInput?.focus({ preventScroll: true })
     } else {
       if (isCreatorOpen()) {
         if (typeof creator.close === 'function') creator.close()
