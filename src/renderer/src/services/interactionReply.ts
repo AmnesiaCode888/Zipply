@@ -1,5 +1,7 @@
 import type { PersistedBlock } from '../../../shared/chatSession'
 import { rememberBlock, saveBlock } from './timelineRecords'
+import { controlIcon } from '../control-icon'
+import { questionSummaryRow } from '../question-summary'
 
 export type Delivery = 'accepted' | 'sent' | 'expired' | 'failed'
 export interface ReplyResult { state: Delivery; message?: string }
@@ -53,28 +55,34 @@ export function readDecision(block: PersistedBlock): HTMLElement | undefined {
   const value = block.decision as Partial<Snapshot> | undefined
   if (!value || !['question', 'approval'].includes(value.type ?? '') || typeof value.id !== 'string' ||
       typeof value.title !== 'string' || typeof value.status !== 'string') return
-  const entry = document.createElement('details')
-  entry.className = 'decision-history'
-  const summary = document.createElement('summary')
-  summary.textContent = value.title.slice(0, 250)
+  const rows = value.type === 'question' && Array.isArray(value.answers)
+    ? value.answers.slice(0, 64).filter(item => typeof item?.prompt === 'string' && typeof item.answer === 'string')
+    : []
+  const answered = !value.pending && rows.some(item => item.answer.trim())
+  const element = document.createElement(rows.length ? 'details' : 'div')
+  element.className = 'decision-history'
+  const summary = document.createElement(rows.length ? 'summary' : 'div')
+  summary.className = 'decision-heading'
+  const title = document.createElement('span')
+  title.className = 'approval-card-title'
+  title.textContent = value.title.slice(0, 250)
   const status = document.createElement('span')
-  status.textContent = value.pending ? 'Результат неизвестен. Проверьте ход работы.' : value.status.slice(0, 250)
-  summary.append(status)
-  entry.append(summary)
-  if (Array.isArray(value.answers)) for (const item of value.answers.slice(0, 64)) {
-    if (typeof item?.prompt !== 'string' || typeof item.answer !== 'string') continue
-    const question = document.createElement('p')
-    question.textContent = item.prompt
-    const response = document.createElement('p')
-    response.textContent = item.answer
-    entry.append(question, response)
-  }
-  const element = entry.childElementCount > 1 ? entry : document.createElement('div')
-  if (element !== entry) {
-    element.className = 'decision-history'
-    const title = document.createElement('span')
-    title.textContent = value.title.slice(0,250)
-    element.append(title, status)
+  status.className = 'approval-card-status'
+  // Old single-answer records stored the whole answer as their status.
+  status.textContent = value.pending ? 'Результат неизвестен. Проверьте ход работы.'
+    : answered ? 'Отправлено' : value.status.slice(0, 250)
+  if (answered) summary.append(controlIcon('complete'))
+  summary.append(title, status)
+  element.append(summary)
+  if (rows.length) {
+    summary.append(controlIcon('chevron'))
+    const body = document.createElement('div')
+    body.className = 'question-card-summary'
+    for (const item of rows) {
+      body.append(questionSummaryRow(item.prompt, item.answer,
+        value.pending ? 'Нет сохранённого ответа' : answered ? 'Не указано' : status.textContent))
+    }
+    element.append(body)
   }
   if (value.pending) element.dataset.interrupted = ''
   history.set(element, value as Snapshot)

@@ -149,6 +149,40 @@ renderer('UTF-16 answer limit, composition, failed submission, retry and reload 
   assert.equal(await page.locator('.question-custom-input').count(),0)
 })
 
+renderer('restored questions keep their layout, wrap long answers and stay read-only', async page => {
+  const answer = 'exports/' + 'long_directory_name_'.repeat(12) + 'report.csv'
+  await start(page, {type:'question_request',questionId:'batch',questions:[
+    {question:'Какой формат нужен?',options:['CSV','PDF']},
+    {question:'Куда сохранить отчёт?',options:[answer,'Документы']}
+  ]})
+  const card = page.locator('.question-card')
+  await card.getByRole('button',{name:'CSV',exact:true}).click()
+  await card.locator('.question-item').last().locator('.question-option-btn').first().click()
+  await card.locator('.question-card-toggle').click()
+  const live = await card.locator('.question-summary-item').allTextContents()
+  await emit(page,{type:'done'})
+  await page.waitForFunction(()=>sessionStorage.getItem('saved-A')?.includes('report.csv'))
+  await page.reload()
+  await chat(page,'A')
+  await page.setViewportSize({width:360,height:720})
+  await page.locator('#sidebar-backdrop').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('#sidebar-backdrop').waitFor({state:'hidden'})
+  const history=page.locator('.decision-history')
+  const summary=history.locator('summary')
+  assert.equal(await summary.locator('.approval-card-status').innerText(),'Отправлено')
+  assert.ok(await summary.evaluate(el => {
+    const title=el.querySelector('.approval-card-title').getBoundingClientRect()
+    return el.querySelector('.approval-card-status').getBoundingClientRect().left > title.right
+  }))
+  await summary.press('Enter')
+  await history.locator('.question-summary-answer').last().waitFor()
+  assert.deepEqual(await history.locator('.question-summary-item').allTextContents(),live)
+  assert.equal(await history.locator('.question-summary-answer').last().innerText(),answer)
+  assert.ok(await history.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  assert.equal(await history.locator('button,input').count(),0)
+})
+
 renderer('a steer is bound to the exact pending decisions and preserves the draft until confirmed', async page => {
   await start(page, approval, question)
   const field = page.locator('.composer-input')

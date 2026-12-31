@@ -441,7 +441,9 @@ export class UpdateService extends EventEmitter {
     const name = assetName || filename
     const compatible = compatibleArchitecture(filename, this.platform, this.arch) &&
       compatibleArchitecture(name, this.platform, this.arch)
-    if (!compatible || this.portableWindows) return false
+    // Unpacked Windows builds can download and verify the installer too.
+    // canInstall keeps them out of unattended replacement and restart.
+    if (!compatible) return false
     if (this.platform === 'linux') {
       return this.appImagePath ? /\.appimage$/i.test(filename) :
         this.linuxPackageManager === 'deb' && /\.deb$/i.test(filename)
@@ -615,7 +617,7 @@ export class UpdateService extends EventEmitter {
 
       let directUrl: string | null = null
       let sha256: string | null = null
-      if (this.platform === 'win32' && !this.portableWindows) {
+      if (this.platform === 'win32') {
         directUrl = payload.downloadUrlWindows || null
         sha256 = parseSha256(payload.sha256Windows)
       } else if (this.platform === 'linux') {

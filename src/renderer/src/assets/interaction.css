@@ -6,6 +6,71 @@
 .decision-error { padding: 0 15px 10px; font: 400 13px/18px var(--ui); }
 .question-answer:has([aria-invalid="true"]) + .question-limit, .decision-error { color: var(--negative); }
 
+.decision-history {
+  box-sizing: border-box;
+  inline-size: fit-content;
+  max-inline-size: min(100%, var(--chat-card-width));
+  min-inline-size: 0;
+  border-radius: 16px;
+  background: light-dark(var(--control-surface), #222);
+}
+.decision-history[open] { inline-size: min(100%, var(--chat-card-width)); }
+.decision-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px 9px 14px;
+  list-style: none;
+  border-radius: inherit;
+  font: 400 14px/20px var(--ui);
+}
+summary.decision-heading { cursor: pointer; user-select: none; }
+.decision-heading::-webkit-details-marker { display: none; }
+summary.decision-heading, .question-card-toggle:enabled { position: relative; }
+summary.decision-heading::before, .question-card-toggle:enabled::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 12px;
+  pointer-events: none;
+  background: var(--hover-fill);
+  opacity: 0;
+}
+summary.decision-heading:hover::before, .question-card-toggle:enabled:hover::before { opacity: 1; }
+summary.decision-heading:focus-visible { outline: var(--focus-outline); outline-offset: -2px; }
+.decision-heading .approval-card-title, .question-card-toggle .approval-card-title {
+  min-inline-size: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.decision-heading .approval-card-status {
+  margin-inline-start: auto;
+  padding-inline-start: 4px;
+  text-align: end;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.decision-heading .control-icon, .question-card-toggle .icon-complete {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--text-secondary);
+}
+.decision-heading .icon-chevron { transform: rotate(-90deg); }
+.decision-history[open] .icon-chevron { transform: rotate(0deg); }
+.decision-history[data-interrupted] .decision-heading { flex-wrap: wrap; }
+.decision-history[data-interrupted] .approval-card-status { text-align: start; }
+@media (prefers-reduced-motion: no-preference) {
+  .decision-heading::before, .question-card-toggle:enabled::before { transition: opacity 125ms ease; }
+  .decision-heading .icon-chevron { transition: transform 170ms var(--motion-size); }
+  .decision-history::details-content {
+    overflow: clip;
+    block-size: 0;
+    transition: block-size 170ms var(--motion-size), content-visibility 170ms allow-discrete;
+  }
+  .decision-history[open]::details-content { block-size: auto; }
+}
+
 .decision-dialog {
   box-sizing: border-box;
   width: min(372px, 100vw - 24px);

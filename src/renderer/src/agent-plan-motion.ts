@@ -10,8 +10,9 @@ function canMove(details: HTMLDetailsElement): boolean {
 
 function resize(panel: Element, from: number, opening: boolean, duration: number, delay = 0): Animation {
   // The target stays intrinsic if another progress event arrives during expansion.
+  for (const active of panel.getAnimations()) if (active.id === 'plan-size') active.cancel()
   return panel.animate([{ blockSize: from + 'px' }, { blockSize: opening ? 'auto' : '0px' }], {
-    id: 'plan-size', duration, delay, easing: easeSize, fill: 'backwards'
+    id: 'plan-size', duration, delay, easing: easeSize, fill: opening ? 'backwards' : 'both'
   })
 }
 
@@ -24,8 +25,10 @@ export function bindPlanDisclosure(details: HTMLDetailsElement, summary: HTMLEle
       const from = details.open ? panel.getBoundingClientRect().height : 0
       openingMotion?.cancel()
       openingMotion = undefined
-      for (const motion of panel.getAnimations({ subtree: !opening })) {
-        if (!opening || motion.id === 'plan-size') motion.cancel()
+      // Complete one-shot reveals when folding. Cancelling the whole subtree
+      // also stops the CSS activity dots and drops partially drawn checkmarks.
+      if (!opening) for (const motion of panel.getAnimations({ subtree: true })) {
+        if (motion.id.startsWith('plan-') && motion.id !== 'plan-size') motion.finish()
       }
       details.toggleAttribute('data-closing', !opening)
       details.dispatchEvent(new CustomEvent('zipply:stage-toggle', { bubbles: true }))
@@ -35,13 +38,14 @@ export function bindPlanDisclosure(details: HTMLDetailsElement, summary: HTMLEle
         return undefined
       }
       details.open = true
-      const motion = resize(panel, from, opening, opening ? 275 : 205)
+      const motion = resize(panel, from, opening, opening ? 235 : 180)
       openingMotion = motion
       motion.onfinish = () => {
         if (openingMotion !== motion || motion.playState !== 'finished') return
         openingMotion = undefined
         details.open = opening
         details.removeAttribute('data-closing')
+        motion.cancel()
       }
       return motion
     })
@@ -50,30 +54,58 @@ export function bindPlanDisclosure(details: HTMLDetailsElement, summary: HTMLEle
 
 function reveal(element: Element, id: string, delay: number): void {
   element.animate([
-    { opacity: 0, transform: 'translateY(6px)', clipPath: 'inset(0 0 45% 0)' },
-    { opacity: 1, transform: 'none', clipPath: 'inset(0)' }
-  ], { id, delay, duration: 280, easing: easeOut, fill: 'backwards' })
+    { opacity: 0, transform: id === 'plan-heading' ? 'none' : 'translateY(3px)' },
+    { opacity: 1, transform: 'none' }
+  ], { id, delay, duration: 195, easing: easeOut, fill: 'backwards' })
+}
+
+// Reveal each wrapped line in reading order. An inset across the whole
+// paragraph would draw several strokes simultaneously and extend past short lines.
+function drawStroke(row: Element, delay: number): void {
+  const ink = row.querySelector<HTMLElement>('.agent-step-ink')!
+  const title = row.querySelector<HTMLElement>('.agent-step-title')!
+  const range = document.createRange()
+  range.selectNodeContents(title)
+  const bounds = title.getBoundingClientRect()
+  const lines: number[] = []
+  let lastTop = -Infinity
+  for (const rect of range.getClientRects()) {
+    if (!rect.width) continue
+    const right = rect.right - bounds.left + 5
+    if (rect.top - lastTop > 2) {
+      lines.push(right)
+      lastTop = rect.top
+    } else lines[lines.length - 1] = Math.max(lines[lines.length - 1], right)
+  }
+  if (!lines.length) return
+  const frames: Keyframe[] = []
+  const total = lines.reduce((sum, width) => sum + width, 0)
+  let offset = 0
+  for (const [i, width] of lines.entries()) {
+    const top = 100 * i / lines.length
+    const bottom = 100 * (i + 1) / lines.length
+    const clip = (x: string) => `polygon(-5px 0, 105% 0, 105% ${top}%, ${x} ${top}%, ${x} ${bottom}%, -5px ${bottom}%)`
+    frames.push({ clipPath: clip('-5px'), offset: offset / total, easing: 'cubic-bezier(.27,.06,.47,.97)' })
+    offset += width
+    frames.push({ clipPath: clip(width + 'px'), offset: offset / total })
+  }
+  ink.animate(frames, {
+    id: 'plan-ink', duration: Math.min(780, 260 + total * .85), delay: delay + 70, fill: 'backwards'
+  })
 }
 
 function animateMark(row: Element, delay: number): void {
   const icon = row.querySelector('svg')!
   const done = row.getAttribute('data-state') === 'completed'
   icon.animate([
-    { transform: done ? 'scale(.82)' : 'scale(.66)', opacity: .35 },
-    { transform: 'scale(1.08)', opacity: 1, offset: .62 },
+    { transform: 'scale(.9)', opacity: .35 },
     { transform: 'none', opacity: 1 }
-  ], { id: 'plan-mark', duration: 300, delay, easing: easeSize, fill: 'backwards' })
+  ], { id: 'plan-mark', duration: 200, delay, easing: easeSize, fill: 'backwards' })
   if (done) {
     icon.querySelector('path')!.animate([
       { strokeDashoffset: 1 }, { strokeDashoffset: 0 }
     ], { id: 'plan-check', duration: 260, delay: delay + 65, easing: easeSize, fill: 'backwards' })
-    row.querySelector('.agent-step-ink')!.animate([
-      { clipPath: 'inset(0 100% 0 -5px)' },
-      { clipPath: 'inset(0 -5px 0 -5px)' }
-    ], {
-      id: 'plan-ink', duration: 460, delay: delay + 70,
-      easing: 'cubic-bezier(.36,.06,.65,.95)', fill: 'backwards'
-    })
+    drawStroke(row, delay)
   }
 }
 
@@ -98,7 +130,7 @@ export function updatePlanRows(details: HTMLDetailsElement, list: HTMLOListEleme
   const first = !previous.size
   if (first) {
     reveal(details.querySelector('summary')!, 'plan-heading', 0)
-    resize(panel, 0, true, 330 + Math.min(rows.length, 6) * 24, 55)
+    resize(panel, 0, true, 240 + Math.min(rows.length, 6) * 22)
   } else if (!sameOrder && bounds.height !== next.height && !panel.getAnimations().length) {
     resize(panel, bounds.height, true, 275)
   }
@@ -106,12 +138,12 @@ export function updatePlanRows(details: HTMLDetailsElement, list: HTMLOListEleme
   rows.forEach(({ row, rect }, index) => {
     const old = previous.get(row)
     if (!old) {
-      const delay = first ? 115 + index * Math.min(64, 340 / rows.length) : 0
-      reveal(row.lastElementChild!, 'plan-step', delay + 30)
+      const delay = first ? 40 + index * Math.min(42, 195 / rows.length) : 0
+      reveal(row.lastElementChild!, 'plan-step', delay)
       row.firstElementChild!.animate([
-        { opacity: 0, clipPath: 'inset(0 0 calc(100% - 20px) 0)' },
-        { opacity: 1, clipPath: 'inset(0)' }
-      ], { id: 'plan-line', duration: 230, delay, easing: easeOut, fill: 'backwards' })
+        { opacity: 0, transform: 'translateY(3px)' },
+        { opacity: 1, transform: 'none' }
+      ], { id: 'plan-line', duration: 195, delay, easing: easeOut, fill: 'backwards' })
       animateMark(row, delay)
       return
     }

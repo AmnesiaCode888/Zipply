@@ -4,6 +4,7 @@ import { anchorChatFeedScroll } from './chat-scroll-anchor'
 import { recordDecision, type ReplyResult } from './services/interactionReply'
 import { focusAfterAnswer } from './interaction-focus'
 import { controlIcon } from './control-icon'
+import { questionSummaryRow } from './question-summary'
 
 const answerLimit = 4000
 let nextQuestionBodyId = 1
@@ -45,7 +46,7 @@ export function createQuestionCard(
 
   const title = document.createElement('span')
   title.className = 'approval-card-title'
-  title.textContent = items.length > 1 ? 'Уточните детали' : 'Уточнение'
+  title.textContent = items.length > 1 ? 'Уточнения' : 'Уточнение'
 
   const statusBadge = document.createElement('span')
   statusBadge.className = 'approval-card-status'
@@ -105,27 +106,10 @@ export function createQuestionCard(
   }
 
   const renderCompletedSummary = (state: 'answered' | 'cancelled', summaryLabel: string): void => {
-    const summaryRows = items.map((item, qIdx) => {
-      const row = document.createElement('div')
-      row.className = 'question-summary-item'
-
-      const prompt = document.createElement('div')
-      prompt.className = 'approval-card-command question-summary-prompt'
-      prompt.textContent = item.question
-
-      const answerEl = document.createElement('div')
-      answerEl.className = 'question-summary-answer'
-      const chosen = state === 'answered' ? selections[qIdx]?.trim() : ''
-      if (chosen) {
-        answerEl.textContent = chosen
-      } else {
-        answerEl.dataset.empty = 'true'
-        answerEl.textContent = state === 'cancelled' ? summaryLabel : 'Не указано'
-      }
-
-      row.append(prompt, answerEl)
-      return row
-    })
+    const summaryRows = items.map((item, qIdx) => questionSummaryRow(
+      item.question, state === 'answered' ? selections[qIdx].trim() : '',
+      state === 'cancelled' ? summaryLabel : 'Не указано'
+    ))
     body.classList.add('question-card-summary')
     body.replaceChildren(...summaryRows)
   }
@@ -139,6 +123,7 @@ export function createQuestionCard(
     card.dataset.status = state
     for (const ctrl of allControls) ctrl.disabled = true
     renderCompletedSummary(state, summaryLabel)
+    if (state === 'answered') icon.className = 'pack-icon control-icon icon-complete approval-card-icon'
     header.insertBefore(statusBadge, chevron)
     statusBadge.textContent = summaryLabel
     statusBadge.title = summaryLabel
@@ -205,7 +190,7 @@ export function createQuestionCard(
 
   const submitAnswers = (): void => {
     const answers = selections.map(value => value.trim())
-    void finishWith('answered', isBatch ? answers : answers[0], isBatch ? 'Отправлено' : answers[0])
+    void finishWith('answered', isBatch ? answers : answers[0], 'Отправлено')
   }
   submitBtn.addEventListener('click', submitAnswers)
 
@@ -262,7 +247,10 @@ export function createQuestionCard(
       marker.ariaHidden = 'true'
       marker.dataset.number = String(index + 1)
       marker.append(controlIcon('complete'))
-      btn.append(marker, optionText)
+      const label = document.createElement('span')
+      label.className = 'question-option-label'
+      label.textContent = optionText
+      btn.append(marker, label)
       if (items.length === 1) btn.append(controlIcon('arrow-right'))
       btn.addEventListener('click', () => {
         if (resolved || sending) return

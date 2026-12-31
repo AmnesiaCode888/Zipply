@@ -134,6 +134,29 @@ async function fixture(t, options = {}) {
   return { create, data, dir, payload, downloads: () => downloads }
 }
 
+test('unpacked Windows builds open the verified installer on demand without visiting GitHub or silently replacing the app', async t => {
+  const { create, dir, payload } = await fixture(t)
+  payload.downloadUrl = 'https://github.com/AmnesiaCode888/Zipply/releases/tag/v0.2.8.5'
+  const opened = []
+  const service = create({
+    executablePath: path.join(dir, 'win-unpacked', 'Zipply.exe'),
+    openExternal: async () => assert.fail('unexpected browser navigation'),
+    openPath: async file => { opened.push(file); return '' },
+    spawnFn: () => assert.fail('no unattended installation for portable builds'),
+    onQuitForInstall: () => assert.fail('portable app must not quit')
+  })
+  const state = await service.checkForUpdates()
+  assert.equal(state.downloadUrl, payload.downloadUrlWindows)
+  assert.equal(state.installMode, 'external')
+  assert.equal(state.autoInstall, false)
+  const ready = await service.downloadUpdate()
+  assert.equal(ready.status, 'ready')
+  await service.installOnQuitIfReady()
+  assert.deepEqual(opened, [])
+  assert.equal((await service.installAndRestart()).ok, true)
+  assert.deepEqual(opened, [await fs.realpath(ready.downloadPath)])
+})
+
 test('Windows waits for the installer launch before quitting and omits restart on normal quit', async t => {
   const calls = []
   let fail = true

@@ -4195,6 +4195,43 @@ rendererTest('live plan reveals rows in order and only animates changes to exist
   assert.equal(await plan.locator('ol').isVisible(), true)
 })
 
+rendererTest('plan hover is inset and a wrapped step is struck through in reading order', async page => {
+  await setupPersistentAgent(page)
+  await sendMessage(page, 'Составь план')
+  await page.waitForFunction(() => window.__chatCalls.length === 1)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const metrics = await page.evaluate(() => {
+    const requestId = window.__chatCalls[0].requestId
+    const first = { id: 'a', text: 'Проверить все таблицы и формулы в итоговом файле за декабрь и сохранить новую версию отчёта в общей папке', status: 'completed' }
+    window.__emitAgentEvent({ requestId, type: 'plan_progress', plan: [first, { id: 'b', text: 'Закрыть отчёт', status: 'pending' }] })
+    const plan = document.querySelector('.agent-plan')
+    const target = plan.querySelector('.agent-step-title')
+    const lines = Math.round(target.offsetHeight / parseFloat(getComputedStyle(target).lineHeight))
+    const ink = plan.getAnimations({subtree:true}).find(animation => animation.id === 'plan-ink')
+    const frames = ink.effect.getKeyframes()
+    const hit = getComputedStyle(plan.querySelector('summary'), '::before')
+    return {
+      lines, offsets: frames.map(frame => frame.computedOffset),
+      insets: [hit.top,hit.bottom,hit.left,hit.right].map(value => parseFloat(value)),
+      radius: parseFloat(hit.borderTopLeftRadius),
+      outer: parseFloat(getComputedStyle(plan.closest('.activity-card')).borderTopLeftRadius)
+    }
+  })
+  assert.ok(metrics.lines > 1)
+  assert.equal(metrics.offsets.length, 2 * metrics.lines)
+  assert.ok(metrics.offsets[1] > 0 && metrics.offsets[1] < 1)
+  assert.equal(metrics.offsets[1], metrics.offsets[2])
+  assert.ok(metrics.insets.every(inset => inset > 0 && inset + metrics.radius === metrics.outer))
+  const heading = page.locator('.agent-plan summary')
+  await heading.press('Enter')
+  await heading.press('Enter')
+  await page.waitForFunction(() => {
+    const plan = document.querySelector('.agent-plan')
+    return plan.open && !plan.hasAttribute('data-closing') && !plan.querySelector('.agent-plan-panel').getAnimations().length
+  })
+  assert.equal(await page.locator('.agent-plan ol').isVisible(), true)
+})
+
 rendererTest('plan progress restores a single compact card with step details on a narrow screen', async page => {
   await setupPersistentAgent(page)
   page.setDefaultTimeout(5000)
