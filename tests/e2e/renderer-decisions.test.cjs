@@ -157,6 +157,8 @@ renderer('a steer is bound to the exact pending decisions and preserves the draf
   await field.press('Enter')
   await page.locator(confirm).waitFor()
   await page.keyboard.press('Escape')
+  // Native Escape clears [open] before the close event resolves the pending decision.
+  await page.locator('.decision-dialog').waitFor({ state: 'detached' })
   assert.equal(await page.locator('.question-custom-input').inputValue(), 'Отложенный ответ')
   assert.equal(await page.evaluate(() => window.probe.steer.length), 0)
   await field.press('Enter')
